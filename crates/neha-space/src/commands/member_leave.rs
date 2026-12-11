@@ -799,7 +799,7 @@ async fn stop_runs(
     let mut drafts = Vec::new();
     let mut confirmations = Vec::new();
     for run in &runs {
-        let (mut ended, confirmation) = stop_end_events(context, run).await?;
+        let (mut ended, confirmation) = stop_end_events(context, run)?;
         confirmations.extend(super::maybe_settle_legacy_command(
             run.settles_command,
             run.command,

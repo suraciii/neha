@@ -15,7 +15,7 @@ use crate::state::WakeupState;
 fn assert_wakeup_matches(state: &State, wakeup: &WakeupState, now: Timestamp) {
     assert_eq!(
         wakeup.next_wakeup_at(state, now),
-        crate::bot::automation::next_wakeup_at(state, now),
+        crate::state::schedule::next_wakeup_at(state, now),
         "wakeup differs at {now}"
     );
 }
@@ -1871,6 +1871,8 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::ComputerUpdated
             | EventKind::ComputerRenamed
             | EventKind::ComputerDeleted
+            | EventKind::ComputerGrantAdded
+            | EventKind::ComputerGrantRemoved
             | EventKind::GroupMemberAdded
             | EventKind::GroupBotSubscriptionSet
             | EventKind::GroupStateChanged

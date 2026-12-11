@@ -13,7 +13,9 @@ use serde::Deserialize;
 
 use crate::identity::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
 
-use super::{ApiError, DELEGATED_ISSUER, DelegatedSignIn, SpaceServer, identity_error};
+use super::{
+    ApiError, DELEGATED_ISSUER, DelegatedSignIn, SpaceServer, identity_error, resolve_headers,
+};
 
 impl SpaceServer {
     /// Returns whether this Space shares its Control Plane's origin and cookie.
@@ -450,9 +452,11 @@ pub(super) async fn host_auth(
     match server.exchange_handoff(&query.code, client).await {
         Ok(sign_in) => {
             let mut response = Redirect::to("/?auth=ok").into_response();
-            for (name, value) in server.session_headers(&sign_in.token) {
-                if let Some(name) = name {
-                    response.headers_mut().append(name, value);
+            if let Some(origin) = resolve_headers(&server, &headers) {
+                for (name, value) in server.session_headers(&origin, &sign_in.token) {
+                    if let Some(name) = name {
+                        response.headers_mut().append(name, value);
+                    }
                 }
             }
             response

@@ -5,6 +5,7 @@
   const form = document.getElementById("form");
   const input = document.getElementById("address");
   const submit = document.getElementById("submit");
+  const scan = document.getElementById("scan");
   const cancel = document.getElementById("cancel");
   const add = document.getElementById("add");
   const error = document.getElementById("error");
@@ -53,8 +54,23 @@
         betaHint: "Beta builds install only when you press Update. Turning this off returns to the Stable channel with the next Stable release; it never downgrades.",
       };
 
+  const scanCopy = isChinese
+    ? {
+        scan: "扫码连接",
+        scanning: "正在打开相机…",
+        cancelled: "已取消扫码。你仍可手动输入地址。",
+        failed: "无法读取二维码。你仍可手动输入地址。",
+      }
+    : {
+        scan: "Scan QR code",
+        scanning: "Opening camera…",
+        cancelled: "Scan cancelled. You can still type the address.",
+        failed: "That QR code could not be read. You can still type the address.",
+      };
+
   updateBetaLabel.textContent = updateCopy.beta;
   updateBetaHint.textContent = updateCopy.betaHint;
+  scan.textContent = scanCopy.scan;
 
   const nativePlugin = () =>
     (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NehaSpace) || null;
@@ -66,6 +82,7 @@
     return {
       state: () => bridge.state(),
       connect: (options) => bridge.connect(options),
+      scanQr: () => bridge.scanQr(),
       switch: (options) => {
         // Capacitor 8's PluginMethod annotation cannot alias a method name, and
         // Java cannot declare a method named `switch`. The Capacitor proxy
@@ -106,8 +123,19 @@
     input.removeAttribute("aria-invalid");
   }
 
+  function showNote(text) {
+    note.textContent = text;
+    note.hidden = false;
+  }
+
+  function hideNote() {
+    note.hidden = true;
+    note.textContent = "";
+  }
+
   function setFormBusy(busy) {
     submit.disabled = busy;
+    scan.disabled = busy;
     cancel.disabled = busy;
     input.disabled = busy;
     submit.textContent = busy ? "Connecting…" : "Continue";
@@ -219,6 +247,7 @@
     input.value = "";
     setFormBusy(false);
     clearError();
+    hideNote();
     spacesSection.hidden = savedSpaces.length === 0;
     add.hidden = savedSpaces.length === 0;
     empty.hidden = savedSpaces.length !== 0;
@@ -467,8 +496,7 @@
     if (!bridge) {
       showForm(false);
       empty.hidden = true;
-      note.hidden = false;
-      note.textContent = "This screen runs inside the Neha app.";
+      showNote("This screen runs inside the Neha app.");
       document.body.classList.remove("booting");
       return;
     }
@@ -487,9 +515,54 @@
     document.body.classList.remove("booting");
   }
 
+  async function scanForAddress() {
+    if (submit.disabled || scan.disabled) return;
+    clearError();
+    hideNote();
+    const bridge = plugin();
+    if (!bridge) {
+      showError("Open this screen in the Neha app to scan a QR code.", true);
+      return;
+    }
+    scan.disabled = true;
+    scan.textContent = scanCopy.scanning;
+    try {
+      const result = await bridge.scanQr();
+      if (result && typeof result.value === "string" && result.value) {
+        // The native side validates and opens the exact page; preserving the
+        // /connect?pair=... path and query is what signs the phone in.
+        input.value = result.value;
+        setFormBusy(true);
+        try {
+          await bridge.connect({ address: result.value });
+        } catch (reason) {
+          setFormBusy(false);
+          showError(message(reason, scanCopy.failed), true);
+          input.focus();
+        }
+      } else if (result && result.cancelled) {
+        showNote(scanCopy.cancelled);
+      } else {
+        showError(scanCopy.failed);
+      }
+    } catch (reason) {
+      const text = message(reason, scanCopy.failed);
+      if (reason && reason.code === "CAMERA_PERMISSION_DENIED") {
+        // Manual entry stays untouched; the note explains the refusal.
+        showNote(text);
+      } else {
+        showError(text);
+      }
+    } finally {
+      scan.textContent = scanCopy.scan;
+      scan.disabled = submit.disabled;
+    }
+  }
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     clearError();
+    hideNote();
     const address = input.value.trim();
     if (!address) {
       showError("Enter the address of your Space.", true);
@@ -514,7 +587,12 @@
   add.addEventListener("click", () => {
     if (confirmation) cancelConfirmation(false);
     clearError();
+    hideNote();
     showForm();
+  });
+
+  scan.addEventListener("click", () => {
+    void scanForAddress();
   });
 
   cancel.addEventListener("click", () => {
@@ -523,7 +601,10 @@
     add.focus();
   });
 
-  input.addEventListener("input", clearError);
+  input.addEventListener("input", () => {
+    hideNote();
+    clearError();
+  });
 
   window.nehaChooserBack = () => {
     if (confirmation) {

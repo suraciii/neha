@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use futures_util::future::BoxFuture;
-use neha::record::Event;
+use neha::record::{Event, EventDraft};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use tokio::sync::oneshot;
@@ -34,6 +34,21 @@ pub(crate) trait EventPublisher: Send + Sync {
 
 type CommitObserver = Arc<dyn Fn(&[Event]) + Send + Sync>;
 
+/// Pre-commit policy hook that enriches a batch of drafts before planning.
+///
+/// The Board context installs its Task lifecycle reactor here so Run writers
+/// commit only Run events while derived `TaskStateChanged` events still land
+/// in the same atomic transaction, projection update, and live fanout.
+pub(crate) type CommitReactor = Arc<
+    dyn for<'a> Fn(
+            &'a Store,
+            &'a SharedState,
+            Vec<EventDraft>,
+        ) -> BoxFuture<'a, Result<Vec<EventDraft>, StoreError>>
+        + Send
+        + Sync,
+>;
+
 struct ProjectionCache {
     seq: Seq,
     wakeup: WakeupState,
@@ -53,6 +68,7 @@ struct ProjectedStoreInner {
     state: SharedState,
     cache: Arc<Mutex<ProjectionCache>>,
     publisher: RwLock<Option<Arc<dyn EventPublisher>>>,
+    commit_reactor: RwLock<Option<CommitReactor>>,
     commit_observers: Mutex<Vec<CommitObserver>>,
     fatal: Arc<FatalHandlers>,
     in_flight: Mutex<Vec<JoinHandle<()>>>,
@@ -62,6 +78,9 @@ struct ProjectedStoreInner {
     fail_after_apply: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     before_state_write: Mutex<Option<Arc<BeforeStateWrite>>>,
+    /// Makes the next checkpoint fail before writing, for drain tests.
+    #[cfg(any(test, feature = "test-support"))]
+    fail_next_checkpoint: AtomicBool,
 }
 
 /// The only production append path and the sole owner of the live State.
@@ -132,6 +151,7 @@ impl ProjectedStore {
                 })),
                 state: SharedState::new(state, Arc::clone(&fatal)),
                 publisher: RwLock::new(None),
+                commit_reactor: RwLock::new(None),
                 commit_observers: Mutex::new(Vec::new()),
                 fatal,
                 in_flight: Mutex::new(Vec::new()),
@@ -141,6 +161,8 @@ impl ProjectedStore {
                 fail_after_apply: AtomicBool::new(false),
                 #[cfg(any(test, feature = "test-support"))]
                 before_state_write: Mutex::new(None),
+                #[cfg(any(test, feature = "test-support"))]
+                fail_next_checkpoint: AtomicBool::new(false),
             }),
         });
         #[cfg(any(test, feature = "test-support"))]
@@ -192,6 +214,13 @@ impl ProjectedStore {
     pub(crate) fn set_publisher(&self, publisher: Arc<dyn EventPublisher>) {
         let mut slot = self.inner.publisher.write().expect("projection publisher");
         *slot = Some(publisher);
+    }
+
+    /// Installs the pre-commit policy reactor that derives follow-up drafts
+    /// inside the serialized write lock before commit planning.
+    pub(crate) fn set_commit_reactor(&self, reactor: CommitReactor) {
+        let mut slot = self.inner.commit_reactor.write().expect("commit reactor");
+        *slot = Some(reactor);
     }
 
     /// Adds a best-effort process-local observer for newly committed events.
@@ -312,7 +341,54 @@ impl ProjectedStore {
     /// Updates the wakeup index and verifies projection continuity in O(1),
     /// then releases the record without cloning or serializing State.
     pub async fn checkpoint(&self) -> Result<(), StoreError> {
+        self.checkpoint_with(false).await.map(|_| ())
+    }
+
+    /// Checkpoints a Space that is being handed to another owner.
+    ///
+    /// Returns whether unfinished Run work existed. When it did, the
+    /// checkpoint records a due-now wakeup so the wake scanner recovers the
+    /// Space even when the old owner's fire-and-forget wake never arrives. An
+    /// ordinary [`Self::checkpoint`] reads the record's own schedule and never
+    /// forces one. The drain checkpoint writes the wakeup and releases the
+    /// writer lease in one transaction, so a crash leaves both or neither.
+    pub(crate) async fn checkpoint_for_drain(&self) -> Result<bool, StoreError> {
+        self.checkpoint_with(true).await
+    }
+
+    /// Makes the next checkpoint fail before it writes, for drain tests.
+    #[cfg(test)]
+    pub(crate) fn fail_next_checkpoint_for_test(&self) {
+        self.inner
+            .fail_next_checkpoint
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Settles a handoff whose checkpoint could not verify the projection.
+    ///
+    /// The old owner is going away either way, so this writes a due-now wakeup
+    /// and releases the writer lease in one transaction without the continuity
+    /// check that failed. A failed checkpoint therefore cannot leave the next
+    /// owner without a due-now wake and a released lease; a new owner rebuilds
+    /// the projection. Returns an error only when this transaction could not
+    /// commit, which the caller must treat as a lease-expiry fallback.
+    pub(crate) async fn settle_handoff(&self) -> Result<(), StoreError> {
         self.drain().await;
+        self.inner.record.settle_handoff(Timestamp::now()).await
+    }
+
+    async fn checkpoint_with(&self, drain: bool) -> Result<bool, StoreError> {
+        self.drain().await;
+        #[cfg(any(test, feature = "test-support"))]
+        if self
+            .inner
+            .fail_next_checkpoint
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StoreError::Corrupt(
+                "the checkpoint was refused for a test".to_owned(),
+            ));
+        }
         let checkpoint = (|| {
             let state =
                 self.inner.state.read().map_err(|_| {
@@ -334,17 +410,42 @@ impl ProjectedStore {
                 })?;
                 cache.wakeup_dirty = false;
             }
-            let next = cache.wakeup.next_wakeup_at(&*state, Timestamp::now());
-            Ok::<_, StoreError>((cache.seq, next))
+            let next = if drain {
+                cache
+                    .wakeup
+                    .next_wakeup_at_for_drain(&*state, Timestamp::now())
+            } else {
+                cache.wakeup.next_wakeup_at(&*state, Timestamp::now())
+            };
+            let unfinished = drain && crate::state::wakeup::has_unfinished_work(&*state);
+            Ok::<_, StoreError>((cache.seq, next, unfinished))
         })();
-        let (seq, next_wakeup_at) = match checkpoint {
+        let (seq, next_wakeup_at, unfinished) = match checkpoint {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
-                let _ = self.inner.record.close_without_checkpoint().await;
+                // A drain checkpoint's release belongs to `settle_handoff`,
+                // which writes the due-now wakeup and releases in one
+                // transaction. Closing here would release the lease first and
+                // make the settle unable to publish the wakeup at all. An
+                // ordinary checkpoint still closes as before.
+                if !drain {
+                    let _ = self.inner.record.close_without_checkpoint().await;
+                }
                 return Err(error);
             }
         };
-        self.inner.record.close_projected(seq, next_wakeup_at).await
+        if drain {
+            self.inner
+                .record
+                .close_projected_releasing_lease(seq, next_wakeup_at)
+                .await?;
+        } else {
+            self.inner
+                .record
+                .close_projected(seq, next_wakeup_at)
+                .await?;
+        }
+        Ok(unfinished)
     }
 
     /// Passivation uses the same single final checkpoint as ordinary shutdown.
@@ -492,10 +593,17 @@ impl ProjectedStoreInner {
         }
     }
 
-    async fn commit(self: Arc<Self>, request: AppendRequest) -> Result<AppendResult, StoreError> {
+    async fn commit(
+        self: Arc<Self>,
+        mut request: AppendRequest,
+    ) -> Result<AppendResult, StoreError> {
         let _write = self.write_lock.lock().await;
         if self.closed.load(Ordering::SeqCst) {
             return Err(StoreError::Closed);
+        }
+        let reactor = self.commit_reactor.read().expect("commit reactor").clone();
+        if let Some(reactor) = reactor {
+            request.events = reactor(&self.record, &self.state, request.events).await?;
         }
         let preload_request = {
             let state = self
@@ -2482,6 +2590,8 @@ mod tests {
                 response_mode: neha::surface::BotResponseMode::Mentions,
                 usage: Default::default(),
                 instructions: None,
+                computer_access: Default::default(),
+                granted_computers: Vec::new(),
             },
         );
         base.chats.insert(
@@ -2538,7 +2648,7 @@ mod tests {
         assert_eq!(*projected.shared_state().read().unwrap(), direct);
         assert_eq!(
             projected.wakeup().next_wakeup_at(&direct, now),
-            crate::bot::automation::next_wakeup_at(&direct, now)
+            crate::state::schedule::next_wakeup_at(&direct, now)
         );
         assert_eq!(projected.wakeup().next_wakeup_at(&direct, now), Some(due));
     }
@@ -3018,5 +3128,55 @@ mod tests {
         record.replay(&mut replayed).await.unwrap();
         crate::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
         assert_eq!(hydrated.standing_admissions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_drain_checkpoint_reports_unfinished_run_work() {
+        let (_directory, _record, projected) = sqlite_store().await;
+        let run = Id::new();
+        let view: crate::state::RunView = serde_json::from_value(json!({
+            "id": run,
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "acting": Id::new(),
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": "running",
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        projected
+            .shared_state()
+            .write()
+            .unwrap()
+            .runs
+            .insert(run, view);
+
+        assert!(
+            projected.checkpoint_for_drain().await.unwrap(),
+            "an unfinished Run must be reported so the old owner fires its wake"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_idle_drain_checkpoint_reports_no_unfinished_work() {
+        let (_directory, _record, projected) = sqlite_store().await;
+
+        assert!(
+            !projected.checkpoint_for_drain().await.unwrap(),
+            "nothing is unfinished, so no due-now wakeup is written"
+        );
     }
 }

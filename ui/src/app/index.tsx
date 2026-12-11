@@ -64,4 +64,13 @@ function startWhenReady(): void {
   void styles.then(start, start);
 }
 
-void useCatalogs("core", "app", "host").then(startWhenReady, startWhenReady);
+void useCatalogs(
+  "core",
+  "app",
+  "host",
+  "botGrants",
+  "chatActions",
+  "chatGrants",
+  "chatTarget",
+  "settingsGrants",
+).then(startWhenReady, startWhenReady);

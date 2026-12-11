@@ -45,6 +45,7 @@ FULL_CI_FILES = {
     ".gitattributes",
     ".gitignore",
     ".github/workflows/ci.yml",
+    ".github/workflows/cross-platform.yml",
     "Justfile",
     "scripts/ci_changes.py",
     "scripts/test_ci_changes.py",

@@ -118,6 +118,8 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
             supports_cwd: false,
             path_style: Default::default(),
             sandboxed: None,
+            granted_bots: Vec::new(),
+            home_bots: Vec::new(),
         },
     );
 

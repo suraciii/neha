@@ -979,7 +979,7 @@ pub(super) async fn sign_in_client(
             // the token to the resource.
             send_resource: true,
             client_source: crate::secrets::OAuthClientSource::Space,
-            space_client: Some(crate::mcp::oauth::SignInSpaceClient {
+            space_client: Some(crate::oauth::SignInSpaceClient {
                 client_id: space.client_id.clone(),
                 auth_method: space.auth_method,
                 scopes: space.scopes.clone(),

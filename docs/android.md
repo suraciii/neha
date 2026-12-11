@@ -38,6 +38,18 @@ It does not leave your Membership or delete the Space; use Leave Space in Your
 Spaces to leave, or Delete Space as the Owner to end it. Back on the Add another
 form or a Remove confirmation returns to the list first.
 
+## Connect with a QR code
+
+An Android browser can connect without typing the Space's address. Scan the QR
+code that Settings → Personal → Account → Connect phone shows, or open the
+external `https://` address and choose **Request a connection to this device**.
+The page shows an eight-character code; approve it on the computer.
+
+The Neha Android app scans that code for you. Open the app, choose **Scan QR
+code** beside the address field, and allow the camera the first time. The app
+opens the Space's connect page, where the same approval signs the phone in. If
+camera access is refused, type the address instead; manual entry keeps working.
+
 ## What the app does
 
 - A link outside the Space opens in your browser.

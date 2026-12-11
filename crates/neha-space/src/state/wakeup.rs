@@ -17,7 +17,7 @@ use neha::id::Id;
 use neha::record::{Event, EventData, EventKind, StandingTrigger};
 use neha::time::Timestamp;
 
-use crate::bot::automation as standing;
+use crate::state::schedule as standing;
 use crate::state::waits::ExpirableWait;
 use crate::state::{StandingWorkView, State, StateCollections};
 
@@ -396,6 +396,25 @@ impl WakeupState {
         next
     }
 
+    /// Returns the earliest durable wakeup for a Space being handed off.
+    ///
+    /// A drain checkpoint makes unfinished Run work due now: the old owner is
+    /// going away, and the wake scanner is the fallback when the owner's
+    /// fire-and-forget wake never arrives. An ordinary checkpoint keeps the
+    /// record's own schedule, so passivation does not force a wakeup.
+    pub(crate) fn next_wakeup_at_for_drain<S: StateCollections>(
+        &self,
+        state: &S,
+        now: Timestamp,
+    ) -> Option<Timestamp> {
+        let next = self.next_wakeup_at(state, now);
+        if has_unfinished_work(state) {
+            Some(next.map_or(now, |at| at.min(now)))
+        } else {
+            next
+        }
+    }
+
     fn next_unhandled(&self, work: &StandingWorkView) -> Option<Timestamp> {
         let mut cursor = work.next_due?;
         for _ in 0..200_000 {
@@ -487,6 +506,19 @@ impl WakeupState {
     }
 }
 
+/// Reports whether `state` holds Run work a new owner must resume.
+///
+/// A Run that is queued, working, or waiting for a person is unfinished, and
+/// so is a finished Subagent Run whose result no main Run read yet: both need
+/// an owner active even when the record names no later deadline.
+#[must_use]
+pub(crate) fn has_unfinished_work<S: StateCollections>(state: &S) -> bool {
+    state.runs().any(|run| {
+        run.status.is_active()
+            || (run.subagent.is_some() && run.status.is_terminal() && !run.delivered)
+    })
+}
+
 /// Returns the anchor instant for occurrence reachability checks.
 ///
 /// Active works anchor at `work.next_due`. A one-time work whose firing cleared
@@ -558,4 +590,103 @@ pub(crate) fn event_affects_wakeup(kind: EventKind) -> bool {
             | EventKind::RunResumed
             | EventKind::RunFinished
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{Id, Timestamp, WakeupState, has_unfinished_work};
+    use crate::state::{RunStatus, State};
+
+    fn run_view(
+        id: Id,
+        status: RunStatus,
+        subagent: Option<Id>,
+        delivered: bool,
+    ) -> crate::state::RunView {
+        let mut view: crate::state::RunView = serde_json::from_value(json!({
+            "id": id,
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "acting": Id::new(),
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": status,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        view.subagent = subagent;
+        view.delivered = delivered;
+        view
+    }
+
+    #[test]
+    fn a_drain_checkpoint_makes_an_unfinished_run_due_now() {
+        let mut state = State::default();
+        let run = Id::new();
+        state
+            .runs
+            .insert(run, run_view(run, RunStatus::Running, None, false));
+        let wakeup = WakeupState::default();
+        let now = Timestamp::now();
+
+        assert!(
+            has_unfinished_work(&state),
+            "a Running Run is work a new owner resumes"
+        );
+        assert_eq!(
+            wakeup.next_wakeup_at(&state, now),
+            None,
+            "an ordinary checkpoint keeps the record's own schedule"
+        );
+        assert_eq!(
+            wakeup.next_wakeup_at_for_drain(&state, now),
+            Some(now),
+            "a handoff wakes the new owner at once"
+        );
+    }
+
+    #[test]
+    fn a_drain_checkpoint_makes_an_undelivered_subagent_due_now() {
+        let mut state = State::default();
+        let run = Id::new();
+        state.runs.insert(
+            run,
+            run_view(run, RunStatus::Succeeded, Some(Id::new()), false),
+        );
+        let wakeup = WakeupState::default();
+        let now = Timestamp::now();
+
+        assert!(has_unfinished_work(&state));
+        assert_eq!(wakeup.next_wakeup_at(&state, now), None);
+        assert_eq!(wakeup.next_wakeup_at_for_drain(&state, now), Some(now));
+    }
+
+    #[test]
+    fn a_drain_checkpoint_ignores_finished_work_with_no_reader() {
+        let mut state = State::default();
+        let run = Id::new();
+        state.runs.insert(
+            run,
+            run_view(run, RunStatus::Succeeded, Some(Id::new()), true),
+        );
+        let wakeup = WakeupState::default();
+        let now = Timestamp::now();
+
+        assert!(!has_unfinished_work(&state));
+        assert_eq!(wakeup.next_wakeup_at_for_drain(&state, now), None);
+    }
 }

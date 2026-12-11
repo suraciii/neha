@@ -20,12 +20,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::model::Usage;
 use crate::state::{
     ActionView, ApprovalView, BoardView, BotView, ChatStatus, ChatView, ComputerView, GroupView,
     McpServerView, MemoryView, ModelView, PluginView, ProviderView, QuestionView, RuleView,
     RunView, SkillView, StandingWorkView, StepView, UserView, VaultRequestView, VaultView,
 };
+use neha::usage::Usage;
 
 pub(crate) const ENTITY_DTO_VERSION: u16 = 1;
 
@@ -243,6 +243,8 @@ copy_dto!(BotDto, BotView {
     full_access: bool = "Default::default",
     grants: Vec<String> = "Default::default",
     read_grants: Vec<String> = "Default::default",
+    computer_access: std::collections::HashMap<Id, crate::state::ComputerAccess> = "Default::default",
+    granted_computers: Vec<Id> = "Default::default",
     thinking: Option<neha::surface::ThinkingLevel> = "Default::default",
     model: Option<Id> = "Default::default",
     model_name: Option<String> = "Default::default",
@@ -358,6 +360,7 @@ copy_dto!(RuleDto, RuleView {
     script: Option<String> = "Default::default",
     screen: bool = "Default::default",
     app_computer: Option<Id> = "Default::default",
+    computer: Option<Id> = "Default::default",
     seq: Seq = "seq_zero",
 } + ordinal: u32);
 
@@ -458,6 +461,8 @@ pub(crate) struct AccessDto {
     pub(crate) read_grants: Vec<String>,
     #[serde(default)]
     pub(crate) cwd_writable: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) computers: Vec<neha::record::RunComputerAccess>,
 }
 
 impl From<&crate::state::AccessView> for AccessDto {
@@ -467,6 +472,7 @@ impl From<&crate::state::AccessView> for AccessDto {
             grants: source.grants.clone(),
             read_grants: source.read_grants.clone(),
             cwd_writable: source.cwd_writable,
+            computers: source.computers.clone(),
         }
     }
 }
@@ -680,6 +686,7 @@ copy_dto!(ActionDto, ActionView {
     tool: String = "String::new",
     arguments: Value = "Default::default",
     server: Option<Id> = "Default::default",
+    computer: Option<Id> = "Default::default",
     skill: Option<Id> = "Default::default",
     script: Option<String> = "Default::default",
     script_sha256: Option<String> = "Default::default",
@@ -946,6 +953,22 @@ pub(crate) struct OwnerComputerDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RunComputerDto {
+    #[serde(default)]
+    pub(crate) run: Id,
+    #[serde(default)]
+    pub(crate) computer: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ComputerGrantDto {
+    #[serde(default)]
+    pub(crate) computer: Id,
+    #[serde(default)]
+    pub(crate) bot: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RunDeniedCallsDto {
     #[serde(default)]
     pub(crate) run: Id,
@@ -1039,6 +1062,7 @@ pub(crate) enum EntityKindName {
     ScriptRun,
     McpCall,
     OwnerComputer,
+    ComputerGrant,
     LocalRun,
     RunDeniedCalls,
     ScreenRun,
@@ -1051,7 +1075,7 @@ pub(crate) enum EntityKindName {
 
 impl EntityKindName {
     #[allow(dead_code)]
-    pub(crate) const ALL: [Self; 42] = [
+    pub(crate) const ALL: [Self; 43] = [
         Self::SpaceSettings,
         Self::User,
         Self::Bot,
@@ -1086,6 +1110,7 @@ impl EntityKindName {
         Self::ScriptRun,
         Self::McpCall,
         Self::OwnerComputer,
+        Self::ComputerGrant,
         Self::LocalRun,
         Self::RunDeniedCalls,
         Self::ScreenRun,
@@ -1132,6 +1157,7 @@ impl EntityKindName {
             Self::ScriptRun => "script_run",
             Self::McpCall => "mcp_call",
             Self::OwnerComputer => "owner_computer",
+            Self::ComputerGrant => "computer_grant",
             Self::LocalRun => "local_run",
             Self::RunDeniedCalls => "run_denied_calls",
             Self::ScreenRun => "screen_run",
@@ -1188,10 +1214,11 @@ pub(crate) enum EntityPayload {
     ScriptRun(ScriptRunDto),
     McpCall(McpCallDto),
     OwnerComputer(OwnerComputerDto),
+    ComputerGrant(ComputerGrantDto),
     LocalRun(RunIdDto),
     RunDeniedCalls(RunDeniedCallsDto),
     ScreenRun(RunIdDto),
-    AppControlRun(RunIdDto),
+    AppControlRun(RunComputerDto),
     ScreenGeneration(ScreenGenerationDto),
     ScreenMove(ScreenMoveDto),
     StandingAdmission(StandingAdmissionDto),
@@ -1235,6 +1262,7 @@ impl EntityPayload {
             Self::ScriptRun(_) => EntityKindName::ScriptRun,
             Self::McpCall(_) => EntityKindName::McpCall,
             Self::OwnerComputer(_) => EntityKindName::OwnerComputer,
+            Self::ComputerGrant(_) => EntityKindName::ComputerGrant,
             Self::LocalRun(_) => EntityKindName::LocalRun,
             Self::RunDeniedCalls(_) => EntityKindName::RunDeniedCalls,
             Self::ScreenRun(_) => EntityKindName::ScreenRun,
@@ -1325,6 +1353,9 @@ impl EntityPayload {
             EntityKindName::McpCall => Self::McpCall(decode_json(kind, entity_id, data_json)?),
             EntityKindName::OwnerComputer => {
                 Self::OwnerComputer(decode_json(kind, entity_id, data_json)?)
+            }
+            EntityKindName::ComputerGrant => {
+                Self::ComputerGrant(decode_json(kind, entity_id, data_json)?)
             }
             EntityKindName::LocalRun => Self::LocalRun(decode_json(kind, entity_id, data_json)?),
             EntityKindName::RunDeniedCalls => {
@@ -1491,10 +1522,19 @@ impl EntityPayload {
                 check_tuple_id(kind, entity_id, &tuple[0], dto.owner)?;
                 check_tuple_id(kind, entity_id, &tuple[1], dto.computer)?;
             }
+            Self::ComputerGrant(dto) => {
+                let tuple = tuple(entity_id, 2)?;
+                check_tuple_id(kind, entity_id, &tuple[0], dto.computer)?;
+                check_tuple_id(kind, entity_id, &tuple[1], dto.bot)?;
+            }
             Self::LocalRun(dto) => check_id(kind, entity_id, dto.run)?,
             Self::RunDeniedCalls(dto) => check_id(kind, entity_id, dto.run)?,
             Self::ScreenRun(dto) => check_id(kind, entity_id, dto.run)?,
-            Self::AppControlRun(dto) => check_id(kind, entity_id, dto.run)?,
+            Self::AppControlRun(dto) => {
+                let tuple = tuple(entity_id, 2)?;
+                check_tuple_id(kind, entity_id, &tuple[0], dto.run)?;
+                check_tuple_id(kind, entity_id, &tuple[1], dto.computer)?;
+            }
             Self::ScreenGeneration(dto) => {
                 let tuple = tuple(entity_id, 2)?;
                 check_tuple_id(kind, entity_id, &tuple[0], dto.computer)?;

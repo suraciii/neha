@@ -35,6 +35,7 @@ use calls::{StepCall, refuses_before_observation, screen_input};
 use projection::Anchor;
 pub use projection::{
     chars_of, context_threshold, estimate_tokens, estimate_tokens_with_system, message_chars,
+    prune_for_budget,
 };
 #[cfg(test)]
 use request::final_reply;
@@ -346,6 +347,12 @@ pub enum RunOutcome {
         /// is not recorded with an action of its own.
         skipped: Vec<neha::record::SkippedCall>,
     },
+    /// The Pod owning this Run began draining.
+    ///
+    /// The current Model attempt or Action was allowed to finish, and nothing
+    /// more starts. The Run is neither cancelled nor failed: it stays Running
+    /// in the record, and its new owner resumes it from the next step or call.
+    Draining,
 }
 
 /// What a waiting run waits for.
@@ -671,12 +678,22 @@ pub trait Recorder {
         std::future::ready(false)
     }
 
-    /// Returns the instruction the next ordinary request reads, rebuilt from
-    /// the record, or `None` when the request keeps the one it carries.
+    /// Returns the instruction a compaction rebuilt for the next request, or
+    /// `None` when the request keeps the one it carries.
     ///
-    /// The Space sends a prompt rebuilt for every request: a plan write, a
-    /// memory write, or a per-step section changes what the next step reads.
+    /// The Space freezes the instruction at Run start: the steps of one Run
+    /// share a byte-identical prefix even when the Bot writes a plan or a
+    /// memory, and only a compaction replaces it with a rebuilt one.
     fn instruction(&mut self) -> impl Future<Output = Result<Option<String>, LoopError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Returns the one-shot sentence a resumed request reads, if it has one.
+    ///
+    /// The loop appends it to the projection it sends and to no other copy:
+    /// the system Message and the history stay untouched, so the next request
+    /// carries it neither as a Message nor as a prefix break.
+    fn one_shot_note(&mut self) -> impl Future<Output = Result<Option<String>, LoopError>> + Send {
         std::future::ready(Ok(None))
     }
 
@@ -685,13 +702,16 @@ pub trait Recorder {
     /// The record keeps every Message; the returned projection is a summary of
     /// the earlier span as a User Message, followed by the original text after
     /// the cut. It carries no system Message unless the Space rebuilt one (a
-    /// silent note turn can change the prompt). `None` means the conversation
+    /// silent note turn can change the prompt). `tools` is the request's own
+    /// tool table: a silent note turn that reuses it keeps the provider's
+    /// cached prefix warm while it writes notes. `None` means the conversation
     /// has no span a summary can replace, so the loop sends the request it
     /// would have sent.
     fn compact(
         &mut self,
         step: u32,
         messages: &[Message],
+        tools: &[ToolSpec],
     ) -> impl Future<Output = Result<Option<Compaction>, LoopError>> + Send;
 
     /// Returns whether the acting User stopped this run.
@@ -701,6 +721,17 @@ pub trait Recorder {
     /// overtook, so no event outlives the run either way. A recorder with no
     /// stop channel never stops.
     fn cancelled(&mut self) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// Returns whether the Pod owning this Run began draining.
+    ///
+    /// A drain lets the current Model attempt or Action finish, then stops
+    /// before the next one. The loop asks before each step and each tool
+    /// call, so the Run ends with [`RunOutcome::Draining`] and stays Running
+    /// in the record for its new owner to resume. A recorder with no drain
+    /// channel never drains.
+    fn draining(&mut self) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }
 
@@ -754,6 +785,11 @@ pub struct Dispatched {
     pub script: Option<ScriptIdentity>,
     /// The server and tool the action calls, when it calls one.
     pub mcp: Option<McpIdentity>,
+    /// The Computer the action runs on, when the Space resolved one.
+    ///
+    /// A Run with one Computer leaves it absent and the runtime uses its Home
+    /// Computer.
+    pub computer: Option<neha::id::Id>,
 }
 
 /// What the Space decided about one action before it starts.
@@ -778,6 +814,35 @@ pub trait Runtime: ComputerRuntime {
         action: Id,
         call: SpaceCall,
     ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send;
+
+    /// Serves one Space call on the Computer the Space resolved.
+    ///
+    /// A skill's script runs as a Computer action, so the target the answer
+    /// selected must reach it. The default serves on the Run's Home Computer,
+    /// which is right for every runtime that serves one Computer.
+    fn serve_on(
+        &self,
+        computer: Option<neha::id::Id>,
+        action: Id,
+        call: SpaceCall,
+    ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send {
+        let _ = computer;
+        self.serve(action, call)
+    }
+
+    /// Runs one Computer action on the Computer the Space resolved.
+    ///
+    /// The default answers on the Run's Home Computer, which is what every
+    /// runtime that serves one Computer does. A runtime that can reach more
+    /// than one computer binds the target here.
+    fn execute_on(
+        &self,
+        computer: Option<neha::id::Id>,
+        action: neha_computer::Action,
+    ) -> impl Future<Output = ActionResult> + Send {
+        let _ = computer;
+        ComputerRuntime::execute(self, action)
+    }
 
     /// Binds the reply one Model request now begins to the observation the run
     /// holds, for the dispatch of that reply's calls.
@@ -896,6 +961,12 @@ where
         if recorder.cancelled().await {
             return Ok(RunOutcome::Cancelled);
         }
+        // The Pod is handing this Run to a new owner: start no new step, and
+        // leave the record as the new owner reads it. A stop above is still
+        // the User's end; draining only parks the Run.
+        if recorder.draining().await {
+            return Ok(RunOutcome::Draining);
+        }
         if let Some(outcome) = budget_outcome(recorder, usage).await {
             return Ok(outcome);
         }
@@ -952,6 +1023,12 @@ where
         // action left to run; record the step and continue with the next one.
         if !(all_done && from >= calls.len()) {
             for (index, call) in calls.into_iter().enumerate().skip(from) {
+                // A drain lets the Action already in flight finish, but not
+                // the next one: the reply and every finished Action stay in
+                // the record, and the new owner resumes at this call.
+                if recorder.draining().await {
+                    return Ok(RunOutcome::Draining);
+                }
                 // A memory call never asks, starts no action, and never
                 // reaches the Computer: its entry is what the record keeps.
                 // A server's tool may share a built-in name, and the record
@@ -1218,6 +1295,13 @@ where
                         Authorization::Allow(identity) => dispatched = identity,
                     }
                 }
+                // The approval gate may have waited on Auto review, a
+                // first-use claim, or the record. A Pod that began draining
+                // meanwhile starts no Action: the reply and every finished
+                // call stay recorded for the new owner to resume.
+                if recorder.draining().await {
+                    return Ok(RunOutcome::Draining);
+                }
                 // Approval and screen-yield checks can wait. Recheck the
                 // deadline after authorization and before the Action starts.
                 if let Some(outcome) = budget_outcome(recorder, usage).await {
@@ -1259,7 +1343,9 @@ where
                         "the recorded action is not the one the answer names, so it did not run",
                     ),
                     (None, false, Ok(tools::Call::Computer(computer_action))) => {
-                        let result = runtime.execute(computer_action).await;
+                        let result = runtime
+                            .execute_on(dispatched.computer, computer_action)
+                            .await;
                         picture = runtime.take_picture();
                         result
                     }
@@ -1268,7 +1354,9 @@ where
                         // the same runtime slot a plain screenshot uses; the
                         // Model reads it beside the batch's result.
                         let is_screen_act = matches!(&space_call, tools::SpaceCall::ScreenAct(_));
-                        let result = runtime.serve(action, space_call).await?;
+                        let result = runtime
+                            .serve_on(dispatched.computer, action, space_call)
+                            .await?;
                         aside = runtime.standing_aside();
                         if is_screen_act {
                             picture = runtime.take_picture();
@@ -1466,6 +1554,12 @@ pub enum LoopError {
     /// must not be recorded.
     #[error("the run was stopped")]
     Cancelled,
+    /// The Pod owning this Run began draining before a call could start.
+    ///
+    /// Nothing is recorded: the Run keeps its place in the record, and its new
+    /// owner resumes from this call without a cancel or failure event.
+    #[error("the Space is draining")]
+    Draining,
     /// The record could not hold an event.
     #[error("the record failed: {0}")]
     Record(String),

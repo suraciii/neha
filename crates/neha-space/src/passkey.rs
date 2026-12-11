@@ -17,7 +17,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 use webauthn_rs::prelude::{
     CreationChallengeResponse, Passkey, PasskeyAuthentication, PasskeyRegistration,
     PublicKeyCredential, RegisterPublicKeyCredential, RequestChallengeResponse, Url, Webauthn,
@@ -182,23 +181,7 @@ pub struct Passkeys {
     scope: String,
 }
 
-/// One passkey as the client lists it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-#[serde(rename_all = "camelCase")]
-pub struct PasskeyView {
-    /// The credential's identifier, as the browser spells it.
-    pub id: String,
-    /// When the account added it.
-    pub created_at: i64,
-    /// The name the User gave it, or none for an unnamed credential.
-    pub name: Option<String>,
-    /// Whether this credential signed the current session in.
-    pub current_session: bool,
-    /// How many live sessions this credential signed in, including the current
-    /// one when it belongs to this credential.
-    pub session_count: u32,
-}
+pub use neha_host_api::PasskeyView;
 
 impl Passkeys {
     /// Builds the ceremonies for one Space's browser origin.

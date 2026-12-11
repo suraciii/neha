@@ -4,7 +4,12 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DesktopUpdaterBridge, SpaceEntry } from "@/shared/desktop";
+import type {
+  DesktopUpdaterBridge,
+  RemoteAccessConfig,
+  RemoteAccessView,
+  SpaceEntry,
+} from "@/shared/desktop";
 import { setLocale, t } from "@/shared/i18n";
 import { declValue, findRules } from "@/test/cssAudit";
 import DesktopLauncher from "./DesktopLauncher";
@@ -61,9 +66,47 @@ function bridges(spaces: SpaceEntry[] = [], platform = "linux") {
   return { chooseLocal, connectRemote, list, open, localSettings, setIsolatedComputers };
 }
 
+// The same trusted page with the Remote Access bridge a newer shell adds.
+function remoteBridges(view: Partial<RemoteAccessView> = {}) {
+  const shell = bridges();
+  const current: RemoteAccessView = {
+    enabled: false,
+    externalOrigin: "",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+    localOrigin: "http://127.0.0.1:7337",
+    running: true,
+    ...view,
+  };
+  const remoteAccess = vi.fn().mockResolvedValue(current);
+  const setRemoteAccess = vi.fn().mockImplementation(async (config: RemoteAccessConfig) => ({
+    ok: true,
+    view: { ...current, ...config },
+  }));
+  const testRemoteAccess = vi.fn().mockResolvedValue({ ok: true, latencyMs: 42 });
+  (window as Window).nehaDesktop = {
+    chooseLocal: shell.chooseLocal,
+    connectRemote: shell.connectRemote,
+    localSettings: shell.localSettings,
+    setIsolatedComputers: shell.setIsolatedComputers,
+    platform: "linux",
+    remoteAccess,
+    setRemoteAccess,
+    testRemoteAccess,
+  };
+  return { ...shell, remoteAccess, setRemoteAccess, testRemoteAccess, current };
+}
+
 function field(view: ReturnType<typeof render>): HTMLInputElement {
   const found = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
   if (!found) throw new Error("no Space address field in the launcher");
+  return found;
+}
+
+function remoteField(view: ReturnType<typeof render>, name: string): HTMLInputElement {
+  const found = view.container.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+  if (!found) throw new Error(`no ${name} field in the launcher`);
   return found;
 }
 
@@ -90,6 +133,8 @@ afterEach(() => {
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
   delete (window as { nehaSpaces?: unknown }).nehaSpaces;
   delete window.nehaUpdater;
+  Reflect.deleteProperty(navigator, "clipboard");
+  history.replaceState({}, "", "/");
   flush(() => setLocale("en-US"));
   vi.restoreAllMocks();
 });
@@ -345,5 +390,322 @@ describe("DesktopLauncher", () => {
       expect(view.container.querySelector(".desktop-update")?.textContent).toContain("Neha v0.2.0"),
     );
     expect(button(view, "Check for updates")).toBeTruthy();
+  });
+
+  it("hides Remote Access on a shell without the trusted bridge methods", async () => {
+    bridges();
+    const older = render(() => <DesktopLauncher />);
+    await waitFor(() => expect(older.container.querySelector(".desktop__choice")).toBeTruthy());
+    expect(older.container.querySelector(".desktop__remote-access")).toBeNull();
+    expect(older.container.textContent).not.toContain("Remote access");
+    cleanup();
+
+    // A browser window has neither bridge, so it has no settings section.
+    const browser = render(() => <DesktopLauncher />);
+    expect(browser.container.querySelector(".desktop__remote-access")).toBeNull();
+  });
+
+  it("shows the Remote Access defaults the shell reports", async () => {
+    remoteBridges();
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+    );
+
+    expect(
+      (view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(
+      (
+        view.getByRole("switch", {
+          name: "Keep this computer awake while Remote Access is on",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+    const port = view.container.querySelector<HTMLInputElement>('input[name="remote_access_port"]');
+    expect(port?.value).toBe("7337");
+    const origin = view.container.querySelector<HTMLInputElement>(
+      'input[name="remote_access_origin"]',
+    );
+    expect(origin?.placeholder).toBe("https://my-pc.tailnet.ts.net");
+    expect(view.container.textContent).toContain(
+      "Adds an external HTTPS origin beside the loopback origin",
+    );
+    expect(view.container.textContent).toContain("docs/remote-access.md");
+
+    // Advanced stays folded until the reader asks for the trusted proxies.
+    expect(view.container.querySelector('input[name="remote_access_proxies"]')).toBeNull();
+    flush(() => fireEvent.click(button(view, "Advanced")));
+    expect(
+      view.container.querySelector<HTMLInputElement>('input[name="remote_access_proxies"]')?.value,
+    ).toBe("127.0.0.1,::1");
+  });
+
+  it("shows the shell's refusal to save verbatim", async () => {
+    const shell = remoteBridges();
+    shell.setRemoteAccess.mockResolvedValue({
+      ok: false,
+      message: "The external origin must be HTTPS.",
+    });
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+    );
+
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(".desktop__remote-access .banner--error")?.textContent,
+      ).toBe("The external origin must be HTTPS."),
+    );
+  });
+
+  it("reports a successful connection probe with its latency", async () => {
+    const shell = remoteBridges();
+    shell.testRemoteAccess.mockResolvedValue({ ok: true, latencyMs: 87.6 });
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+    );
+
+    flush(() =>
+      fireEvent.input(
+        view.container.querySelector<HTMLInputElement>('input[name="remote_access_origin"]')!,
+        { target: { value: "https://pc.example" } },
+      ),
+    );
+    flush(() => fireEvent.click(button(view, "Test connection")));
+
+    await waitFor(() => expect(view.getByText("Connected in 88 ms")).toBeTruthy());
+    expect(shell.testRemoteAccess).toHaveBeenCalledWith("https://pc.example");
+  });
+
+  it.each([
+    ["invalid", "Enter a canonical HTTPS address, such as https://my-pc.tailnet.ts.net."],
+    ["tls", "The TLS certificate is not valid for this address."],
+    ["host", "The proxy did not pass the original Host header (403/404)."],
+    ["timeout", "The proxy did not answer in time."],
+    ["unreachable", "The address does not answer, so the tunnel may not be running."],
+  ] as const)("names the %s probe failure", async (reason, message) => {
+    const shell = remoteBridges();
+    shell.testRemoteAccess.mockResolvedValue({ ok: false, reason });
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+    );
+
+    flush(() => fireEvent.click(button(view, "Test connection")));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(".desktop__remote-access [role='alert']")?.textContent,
+      ).toBe(message),
+    );
+  });
+
+  it("interpolates the port into every tunnel command and copies them", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    remoteBridges();
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+    );
+
+    const port = view.container.querySelector<HTMLInputElement>(
+      'input[name="remote_access_port"]',
+    )!;
+    flush(() => fireEvent.input(port, { target: { value: "8123" } }));
+    flush(() => fireEvent.click(button(view, "Run a tunnel")));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".command-snippet__code")).toHaveLength(4),
+    );
+
+    const commands = Array.from(
+      view.container.querySelectorAll<HTMLElement>(".command-snippet__code"),
+    ).map((node) => node.textContent ?? "");
+    expect(commands[0]).toBe("http://127.0.0.1:8123");
+    expect(commands[1]).toBe("tailscale serve --bg --https=443 http://127.0.0.1:8123");
+    expect(commands[2]).toContain("ssh -N -T -o ExitOnForwardFailure=yes");
+    expect(commands[2]).toContain("127.0.0.1:8123:127.0.0.1:8123");
+    expect(commands[3]).toBe("cloudflared tunnel --url http://127.0.0.1:8123");
+
+    const copies = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>(".command-snippet__copy"),
+    );
+    flush(() => fireEvent.click(copies[3]!));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("cloudflared tunnel --url http://127.0.0.1:8123"),
+    );
+  });
+
+  it("saves the prevent-sleep choice with the rest of the form", async () => {
+    const shell = remoteBridges();
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+    );
+
+    const preventSleep = view.getByRole("switch", {
+      name: "Keep this computer awake while Remote Access is on",
+    }) as HTMLInputElement;
+    expect(preventSleep.checked).toBe(true);
+    flush(() => fireEvent.click(preventSleep));
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enabled: false,
+          port: 7337,
+          preventSleep: false,
+          trustedProxies: "127.0.0.1,::1",
+        }),
+      ),
+    );
+  });
+
+  it("uses the returned view after a save and says the Local Space restarts", async () => {
+    const shell = remoteBridges({ running: true });
+    shell.setRemoteAccess.mockImplementation(async (config: RemoteAccessConfig) => ({
+      ok: true,
+      view: { ...shell.current, ...config, running: false, localOrigin: null },
+    }));
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+    );
+
+    flush(() => fireEvent.click(view.getByRole("switch", { name: "Enable Remote Access" })));
+    flush(() =>
+      fireEvent.input(
+        view.container.querySelector<HTMLInputElement>('input[name="remote_access_origin"]')!,
+        { target: { value: "https://pc.example" } },
+      ),
+    );
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+
+    await waitFor(() =>
+      expect(view.getByText("Applied; the Local Space is restarting.")).toBeTruthy(),
+    );
+    expect(
+      view.container.querySelector<HTMLInputElement>('input[name="remote_access_origin"]')?.value,
+    ).toBe("https://pc.example");
+    expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, externalOrigin: "https://pc.example" }),
+    );
+  });
+
+  it("keeps an explicitly empty trusted-proxy list after saving and reopening", async () => {
+    const shell = remoteBridges();
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+    );
+
+    flush(() => fireEvent.click(button(view, "Advanced")));
+    const proxies = remoteField(view, "remote_access_proxies");
+    flush(() => fireEvent.input(proxies, { target: { value: "" } }));
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+        expect.objectContaining({ trustedProxies: "" }),
+      ),
+    );
+    // The returned view renders the empty list as it came back.
+    expect(proxies.value).toBe("");
+
+    // Reopening the launcher reads the saved empty list, not the default.
+    cleanup();
+    shell.remoteAccess.mockResolvedValue({ ...shell.current, trustedProxies: "" });
+    const reopened = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(reopened.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(button(reopened, "Advanced")));
+    const reopenedProxies = remoteField(reopened, "remote_access_proxies");
+    expect(reopenedProxies.value).toBe("");
+
+    // Changing another field saves the still-empty list verbatim.
+    flush(() =>
+      fireEvent.click(
+        reopened.getByRole("switch", {
+          name: "Keep this computer awake while Remote Access is on",
+        }),
+      ),
+    );
+    flush(() => fireEvent.click(button(reopened, "Save Remote Access")));
+    await waitFor(() => expect(shell.setRemoteAccess).toHaveBeenCalledTimes(2));
+    expect(shell.setRemoteAccess.mock.calls[1]?.[0]).toEqual(
+      expect.objectContaining({ preventSleep: false, trustedProxies: "" }),
+    );
+  });
+
+  it.each(["1023", "65536", "7337abc", ""])(
+    "refuses the port %j without calling the shell",
+    async (value) => {
+      const shell = remoteBridges();
+      const view = render(() => <DesktopLauncher />);
+      await waitFor(() =>
+        expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+      );
+
+      const port = remoteField(view, "remote_access_port");
+      flush(() => fireEvent.input(port, { target: { value } }));
+      flush(() => fireEvent.click(button(view, "Save Remote Access")));
+
+      await waitFor(() =>
+        expect(
+          view.container.querySelector(".desktop__remote-access .field__error")?.textContent,
+        ).toBe("Enter a whole port number from 1024 to 65535."),
+      );
+      expect(shell.setRemoteAccess).not.toHaveBeenCalled();
+      // The draft the reader typed is preserved for the fix.
+      expect(port.value).toBe(value);
+    },
+  );
+
+  it("shows a save warning and retries the same draft", async () => {
+    const shell = remoteBridges();
+    const warning = "Saved, but the Local Space did not come back.";
+    shell.setRemoteAccess
+      .mockResolvedValueOnce({ ok: true, view: shell.current, warning })
+      .mockResolvedValueOnce({ ok: true, view: shell.current });
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+    );
+
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() => expect(view.getByText(warning)).toBeTruthy());
+    const saved = shell.setRemoteAccess.mock.calls[0]?.[0] as RemoteAccessConfig;
+
+    flush(() => fireEvent.click(button(view, "Try again")));
+    await waitFor(() => expect(shell.setRemoteAccess).toHaveBeenCalledTimes(2));
+    expect(shell.setRemoteAccess.mock.calls[1]?.[0]).toEqual(saved);
+    await waitFor(() => expect(view.queryByText(warning)).toBeNull());
+  });
+
+  it("focuses Remote Access when the shell opens the page for it", async () => {
+    history.replaceState({}, "", "/?remote-access=1");
+    const scroll = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll as unknown as typeof Element.prototype.scrollIntoView;
+    try {
+      remoteBridges();
+      const view = render(() => <DesktopLauncher />);
+      await waitFor(() =>
+        expect(view.container.querySelector(".desktop__remote-access")).toBeTruthy(),
+      );
+      await waitFor(() =>
+        expect(document.activeElement?.classList.contains("desktop__remote-title")).toBe(true),
+      );
+      expect(scroll).toHaveBeenCalled();
+    } finally {
+      if (original) Element.prototype.scrollIntoView = original;
+      else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
   });
 });

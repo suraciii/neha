@@ -34,11 +34,13 @@ An Admin connects a Space Provider, a User connects a Personal Provider when all
 
 | Mode | What an Admin gives | What Neha does |
 | --- | --- | --- |
-| Catalog | Picks a vendor and supplies its API key | Inherits that vendor's Models and address from the Catalog |
+| Catalog | Picks a vendor and supplies its API key | Uses the vendor's preset address and protocol, discovers live Models through `/models` enriched by that vendor's Catalog metadata, and falls back to the Catalog list only when the endpoint exposes no readable listing (or when offline Catalog mode is requested) |
 | Custom-Discover | Supplies an address, a protocol, any required API key, and an optional `metadata_vendor` | Discovers Models through the endpoint's `/models` |
 | Custom-Named | Supplies an address, a protocol, any required API key, named Models, and an optional `metadata_vendor` | Uses the named Models without calling `/models` |
 
-A Custom-Discover connection MAY add only a named subset of what discovery returns. Each selected name MUST appear in the endpoint's answer; Neha refuses an unknown name instead of dropping it silently. The subset goes through the same resolution rules as every other Model.
+A Catalog or Custom-Discover connection MAY pass `enabled_models` to enable only a named subset while recording the remaining Models as disabled (`enabled = false`). A Custom-Discover connection MAY instead pass `selected_models` to add only that subset.
+
+Each named Model MUST appear in the resolved listing; Neha refuses an unknown name instead of dropping it silently. `selected_models` and `enabled_models` are mutually exclusive.
 
 For a custom Provider, `metadata_vendor` is the only way to inherit Catalog metadata. It MUST name a Catalog vendor; an unknown vendor is refused. Neha MUST NOT infer a vendor from the endpoint's URL or search the Catalog by Model name.
 
@@ -134,7 +136,9 @@ A Model that cannot read images is marked in every picker, and a Bot that works 
 
 ### Endpoint discovery
 
-Custom-Discover Providers use enhanced `/models` discovery. Neha accepts OpenAI `data` arrays and `models` maps, and Anthropic model listings.
+Live-discovered Catalog and Custom-Discover Providers use enhanced `/models` discovery. Neha accepts OpenAI `data` arrays and `models` maps, and Anthropic model listings.
+
+Discovery filters obvious non-chat utility and media Model identifiers (such as embeddings, audio/TTS/Whisper, image/video generation, and moderation endpoints) unless the vendor's Catalog marks that identifier as tool-capable, and never discards an entire non-empty listing if every entry matches.
 
 Discovery supplies only the fields marked in the [resolution table](#resolution). A malformed entry is skipped without discarding valid entries.
 
@@ -142,12 +146,12 @@ A response larger than 4 MiB is refused. Discovery on a multi-Space deployment M
 
 ### Refresh
 
-An Admin can refresh a Provider's Models. Refresh follows the Provider's mode.
+An Admin can refresh a Provider's Models. Refresh follows the Provider's recorded discovery mode.
 
 | Mode | Refresh behavior |
 | --- | --- |
-| Catalog | Reloads the vendor's Catalog Models. Same-name Models keep their identity and overrides; new Models start with no overrides; removed Models retire. |
-| Custom-Discover | Calls enhanced `/models` discovery again. Same-name Models keep their identity and overrides; Catalog removal falls back to discovery or defaults; endpoint removal retires the Model. |
+| Discover (Catalog or Custom-Discover) | Calls enhanced `/models` discovery again and enriches matches with the Provider's Catalog vendor or `metadata_vendor`. Same-name Models keep their identity and overrides (including disabled Models); Catalog removal falls back to discovery or defaults; endpoint removal retires the Model. |
+| Catalog (offline or unsupported listing) | Reloads the vendor's Catalog Models. Same-name Models keep their identity and overrides; new Models start with no overrides; removed Models retire. |
 | Custom-Named | Does not call `/models`. Named Models keep their identity and overrides; Catalog metadata is resolved again; Legacy values stay unchanged until reset. |
 
 A failed refresh changes no Models.

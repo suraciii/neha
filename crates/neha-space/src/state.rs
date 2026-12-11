@@ -7,15 +7,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
-use ts_rs::TS;
 
 use neha::id::Id;
-use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
-    ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
-    ComputerSharing, Event, EventData, EventKind, GroupBotSubscription, GroupMemberRef, GroupRole,
-    McpScope, McpTransport, NotificationScope, PageAccess, PlanEntry, QuestionDecision,
-    QuestionInput, RuleEffect, RunReply, RunWaitReason, SkillFile, SkillLibrary, TakeoverAnswer,
+    ActionStatus, Author, Event, EventData, EventKind, GroupRole, McpScope, McpTransport,
+    NotificationScope, PageAccess, PlanEntry, QuestionDecision, RunReply, RunWaitReason, SkillFile,
+    SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
 pub use neha::surface::{McpOAuthClientSource, McpOAuthClientView};
@@ -30,25 +27,20 @@ pub(crate) use access::{
 pub(crate) use history::HistoryChange;
 pub(crate) use history::HistoryKey;
 pub use history::{HistoryCollection, HistoryIntoIter, HistoryIter};
-pub use neha::record::RunStatus;
-/// A File, as the projection holds it and a client reads it.
-pub use neha::surface::FileSummary as FileView;
-/// A Page, as the projection holds it and a client reads it.
-pub use neha::surface::{PageSummary as PageSummaryView, PageView};
+pub use neha_space_api::state::*;
 #[cfg(test)]
 pub(crate) use overlay::MaterializeStateDelta;
 pub(crate) use overlay::{Change, GroupChange, OrderDelta, OverlayState, StateDelta, VecDelta};
 #[cfg(test)]
 pub(crate) use overlay::{Touch, VecAppend, VecBaseChange};
-pub use standing::{StandingWorkFireView, StandingWorkView};
 
 /// The deterministic command that records a User's one initial Bot offer.
 pub(crate) fn primary_bot_offer_command(user: Id) -> Id {
     Id::from_deterministic(0, &[b"primary-bot-init", user.as_uuid().as_bytes()])
 }
 
-use crate::model::Usage;
 use crate::store::Projection;
+use neha::usage::Usage;
 
 #[cfg(test)]
 use neha::record::FULL_ACCESS_CONSENT_VERSION;
@@ -57,6 +49,7 @@ mod access;
 mod approvals;
 mod board;
 mod overlay;
+pub(crate) use approvals::{ApprovalRefusal, GroupApprovalFacts};
 pub(crate) use board::forms_cycle;
 mod bots;
 mod chats;
@@ -72,272 +65,20 @@ mod providers;
 mod questions;
 mod runs;
 pub(crate) mod runtime;
+pub(crate) mod schedule;
 mod skills;
 mod standing;
+pub(crate) use standing::update_standing_work;
 mod users;
 mod vault;
 pub(crate) mod waits;
 pub(crate) mod wakeup;
-pub(crate) use providers::{LEGACY_THINKING_LEVELS, legacy_thinking_levels};
+pub(crate) use providers::legacy_thinking_levels;
+pub(crate) use questions::QuestionRefusal;
 pub(crate) use runtime::SharedRuntime;
+pub(crate) use vault::CredentialRefusal;
+pub(crate) use waits::TakeoverRefusal;
 pub(crate) use wakeup::WakeupState;
-/// A person in the Space.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct UserView {
-    /// The account identifier.
-    pub id: Id,
-    /// The display name.
-    pub display_name: String,
-    /// The role the User holds in this Space.
-    pub role: neha::role::Role,
-    /// Whether the User turned on an Authenticator, which a sign-in asks
-    /// for after the password.
-    #[serde(default)]
-    pub authenticator: bool,
-}
-
-impl UserView {
-    /// Whether this User administers the Space.
-    #[must_use]
-    pub const fn is_admin(&self) -> bool {
-        self.role.administers()
-    }
-}
-
-/// A Provider connected to the Space.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct ProviderView {
-    /// The Provider identifier.
-    pub id: Id,
-    /// The protocol it speaks.
-    pub protocol: String,
-    /// Its base address.
-    pub base_url: String,
-    /// The catalog vendor it came from, when it had a preset.
-    #[serde(default)]
-    pub vendor: Option<String>,
-    /// A catalog vendor whose metadata its custom Models inherit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata_vendor: Option<String>,
-    /// The friendly name an Admin gave it, when one is set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// Whether the Provider is paused. Absent means enabled.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    /// How it learned its Models.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub discovery_mode: Option<neha::surface::ProviderDiscoveryMode>,
-    /// The User who owns this Provider when it is a Personal Provider.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<Id>,
-    /// Who owns and pays for this Provider (`personal`, `space`, or `deployment`).
-    #[serde(default)]
-    pub scope: neha::usage::ProviderScope,
-}
-
-/// A Model the Space offers.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct ModelView {
-    /// The Model identifier.
-    pub id: Id,
-    /// The Provider that offers it.
-    pub provider: Id,
-    /// The name the Provider expects.
-    pub name: String,
-    /// The context window in tokens.
-    pub context_limit: u32,
-    /// The largest output in tokens.
-    pub max_output: u32,
-    /// Whether it reads images.
-    pub reads_images: bool,
-    /// Whether it can think before it answers.
-    pub thinks: bool,
-    /// Whether it can call tools.
-    #[serde(default = "true_capability")]
-    pub tools: bool,
-    /// The value each thinking level sends to the Provider API, when the
-    /// record holds a mapping.
-    ///
-    /// A legacy record is resolved on replay, so this is filled whenever the
-    /// Model can think. A reader that does not know the field still reads
-    /// `thinking_levels` below.
-    #[serde(default)]
-    pub thinking: Option<neha::surface::Thinking>,
-    /// The accepted thinking levels for a reader written before `thinking`.
-    ///
-    /// Empty means every level to such a reader, so it is filled only when the
-    /// mapping does not accept every one of the old levels.
-    #[serde(default)]
-    pub thinking_levels: Vec<neha::surface::ThinkingLevel>,
-    /// Where the values came from.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<neha::surface::ModelSource>,
-    /// The fields an Admin stated instead of inheriting.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub overrides: Option<neha::surface::ModelOverrides>,
-    /// The metadata's human-readable name, when it differs from `name`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-    /// The metadata's lifecycle status, such as `deprecated`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    /// The metadata's release date.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub release_date: Option<String>,
-    /// Whether at least one capability uses the conservative fallback.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata_unavailable: Option<bool>,
-    /// Where each field came from, when the record knows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub field_sources: Option<neha::surface::ModelFieldSources>,
-    /// Resolved per-million-token pricing in micro-USD, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pricing: Option<neha::usage::ModelPricing>,
-    /// Who owns and pays for the Provider supplying this Model.
-    #[serde(default)]
-    pub scope: neha::usage::ProviderScope,
-    /// Whether it is the Space's default.
-    pub is_default: bool,
-}
-
-/// Models recorded before tools were a capability could call them.
-const fn true_capability() -> bool {
-    true
-}
-
-/// Records written before a Bot carried its creation time read as old.
-fn unix_epoch() -> Timestamp {
-    Timestamp::UNIX_EPOCH
-}
-
-/// Records written before Run usage carried a cursor read as unchanged.
-const fn seq_zero() -> Seq {
-    Seq::ZERO
-}
-
-impl ModelView {
-    /// The thinking levels this Model accepts, cheapest first.
-    ///
-    /// A Model that cannot think accepts none. A Model with a mapping accepts
-    /// exactly the levels it lists; a record written before mappings existed
-    /// falls back to its legacy list, or to the five levels of its time when it
-    /// lists none.
-    #[must_use]
-    pub fn accepted_thinking(&self) -> Vec<neha::surface::ThinkingLevel> {
-        if !self.thinks {
-            return Vec::new();
-        }
-        let mut levels = if let Some(thinking) = &self.thinking {
-            thinking.levels()
-        } else if self.thinking_levels.is_empty() {
-            LEGACY_THINKING_LEVELS.to_vec()
-        } else {
-            self.thinking_levels.clone()
-        };
-        // The old levels keep their order; sorting keeps the cheapest first and
-        // makes the closest-level choice prefer the cheaper of two ties.
-        levels.sort_unstable();
-        levels.dedup();
-        levels
-    }
-}
-
-/// A Bot.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct BotView {
-    /// The Bot identifier.
-    pub id: Id,
-    /// The User who owns it.
-    pub owner: Id,
-    /// Who else may use it.
-    ///
-    /// A reader that predates the field reads a Bot as its owner's alone.
-    #[serde(default)]
-    pub access: BotAccess,
-    /// Whether its owner lets it manage the owner's Bots and Groups.
-    #[serde(default)]
-    pub manage_bots: bool,
-    /// Its name.
-    pub name: String,
-    /// The lasting instructions its owner gave it; absent means none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instructions: Option<String>,
-    /// Its Computer.
-    pub computer: Id,
-    /// Its Chat with the owner.
-    pub chat: Id,
-    /// When the record created it.
-    ///
-    /// A reader that predates the field ignores it; a search names it as the
-    /// time a Bot matched.
-    #[serde(default = "unix_epoch")]
-    pub created: Timestamp,
-    /// Whether it may write outside its Workspace fence.
-    #[serde(default)]
-    pub full_access: bool,
-    /// Extra folders outside its Workspace it may write.
-    #[serde(default)]
-    pub grants: Vec<String>,
-    /// Extra folders outside its Workspace it may read but not write.
-    #[serde(default)]
-    pub read_grants: Vec<String>,
-    /// Its thinking level; absent uses the Space's default.
-    #[serde(default)]
-    pub thinking: Option<neha::surface::ThinkingLevel>,
-    /// Its Model; absent uses the Space's default.
-    #[serde(default)]
-    pub model: Option<Id>,
-    /// The name of the Model it chose, kept when that Model goes away.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_name: Option<String>,
-    /// The skills its owner enabled for it.
-    #[serde(default)]
-    pub skills: Vec<Id>,
-    /// The MCP servers its owner enabled for it.
-    #[serde(default)]
-    pub mcps: Vec<Id>,
-    /// The picture the User chose, if any; absent leaves it to the client.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub picture: Option<neha::surface::BotPicture>,
-    /// How it answers unaddressed Group Messages.
-    #[serde(default)]
-    pub response_mode: neha::surface::BotResponseMode,
-    /// Model usage aggregated from the Runs the record still retains.
-    #[serde(default)]
-    pub usage: BotUsage,
-}
-
-/// A Bot's Model usage across retained Runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct BotUsage {
-    /// Usage from every retained Run that has started.
-    pub total: Usage,
-    /// Usage from Runs that started in the last seven days.
-    pub last_7_days: Usage,
-    /// Usage from Runs that started in the last thirty days.
-    pub last_30_days: Usage,
-    /// The earliest retained Run start for this Bot, when it has one.
-    #[serde(default)]
-    pub since: Option<Timestamp>,
-    /// Total recorded cost in micro-USD for this Bot.
-    #[serde(default)]
-    pub total_cost_micro_usd: u64,
-    /// Last-7-days recorded cost in micro-USD.
-    #[serde(default)]
-    pub last_7_days_cost_micro_usd: u64,
-    /// Last-30-days recorded cost in micro-USD.
-    #[serde(default)]
-    pub last_30_days_cost_micro_usd: u64,
-    /// Total recorded cache savings in micro-USD.
-    #[serde(default)]
-    pub cache_savings_micro_usd: u64,
-}
 
 /// An MCP server a Space or a User connected.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -486,104 +227,6 @@ pub struct SkillView {
     pub seq: Seq,
 }
 
-pub use neha_computer::channel::PlatformPermission;
-
-/// A Computer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct ComputerView {
-    /// The Computer identifier.
-    pub id: Id,
-    /// The User who owns it.
-    pub owner: Id,
-    /// `local` or `hosted`.
-    pub kind: String,
-    /// Whether its channel is up.
-    pub online: bool,
-    /// The Computer's workspace directory.
-    pub workspace: String,
-    /// Its name for its owner.
-    pub name: String,
-    /// Who may use it.
-    pub sharing: ComputerSharing,
-    /// Whether it is its owner's Space Computer.
-    pub space: bool,
-    /// Whether this Computer has a screen backend.
-    #[serde(default)]
-    pub screen: bool,
-    /// Whether this connected Local daemon accepts a read-only watch.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub supports_local_viewing: bool,
-    /// Whether the connected Local daemon accepts verified viewer input.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub supports_local_control: bool,
-    /// Number of active remote Local screen watches, when the viewer owns the Computer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub screen_viewers: Option<u32>,
-    /// Whether the Local Computer currently offers owner-only application control.
-    #[serde(default)]
-    pub app_control: bool,
-    /// The connected machine's latest platform permission observations.
-    #[serde(default)]
-    pub permissions: Vec<PlatformPermission>,
-    /// Whether a worker-backed Desktop is asleep.
-    #[serde(default)]
-    pub asleep: bool,
-    /// Whether a worker-backed Desktop is starting.
-    #[serde(default)]
-    pub starting: bool,
-    /// When the current Hosted Compute billing session opened, while a
-    /// worker-backed Desktop is awake and billed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub awake_since: Option<neha::time::Timestamp>,
-    /// Why a worker-backed Desktop is draining its Worker, when it is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub draining_reason: Option<String>,
-    /// Whether its owner may grant it folders and name a run's directory.
-    ///
-    /// A real Computer declares this in its channel greeting; the projection
-    /// keeps the broad default and [`crate::commands`] overlays what the
-    /// machine said.
-    #[serde(default = "true_capability")]
-    pub supports_grants: bool,
-    /// Whether its owner may turn a Bot's full access on.
-    #[serde(default = "true_capability")]
-    pub supports_full_access: bool,
-    /// Whether its owner may name a run's working directory.
-    #[serde(default = "true_capability")]
-    pub supports_cwd: bool,
-    /// The path language this Computer's folders and actions use.
-    #[serde(default)]
-    pub path_style: neha::folder::PathStyle,
-    /// Whether its machine sandboxes runs; absent until it greets the Space.
-    ///
-    /// `Some(false)` marks a runtime with no OS fence (an opted-in Windows
-    /// Local Computer); `None` means this Space process has not seen the
-    /// machine's handshake yet, so a client must not assume either.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandboxed: Option<bool>,
-}
-
-/// The live state of a Chat, projected from its runs.
-///
-/// The state is not recorded. A replay of the same events projects the same
-/// state again, so a snapshot and a client that followed the events agree.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-#[serde(rename_all = "snake_case")]
-pub enum ChatStatus {
-    /// The Chat has no run to follow.
-    #[default]
-    Idle,
-    /// A run is queued or running.
-    Working,
-    /// A run waits on a User response (Approval, Question, or Credential
-    /// request) or screen control.
-    Waiting,
-    /// The Chat's latest run failed.
-    Failed,
-}
-
 /// The plan entries one recorded call asked for, when the call is the loop's
 /// plan tool and its arguments hold a valid plan.
 ///
@@ -598,42 +241,6 @@ fn requested_plan(call: &neha::record::RecordedCall) -> Option<Vec<PlanEntry>> {
         tools::Call::Plan(plan) => Some(plan.entries),
         _ => None,
     }
-}
-
-/// How far one Run's plan has come.
-///
-/// The Chat list carries it for the Run a Chat works on, so a page that opens
-/// after the plan was written shows the progress its list row names without
-/// reading the Run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct PlanProgress {
-    /// How many entries are done.
-    pub done: usize,
-    /// How many entries the plan holds.
-    pub total: usize,
-}
-
-/// One Subagent working in a Conversation.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct SubagentView {
-    /// The Subagent.
-    pub subagent: Id,
-    /// The title its parent gave it.
-    pub title: String,
-    /// Its current Run's state.
-    pub status: RunStatus,
-    /// Its current Run.
-    pub run: Id,
-    /// When that Run started, when it has.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub started_at: Option<Timestamp>,
-    /// Whether the caller may stop this Subagent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub can_stop: Option<bool>,
 }
 
 /// Priority of a Subagent Run when picking the turn to present: a waiting turn
@@ -678,187 +285,6 @@ pub(crate) fn select_subagent_run<'a, T>(
     })
 }
 
-/// A Chat.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct ChatView {
-    /// The Chat identifier.
-    pub id: Id,
-    /// The User who owns the Chat.
-    pub owner: Id,
-    /// The Bot the Chat is with.
-    pub bot: Id,
-    /// The Chat's live state, projected from its runs.
-    ///
-    /// A record written before the state existed reads as [`ChatStatus::Idle`]
-    /// until a run event projects it.
-    #[serde(default)]
-    pub status: ChatStatus,
-    /// The run the state follows: the oldest waiting run while the Chat waits,
-    /// or the oldest queued or running run while it works.
-    ///
-    /// An idle or failed Chat follows no run.
-    #[serde(default)]
-    pub active_run: Option<Id>,
-    /// How far the plan of the followed run has come, when it holds one.
-    ///
-    /// A ChatView from an older Space has no plan, and the Chat list shows
-    /// only the run's state.
-    #[serde(default)]
-    pub plan: Option<PlanProgress>,
-    /// Why the followed run stands aside, when it does: its screen is held by
-    /// a User, or it asked the User to take control.
-    ///
-    /// A run waiting on an Approval, Question, or Credential request names
-    /// none: those requests carry their own Cards. A ChatView from an older
-    /// Space has none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting: Option<RunWaitView>,
-    /// Subagents working in this Chat.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub background: Option<Vec<SubagentView>>,
-}
-
-/// A Chat in the caller's roster, with the Bot identity needed to read it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct ChatListEntry {
-    /// The Chat identifier.
-    pub id: Id,
-    /// The User who owns the Chat.
-    pub owner: Id,
-    /// The Bot the Chat is with.
-    pub bot: Id,
-    /// The Chat's live state, projected from its runs.
-    pub status: ChatStatus,
-    /// The run the state follows.
-    pub active_run: Option<Id>,
-    /// How far the followed run's plan has come.
-    pub plan: Option<PlanProgress>,
-    /// Why the followed run stands aside.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting: Option<RunWaitView>,
-    /// The Bot's current name.
-    pub bot_name: String,
-    /// The Bot's current picture; null uses the client's name-derived default.
-    pub bot_picture: Option<neha::surface::BotPicture>,
-    /// Whether the caller may use the Bot now.
-    pub bot_usable: bool,
-    /// Subagents working in this Chat.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub background: Option<Vec<SubagentView>>,
-}
-
-/// A User or Bot member of a Group.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct GroupMemberView {
-    /// The member.
-    pub member: GroupMemberRef,
-    /// The User who added a Bot; absent for the Group Owner and User members.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub added_by: Option<Id>,
-    /// The role the member holds in the Group.
-    #[serde(default = "default_group_role")]
-    #[ts(as = "Option<GroupRole>")]
-    #[ts(optional)]
-    pub role: GroupRole,
-    /// How a Bot answers new Messages; absent for a User.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub subscription: Option<GroupBotSubscription>,
-}
-
-fn default_group_role() -> GroupRole {
-    GroupRole::Read
-}
-
-/// One Run a Group displays.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct GroupRunSummary {
-    /// The Run.
-    pub run: Id,
-    /// The Bot.
-    pub bot: Id,
-    /// The Run's state.
-    pub status: RunStatus,
-    /// The Run's plan progress, when it holds a plan.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<PlanProgress>,
-}
-
-/// A Group.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct GroupView {
-    /// The Group identifier.
-    pub id: Id,
-    /// The Group Owner.
-    pub owner: Id,
-    /// The Group's name.
-    pub name: String,
-    /// When the record created it.
-    #[serde(default = "unix_epoch")]
-    pub created: Timestamp,
-    /// The Group's members in record order.
-    pub members: Vec<GroupMemberView>,
-    /// The role every User in the Space holds; absent for a private Group.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub everyone: Option<GroupRole>,
-    /// The Group's projected state.
-    #[serde(default)]
-    pub status: ChatStatus,
-    /// The Runs the Group currently follows.
-    #[serde(default)]
-    pub active_runs: Vec<GroupRunSummary>,
-    /// Bots that were deleted after writing in this Group.
-    #[serde(default)]
-    pub deleted_bots: Vec<BotTombstone>,
-    /// The Board this Group's Tasks use.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub board_id: Option<Id>,
-    /// Subagents working in any Thread of this Group.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub background: Option<Vec<SubagentView>>,
-    /// The Group's shared Markdown Canvas, once one was saved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub canvas: Option<CanvasView>,
-    /// Whether a non-empty Canvas exists, for a list that carries no body.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub canvas_present: Option<bool>,
-}
-
-/// A Group's shared Markdown Canvas.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct CanvasView {
-    /// The revision the Canvas was saved as; it starts at 1.
-    pub revision: u64,
-    /// The Markdown content; an empty string is a cleared Canvas.
-    pub content: String,
-    /// When the save was recorded.
-    pub updated_at: Timestamp,
-    /// Who saved it.
-    pub updated_by: Author,
-}
-
-impl GroupView {
-    /// Whether every User in the Space may read the Group.
-    #[must_use]
-    pub fn public(&self) -> bool {
-        self.everyone
-            .is_some_and(|role| role.includes(GroupRole::Read))
-    }
-}
-
 impl State {
     /// Settles Tasks whose last Run ended before the Space restarted.
     pub fn reconcile_board_tasks(&mut self) {
@@ -894,237 +320,6 @@ impl State {
     }
 }
 
-/// One Task's projected state.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-#[serde(rename_all = "snake_case")]
-pub struct TaskView {
-    /// The Task.
-    pub task: Id,
-    /// The Group.
-    pub group: Id,
-    /// The Message that heads its Thread.
-    pub root_message: Id,
-    /// The Thread it belongs to.
-    pub thread: Id,
-    /// The User it belongs to.
-    pub owner: Id,
-    /// A named Bot, when it names one.
-    pub assignee: Option<Id>,
-    /// The labels a Board matches.
-    pub tags: Vec<String>,
-    /// Tasks that must complete first.
-    pub needs: Vec<Id>,
-    /// Its lifecycle state.
-    pub state: neha::record::TaskState,
-    /// The Run working it.
-    pub active_run: Option<Id>,
-    /// The Bot working it.
-    pub claimed_by: Option<Id>,
-    /// When it was created.
-    pub created: Timestamp,
-    /// The record position that last changed it.
-    pub changed_seq: Seq,
-}
-
-/// One Board's projected state.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-#[serde(rename_all = "snake_case")]
-pub struct BoardView {
-    /// The Board.
-    pub board: Id,
-    /// Its owner.
-    pub owner: Id,
-    /// Its name.
-    pub name: String,
-    /// The Bots that may claim its Tasks.
-    pub claimants: Vec<Id>,
-    /// The labels its Tasks match.
-    pub tags: Vec<String>,
-    /// When it was created.
-    pub created: Timestamp,
-}
-
-/// The latest reply a Thread shows in its list row.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct ThreadReplyView {
-    /// Who wrote it.
-    pub author: Author,
-    /// Its first line, bounded for the list.
-    pub preview: String,
-    /// The Card kind it carries, when it carries one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card: Option<String>,
-    /// The File it carries, when it carries one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<Id>,
-    /// When the Space recorded it.
-    pub at: Timestamp,
-    /// Its cursor.
-    pub seq: Seq,
-}
-
-/// One Thread of a Group: its Root Message and the replies under it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct ThreadView {
-    /// The Root Message, which is the Thread's identifier.
-    pub id: Id,
-    /// The Group it belongs to.
-    pub chat: Id,
-    /// Who wrote the Root Message.
-    pub author: Author,
-    /// The Root Message's first line, bounded for the list.
-    pub preview: String,
-    /// The Card kind the Root Message carries, when it carries one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card: Option<String>,
-    /// The File the Root Message carries, when it carries one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<Id>,
-    /// When the Space recorded the Root Message.
-    pub created: Timestamp,
-    /// The Root Message's cursor.
-    pub created_seq: Seq,
-    /// How many replies the Thread holds.
-    pub reply_count: u32,
-    /// The latest reply, when the Thread has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub latest: Option<ThreadReplyView>,
-    /// Everyone who wrote in the Thread, in first-speech order.
-    pub participants: Vec<Author>,
-    /// When the Thread last received a Message.
-    pub last_activity: Timestamp,
-    /// The cursor of the Thread's last Message.
-    pub last_activity_seq: Seq,
-}
-
-/// A Thread with the state its Runs project.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct ThreadSummary {
-    /// The Thread.
-    pub thread: ThreadView,
-    /// Waiting, Working, Failed, or Idle as the Thread's Runs stand.
-    pub status: ChatStatus,
-    /// Subagents working in this Thread.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub background: Option<Vec<SubagentView>>,
-}
-
-/// A deleted Bot whose Group Messages remain readable.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct BotTombstone {
-    /// The deleted Bot.
-    pub bot: Id,
-    /// The name the Bot had when it was deleted.
-    pub name: String,
-}
-
-/// A Conversation a client can open.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ConversationView {
-    /// A one-to-one Chat.
-    Chat(ChatView),
-    /// A Group.
-    Group(GroupView),
-}
-
-impl ConversationView {
-    /// Returns the Chat or Group identifier.
-    #[must_use]
-    pub const fn id(&self) -> Id {
-        match self {
-            Self::Chat(chat) => chat.id,
-            Self::Group(group) => group.id,
-        }
-    }
-}
-
-/// A Message.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct MessageView {
-    /// The Message identifier.
-    pub id: Id,
-    /// The Chat it belongs to.
-    pub chat: Id,
-    /// Who wrote it.
-    pub author: Author,
-    /// The User a Bot acts for.
-    pub acting: Option<Id>,
-    /// Its text.
-    pub text: String,
-    /// The File it carries.
-    pub file: Option<Id>,
-    /// The Card it shows after its text, when a tool's answer carried one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card: Option<CardData>,
-    /// The interactive apps' latest state this Message carries for its Run.
-    ///
-    /// It is Model context only; a client renders the Message's text and Card,
-    /// not this field.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub app_context: Vec<neha::record::AppContextEntry>,
-    /// When the Space recorded it.
-    pub at: Timestamp,
-    /// Its cursor.
-    pub seq: Seq,
-    /// The run it belongs to, when it is part of one.
-    pub run: Option<Id>,
-    /// Every run this Message started.
-    #[serde(default)]
-    pub runs: Vec<Id>,
-    /// The members this Message explicitly addresses.
-    #[serde(default)]
-    pub mentions: Vec<Id>,
-    /// Whether the structured address names every Bot.
-    #[serde(default)]
-    pub all_bots: bool,
-    /// The Thread's Root Message; absent in a Chat.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub thread_id: Option<Id>,
-    /// The Message this one replies to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reply_to: Option<Id>,
-    /// The handoff chain, when this Bot Message requests another Bot.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handoff: Option<neha::record::Handoff>,
-    /// Whether this is the Message the Chat's current compaction ends at.
-    ///
-    /// A Chat reads every Message; only the one at the boundary is marked, so
-    /// a client can show where the summary starts. It is optional in the
-    /// generated client type so an older client's fixture reads it as absent,
-    /// which means false.
-    #[serde(default)]
-    #[ts(optional)]
-    pub compacted: Option<bool>,
-    /// The summary that stands in for the compacted span this Message ends.
-    ///
-    /// Only the boundary Message carries it. A reader that knows the field
-    /// can show the summary; one that does not ignores it and still reads
-    /// every original Message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub compacted_summary: Option<String>,
-    /// The Run details this Bot reply carries, when the caller acts for it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub run_summary: Option<neha::surface::RunSummary>,
-    /// The Automation that produced this Message, when one did. The event
-    /// recorded it, so it survives a rename or deletion of the Automation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub automation: Option<neha::record::AutomationRef>,
-}
-
 /// The current compaction boundary of one Chat.
 ///
 /// The record keeps every Message; the boundary says which span a Bot's
@@ -1146,112 +341,6 @@ pub struct CompactionView {
     pub seq: Seq,
 }
 
-/// One completed step of a run.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct StepView {
-    /// The step number, starting at one.
-    pub index: u32,
-    /// The usage the Model reported.
-    pub usage: Option<Usage>,
-    /// How many tool calls the step requested.
-    pub tool_calls: u32,
-    /// The calls the step did not run, with what the Model read in place of
-    /// their results.
-    ///
-    /// A resumed step records a call it no longer runs this way, so a replay
-    /// keeps the same conversation. It is not part of the wire view.
-    #[serde(skip)]
-    pub skipped: Vec<neha::record::SkippedCall>,
-}
-
-/// One action of a run.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct ActionView {
-    /// The action identifier.
-    pub id: Id,
-    /// The step that requested it.
-    pub step: u32,
-    /// The tool's name.
-    pub tool: String,
-    /// The tool's arguments. A refused call keeps them malformed, so the value
-    /// is not always an object.
-    #[ts(type = "unknown")]
-    pub arguments: serde_json::Value,
-    /// The MCP server the action called, when its tool belongs to one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server: Option<Id>,
-    /// The skill a `run_skill_script` action ran.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub skill: Option<Id>,
-    /// The script's file name within that skill.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script: Option<String>,
-    /// The digest of the script's bytes the action ran.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script_sha256: Option<String>,
-    /// Whether an `ActionFinished` event recorded this action.
-    #[serde(skip)]
-    pub finished: bool,
-    /// How the action ended; unknown until it finishes.
-    pub status: ActionStatus,
-    /// The text the Model reads.
-    pub output: String,
-    /// Structured shell output, used by Standing Work fingerprints.
-    #[serde(skip)]
-    pub shell: Option<Box<neha_computer::ShellOutput>>,
-    /// Whether the output dropped bytes.
-    pub truncated: bool,
-    /// How many bytes the output dropped.
-    pub omitted_bytes: u64,
-    /// The failure, when it failed.
-    pub error: Option<String>,
-    /// The SHA-256 of the picture the action made, when it made one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<String>,
-}
-
-/// The access a run's actions carry, fixed when it starts.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AccessView {
-    /// Whether full access was on when the run started.
-    pub full_access: bool,
-    /// The folders the owner had granted for writing when the run started.
-    pub grants: Vec<String>,
-    /// The folders the owner had granted for reading only when the run
-    /// started.
-    #[serde(default)]
-    pub read_grants: Vec<String>,
-    /// Whether the run's directory was recorded as a write root for it.
-    ///
-    /// A record written before the marker existed has it false: the directory
-    /// is not widened into a write root on restore, and the run is refused
-    /// with a message that asks for the message to be sent again.
-    #[serde(default)]
-    pub cwd_writable: bool,
-}
-
-/// Why a run stands aside, as a client reads it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct RunWaitView {
-    /// Why it stands aside.
-    pub reason: RunWaitReason,
-    /// For a takeover request: what the User should do.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    /// What the User answered a takeover request, when they answered.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answer: Option<TakeoverAnswer>,
-    /// For a takeover request: its identity, which an answer names.
-    ///
-    /// A request keeps one identity until it is answered or the Space
-    /// restarts the wait; a record written before requests had one has none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request: Option<Id>,
-}
-
 /// The sentence a run reads on its first request after a User gave the screen
 /// back.
 ///
@@ -1265,266 +354,6 @@ pub const AFTER_CONTROL_NOTE: &str =
 pub const TAKEOVER_DECLINED_NOTE: &str =
     "The User cannot take over now; continue without them and try another way if you can.";
 
-/// A run.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct RunView {
-    /// The run identifier.
-    pub id: Id,
-    /// The Chat it works in.
-    pub chat: Id,
-    /// The Bot that works it.
-    pub bot: Id,
-    /// The User the Bot acts for.
-    pub acting: Id,
-    /// The command that started it.
-    pub command: Id,
-    /// Whether this Run settles the command that queued it.
-    #[serde(skip)]
-    pub settles_command: bool,
-    /// Whether an empty final reply is a silent success.
-    #[serde(skip)]
-    pub allow_silent: bool,
-    /// Where the run came from.
-    #[serde(default)]
-    pub origin: neha::record::RunOrigin,
-    /// The Standing Work that owns this run, when it has one.
-    #[serde(skip)]
-    pub standing_work: Option<Id>,
-    /// Whether this is a quiet Watcher check, absent from Chat state and roster.
-    #[serde(default)]
-    pub quiet: bool,
-    /// The exact Watcher command captured when this quiet check was queued.
-    #[serde(skip)]
-    pub standing_command: Option<String>,
-    /// The Watcher interval captured with that command.
-    #[serde(skip)]
-    pub standing_interval: Option<u64>,
-    /// The configuration generation that dispatched this check.
-    #[serde(skip)]
-    pub standing_generation: Option<u64>,
-    /// The original Standing Work occurrence this run serves.
-    #[serde(skip)]
-    pub standing_scheduled_at: Option<Timestamp>,
-    /// Whether Run now requested this run.
-    #[serde(skip)]
-    pub standing_manual: bool,
-    /// The Space-assembled Standing Work context, kept for replay.
-    #[serde(skip)]
-    pub standing_instruction: Option<String>,
-    /// The creating session's IANA time zone.
-    #[serde(skip)]
-    pub session_time_zone: Option<String>,
-    /// The wall-clock deadline chosen for this run's origin.
-    #[serde(skip)]
-    pub budget_deadline: Option<Timestamp>,
-    /// The Message that started it.
-    pub message: Id,
-    /// The Group Thread of that Message when the Run was queued.
-    ///
-    /// The Thread is captured at queue time: a later Message under the same
-    /// identifier must not move a queued Run into another Thread.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_id: Option<Id>,
-    /// The Subagent this Run works for, when it is one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subagent: Option<Id>,
-    /// The title the parent Bot gave the Subagent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subagent_title: Option<String>,
-    /// The parent Run that spawned the Subagent. Not part of the wire view.
-    #[serde(skip)]
-    pub subagent_parent: Option<Id>,
-    /// The delegated input this Run's Model reads.
-    ///
-    /// It is serialized so a snapshot restore keeps a Subagent's request; the
-    /// acting User may already read the parent's tool call that names it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input: Option<String>,
-    /// The last answer a Subagent Run produced, kept after its reply history
-    /// is pruned so the parent can still read it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<String>,
-    /// Whether a main Run has read this Subagent Run's result.
-    #[serde(default)]
-    pub delivered: bool,
-    /// The cursor of the event that queued it.
-    pub seq: Seq,
-    /// The cursor of the event that started it, when it started.
-    #[serde(skip)]
-    pub started: Option<Seq>,
-    /// The event time of the start, when it started.
-    #[serde(skip)]
-    pub started_at: Option<Timestamp>,
-    /// The event time of the end, when it ended. Not part of the wire view.
-    #[serde(skip)]
-    pub finished_at: Option<Timestamp>,
-    /// Its status.
-    pub status: RunStatus,
-    /// The Bot's reply Message, when it succeeded.
-    pub reply: Option<Id>,
-    /// The usage the Model reported.
-    pub usage: Option<Usage>,
-    /// The last event that changed this Run's authoritative usage total.
-    #[serde(default = "seq_zero")]
-    pub usage_seq: Seq,
-    /// The failure, when it failed.
-    pub error: Option<String>,
-    /// The approval the run waits on, while it is undecided.
-    pub approval: Option<Id>,
-    /// The Credential request the run is waiting on while pending, and then
-    /// holding after `VaultSaved` until `VaultAnswered` records the tool
-    /// result.
-    pub vault_request: Option<Id>,
-    /// The Question the run waits on, while it is undecided.
-    #[serde(default)]
-    pub question: Option<Id>,
-    /// The directory the run works in, when it named one.
-    pub cwd: Option<String>,
-    /// Whether the User named that directory for this run, which makes it a
-    /// write root for this run alone.
-    ///
-    /// A record written before the marker existed cannot tell, so it is false
-    /// and a restore refuses the run instead of widening its directory into a
-    /// write root. It is not part of the wire view.
-    #[serde(skip)]
-    pub cwd_writable: bool,
-    /// A write folder allowed for the next action: the action an answered
-    /// grant approval resumed, whether or not the answer also lasts.
-    pub once_grant: Option<String>,
-    /// A read-only folder allowed for the next action: the action an answered
-    /// read approval resumed. It never becomes a write root.
-    #[serde(skip)]
-    pub once_read_grant: Option<String>,
-    /// The Computer the run started on, from the projection's replay.
-    ///
-    /// A move after the start does not change it: the run keeps the Computer
-    /// it began on. It is not part of the wire view.
-    #[serde(skip)]
-    pub computer: Option<Id>,
-    /// The access the run's actions carry, fixed when it started.
-    ///
-    /// A change to the Bot's access after the start applies to the next run,
-    /// not this one. A record written before the event existed has none, and
-    /// the Bot's current access answers for it. It is not part of the wire
-    /// view.
-    #[serde(skip)]
-    pub access: Option<AccessView>,
-    /// The completed steps, in order.
-    pub steps: Vec<StepView>,
-    /// The actions, in order.
-    pub actions: Vec<ActionView>,
-    /// The plan the Run holds now, oldest line first; empty when it wrote none
-    /// or cleared it.
-    #[serde(default)]
-    pub plan: Vec<PlanEntry>,
-    /// Why the run stands aside, when it does.
-    ///
-    /// It is a wait of the live state rather than authority: a run with no
-    /// wait reads as absent, and a later wait replaces it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting: Option<RunWaitView>,
-}
-
-/// An action a run waits to run until its acting User answers.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct ApprovalView {
-    /// The approval.
-    pub approval: Id,
-    /// The run that waits.
-    pub run: Id,
-    /// The Bot.
-    pub bot: Id,
-    /// The Computer the run works on.
-    pub computer: Id,
-    /// The Chat.
-    pub chat: Id,
-    /// The Thread that holds the waiting Run, when its request came from one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(as = "Option<Id>")]
-    #[ts(optional)]
-    pub thread: Option<Id>,
-    /// The Subagent whose Run asks, when its Run is a Subagent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub subagent_title: Option<String>,
-    /// The User the Bot acts for; they answer.
-    pub acting: Id,
-    /// The action that waits.
-    pub action: Id,
-    /// The call's position among the step's calls, from zero.
-    pub index: u32,
-    /// The step.
-    pub step: u32,
-    /// The tool-call identifier.
-    pub call: String,
-    /// The tool's name.
-    pub tool: String,
-    /// The arguments the action runs with.
-    #[ts(type = "Record<string, unknown>")]
-    pub arguments: serde_json::Value,
-    /// A short text a User reads.
-    pub summary: String,
-    /// Why the run asks.
-    pub reason: ApprovalReason,
-    /// Whether a command form defeated the rules and forced the ask.
-    pub ambiguous: bool,
-    /// The rule that asked, when a rule did.
-    pub rule: Option<Id>,
-    /// What an "Always allow" would allow.
-    pub lasting_scope: Option<ApprovalScope>,
-    /// The sanitized scope shown to a reader; the raw scope above stays exact.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub lasting_scope_display: Option<ApprovalScope>,
-    /// The MCP server the action calls, when its tool belongs to one.
-    pub server: Option<Id>,
-    /// The skill the action runs when its tool is `run_skill_script`.
-    pub skill: Option<Id>,
-    /// The script's file name within that skill.
-    pub script: Option<String>,
-    /// The digest of the skill's script the card was made for.
-    pub script_sha256: Option<String>,
-    /// The folder a grant answer covers, when the reason is a grant.
-    pub grant_folder: Option<String>,
-    /// The folder a read-only grant answer covers, when the reason is a read
-    /// grant. Absent in a record written before read cards existed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub read_grant_folder: Option<String>,
-    /// The directory the run works in, when it named one.
-    pub cwd: Option<String>,
-    /// The target Computer's path style when the card was written.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub path_style: Option<neha::folder::PathStyle>,
-    /// The cautions the User reads before allowing the action.
-    pub cautions: Vec<Caution>,
-    /// The answer, once the acting User gave one.
-    pub decided: Option<bool>,
-    /// When an unattended run's request expires; absent for an attended run.
-    #[serde(default)]
-    pub expires_at: Option<Timestamp>,
-    /// The sentence Auto review gave for asking, when it raised the card.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub review_reason: Option<String>,
-    /// Whether the request expired without an answer.
-    #[serde(default)]
-    #[ts(as = "Option<bool>")]
-    #[ts(optional)]
-    pub expired: bool,
-    /// Whether the waiting reply was made before a User held the screen.
-    ///
-    /// The resumed step does not run the Computer calls such a reply asked
-    /// for; this is live state rebuilt from the card's event.
-    #[serde(skip)]
-    pub handoff: bool,
-    /// The cursor of `approval.requested`.
-    pub seq: Seq,
-}
-
 /// One call a Run's User denied, as the retry guard reads it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeniedCallKey {
@@ -1534,171 +363,6 @@ pub struct DeniedCallKey {
     pub server: Option<Id>,
     /// The exact arguments the denied call carried.
     pub arguments: serde_json::Value,
-}
-
-/// The Approval fields a Group member may read without answering it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct ApprovalAudienceView {
-    /// The Approval.
-    pub approval: Id,
-    /// The Conversation that holds it.
-    pub conversation: Id,
-    /// The Thread that holds the waiting Run, when its request came from one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(as = "Option<Id>")]
-    #[ts(optional)]
-    pub thread: Option<Id>,
-    /// The Bot that asked.
-    pub bot: Id,
-    /// The Computer the run works on.
-    #[ts(as = "Option<Id>")]
-    #[ts(optional)]
-    pub computer: Id,
-    /// The Subagent whose Run asks, when its Run is a Subagent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub subagent_title: Option<String>,
-    /// The action that waits.
-    #[ts(as = "Option<Id>")]
-    #[ts(optional)]
-    pub action: Id,
-    /// The tool the Bot would call.
-    pub tool: String,
-    /// The MCP server the action calls, when its tool belongs to one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub server: Option<Id>,
-    /// The arguments the action runs with.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(type = "Record<string, unknown>")]
-    #[ts(optional)]
-    pub arguments: Option<serde_json::Value>,
-    /// A short text a User reads.
-    #[ts(as = "Option<String>")]
-    #[ts(optional)]
-    pub summary: String,
-    /// Why the run asks.
-    #[ts(as = "Option<ApprovalReason>")]
-    #[ts(optional)]
-    pub reason: ApprovalReason,
-    /// The reviewer's one-sentence reason, when Auto review asked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub review_reason: Option<String>,
-    /// The cautions the Space recorded.
-    pub cautions: Vec<Caution>,
-    /// What an "Always allow" would allow.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub lasting_scope: Option<ApprovalScope>,
-    /// The directory the run works in, when it named one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub cwd: Option<String>,
-    /// The User whose answer the Approval waits for.
-    pub waiting_on: Id,
-    /// The answer, once it was given.
-    pub decided: Option<bool>,
-    /// When an unattended run's request expires; absent for an attended run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub expires_at: Option<Timestamp>,
-    /// Whether the request expired without an answer.
-    #[serde(default)]
-    #[ts(as = "Option<bool>")]
-    #[ts(optional)]
-    pub expired: bool,
-    /// Whether this viewer may answer the waiting Approval.
-    pub can_answer: bool,
-}
-
-/// A lasting rule a User gave a Bot.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct RuleView {
-    /// The rule.
-    pub rule: Id,
-    /// The Bot it constrains.
-    pub bot: Id,
-    /// The User who made it.
-    pub user: Id,
-    /// Whether matching actions ask or run without asking.
-    pub effect: RuleEffect,
-    /// The tool name.
-    pub tool: String,
-    /// The shell command prefix a matching shell action starts with.
-    pub command_prefix: Option<String>,
-    /// The path prefix a matching file action's path starts with.
-    pub path_prefix: Option<String>,
-    /// The MCP server whose tool a matching call names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server: Option<Id>,
-    /// The skill whose script a matching `run_skill_script` action runs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub skill: Option<Id>,
-    /// The script a matching `run_skill_script` action runs, within that skill.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script: Option<String>,
-    /// Whether the answer to a first screen use wrote this rule.
-    ///
-    /// Only such a rule covers a screen action, and the record rebuilds it on
-    /// every start, so a rule from before the tag asks again.
-    #[serde(default)]
-    pub screen: bool,
-    /// The specific Local Computer an app-control consent covers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub app_computer: Option<Id>,
-    /// The cursor of `rule.added`.
-    pub seq: Seq,
-}
-
-/// One entry of a Bot's memory.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct MemoryView {
-    /// The entry.
-    pub memory: Id,
-    /// The Bot whose memory holds it.
-    pub bot: Id,
-    /// Its kind.
-    pub kind: MemoryKind,
-    /// Where it applies.
-    pub scope: MemoryScope,
-    /// The Chat or Group it applies in; absent for an owner entry.
-    pub scope_id: Option<Id>,
-    /// The entry's author: the User for a rule, the Bot for a note.
-    pub author: Id,
-    /// Whether the author is the Bot.
-    pub author_bot: bool,
-    /// The User the Bot acted for when it wrote the entry.
-    pub acting: Id,
-    /// The Message, run, or command that wrote it.
-    pub source: Id,
-    /// What kind of thing wrote it.
-    pub source_kind: MemorySourceKind,
-    /// Its text.
-    pub text: String,
-    /// When the record wrote it.
-    pub at: Timestamp,
-    /// The cursor of `memory.added`.
-    pub seq: Seq,
-    /// Whether a later entry replaced it; a replaced entry applies to nothing.
-    pub superseded: bool,
-    /// The entry that replaced it, when one did.
-    pub superseded_by: Option<Id>,
-}
-
-impl MemoryView {
-    /// Returns whether a User may remove this entry.
-    ///
-    /// The owner removes any entry; another User removes the entries their
-    /// words gave and the notes the Bot wrote while acting for them.
-    #[must_use]
-    pub fn removable_by(&self, acting: Id, owner: Id) -> bool {
-        acting == owner || self.author == acting || (self.author_bot && self.acting == acting)
-    }
 }
 
 /// One Vault entry of one User.
@@ -1785,63 +449,6 @@ impl VaultRequestView {
     #[must_use]
     pub fn pending(&self) -> bool {
         !self.saved && !self.declined && !self.expired
-    }
-}
-
-/// One Question a Bot asked the acting User.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-pub struct QuestionView {
-    /// The Question.
-    pub question: Id,
-    /// The Bot Message that carries its Card.
-    pub message: Id,
-    /// The run that waits for the answer.
-    pub run: Id,
-    /// The Chat the card appears in.
-    pub chat: Id,
-    /// The Bot that asks.
-    pub bot: Id,
-    /// The User the Bot acts for; they answer.
-    pub acting: Id,
-    /// The step the request belongs to.
-    pub step: u32,
-    /// The call's position among the step's calls, from zero.
-    pub index: u32,
-    /// The tool-call identifier.
-    pub call: String,
-    /// What the User reads and may answer.
-    pub input: QuestionInput,
-    /// The answer, once the acting User gave one.
-    pub decision: Option<QuestionDecision>,
-    /// The User Message that carries the answer; absent when skipped or unanswered.
-    pub answer: Option<Id>,
-    /// Whether the Question expired without an answer.
-    pub expired: bool,
-    /// Whether the Run ended before the Question was answered.
-    #[serde(default)]
-    pub closed: bool,
-    /// When an unattended run's Question expires; absent for an attended run.
-    pub expires_at: Option<Timestamp>,
-    /// The cursor of `neha.question.requested`.
-    pub seq: Seq,
-}
-
-impl QuestionView {
-    /// Returns whether the User still has to answer the Question.
-    #[must_use]
-    pub fn pending(&self) -> bool {
-        self.decision.is_none() && !self.expired && !self.closed
-    }
-
-    /// Returns the exact text the Model reads for this Question.
-    #[must_use]
-    pub fn output(&self) -> Option<&str> {
-        if self.expired {
-            Some("expired")
-        } else {
-            self.decision.as_ref().and_then(QuestionDecision::output)
-        }
     }
 }
 
@@ -2272,6 +879,12 @@ pub struct State {
     /// The (owner, Computer) pairs that a machine owner allowed every Bot of
     /// theirs to use. A first use reads this beside the Bot-level allowance.
     pub owner_computer_allowed: HashSet<(Id, Id)>,
+    /// The (Computer, Bot) pairs a Computer's owner granted.
+    ///
+    /// A grant lets the Bot run actions on that Computer beside its Home
+    /// Computer. Only the owner of both records one.
+    #[serde(default)]
+    pub computer_grants: HashSet<(Id, Id)>,
     /// The (Bot, acting User, skill, script name) that already ran a skill's
     /// script. The first run of each asks; the query ignores the Bot, so one
     /// User's answer covers their other Bots on the same machine.
@@ -2284,8 +897,11 @@ pub struct State {
     /// covers every later screen action of that run, so the record's decision
     /// is enough and no second card appears.
     pub screen_runs: HashSet<Id>,
-    /// Local application consent within an individual run.
-    pub app_control_runs: HashSet<Id>,
+    /// Local application consent within an individual run, for one Computer.
+    ///
+    /// A consent on one Local Computer never reaches another: the same Run may
+    /// name a second machine later.
+    pub app_control_runs: HashSet<(Id, Id)>,
     /// Local Computer first-use consent within an individual run, when the
     /// machine owner answered in a Group and no lasting rule could be made.
     pub local_runs: HashSet<Id>,
@@ -2717,6 +1333,30 @@ pub(crate) fn speaks_to_the_model(message: &MessageView) -> bool {
     message.file.is_some() || !message.text.trim().is_empty() || message.card.is_none()
 }
 
+/// Escapes control characters and line separators so user- or Bot-written
+/// text stays on one prompt line and cannot forge a Space prompt section.
+pub(crate) fn prompt_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\n' => line.push_str("\\n"),
+            '\r' => line.push_str("\\r"),
+            '\t' => line.push_str("\\t"),
+            // A line or paragraph separator ends a line the same way a
+            // newline does, and no section may start from Bot-written text.
+            '\u{2028}' => line.push_str("\\u{2028}"),
+            '\u{2029}' => line.push_str("\\u{2029}"),
+            control if control.is_control() => {
+                use std::fmt::Write as _;
+                let _ = write!(line, "\\u{{{:x}}}", control as u32);
+            }
+            other => line.push(other),
+        }
+    }
+
+    line
+}
+
 /// The Model's section for the app state one Message carries.
 ///
 /// Each entry is one escaped data line: the app's text never starts a section
@@ -2731,7 +1371,7 @@ pub(crate) fn app_context_prompt(entries: &[neha::record::AppContextEntry]) -> S
     );
     for entry in entries {
         section.push_str("\n- ");
-        section.push_str(&crate::bot::run::prompt_line(&entry.text));
+        section.push_str(&prompt_line(&entry.text));
     }
     section
 }
@@ -2780,6 +1420,12 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::ComputerUpdated(data) => computers::apply_updated(state, event, data)?,
             EventData::ComputerRenamed(data) => computers::apply_renamed(state, event, data)?,
             EventData::ComputerDeleted(data) => computers::apply_deleted(state, event, data)?,
+            EventData::ComputerGrantAdded(data) => {
+                computers::apply_grant_added(state, event, data)?
+            }
+            EventData::ComputerGrantRemoved(data) => {
+                computers::apply_grant_removed(state, event, data)?
+            }
             EventData::ChatCreated(data) => chats::apply_created(state, data)?,
             EventData::GroupCreated(data) => groups::apply_created(state, event, data)?,
             EventData::GroupMemberAdded(data) => groups::apply_member_added(state, event, data)?,

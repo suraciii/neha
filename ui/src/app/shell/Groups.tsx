@@ -25,7 +25,10 @@ interface GroupRowProps {
 export function GroupRow(props: GroupRowProps) {
   const state = (): "waiting" | "working" | "unread" | null =>
     props.status === "waiting" ||
-    (props.group.background ?? []).some((item) => item.status === "waiting")
+    (props.group.background ?? []).some((item) => item.status === "waiting") ||
+    // The authoritative attention entry names this Group even when its status
+    // list has not caught up; the row still says why it waits.
+    props.waitingOn !== undefined
       ? "waiting"
       : props.status === "working"
         ? "working"

@@ -1455,7 +1455,7 @@ async fn a_client_change_refuses_a_pending_sign_in() {
         )
         .await;
     let mut plan = sign_in_plan();
-    plan.space_client = Some(crate::mcp::oauth::SignInSpaceClient {
+    plan.space_client = Some(crate::oauth::SignInSpaceClient {
         client_id: "client-a".to_owned(),
         auth_method: neha::record::OAuthTokenAuthMethod::None,
         scopes: Some("mail.readonly".to_owned()),
@@ -1550,7 +1550,7 @@ async fn a_cleared_and_rebuilt_client_refuses_the_old_callback() {
         .await;
 
     let mut plan = sign_in_plan();
-    plan.space_client = Some(crate::mcp::oauth::SignInSpaceClient {
+    plan.space_client = Some(crate::oauth::SignInSpaceClient {
         client_id: "client-a".to_owned(),
         auth_method: neha::record::OAuthTokenAuthMethod::None,
         scopes: Some("mail.readonly".to_owned()),

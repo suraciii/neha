@@ -204,6 +204,20 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* A row that ran on another Computer names it before the tool it used. The
+   name stays quiet, and gives way to the tool when the row runs out of room. */
+
+  .activity__computer {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 40%;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .activity__tool {
     min-width: 0;
     overflow: hidden;

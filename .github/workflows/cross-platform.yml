@@ -1,0 +1,233 @@
+name: Cross-platform
+
+# Post-merge verification for macOS, Windows, and MSRV. Kept in its own
+# workflow and concurrency group so slow macOS/Windows runners never stall
+# main's Linux checks, Tests, or Cargo cache updates in ci.yml.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Queue main runs independently from ci.yml: one run executes and GitHub
+  # keeps only the newest pending commit during merge bursts.
+  group: cross-platform-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      rust: ${{ steps.classify.outputs.rust }}
+      desktop: ${{ steps.classify.outputs.desktop }}
+      platform: ${{ steps.classify.outputs.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            push)
+              # Diff against the last successful cross-platform main run rather
+              # than github.event.before: when concurrency drops an intermediate
+              # pending push, diffing from the last green commit keeps its
+              # changed code in scope.
+              last="$(gh run list --workflow=cross-platform.yml --branch=main --event=push \
+                --status=success --limit=1 --json headSha --jq '.[0].headSha // ""' || true)"
+              if [ -n "$last" ] && [ "$last" != "$HEAD_SHA" ]; then
+                python3 scripts/ci_changes.py \
+                  --base "$last" --head "$HEAD_SHA" \
+                  --github-output "$GITHUB_OUTPUT"
+              else
+                python3 scripts/ci_changes.py --all --github-output "$GITHUB_OUTPUT"
+              fi
+              ;;
+            *)
+              python3 scripts/ci_changes.py --all --github-output "$GITHUB_OUTPUT"
+              ;;
+          esac
+
+  macos:
+    name: macOS check
+    needs: preflight
+    if: needs.preflight.outputs.platform == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test-profile-v2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest@0.9.152
+
+      - name: Record macOS version and Seatbelt availability
+        run: |
+          sw_vers
+          uname -rm
+          test -x /usr/bin/sandbox-exec
+
+      - name: Check the Rust workspace
+        run: cargo check --locked --workspace --all-targets --all-features
+
+      - name: Exercise the macOS stdio MCP Seatbelt
+        run: 'cargo nextest run --locked -p neha-mcp --lib --no-tests=fail mcp::stdio'
+
+      - name: Exercise the macOS Local Computer fence and live permissions
+        run: 'cargo nextest run --locked -p neha-computer --lib --no-tests=fail local::'
+
+      - name: Probe and request a frame without Screen Recording access
+        run: |
+          cargo build --locked --bin neha
+          dir=$(mktemp -d /private/tmp/neha-watch.XXXXXX)
+          chmod 755 "$dir"
+          cp target/debug/neha eng/test_headless_watch.py "$dir/"
+          cd "$dir"
+          sudo -u nobody /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha"
+          /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha" --sandbox
+
+  # Windows-only code is checked after merge. The desktop shell's Node suite
+  # runs here because Windows is the only platform whose process launcher
+  # differs, so a desktop change is exercised on Windows too; the Rust steps
+  # stay platform-conditional so a desktop-only merge does not rebuild them.
+  windows:
+    name: Windows check
+    needs: preflight
+    if: needs.preflight.outputs.platform == 'true' || needs.preflight.outputs.desktop == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        if: needs.preflight.outputs.desktop == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        if: needs.preflight.outputs.desktop == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install the desktop shell's dependencies
+        if: needs.preflight.outputs.desktop == 'true'
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Test the desktop shell
+        if: needs.preflight.outputs.desktop == 'true'
+        run: pnpm --dir apps/desktop test
+
+      - name: Restore Cargo cache
+        if: needs.preflight.outputs.platform == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test-profile-v2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install nextest
+        if: needs.preflight.outputs.platform == 'true'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest@0.9.152
+
+      - name: Check the Rust workspace
+        if: needs.preflight.outputs.platform == 'true'
+        run: cargo check --locked --workspace
+
+      - name: Test the Windows runtime
+        if: needs.preflight.outputs.platform == 'true'
+        run: cargo nextest run --locked -p neha-computer --test it --all-features --no-tests=fail
+
+      - name: Test Windows Local grant updates on the daemon channel
+        if: needs.preflight.outputs.platform == 'true'
+        run: cargo nextest run --locked -p neha-computer --lib --all-features --no-tests=fail windows_screen_action_reconciles_grants_after_file_transfers
+
+      - name: Probe and request a frame in noninteractive Session 0
+        if: needs.preflight.outputs.platform == 'true'
+        shell: pwsh
+        run: |
+          cargo build --locked --bin neha
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $log = Join-Path $env:RUNNER_TEMP 'headless-watch.log'
+          $argsForProbe = '"{0}" "{1}" "{2}"' -f (Resolve-Path eng/test_headless_watch.py), (Resolve-Path target/debug/neha.exe), $log
+          $action = New-ScheduledTaskAction -Execute (Get-Command python.exe).Source -Argument $argsForProbe
+          $task = Register-ScheduledTask -TaskName NehaHeadlessWatch -Action $action -User SYSTEM
+          try {
+            $task | Start-ScheduledTask
+            $limit = (Get-Date).AddMinutes(1)
+            do {
+              Start-Sleep -Milliseconds 500
+              $info = $task | Get-ScheduledTaskInfo
+            } while ($info.LastTaskResult -in @(267009, 267011) -and (Get-Date) -lt $limit)
+            if (!(Test-Path $log)) { throw "Python probe did not write diagnostics (task exit $($info.LastTaskResult))" }
+            Get-Content $log
+            if ($info.LastTaskResult -ne 0) { throw "Headless probe exited $($info.LastTaskResult)" }
+          } finally { $task | Unregister-ScheduledTask -Confirm:$false }
+
+  # The workspace promises rust-version 1.94 in Cargo.toml. This job checks that
+  # promise with the oldest toolchain the manifest names. Like the Windows
+  # check, it runs after the merge rather than on every pull request.
+  msrv:
+    name: Minimum supported Rust
+    needs: preflight
+    if: needs.preflight.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # Overrides the toolchain in rust-toolchain.toml for this job.
+      RUSTUP_TOOLCHAIN: 1.94.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the minimum supported Rust
+        run: rustup toolchain install 1.94.0 --profile minimal
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: msrv-v2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check the Rust workspace
+        run: cargo check --locked --workspace

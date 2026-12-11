@@ -189,6 +189,50 @@ async fn wait_online_yield(socket: &mut Socket, computer: Id) {
     .expect("the Computer comes online");
 }
 
+/// Answers the Review card a tainted Group Run's Standing Work creation asks
+/// for under Standard, then waits for that creation Run to succeed.
+async fn answer_group_creation(fixture: &Fixture, socket: &mut Socket, group: Id, run: Id) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let approvals = command(
+                socket,
+                Id::new(),
+                CommandCall::ApprovalList { chat: Some(group) },
+            )
+            .await;
+            for approval in approvals.as_array().into_iter().flatten() {
+                if approval["tool"] != json!("automation_create") {
+                    continue;
+                }
+                command(
+                    socket,
+                    Id::new(),
+                    CommandCall::ApprovalDecide {
+                        approval: serde_json::from_value(approval["approval"].clone()).unwrap(),
+                        allow: true,
+                        lasting: false,
+                    },
+                )
+                .await;
+            }
+            // A finished Run leaves Hot, so the replay the test already uses
+            // is what names its terminal status.
+            let done = fixture
+                .full_state()
+                .await
+                .runs
+                .get(&run)
+                .is_some_and(|view| view.status == RunStatus::Succeeded);
+            if done {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the Group creation run");
+}
+
 async fn send(socket: &mut Socket, chat: Id, text: &str) -> Id {
     let queued = command(
         socket,
@@ -1670,14 +1714,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
     )
     .await;
     let creation: Id = serde_json::from_value(created["runs"][0]["run"].clone()).unwrap();
-    fixture
-        .wait_for_full("the Group creation run", |state| {
-            state
-                .runs
-                .get(&creation)
-                .is_some_and(|run| run.status == RunStatus::Succeeded)
-        })
-        .await;
+    answer_group_creation(&fixture, &mut creator_socket, group, creation).await;
     let work = fixture
         .state()
         .standing_work
@@ -2215,14 +2252,7 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
     )
     .await;
     let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
-    fixture
-        .wait_for_full("the Group creation run", |state| {
-            state
-                .runs
-                .get(&run)
-                .is_some_and(|run| run.status == RunStatus::Succeeded)
-        })
-        .await;
+    answer_group_creation(&fixture, &mut creator_socket, group, run).await;
     let work = fixture
         .state()
         .standing_work
@@ -2363,14 +2393,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
     )
     .await;
     let run: Id = serde_json::from_value(run["runs"][0]["run"].clone()).unwrap();
-    fixture
-        .wait_for_full("the Group creation run", |state| {
-            state
-                .runs
-                .get(&run)
-                .is_some_and(|run| run.status == RunStatus::Succeeded)
-        })
-        .await;
+    answer_group_creation(&fixture, &mut socket, group, run).await;
     let work = fixture
         .state()
         .standing_work
@@ -2491,14 +2514,7 @@ async fn only_the_creator_and_the_bot_owner_manage_a_group_automation() {
     )
     .await;
     let run: Id = serde_json::from_value(run["runs"][0]["run"].clone()).unwrap();
-    fixture
-        .wait_for_full("the Group creation run", |state| {
-            state
-                .runs
-                .get(&run)
-                .is_some_and(|run| run.status == RunStatus::Succeeded)
-        })
-        .await;
+    answer_group_creation(&fixture, &mut creator_socket, group, run).await;
     let work = fixture
         .state()
         .standing_work
@@ -3225,6 +3241,7 @@ async fn enable_management(local: &mut LocalBot) {
             manage_bots: Some(true),
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;

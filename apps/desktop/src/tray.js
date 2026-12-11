@@ -10,24 +10,39 @@ function createTray({
   status = "Offline",
   canStopComputer = false,
   spaces = [],
+  remoteAccess = { enabled: false, port: 7337 },
   show,
   stop,
   stopAll,
+  openRemoteAccessSettings,
+  connectPhone,
+  turnOffRemoteAccess,
   quit,
 }) {
-  if (platform !== "darwin" || capture || typeof Tray !== "function") return null;
+  // macOS and Windows both keep a status item; Linux has no equivalent shell
+  // surface for this app.
+  if ((platform !== "darwin" && platform !== "win32") || capture || typeof Tray !== "function") {
+    return null;
+  }
 
   let tray = new Tray(iconPath);
   let destroyed = false;
   let currentStatus = status;
   let currentCanStop = canStopComputer === true;
   let currentSpaces = spaces;
+  let currentRemoteAccess = remoteAccess;
+  // A Windows status item opens the window on a left click; macOS keeps the
+  // menu on click and leaves activation to the Dock.
+  if (platform === "win32" && typeof tray.on === "function") {
+    tray.on("click", () => show?.());
+  }
 
   function update(next = {}) {
     if (destroyed) return;
     if (next.status !== undefined) currentStatus = next.status;
     if (next.canStopComputer !== undefined) currentCanStop = next.canStopComputer === true;
     if (next.spaces !== undefined) currentSpaces = next.spaces;
+    if (next.remoteAccess !== undefined) currentRemoteAccess = next.remoteAccess;
     tray.setToolTip(`Neha — Local Computer: ${currentStatus}`);
     // One daemon keeps the familiar single Stop action; several Spaces name
     // each one and offer the one action that ends them all.
@@ -41,7 +56,9 @@ function createTray({
         { label: "Stop All Local Computers", enabled: currentCanStop, click: stopAll },
       ]
       : [{
-        label: "Stop Local Computer",
+        label: currentSpaces.length === 1 && currentSpaces[0].inUse === true
+          ? `Stop for ${currentSpaces[0].label}`
+          : "Stop Local Computer",
         enabled: currentCanStop || currentSpaces.length === 1,
         click: currentSpaces.length === 1 ? currentSpaces[0].click : stop,
       }];
@@ -49,6 +66,24 @@ function createTray({
       { label: "Show Neha", click: show },
       { label: `Local Computer: ${currentStatus}`, enabled: false },
       ...stops,
+      { type: "separator" },
+      {
+        label: currentRemoteAccess?.enabled === true
+          ? `Remote access: On (127.0.0.1:${currentRemoteAccess.port})`
+          : "Remote access: Off",
+        enabled: false,
+      },
+      { label: "Remote access settings…", click: openRemoteAccessSettings },
+      {
+        label: "Connect phone…",
+        enabled: currentRemoteAccess?.enabled === true,
+        click: connectPhone,
+      },
+      {
+        label: "Turn off Remote Access",
+        enabled: currentRemoteAccess?.enabled === true,
+        click: turnOffRemoteAccess,
+      },
       { type: "separator" },
       { label: "Quit Neha", click: quit },
     ]));

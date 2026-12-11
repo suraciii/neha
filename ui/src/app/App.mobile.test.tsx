@@ -889,4 +889,23 @@ describe("the mobile client", () => {
     });
     expect(main.some((rule) => declValue(rule, "display") === "flex")).toBe(true);
   });
+
+  it("offers the home-screen hint once after a browser connect", async () => {
+    history.replaceState(null, "");
+    mobile();
+    sessionStorage.setItem("neha.connect.homeScreenHint", "1");
+    const view = renderApp();
+    try {
+      await waitFor(() => expect(view.getByText(/Add Neha to your home screen/)).toBeTruthy());
+      // The mark is this visit's: taking it leaves nothing for a later page.
+      expect(sessionStorage.getItem("neha.connect.homeScreenHint")).toBeNull();
+
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Dismiss" })));
+      await waitFor(() => expect(view.queryByText(/Add Neha to your home screen/)).toBeNull());
+      expect(localStorage.getItem("neha.connect.homeScreenHint.dismissed")).toBe("1");
+    } finally {
+      localStorage.removeItem("neha.connect.homeScreenHint.dismissed");
+      sessionStorage.clear();
+    }
+  });
 });

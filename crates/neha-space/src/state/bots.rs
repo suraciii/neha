@@ -24,7 +24,10 @@ where
         .computer(&data.computer)
         .ok_or("a Bot is created on an existing Computer")?;
     if computer.sharing == ComputerSharing::Exclusive
-        && state.bots().any(|bot| bot.computer == data.computer)
+        && (state.bots().any(|bot| bot.computer == data.computer)
+            || state
+                .computer_grants_iter()
+                .any(|(granted, _)| *granted == data.computer))
     {
         return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
     }
@@ -47,6 +50,11 @@ where
             full_access: false,
             grants: Vec::new(),
             read_grants: Vec::new(),
+            computer_access: std::collections::HashMap::from([(
+                data.computer,
+                crate::state::ComputerAccess::default(),
+            )]),
+            granted_computers: Vec::new(),
             thinking: data.thinking,
             model: data.model,
             model_name,
@@ -74,8 +82,19 @@ pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Resu
         .ok_or("a move goes to an existing Computer")?;
     let occupied = state
         .bots()
-        .any(|bot| bot.computer == data.to && bot.id != data.bot);
+        .any(|bot| bot.computer == data.to && bot.id != data.bot)
+        || state
+            .computer_grants_iter()
+            .any(|(granted, bot)| *granted == data.to && *bot != data.bot);
     let exclusive = target.sharing == ComputerSharing::Exclusive;
+    let target_access = state
+        .bot(&data.bot)
+        .and_then(|bot| bot.computer_access.get(&data.to))
+        .cloned()
+        .unwrap_or_default();
+    // A grant for the Computer the Bot now lives on is redundant: the Home
+    // Computer reaches it without one.
+    state.remove_computer_grant(&(data.to, data.bot));
     let Some(bot) = state.bot_mut(&data.bot) else {
         return Err("a moved Bot must exist".to_owned());
     };
@@ -83,6 +102,11 @@ pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Resu
         return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
     }
     bot.computer = data.to;
+    // The top-level fields mirror the Home Computer's access, so a move puts
+    // the new Home's entry there and leaves the old Computer's entry alone.
+    bot.full_access = target_access.full_access;
+    bot.grants = target_access.grants;
+    bot.read_grants = target_access.read_grants;
     // The end of the screen's control follows this event, and it belongs to
     // the screen the Bot left.
     state.insert_screen_moved_from(data.bot, data.from);
@@ -98,6 +122,9 @@ pub(super) fn apply_updated<S: StateAccess>(state: &mut S, data: BotUpdated) -> 
     let bot = state
         .bot_mut(&data.bot)
         .ok_or("an updated Bot must exist")?;
+    // Absent names the Bot's Home Computer, so every older record keeps
+    // writing the fields a reader already knows.
+    let computer = data.computer.unwrap_or(bot.computer);
     if let Some(full_access) = data.full_access {
         // Full access widened the record without a versioned answer before
         // this rule: such a record replays as granted, and only the owner's
@@ -105,13 +132,34 @@ pub(super) fn apply_updated<S: StateAccess>(state: &mut S, data: BotUpdated) -> 
         let consented = data
             .full_access_version
             .is_some_and(|version| version == FULL_ACCESS_CONSENT_VERSION);
-        bot.full_access = full_access && consented;
+        let access = bot
+            .computer_access
+            .entry(computer)
+            .or_insert_with(crate::state::ComputerAccess::default);
+        access.full_access = full_access && consented;
+        if computer == bot.computer {
+            bot.full_access = access.full_access;
+        }
     }
     if let Some(grants) = data.grants {
-        bot.grants = grants;
+        let access = bot
+            .computer_access
+            .entry(computer)
+            .or_insert_with(crate::state::ComputerAccess::default);
+        access.grants = grants;
+        if computer == bot.computer {
+            bot.grants = access.grants.clone();
+        }
     }
     if let Some(read_grants) = data.read_grants {
-        bot.read_grants = read_grants;
+        let access = bot
+            .computer_access
+            .entry(computer)
+            .or_insert_with(crate::state::ComputerAccess::default);
+        access.read_grants = read_grants;
+        if computer == bot.computer {
+            bot.read_grants = access.read_grants.clone();
+        }
     }
     if let Some(picture) = data.picture {
         bot.picture = Some(picture);
@@ -314,8 +362,9 @@ where
     state.retain_vault_requests(|_, request| request.bot != data.bot);
     state.retain_memories(|memory| memory.bot != data.bot);
     state.retain_rules(|rule| rule.bot != data.bot);
+    state.retain_computer_grants(|(_, bot)| *bot != data.bot);
     state.retain_skills(|skill| skill.bot != Some(data.bot));
-    state.retain_compactions(|(chat, _, _), _| !chats.contains(chat));
+    state.retain_compactions(|(chat, _, bot), _| !chats.contains(chat) && *bot != data.bot);
     // The commit observer purges this Bot's process-local credentials.
     state.retain_standing_work(|_, work| work.bot != data.bot);
     state.remove_screen_moved_from(&data.bot);

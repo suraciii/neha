@@ -434,6 +434,7 @@ fn group_provider_add(base_url: String) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,

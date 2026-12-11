@@ -110,17 +110,9 @@ pub(super) fn sign_in_cookie_cleared(sign_in: Id, secure: bool) -> String {
 
 /// Answers one browser step with a page that also clears the flow's binding
 /// cookie.
-fn sign_in_response(
-    server: &SpaceServer,
-    sign_in: Id,
-    status: StatusCode,
-    page: &'static str,
-) -> Response {
+fn sign_in_response(secure: bool, sign_in: Id, status: StatusCode, page: &'static str) -> Response {
     let mut response = sign_in_page(status, page);
-    if let Ok(value) = HeaderValue::from_str(&sign_in_cookie_cleared(
-        sign_in,
-        server.public_url.is_some(),
-    )) {
+    if let Ok(value) = HeaderValue::from_str(&sign_in_cookie_cleared(sign_in, secure)) {
         response.headers_mut().insert(SET_COOKIE, value);
     }
     response
@@ -228,6 +220,7 @@ pub(super) async fn mcp_sign_in_bind(
             return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
         }
     }
+    let secure = server.request_secure(&headers);
     let mut response = StatusCode::FOUND.into_response();
     let response_headers = response.headers_mut();
     // The nonce cookie is the browser flow's binding, and its name carries this
@@ -235,11 +228,7 @@ pub(super) async fn mcp_sign_in_bind(
     // none: it owns no browser binding.
     if !pending.cli
         && let Some(nonce) = nonce.as_deref()
-        && let Ok(cookie) = HeaderValue::from_str(&sign_in_cookie(
-            query.sign_in,
-            nonce,
-            server.public_url.is_some(),
-        ))
+        && let Ok(cookie) = HeaderValue::from_str(&sign_in_cookie(query.sign_in, nonce, secure))
     {
         response_headers.insert(SET_COOKIE, cookie);
     }
@@ -267,6 +256,7 @@ pub(super) async fn mcp_sign_in_callback(
     headers: HeaderMap,
     Query(query): Query<SignInCallbackQuery>,
 ) -> Response {
+    let secure = server.request_secure(&headers);
     let Some(state) = query.state.as_deref().filter(|state| !state.is_empty()) else {
         return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
     };
@@ -330,7 +320,7 @@ pub(super) async fn mcp_sign_in_callback(
                 reason: SIGN_IN_INCOMPLETE.to_owned(),
             };
             return sign_in_response(
-                &server,
+                secure,
                 sign_in,
                 StatusCode::BAD_REQUEST,
                 SIGN_IN_FAILED_PAGE,
@@ -343,7 +333,7 @@ pub(super) async fn mcp_sign_in_callback(
                 reason: SIGN_IN_CANCELLED.to_owned(),
             };
             return sign_in_response(
-                &server,
+                secure,
                 sign_in,
                 StatusCode::BAD_REQUEST,
                 SIGN_IN_FAILED_PAGE,
@@ -355,7 +345,7 @@ pub(super) async fn mcp_sign_in_callback(
                 reason: SIGN_IN_CANCELLED.to_owned(),
             };
             return sign_in_response(
-                &server,
+                secure,
                 sign_in,
                 StatusCode::BAD_REQUEST,
                 SIGN_IN_FAILED_PAGE,
@@ -393,7 +383,7 @@ pub(super) async fn mcp_sign_in_callback(
         }
         drop(signins);
         return sign_in_response(
-            &server,
+            secure,
             pending.sign_in,
             StatusCode::SERVICE_UNAVAILABLE,
             SIGN_IN_FAILED_PAGE,
@@ -411,14 +401,14 @@ pub(super) async fn mcp_sign_in_callback(
         .await
     {
         Ok(commands::SignInCommit::Committed { .. }) => sign_in_response(
-            &server,
+            secure,
             pending.sign_in,
             StatusCode::OK,
             SIGN_IN_FINISHED_PAGE,
         ),
         // The record did not change, so the client reads a fixed sentence.
         Ok(commands::SignInCommit::Failed { .. }) => sign_in_response(
-            &server,
+            secure,
             pending.sign_in,
             StatusCode::BAD_REQUEST,
             SIGN_IN_FAILED_PAGE,
@@ -431,7 +421,7 @@ pub(super) async fn mcp_sign_in_callback(
         }
         // The token endpoint's own error is not a client's to read. Only a
         // delivery that still owns this flow clears its binding cookie.
-        Err(failure) => sign_in_failed_response(&server, pending.sign_in, failure.owned),
+        Err(failure) => sign_in_failed_response(secure, pending.sign_in, failure.owned),
     }
 }
 
@@ -441,10 +431,10 @@ pub(super) async fn mcp_sign_in_callback(
 /// a replaced flow's answer may arrive after a newer flow bound the same
 /// browser, and clearing only this flow's cookie leaves the newer flow's
 /// binding alone.
-fn sign_in_failed_response(server: &SpaceServer, sign_in: Id, owned: bool) -> Response {
+fn sign_in_failed_response(secure: bool, sign_in: Id, owned: bool) -> Response {
     if owned {
         sign_in_response(
-            server,
+            secure,
             sign_in,
             StatusCode::BAD_REQUEST,
             SIGN_IN_FAILED_PAGE,

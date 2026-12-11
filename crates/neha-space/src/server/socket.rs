@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::{CloseCode, CloseFrame, Message, WebSocket};
 use axum::extract::{State, WebSocketUpgrade};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
@@ -121,6 +121,23 @@ async fn close_with(socket: &mut WebSocket, code: ErrorCode, message: String) {
     let _ = socket.close().await;
 }
 
+/// Returns the close frame that tells a client why the Space is ending.
+///
+/// A draining Space answers `1012` (Service Restart), so the client reconnects
+/// silently to the new Owner; any other stop keeps the historical empty close.
+const SERVICE_RESTART: CloseCode = 1012;
+
+pub(super) fn stopping_close(restart: bool) -> Message {
+    if restart {
+        Message::Close(Some(CloseFrame {
+            code: SERVICE_RESTART,
+            reason: "the Space is restarting".into(),
+        }))
+    } else {
+        Message::Close(None)
+    }
+}
+
 async fn handle_socket(
     mut socket: WebSocket,
     server: Arc<SpaceServer>,
@@ -159,14 +176,14 @@ async fn handle_socket(
     // stop that landed just before the subscription is still seen.
     let mut stopping = server.stopping.subscribe();
     if server.is_closed() {
-        let _ = socket.close().await;
+        let _ = socket.send(stopping_close(server.pod_draining())).await;
         return;
     }
     let text = loop {
         tokio::select! {
             // The Space is stopping before the handshake finished.
             _ = stopping.recv() => {
-                let _ = socket.close().await;
+                let _ = socket.send(stopping_close(server.pod_draining())).await;
                 return;
             }
             revoked = revocations.recv() => {
@@ -326,6 +343,7 @@ async fn handle_socket(
     let mut computer_changes = server.links.changes();
     let wants_computer_changes = capabilities.contains(neha::surface::COMPUTER_CHANGES_CAPABILITY);
     let (out, mut pending) = mpsc::channel::<ServerFrame>(128);
+    let close_server = Arc::clone(&server);
     let writer = tokio::spawn(async move {
         while let Some(frame) = pending.recv().await {
             let Ok(text) = serde_json::to_string(&frame) else {
@@ -347,8 +365,9 @@ async fn handle_socket(
             }
         }
         // A socket the Space ends says goodbye instead of resetting the
-        // connection, so a client can tell the Space closed it.
-        let _ = sink.send(Message::Close(None)).await;
+        // connection, so a client can tell the Space closed it. A draining
+        // Space answers 1012 so the client reconnects to the new Owner.
+        let _ = sink.send(stopping_close(close_server.pod_draining())).await;
     });
 
     let mut forwarder: Option<JoinHandle<()>> = None;
@@ -636,4 +655,21 @@ async fn send_raw(socket: &mut WebSocket, frame: ServerFrame) -> Result<(), ()> 
 
 async fn send(out: &mpsc::Sender<ServerFrame>, frame: ServerFrame) -> Result<(), ()> {
     out.send(frame).await.map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SERVICE_RESTART, stopping_close};
+    use axum::extract::ws::Message;
+
+    #[test]
+    fn a_draining_space_answers_the_restart_close_code() {
+        let Message::Close(Some(frame)) = stopping_close(true) else {
+            panic!("a draining Space sends a close frame");
+        };
+        assert_eq!(frame.code, SERVICE_RESTART);
+        assert_eq!(SERVICE_RESTART, 1012);
+        // Every other stop keeps the historical empty close.
+        assert!(matches!(stopping_close(false), Message::Close(None)));
+    }
 }

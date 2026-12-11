@@ -68,20 +68,18 @@ pub(crate) use crate::commit::{
     store_error,
 };
 pub(crate) use board::{
-    BoardRun, BoardWrite, TaskTransition, create_from_bot, list_from_bot, schedule_group,
-    settle_from_bot, task_drafts_on_run_finished, task_state_draft_for_run,
-    task_transition_for_run,
+    BoardRun, BoardWrite, create_from_bot, list_from_bot, schedule_group, settle_from_bot,
 };
 
 use neha_computer::LocalRuntime;
 
 mod accounts;
 mod admission;
+mod attention;
 mod billing;
 mod board;
 mod chats;
-mod computers;
-mod locks;
+pub(crate) mod computers;
 mod mcp;
 mod mcp_app;
 mod mcp_tools;
@@ -93,13 +91,13 @@ pub mod plane;
 pub mod responses;
 #[cfg(test)]
 use crate::bot::commands::runs::offered_tools;
+pub use crate::locks::OwnedLockGuard;
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub(crate) use crate::locks::in_lock_order_root;
+pub(crate) use crate::locks::{GroupLocks, LockKey, Locks, Rank, command_root, pump_root};
 pub(crate) use admission::{admit_write_gate, spec};
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
-pub use locks::OwnedLockGuard;
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub(crate) use locks::in_lock_order_root;
-pub(crate) use locks::{GroupLocks, LockGuard, LockKey, Locks, Rank, command_root, pump_root};
 pub(crate) use mcp::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
 pub use plane::CommandPlane;
 // The Bot command handlers that moved under `bot/` use these Group and
@@ -109,8 +107,9 @@ pub(crate) use chats::{
     group_member_remove,
 };
 pub(crate) use computers::{
-    bots_on, computer_reset, discard_hosted_workspace, ensure_space_computer, fresh_hosted,
-    hosted_workspace, local_computer, viewed_computer, viewed_computer_for,
+    computer_grant_add, computer_grant_remove, computer_reset, computer_users,
+    discard_hosted_workspace, ensure_space_computer, fresh_hosted, hosted_workspace,
+    local_computer, viewed_computer, viewed_computer_for,
 };
 // The tests drive the delegated check and the unkeyed fingerprint on their
 // own, so the module keeps both reachable without exporting them to callers.
@@ -124,6 +123,7 @@ mod providers;
 pub(crate) use providers::{effective_space_default_model_id, load_deployment_catalog};
 mod search;
 mod skill;
+mod takeover;
 mod vault;
 use crate::bot::automation::commands::{
     history as standing_history, list as standing_list, remove as standing_remove,
@@ -218,8 +218,6 @@ use crate::bot::run::{
 };
 #[cfg(test)]
 use crate::bot::run::{pinned_access, resumed_access};
-pub(crate) use crate::computer::takeover::claim_takeover_drafts;
-pub(crate) use crate::computer::takeover::{control_release, takeover_decide};
 #[cfg(test)]
 use crate::plugins::PackageView;
 use accounts::{
@@ -282,6 +280,7 @@ use providers::{
 };
 use search::search;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
+pub(crate) use takeover::{control_release, takeover_decide};
 #[cfg(test)]
 use vault::vault_entry_readable;
 use vault::{
@@ -675,6 +674,12 @@ async fn execute_inner(
         CommandCall::ComputerRevoke { computer } => {
             computer_revoke(context, account, computer).await
         }
+        CommandCall::ComputerGrantAdd { computer, bot } => {
+            computer_grant_add(context, account, command_id, fingerprint, computer, bot).await
+        }
+        CommandCall::ComputerGrantRemove { computer, bot } => {
+            computer_grant_remove(context, account, command_id, fingerprint, computer, bot).await
+        }
         CommandCall::ComputerCapabilities => computer_capabilities(context, account).await,
         CommandCall::ComputerWake { computer } => computer_wake(context, account, computer).await,
         CommandCall::ComputerStop { computer } => computer_stop(context, account, computer).await,
@@ -941,6 +946,9 @@ async fn execute_inner(
         CommandCall::RunList(arguments) => run_list(context, account, arguments).await,
         CommandCall::RunTrace(arguments) => run_trace(context, account, arguments).await,
         CommandCall::RunItemDetail(arguments) => run_item_detail(context, account, arguments).await,
+        CommandCall::AttentionList => read(context.state, |state| {
+            serde_json::to_value(attention::attention_list(state, account.id)).map_err(json_error)
+        }),
         CommandCall::ApprovalList { chat } => read(context.state, |state| {
             let mut shown = Vec::new();
             if chat.is_none_or(|id| state.chats.contains_key(&id)) {
@@ -949,6 +957,10 @@ async fn execute_inner(
                         .approvals_for(account.id, chat)
                         .into_iter()
                         .filter(|view| state.chats.contains_key(&view.chat))
+                        // A card the account may no longer answer (lost Bot
+                        // access) leaves the list instead of showing a
+                        // read-only Card whose answer would be refused.
+                        .filter(|view| state.approval_refusal(view, account.id).is_none())
                         .map(|view| serde_json::to_value(view).map_err(json_error))
                         .collect::<Result<Vec<_>, _>>()?,
                 );
@@ -1070,6 +1082,7 @@ async fn execute_inner(
         }),
         CommandCall::RuleAdd {
             bot,
+            computer,
             effect,
             tool,
             command_prefix,
@@ -1088,6 +1101,7 @@ async fn execute_inner(
                 bot,
                 effect,
                 RuleInput {
+                    computer,
                     tool,
                     command_prefix,
                     path_prefix,
@@ -2086,7 +2100,10 @@ pub(crate) async fn existing_compatible(
 pub(crate) fn alternate_provider_add_fingerprint(
     arguments: &ProviderAdd,
 ) -> Result<Option<String>, ApiError> {
-    if !arguments.models.is_empty() || !arguments.selected_models.is_empty() {
+    if !arguments.models.is_empty()
+        || !arguments.selected_models.is_empty()
+        || !arguments.enabled_models.is_empty()
+    {
         return Ok(None);
     }
     // Serialize the historical struct shape, not a JSON Value: the struct

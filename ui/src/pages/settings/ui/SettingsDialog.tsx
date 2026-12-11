@@ -38,7 +38,11 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import type { UsageKind } from "@/shared/lib/usage";
 import Icon, { type IconName } from "@/shared/ui/Icon";
-import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
+import type {
+  CustomProviderInput,
+  ProviderConnectInput,
+  ProviderPreviewInput,
+} from "@/shared/ui/ProviderConnectForm";
 import type { SettingsSection } from "../model/settings";
 import type {
   AdminComputer,
@@ -102,6 +106,8 @@ export interface SettingsDialogState {
   deployment: DeploymentConfig | null;
   /** From SettingsPage's Account accessor. */
   account: Account;
+  /** A shell request to open the Account pane's Connect phone dialog. */
+  autoOpenPhoneConnect?: boolean;
   /** From SettingsPage's shell Providers. */
   providers: Provider[];
   /** From SettingsPage's shell Models. */
@@ -238,16 +244,12 @@ export interface SettingsDialogActions {
   onAdd: (code: string) => Promise<boolean>;
   /** From createSettings().revokeComputer. */
   onRevoke: (computer: string) => Promise<boolean>;
+  /** From createSettings().grantBot. */
+  onGrantBot: (computer: string, bot: string) => Promise<boolean>;
+  /** From createSettings().revokeBotGrant. */
+  onRevokeBotGrant: (computer: string, bot: string) => Promise<boolean>;
   /** From createSettings().connectVendor. */
-  onConnect: (input: {
-    vendor: string;
-    apiKey: string;
-    baseUrl: string | null;
-    protocol: ProviderProtocol | null;
-    thinking: ThinkingLevel | null;
-    name?: string;
-    personal?: boolean;
-  }) => Promise<boolean>;
+  onConnect: (input: ProviderConnectInput) => Promise<boolean>;
   /** From createSettings().connectProvider. */
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
   /** From createSettings().refreshProviderModels. */
@@ -295,12 +297,7 @@ export interface SettingsDialogActions {
   /** From createSettings().previewCatalog. */
   onPreviewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
   /** From createSettings().previewProvider. */
-  onPreviewProvider: (input: {
-    baseUrl: string;
-    apiKey: string;
-    protocol: ProviderProtocol;
-    metadataVendor: string | null;
-  }) => Promise<ProviderPreviewResult>;
+  onPreviewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
   /** From createSettings().refreshCatalog. */
   onCatalog: () => Promise<boolean>;
   /** From createSettings().createInvitation. */
@@ -577,7 +574,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   }
 
   return (
-    <div class="dialog-layer" ref={layer}>
+    <div
+      class="dialog-layer"
+      ref={layer}
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget && !props.state.busy) props.actions.onClose();
+      }}
+    >
       <div
         class="dialog settings"
         role="dialog"
@@ -834,6 +837,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onReset={props.actions.onReset}
                   onAdd={props.actions.onAdd}
                   onRevoke={props.actions.onRevoke}
+                  onGrantBot={props.actions.onGrantBot}
+                  onRevokeBotGrant={props.actions.onRevokeBotGrant}
                   onNote={showNote}
                 />
 
@@ -922,6 +927,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   onSignOut={props.actions.onSignOut}
                   onSessionExpired={props.actions.onSessionExpired}
                   onEnterDeviceCode={props.actions.onEnterDeviceCode}
+                  autoOpenPhoneConnect={props.state.autoOpenPhoneConnect}
                   onSignOutEverywhere={props.actions.onSignOutEverywhere}
                   onChangePassword={props.actions.onChangePassword}
                   onNote={showNote}

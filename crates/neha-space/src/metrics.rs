@@ -96,8 +96,31 @@ pub fn token_problem() -> Option<&'static str> {
     TOKEN_PROBLEM.get().and_then(|problem| *problem)
 }
 
+struct SpaceMcpTelemetry;
+
+impl neha_mcp::telemetry::Telemetry for SpaceMcpTelemetry {
+    fn inject_headers(&self, headers: &mut reqwest::header::HeaderMap) {
+        crate::diagnostics::inject_headers(headers);
+    }
+
+    fn inject_json_meta(&self, params: &mut serde_json::Value) {
+        crate::diagnostics::inject_json_meta(params);
+    }
+
+    fn record_mcp_call(&self, outcome: &'static str) {
+        install().mcp_call(outcome);
+    }
+}
+
+/// Installs the Space's OpenTelemetry and Prometheus hooks into [`neha_mcp`].
+pub fn install_mcp_telemetry() {
+    static HOOK: SpaceMcpTelemetry = SpaceMcpTelemetry;
+    neha_mcp::telemetry::install_telemetry(&HOOK);
+}
+
 /// Installs the meter provider on first use and returns the instruments.
 pub fn install() -> &'static Metrics {
+    install_mcp_telemetry();
     METRICS.get_or_init(|| {
         let registry = prometheus::Registry::new();
         let exporter = opentelemetry_prometheus::exporter()
@@ -582,6 +605,68 @@ impl Metrics {
     }
 }
 
+/// Records run-duration and completion metrics as events commit.
+///
+/// The start time comes from the observed `RunStarted`, so a run that waited
+/// for an approval keeps the whole duration.
+pub(crate) fn observe_recorded_events(events: &[neha::record::Event]) {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    static STARTS: OnceLock<Mutex<HashMap<neha::id::Id, std::time::Instant>>> = OnceLock::new();
+    let starts = STARTS.get_or_init(|| Mutex::new(HashMap::new()));
+
+    for event in events {
+        let Some(run) = event
+            .data
+            .get("run")
+            .and_then(|run| serde_json::from_value::<neha::id::Id>(run.clone()).ok())
+        else {
+            continue;
+        };
+        match event.kind {
+            neha::record::EventKind::RunStarted => {
+                starts
+                    .lock()
+                    .expect("run start map")
+                    .insert(run, std::time::Instant::now());
+            }
+            neha::record::EventKind::RunFinished => {
+                let status = event.data.get("status").and_then(|status| {
+                    serde_json::from_value::<neha::record::RunStatus>(status.clone()).ok()
+                });
+                let Some(status) = status.and_then(terminal_run_status) else {
+                    continue;
+                };
+                let started = starts.lock().expect("run start map").remove(&run);
+                match started {
+                    Some(started) => {
+                        install().run_finished(status, started.elapsed().as_secs_f64())
+                    }
+                    None => install().run_finished_without_duration(status),
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The metric label for a persisted terminal run status.
+///
+/// A queued, running, or waiting run is not finished: counting it here would
+/// count a run twice after it resumes and skew the failure rate.
+pub(crate) fn terminal_run_status(status: neha::record::RunStatus) -> Option<&'static str> {
+    if !status.is_terminal() {
+        return None;
+    }
+    match status {
+        neha::record::RunStatus::Succeeded => Some("succeeded"),
+        neha::record::RunStatus::Failed => Some("failed"),
+        neha::record::RunStatus::Cancelled => Some("cancelled"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ToolFailureStatus, install};
@@ -602,5 +687,42 @@ mod tests {
         );
         assert!(!output.contains("server-chosen-name"));
         assert!(!output.contains("reason="));
+    }
+
+    #[test]
+    fn one_mcp_call_carries_one_traceparent_in_header_and_meta() {
+        use opentelemetry::trace::TracerProvider as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        super::install_mcp_telemetry();
+        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
+        let tracer = provider.tracer("mcp-test");
+        let subscriber =
+            tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer));
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let client = crate::mcp::McpClient::new(
+            "http://127.0.0.1:1",
+            Some("secret-token"),
+            crate::config::SecurityPolicy::default(),
+        )
+        .unwrap();
+        let span = tracing::info_span!("mcp.call");
+        span.in_scope(|| {
+            // The header and the JSON-RPC field are built from the same
+            // current span, so a server sees one parent context.
+            let headers = client.request_headers_for_test();
+            let mut params = serde_json::json!({});
+            neha_mcp::telemetry::inject_json_meta(&mut params);
+            let header = headers
+                .get("traceparent")
+                .and_then(|value| value.to_str().ok())
+                .expect("a traceparent header");
+            let meta = params["_meta"]["traceparent"]
+                .as_str()
+                .expect("a traceparent in _meta");
+            assert_eq!(header, meta, "one call has one parent context");
+            assert!(header.starts_with("00-") && header.len() == 55);
+        });
     }
 }

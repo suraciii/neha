@@ -65,6 +65,7 @@ function bot(id: string, name: string): Bot {
     full_access: false,
     grants: [],
     read_grants: [],
+    computer_access: {},
     thinking: null,
     model: null,
     skills: [],
@@ -162,7 +163,11 @@ function inRoot<T>(create: () => T, run: (value: T) => void) {
   }
 }
 
-function setup(overrides: Partial<ChatState> = {}, runsByChat: Record<string, string> = {}) {
+function setup(
+  overrides: Partial<ChatState> = {},
+  runsByChat: Record<string, string> = {},
+  runBots: Record<string, string> = {},
+) {
   const [chatState, setChatState] = createStore<ChatState>({ ...emptyChatState(), ...overrides });
   const [account] = createSignal<Account | null>({
     id: "u1",
@@ -191,6 +196,7 @@ function setup(overrides: Partial<ChatState> = {}, runsByChat: Record<string, st
     isSubagentRun: () => false,
     plans,
     runChatOf: (run) => runChats.get(run),
+    runBotOf: (run) => runBots[run] ?? null,
     workingPredecessor: () => null,
   });
   return {
@@ -333,16 +339,31 @@ describe("chat selectors", () => {
         setup(
           {
             chats: [chat("h1", { bot: "b1" }), chat("h2", { bot: "b2" })],
+            groups: [group("g1")],
             bots: [bot("b1", "One"), bot("b2", "Two")],
             questions: {
               q1: question("q1"),
               q2: question("q2", { acting: "u2" }),
               q3: question("q3", { closed: true }),
+              // Another member's Group Question counts only when the Space's
+              // authoritative attention table lists it for this viewer.
+              q4: question("q4", { chat: "g1", acting: "u2" }),
+              q5: question("q5", { chat: "g1", acting: "u2" }),
             },
             pending: {
               a1: approval("a1"),
               a2: approval("a2", { chat: "h2", bot: "b2" }),
               a3: approval("a3", { chat: "missing", bot: "b3" }),
+            },
+            groupApprovals: {
+              g1: [
+                {
+                  ...approval("a4", { chat: "g1", bot: "b1" }),
+                  conversation: "g1",
+                  waiting_on: "u2",
+                  can_answer: true,
+                },
+              ],
             },
             requests: {
               v1: request("v1"),
@@ -353,22 +374,108 @@ describe("chat selectors", () => {
               "r-control": { reason: "control" },
               "r-declined": { reason: "takeover", request: "t2", answer: "not_now" },
             },
+            // The Space's attention list names every id that may count. A
+            // projection with no identity here never contributes.
+            attention: {
+              questions: { q1: "h1", q4: "g1" },
+              approvals: { a1: "h1", a2: "h2", a3: "missing", a4: "g1" },
+              requests: { v1: "h1" },
+              takeovers: { "r-takeover": "h1" },
+            },
           },
           { "r-takeover": "h1" },
         ),
       ({ selectors }) => {
         const entries = selectors.attentionEntries();
-        expect(entries.map(attentionId)).toEqual(["a1", "a2", "q1", "t1", "v1"]);
+        expect(entries.map(attentionId)).toEqual(["a1", "a2", "a3", "a4", "q1", "q4", "t1", "v1"]);
         expect(entries.map((entry) => entry.kind)).toEqual([
           "approval",
           "approval",
+          "approval",
+          "approval",
+          "question",
           "question",
           "takeover",
           "credential",
         ]);
-        expect(entries.map((entry) => entry.botName)).toEqual(["One", "Two", "One", "One", "One"]);
-        // The unplaceable approval has no row, but its Bot still waits.
+        expect(entries.map((entry) => entry.botName)).toEqual([
+          "One",
+          "Two",
+          "Bot",
+          "One",
+          "One",
+          "One",
+          "One",
+          "One",
+        ]);
+        // A Chat Conversation and a Group both place their entries; the
+        // unplaceable approval keeps a null Conversation but its Bot still
+        // waits.
+        expect(entries.map((entry) => entry.conversation?.id ?? null)).toEqual([
+          "h1",
+          "h2",
+          null,
+          "g1",
+          "h1",
+          "g1",
+          "h1",
+          "h1",
+        ]);
+        // The Group's own approval and the other member's answerable Question
+        // count the same as a Chat's.
         expect(selectors.waitingBots()).toBe(3);
+      },
+    );
+  });
+
+  it("prefers the User's own wait when a Group has several", () => {
+    inRoot(
+      () =>
+        setup({
+          groups: [group("g1")],
+          questions: {
+            "q-a-other": question("q-a-other", { chat: "g1", acting: "u2" }),
+            "q-z-mine": question("q-z-mine", { chat: "g1", acting: "u1" }),
+          },
+          attention: {
+            questions: { "q-a-other": "g1", "q-z-mine": "g1" },
+            approvals: {},
+            requests: {},
+            takeovers: {},
+          },
+        }),
+      ({ selectors }) => {
+        // The other member's wait sorts first; the old first-entry rule would
+        // report it, while the row must prefer this User's own wait.
+        expect(selectors.attentionEntries().map(attentionId)).toEqual(["q-a-other", "q-z-mine"]);
+        expect(selectors.groupWaitingOn(group("g1"))).toBe("u1");
+      },
+    );
+  });
+
+  it("finds a Group takeover's Bot from the Run map when no projection names it", () => {
+    inRoot(
+      () =>
+        setup(
+          {
+            groups: [group("g1")],
+            waits: {
+              "r-takeover": { reason: "takeover", text: "Look", request: "t1", answer: null },
+            },
+            attention: {
+              questions: {},
+              approvals: {},
+              requests: {},
+              takeovers: { "r-takeover": "g1" },
+            },
+          },
+          {},
+          { "r-takeover": "b9" },
+        ),
+      ({ selectors }) => {
+        const entry = selectors.attentionEntries().find((known) => known.kind === "takeover");
+        expect(entry?.bot).toBe("b9");
+        expect(selectors.waitingBots()).toBe(1);
       },
     );
   });

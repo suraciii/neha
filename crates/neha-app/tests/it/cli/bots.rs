@@ -53,7 +53,12 @@ fn a_bot_owner_chooses_the_primary_bot_from_the_cli() {
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
 
-    // A User who owns no Bot has no Primary Bot.
+    // A User starts with the initial Neha as Primary Bot; deleting it leaves
+    // the User owning no Bot and therefore no Primary Bot.
+    let initial = run(&home, &credential, &["bot", "primary"]);
+    assert!(initial.contains("Neha"), "{initial}");
+    let neha = first_word(&field(&initial, "Primary Bot: "));
+    run(&home, &credential, &["bot", "delete", &neha, "--yes"]);
     assert_eq!(
         run(&home, &credential, &["bot", "primary"]).trim(),
         "No Primary Bot."
@@ -117,10 +122,16 @@ fn a_shared_only_user_has_no_primary_and_needs_a_chat_target() {
     let credential = directory.path().join("session").join("credential.json");
     let member = directory.path().join("member").join("credential.json");
 
-    // Joining before a default Model exists leaves the Member no initial Bot.
+    // Eve deletes her initial Neha so she owns no Bot and only sees Bots
+    // shared with her.
     let invitation = run(&home, &credential, &["invitation", "create"]);
     let link = field(&invitation, "Invitation: ");
     run(&home, &member, &["join", &link, "--name", "Eve"]);
+    let eve_initial = run(&home, &member, &["bot", "primary"]);
+    if eve_initial.contains("Primary Bot: ") {
+        let eve_neha = first_word(&field(&eve_initial, "Primary Bot: "));
+        run(&home, &member, &["bot", "delete", &eve_neha, "--yes"]);
+    }
     let scout = first_word(&field(
         &run(&home, &credential, &["bot", "create", "Scout"]),
         "Created Bot ",

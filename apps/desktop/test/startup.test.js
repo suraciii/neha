@@ -16,6 +16,16 @@ test("parses the Space's startup lines", () => {
     parseStartupLine("Open in a browser: http://neha-abc.localhost:4100/"),
     { browser: "http://neha-abc.localhost:4100/" },
   );
+  // A Dual-Origin start (Remote Access on) prints the local browser host
+  // instead of the single-origin line.
+  assert.deepEqual(
+    parseStartupLine("Local browser: http://neha-abc.localhost:4100"),
+    { browser: "http://neha-abc.localhost:4100" },
+  );
+  assert.deepEqual(
+    parseStartupLine("Remote browser: https://my-pc.tailnet.ts.net"),
+    null,
+  );
   assert.equal(parseStartupLine("Press Ctrl-C to stop."), null);
 });
 

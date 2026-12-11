@@ -104,7 +104,7 @@ pub(super) enum AuthenticatorCommand {
 
 #[derive(Subcommand)]
 pub(super) enum DeviceCommand {
-    /// Approve a CLI waiting to sign in.
+    /// Approve a terminal or browser waiting to sign in.
     Approve {
         /// The code the CLI showed; omit it to type the code without leaving
         /// it in shell history.

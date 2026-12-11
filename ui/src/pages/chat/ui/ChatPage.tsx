@@ -34,6 +34,11 @@ import type {
 } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import type {
+  CustomProviderInput,
+  ProviderConnectFormProps,
+  ProviderConnectInput,
+} from "@/shared/ui/ProviderConnectForm";
 import { computerCanControl } from "../model/computer";
 import type { ChatPane, FrozenChat } from "../model/panes";
 import type { SubagentItem, SubagentListItem } from "../model/runtime";
@@ -83,6 +88,9 @@ export interface ChatPageProps {
   // The setup surface the shell composes while no Chat is open and the Space
   // needs a Provider or a Bot; the page renders it where the Chat would be.
   setup: JSX.Element;
+  // A shell-owned note shown above the empty home surface, such as the
+  // home-screen hint a phone gets after its first browser connect.
+  homeBanner?: JSX.Element;
   // The mounted ChatViews and the values a leaving view keeps.
   panes: Accessor<ChatPane[]>;
   leavingChat: Accessor<{ id: string; frozen: FrozenChat } | null>;
@@ -170,6 +178,19 @@ export interface ChatPageProps {
   onOpenPlugins?: () => void;
   /** Opens Settings → Models from a Run that failed on its Model or Provider. */
   onOpenModelsSettings?: () => void;
+  /** In-chat Provider onboarding actions when the open Bot has no usable Model. */
+  providerBusy?: boolean;
+  onConnectVendor?: (
+    input: ProviderConnectInput,
+    options?: { assignBot?: string },
+  ) => Promise<boolean>;
+  onConnectProvider?: (
+    input: CustomProviderInput,
+    options?: { assignBot?: string },
+  ) => Promise<boolean>;
+  onPreviewCatalog?: ProviderConnectFormProps["onPreviewCatalog"];
+  onPreviewProvider?: ProviderConnectFormProps["onPreviewProvider"];
+  onTestProvider?: ProviderConnectFormProps["onTestProvider"];
 }
 
 export default function ChatPage(props: ChatPageProps) {
@@ -475,7 +496,7 @@ export default function ChatPage(props: ChatPageProps) {
                 conversationLoaded={retiring() || chat.conversationLoaded}
                 account={account()}
                 users={props.users}
-                models={props.models}
+                models={props.workspace === "ready" ? props.models : undefined}
                 providers={props.providers}
                 vendors={props.vendors}
                 groups={props.groups}
@@ -488,6 +509,24 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenRun={props.onOpenRun}
                 onOpenPlugins={props.onOpenPlugins}
                 onOpenModelsSettings={props.onOpenModelsSettings}
+                providerBusy={props.providerBusy}
+                onConnectVendor={
+                  props.onConnectVendor
+                    ? (input) =>
+                        props.onConnectVendor?.(input, { assignBot: bot()?.id }) ??
+                        Promise.resolve(false)
+                    : undefined
+                }
+                onConnectProvider={
+                  props.onConnectProvider
+                    ? (input) =>
+                        props.onConnectProvider?.(input, { assignBot: bot()?.id }) ??
+                        Promise.resolve(false)
+                    : undefined
+                }
+                onPreviewCatalog={props.onPreviewCatalog}
+                onPreviewProvider={props.onPreviewProvider}
+                onTestProvider={props.onTestProvider}
                 bot={bot()}
                 chat={openChat()}
                 group={group()}
@@ -496,6 +535,7 @@ export default function ChatPage(props: ChatPageProps) {
                 activities={activities()}
                 groupWaitingOn={groupWaitingOn()}
                 computer={computer()}
+                computers={chat.computers}
                 localComputerId={localComputerId()}
                 messages={messages()}
                 files={files()}
@@ -648,6 +688,7 @@ export default function ChatPage(props: ChatPageProps) {
         <ComputerPanel
           bot={chat.activeBot}
           computer={chat.activeComputer}
+          computers={chat.computers}
           accountId={account().id}
           commands={props.commands}
           conversationId={chat.activeChat?.id ?? null}
@@ -704,6 +745,7 @@ export default function ChatPage(props: ChatPageProps) {
               when={needsSetup()}
               fallback={
                 <div class="select-chat">
+                  {props.homeBanner}
                   <h2>{t("select.title")}</h2>
                 </div>
               }

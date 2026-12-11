@@ -34,15 +34,7 @@ use neha::folder::PathStyle;
 /// rolling upgrade and sends no `Cancel` frame to a version 11 Computer.
 pub const CHANNEL_VERSION: u32 = 12;
 
-/// One platform's observation of a desktop permission.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export_to = "state.ts")]
-pub struct PlatformPermission {
-    /// Platform-defined name, such as `screen_recording`.
-    pub kind: String,
-    /// `unknown` until the platform can report a state.
-    pub state: String,
-}
+pub use neha::record::PlatformPermission;
 
 /// The largest frame either end accepts, 64 MiB.
 pub const MAX_CHANNEL_FRAME_BYTES: usize = 64 * 1024 * 1024;

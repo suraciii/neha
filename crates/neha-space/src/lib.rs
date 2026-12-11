@@ -6,71 +6,109 @@
 //! truth, and every change enters it as an event whose sequence number is the
 //! cursor a reader resumes from.
 
+// Tier 1 (shared): storage, projections, seams, locks, observability, and Space infrastructure.
 mod audience;
 pub mod auth_state;
-pub mod authenticator;
-pub mod billing;
+mod authority;
 pub mod blobs;
-mod board;
-pub(crate) mod bot;
-pub mod builtin_plugins;
 pub(crate) mod clock;
-pub mod commands;
 mod commit;
-pub mod compute_meter;
-pub(crate) mod computer;
-pub mod computer_link;
 pub mod config;
-mod conversation;
 mod credentials;
 mod crypto;
-mod deployment;
 pub mod diagnostics;
-mod dispatch;
 mod entities;
 mod error;
 pub mod home;
-pub mod hosting;
-pub mod identity;
 pub mod kek;
 mod legacy;
 mod local;
-pub mod mcp;
+pub(crate) mod locks;
 pub mod metrics;
-pub mod model;
-pub(crate) mod net;
 mod ownership;
-pub use model::catalog;
-pub mod oauth;
-pub mod package_index;
-pub mod passkey;
-pub mod plugins;
 #[cfg(feature = "postgres")]
 mod postgres;
 mod presence;
 mod projection;
 mod proxy;
 mod push;
-pub mod remote;
 pub mod schema;
-pub mod screens;
+pub mod seam;
 mod search;
 pub mod secrets;
-pub mod server;
-pub mod skills;
-mod space;
 mod space_backend;
 mod space_tasks;
 pub mod state;
-pub mod stdio;
 pub mod store;
 pub mod ticket;
+
+// Tier 2 (upstream contexts): Messaging, Computer, Model access, Billing, Vault, and MCP/Plugins.
+pub mod billing;
+pub use neha_mcp::builtin_plugins;
+pub mod compute_meter;
+pub(crate) mod computer;
+pub mod computer_link;
+mod conversation;
+pub mod mcp {
+    pub use neha_mcp::mcp::*;
+
+    mod refresh;
+    pub(crate) use refresh::{
+        McpCredentialError, ResolvedMcpCredential, refresh_after_rejection, resolve_mcp_bearer,
+    };
+}
+pub mod model;
+pub use model::catalog;
+pub(crate) use neha_mcp::net;
+pub use neha_mcp::oauth;
+pub use neha_mcp::package_index;
+pub use neha_mcp::plugins;
+pub mod remote;
+pub mod screens;
+pub use neha_mcp::skills;
+pub use neha_mcp::stdio;
 mod vault;
 pub mod workers;
+
+// Tier 3 (Bot context): Bot loop adapter, Runs, Memory, Automations, and Approvals.
+pub(crate) mod bot;
+
+// Tier 4 (Board context): Board access rules and commit-time Task lifecycle reactor.
+mod board;
+
+// Tier 5 (app): cross-context coordination, command handlers, and HTTP/WebSocket delivery.
+pub mod commands;
+mod dispatch;
+pub mod server;
+mod space;
+
+// Control Plane modules (extracted to `neha-host` in the next step).
+pub mod authenticator;
+mod deployment;
+pub mod hosting;
+pub mod identity;
+pub mod passkey;
+
+pub use neha_space_api::with_command_results;
 
 /// The package index API under its former module path.
 pub mod plugin_index {
     pub use crate::package_index::*;
+}
+
+#[cfg(test)]
+mod plugin_index_alias_tests {
+    #[test]
+    fn the_legacy_module_path_keeps_the_package_index_api() {
+        let cache: crate::plugin_index::PluginIndexCache =
+            crate::package_index::PackageIndexCache::default();
+        let _: crate::plugin_index::PackageIndexCache = cache;
+        let _: crate::plugin_index::PackageBrowseView = crate::package_index::PackageBrowseView {
+            indexes: Vec::new(),
+            packages: Vec::new(),
+            truncated: false,
+        };
+    }
 }
 
 pub use blobs::{Blobs, BlobsError};
@@ -123,6 +161,31 @@ pub mod test_support {
     /// instead of duplicating the version literal.
     pub fn manifest_version() -> &'static str {
         super::projection::HOT_STATE_MANIFEST_VERSION
+    }
+
+    /// Installs a pause before one Bot's next Subagent tool call runs.
+    ///
+    /// The Model reply is already recorded when the pause is reached, so a
+    /// restart test can stop the Space where `neha.subagent.answered` is still
+    /// missing.
+    pub fn pause_subagent_call_for_test(
+        bot: neha::id::Id,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        super::bot::run::journal::subagent_pause::pause_for_test(bot)
+    }
+
+    /// Returns whether a replayed projection still marks one Run tainted.
+    ///
+    /// The live flag is not part of the record; a restart test replays the
+    /// store into a fresh [`super::state::State`] and asks this rule.
+    pub fn run_tainted(state: &super::state::State, run: neha::id::Id) -> bool {
+        state
+            .runs
+            .get(&run)
+            .is_some_and(|view| super::bot::run::auto_review::run_tainted(state, view))
     }
 
     /// The clock seam used by expiry integration tests.

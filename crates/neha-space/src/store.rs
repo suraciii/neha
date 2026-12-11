@@ -37,8 +37,8 @@ pub(crate) mod read;
 pub(crate) mod rows;
 pub(crate) mod sqlite;
 
-pub(crate) use projected::EventPublisher;
 pub use projected::ProjectedStore;
+pub(crate) use projected::{CommitReactor, EventPublisher};
 pub use read::FileSearchMatch;
 pub use read::PageLibraryRows;
 pub use read::ThreadSnapshot;
@@ -941,6 +941,22 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         _seq: Seq,
         _next_wakeup_at: Option<neha::time::Timestamp>,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(self.close())
+    }
+    /// Checkpoints the wakeup index and releases the writer lease atomically.
+    ///
+    /// A backend with a lease overrides this with one transaction; the default
+    /// has no lease to release, so the checkpoint alone is atomic.
+    fn close_projected_releasing_lease<'a>(
+        &'a self,
+        seq: Seq,
+        next_wakeup_at: Option<neha::time::Timestamp>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(self.close_projected(seq, next_wakeup_at))
+    }
+    /// Settles a handoff whose checkpoint failed: writes a due-now wakeup and
+    /// releases the writer lease atomically, without a projection check.
+    fn settle_handoff(&self, _now: neha::time::Timestamp) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.close())
     }
     /// Releases the writer lease without deleting its monotonic row.
@@ -1862,6 +1878,25 @@ impl Store {
         next_wakeup_at: Option<neha::time::Timestamp>,
     ) -> Result<(), StoreError> {
         self.backend.close_projected(seq, next_wakeup_at).await
+    }
+
+    /// Checkpoints the wakeup index and releases the writer lease atomically.
+    pub(crate) async fn close_projected_releasing_lease(
+        &self,
+        seq: Seq,
+        next_wakeup_at: Option<neha::time::Timestamp>,
+    ) -> Result<(), StoreError> {
+        self.backend
+            .close_projected_releasing_lease(seq, next_wakeup_at)
+            .await
+    }
+
+    /// Writes a due-now handoff wakeup and releases the writer lease atomically.
+    pub(crate) async fn settle_handoff(
+        &self,
+        now: neha::time::Timestamp,
+    ) -> Result<(), StoreError> {
+        self.backend.settle_handoff(now).await
     }
 
     /// Persists one immutable usage billing row idempotently.

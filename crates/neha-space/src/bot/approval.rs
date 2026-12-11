@@ -15,7 +15,7 @@ use neha_loop::tools::SCREEN_NAMES;
 use neha_loop::{Decision, RecordedCall as LoopCall};
 use serde_json::Value;
 
-use crate::server::ApiError;
+use crate::error::ApiError;
 use crate::state::{ApprovalView, RuleView, State};
 
 /// Returns the rules a lasting answer to a first screen use records.
@@ -1382,6 +1382,7 @@ mod tests {
             screen: false,
             app_computer: None,
             seq: Seq::from_i64(1).unwrap(),
+            computer: None,
         }
     }
 
@@ -1422,6 +1423,7 @@ mod tests {
             screen: false,
             app_computer: None,
             seq: Seq::from_i64(1).unwrap(),
+            computer: None,
         }
     }
 
@@ -1799,6 +1801,7 @@ mod read_tests {
             grants: Vec::new(),
             read_grants: Vec::new(),
             cwd_writable: true,
+            computers: Vec::new(),
         }
     }
 

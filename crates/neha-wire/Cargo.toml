@@ -8,7 +8,8 @@ publish.workspace = true
 
 [dependencies]
 neha = { path = "../neha" }
-neha-space = { path = "../neha-space" }
+neha-host-api = { path = "../neha-host-api" }
+neha-space-api = { path = "../neha-space-api" }
 ts-rs.workspace = true
 
 [lints]

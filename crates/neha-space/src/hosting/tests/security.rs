@@ -51,6 +51,7 @@ impl LocalFixture {
                 storage: Storage::Local,
                 domain: "localhost".to_owned(),
                 origin: origin.clone(),
+                external_origin: None,
                 ui: None,
                 multi_space: false,
                 worker_config: None,
@@ -228,6 +229,8 @@ async fn local_setup_identifier_login_and_single_origin_config_use_usernames() {
             "ux_mode": "single",
             "address_mode": "single_origin",
             "mode": "local",
+            "deployment_mode": "local",
+            "connect_enabled": false,
             "require_email": false,
             "email_delivery": false,
             "passkey_enabled": true,
@@ -239,6 +242,7 @@ async fn local_setup_identifier_login_and_single_origin_config_use_usernames() {
             "registration_mode": "invite_only",
             "default_space_quota": 0,
             "email_otp_enabled": false,
+            "initial_credit_enabled": false,
             "account": null,
         })
     );
@@ -352,6 +356,8 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "ux_mode": "multi",
             "address_mode": "subdomain",
             "mode": "hosted",
+            "deployment_mode": "standalone",
+            "connect_enabled": false,
             "require_email": true,
             "email_delivery": false,
             "passkey_enabled": true,
@@ -363,6 +369,7 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "registration_mode": "invite_only",
             "default_space_quota": 1,
             "email_otp_enabled": false,
+            "initial_credit_enabled": false,
             "account": null,
         })
     );

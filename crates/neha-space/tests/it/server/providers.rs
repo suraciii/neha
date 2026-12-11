@@ -160,6 +160,9 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
             base_url: None,
             protocol: None,
             thinking: None,
+            discover: false,
+            enabled_models: Vec::new(),
+            default_model: None,
             personal: false,
         }),
     )
@@ -176,6 +179,9 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
             base_url: None,
             protocol: None,
             thinking: None,
+            discover: false,
+            enabled_models: Vec::new(),
+            default_model: None,
             personal: false,
         }),
     )
@@ -195,6 +201,9 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
             base_url: None,
             protocol: None,
             thinking: None,
+            discover: false,
+            enabled_models: Vec::new(),
+            default_model: None,
             personal: false,
         }),
     )
@@ -218,6 +227,9 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
             base_url: Some("https://example.test/v1".to_owned()),
             protocol: None,
             thinking: None,
+            discover: false,
+            enabled_models: Vec::new(),
+            default_model: None,
             personal: false,
         }),
     )
@@ -234,6 +246,9 @@ async fn the_catalog_gates_and_connects_a_known_vendor() {
             base_url: None,
             protocol: None,
             thinking: None,
+            discover: false,
+            enabled_models: Vec::new(),
+            default_model: None,
             personal: false,
         }),
     )
@@ -289,6 +304,9 @@ async fn the_catalog_refreshes_and_uses_its_cache() {
             base_url: None,
             protocol: None,
             thinking: None,
+            discover: false,
+            enabled_models: Vec::new(),
+            default_model: None,
             personal: false,
         }),
     )
@@ -381,8 +399,9 @@ async fn catalog_metadata_is_previewed_inherited_and_overridden() {
         &mut socket,
         Id::new(),
         CommandCall::ProviderPreview(ProviderPreview {
+            vendor: None,
             base_url: "http://127.0.0.1:9/v1".to_owned(),
-            protocol: ProviderProtocol::ChatCompletions,
+            protocol: Some(ProviderProtocol::ChatCompletions),
             api_key: None,
             metadata_vendor: Some("fake".to_owned()),
             models: vec![ModelDeclaration {
@@ -438,6 +457,7 @@ async fn catalog_metadata_is_previewed_inherited_and_overridden() {
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: false,
         }),
     )
@@ -654,6 +674,7 @@ async fn a_partial_catalog_limit_falls_through_to_discovery_and_survives_an_edit
             vendor: None,
             discover: true,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: false,
         }),
     )
@@ -767,8 +788,9 @@ async fn discovery_inherits_a_named_catalog_and_keeps_overrides_across_refresh()
         &mut socket,
         Id::new(),
         CommandCall::ProviderPreview(ProviderPreview {
+            vendor: None,
             base_url: format!("http://{addr}/v1"),
-            protocol: ProviderProtocol::ChatCompletions,
+            protocol: Some(ProviderProtocol::ChatCompletions),
             api_key: Some("sk-test".to_owned()),
             metadata_vendor: Some("fake".to_owned()),
             models: Vec::new(),
@@ -799,6 +821,7 @@ async fn discovery_inherits_a_named_catalog_and_keeps_overrides_across_refresh()
         CommandCall::ProviderAdd(ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: Some("fake".to_owned()),
             protocol: ProviderProtocol::ChatCompletions,
@@ -928,6 +951,7 @@ async fn discovery_adds_only_the_selected_model_names() {
             vendor: None,
             discover: true,
             selected_models: vec!["m2".to_owned()],
+            enabled_models: Vec::new(),
             personal: false,
         }),
     )
@@ -958,6 +982,7 @@ async fn discovery_adds_only_the_selected_model_names() {
             vendor: None,
             discover: true,
             selected_models: vec!["missing".to_owned()],
+            enabled_models: Vec::new(),
             personal: false,
         }),
     )
@@ -972,7 +997,6 @@ async fn discovery_adds_only_the_selected_model_names() {
     endpoint_task.abort();
     running.shutdown().await;
 }
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_provider_write_waits_for_the_bot_selection_lock() {
     use axum::Router;
@@ -987,6 +1011,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         CommandCall::ProviderAdd(ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -1006,7 +1031,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         }),
     )
     .await;
-    command(
+    let created_scout = command(
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
@@ -1020,6 +1045,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         }),
     )
     .await;
+    let scout_id: Id = serde_json::from_value(created_scout["bot"]["id"].clone()).unwrap();
 
     // The discovery request waits until the test lets it answer.
     let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -1054,6 +1080,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
             CommandCall::ProviderAdd(ProviderAdd {
                 name: None,
                 selected_models: Vec::new(),
+                enabled_models: Vec::new(),
                 declarations: Vec::new(),
                 metadata_vendor: None,
                 protocol: ProviderProtocol::ChatCompletions,
@@ -1078,10 +1105,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
             picture: None,
-            bot: serde_json::from_value(
-                command(&mut socket, Id::new(), CommandCall::BotList).await[0]["id"].clone(),
-            )
-            .unwrap(),
+            bot: scout_id,
             name: Some("Scout Two".to_owned()),
             reset_model: false,
             reset_thinking: false,
@@ -1100,6 +1124,7 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -1149,6 +1174,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
         CommandCall::ProviderAdd(ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -1190,6 +1216,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
     let plain = CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
@@ -1221,8 +1248,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
     failed_send(&mut socket, scout_chat, "hello", "cannot think").await;
 
     // Giving up the level leaves the Bot runnable on the new default.
-    let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    let scout: Id = serde_json::from_value(bots[0]["id"].clone()).unwrap();
+    let scout: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     command(
         &mut socket,
         Id::new(),
@@ -1247,6 +1273,7 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -1275,6 +1302,9 @@ async fn a_provider_refresh_leaves_a_changed_model_to_the_next_run() {
             base_url: None,
             protocol: None,
             thinking: None,
+            discover: false,
+            enabled_models: Vec::new(),
+            default_model: None,
             personal: false,
         }),
     )
@@ -1430,6 +1460,9 @@ async fn a_provider_refresh_refuses_an_unusable_default_model() {
             base_url: None,
             protocol: None,
             thinking: None,
+            discover: false,
+            enabled_models: Vec::new(),
+            default_model: None,
             personal: false,
         }),
     )
@@ -1537,6 +1570,7 @@ async fn a_provider_discovers_and_refreshes_its_models() {
         CommandCall::ProviderAdd(ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -3002,6 +3036,7 @@ async fn a_bot_change_answers_with_its_models_name() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -3030,6 +3065,7 @@ async fn a_bot_change_answers_with_its_models_name() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -3213,6 +3249,7 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -3297,6 +3334,7 @@ async fn a_catalog_vendors_thinking_values_can_be_overridden_and_reset() {
         CommandCall::ProviderAdd(ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::OpenAiResponses,
@@ -3404,6 +3442,7 @@ async fn a_manual_refresh_keeps_an_admins_thinking_values() {
         CommandCall::ProviderAdd(ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -3614,6 +3653,7 @@ async fn a_provider_without_discovery_is_declared_manually() {
         CommandCall::ProviderAdd(ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -3682,6 +3722,7 @@ async fn a_responses_provider_refreshes_its_discovered_models() {
         CommandCall::ProviderAdd(ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::OpenAiResponses,
@@ -3817,6 +3858,7 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -3845,6 +3887,7 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -3916,6 +3959,7 @@ async fn a_default_model_change_is_left_to_the_next_request() {
         CommandCall::ProviderAdd(ProviderAdd {
             name: None,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
@@ -4088,6 +4132,7 @@ async fn a_bot_owner_resets_its_model_and_thinking() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
 
@@ -4254,6 +4299,7 @@ async fn a_model_reset_checks_the_inherited_model_can_call_tools() {
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
     let before = running.test_fields().store.last_seq().await.unwrap();
     let refused = try_command(&mut socket, Id::new(), reset.clone()).await;
@@ -4347,6 +4393,7 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
 
@@ -4441,6 +4488,7 @@ async fn a_model_reset_checks_the_default_models_thinking_levels() {
 
         instructions: None,
         clear_instructions: false,
+        computer: None,
     });
 
     // The default Model thinks, but not at the level the Bot keeps.
@@ -4768,6 +4816,7 @@ async fn a_saved_provider_test_probes_a_draft_address_with_its_sealed_key() {
             vendor: None,
             discover: false,
             selected_models: Vec::new(),
+            enabled_models: Vec::new(),
             personal: false,
         }),
     )
@@ -4813,5 +4862,473 @@ async fn a_saved_provider_test_probes_a_draft_address_with_its_sealed_key() {
 
     socket.close(None).await.unwrap();
     endpoint_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vendor_live_discovery_curates_enabled_models_and_preserves_disabled_across_refresh() {
+    use axum::Router;
+    use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (catalog_base, catalog_task) = fake_catalog().await;
+    let expanded = Arc::new(AtomicBool::new(false));
+    let expanded_route = Arc::clone(&expanded);
+    let endpoint = Router::new().route(
+        "/v1/models",
+        get(move |headers: HeaderMap| {
+            let expanded = Arc::clone(&expanded_route);
+            async move {
+                let authorized = headers
+                    .get(AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    == Some("Bearer sk-live");
+                if !authorized {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(json!({"error": {"message": "bad key"}})),
+                    )
+                        .into_response();
+                }
+                let mut data = vec![
+                    json!({"id": "fake-tool"}),
+                    json!({"id": "fake-fresh", "context_window": 32_000, "max_output_tokens": 4_096}),
+                    json!({"id": "text-embedding-3-large"}),
+                    json!({"id": "whisper-1"}),
+                ];
+                if expanded.load(Ordering::SeqCst) {
+                    data.push(json!({"id": "fake-v3", "context_window": 64_000}));
+                }
+                axum::Json(json!({"data": data})).into_response()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let endpoint_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, endpoint).await;
+    });
+
+    let (_dir, running, invite) = running_with_config(&format!(
+        "[catalog]\nurl = \"{catalog_base}\"\nrefresh_hours = 24\n"
+    ))
+    .await;
+    let mut socket = admin_socket(&running, &invite).await;
+    command(&mut socket, Id::new(), CommandCall::CatalogRefresh).await;
+
+    // Previewing a vendor without `/v1` suggests the `/v1` sibling while returning
+    // filtered, catalog-enriched models from the live endpoint.
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderPreview(ProviderPreview {
+            vendor: Some("fake".to_owned()),
+            base_url: format!("http://{address}"),
+            protocol: None,
+            api_key: Some("sk-live".to_owned()),
+            metadata_vendor: None,
+            models: Vec::new(),
+            discover: true,
+        }),
+    )
+    .await;
+    assert_eq!(preview["vendor"], "fake");
+    assert_eq!(preview["discovery_mode"], "discover");
+    assert_eq!(
+        preview["suggested_base_url"],
+        format!("http://{address}/v1")
+    );
+    let names: Vec<&str> = preview["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["fake-tool", "fake-fresh"]);
+    assert_eq!(preview["models"][0]["source"]["kind"], "catalog");
+    assert_eq!(preview["models"][1]["source"]["kind"], "discovered");
+
+    // Auth failures refuse honestly rather than falling back to the catalog.
+    let unauthorized = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderConnect(ProviderConnect {
+            vendor: "fake".to_owned(),
+            name: None,
+            api_key: "sk-wrong".to_owned(),
+            base_url: Some(format!("http://{address}/v1")),
+            protocol: None,
+            thinking: None,
+            discover: true,
+            enabled_models: Vec::new(),
+            default_model: None,
+            personal: false,
+        }),
+    )
+    .await;
+    assert!(matches!(unauthorized, Err((ErrorCode::InvalidArgument, _))));
+
+    // Unknown enabled_models are refused instead of silently dropped.
+    let unknown = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderConnect(ProviderConnect {
+            vendor: "fake".to_owned(),
+            name: None,
+            api_key: "sk-live".to_owned(),
+            base_url: Some(format!("http://{address}/v1")),
+            protocol: None,
+            thinking: None,
+            discover: true,
+            enabled_models: vec!["no-such-model".to_owned()],
+            default_model: None,
+            personal: false,
+        }),
+    )
+    .await;
+    assert!(matches!(unknown, Err((ErrorCode::InvalidArgument, _))));
+
+    // Connecting with an allowlist stores every discovered chat model, keeps the
+    // unpicked ones disabled, and chooses the default from the enabled subset.
+    let connected = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderConnect(ProviderConnect {
+            vendor: "fake".to_owned(),
+            name: None,
+            api_key: "sk-live".to_owned(),
+            base_url: Some(format!("http://{address}/v1")),
+            protocol: None,
+            thinking: None,
+            discover: true,
+            enabled_models: vec!["fake-fresh".to_owned()],
+            default_model: None,
+            personal: false,
+        }),
+    )
+    .await;
+    let provider: Id = serde_json::from_value(connected["provider"].clone()).unwrap();
+    assert_eq!(connected["default_model"], "fake-fresh");
+    let models = connected["models"].as_array().unwrap();
+    assert_eq!(models.len(), 2);
+    let disabled_tool = models.iter().find(|m| m["name"] == "fake-tool").unwrap();
+    assert_eq!(disabled_tool["overrides"]["enabled"], false);
+    let enabled_fresh = models.iter().find(|m| m["name"] == "fake-fresh").unwrap();
+    assert!(enabled_fresh["overrides"]["enabled"].is_null());
+
+    // Refreshing from the live endpoint adds newly published models while keeping
+    // the previously disabled model disabled.
+    expanded.store(true, Ordering::SeqCst);
+    let refreshed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRefresh { provider },
+    )
+    .await;
+    assert_eq!(refreshed["refreshed_from"], "endpoint");
+    let refreshed_models = refreshed["models"].as_array().unwrap();
+    let refreshed_names: Vec<&str> = refreshed_models
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(refreshed_names, ["fake-tool", "fake-fresh", "fake-v3"]);
+    let tool_after = refreshed_models
+        .iter()
+        .find(|m| m["name"] == "fake-tool")
+        .unwrap();
+    assert_eq!(
+        tool_after["overrides"]["enabled"], false,
+        "a model disabled during connect must remain disabled across refresh"
+    );
+
+    socket.close(None).await.unwrap();
+    endpoint_task.abort();
+    catalog_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vendor_live_discovery_falls_back_to_catalog_only_on_unsupported_listing() {
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+
+    let (catalog_base, catalog_task) = fake_catalog().await;
+    let endpoint = Router::new().route("/v1/models", get(|| async { StatusCode::NOT_FOUND }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let endpoint_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, endpoint).await;
+    });
+
+    let (_dir, running, invite) = running_with_config(&format!(
+        "[catalog]\nurl = \"{catalog_base}\"\nrefresh_hours = 24\n"
+    ))
+    .await;
+    let mut socket = admin_socket(&running, &invite).await;
+    command(&mut socket, Id::new(), CommandCall::CatalogRefresh).await;
+
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderPreview(ProviderPreview {
+            vendor: Some("fake".to_owned()),
+            base_url: format!("http://{address}/v1"),
+            protocol: None,
+            api_key: Some("sk-live".to_owned()),
+            metadata_vendor: None,
+            models: Vec::new(),
+            discover: true,
+        }),
+    )
+    .await;
+    assert_eq!(preview["discovery_mode"], "catalog");
+    assert_eq!(preview["models"].as_array().unwrap().len(), 2);
+
+    let connected = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderConnect(ProviderConnect {
+            vendor: "fake".to_owned(),
+            name: None,
+            api_key: "sk-live".to_owned(),
+            base_url: Some(format!("http://{address}/v1")),
+            protocol: None,
+            thinking: None,
+            discover: true,
+            enabled_models: vec!["fake-tool".to_owned()],
+            default_model: None,
+            personal: false,
+        }),
+    )
+    .await;
+    let models = connected["models"].as_array().unwrap();
+    assert_eq!(models.len(), 2);
+    let disabled = models.iter().find(|m| m["name"] != "fake-tool").unwrap();
+    assert_eq!(disabled["overrides"]["enabled"], false);
+
+    // Rejecting vendor + metadata_vendor matches provider_add's contract.
+    let duplicate_meta = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderPreview(ProviderPreview {
+            vendor: Some("fake".to_owned()),
+            base_url: format!("http://{address}/v1"),
+            protocol: None,
+            api_key: Some("sk-live".to_owned()),
+            metadata_vendor: Some("fake".to_owned()),
+            models: Vec::new(),
+            discover: true,
+        }),
+    )
+    .await;
+    assert!(matches!(
+        duplicate_meta,
+        Err((ErrorCode::InvalidArgument, _))
+    ));
+
+    socket.close(None).await.unwrap();
+    endpoint_task.abort();
+    catalog_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_enabled_models_personal_connect_and_v1_auth_propagation() {
+    use axum::Router;
+    use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
+    use axum::response::IntoResponse;
+    use axum::routing::get;
+
+    let (catalog_base, catalog_task) = fake_catalog().await;
+    let endpoint = Router::new().route(
+        "/v1/models",
+        get(|headers: HeaderMap| async move {
+            let authorized = headers
+                .get(AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                == Some("Bearer sk-live");
+            if !authorized {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({"error": {"message": "bad key"}})),
+                )
+                    .into_response();
+            }
+            axum::Json(json!({
+                "data": [
+                    {"id": "fake-tool", "context_window": 1000},
+                    {"id": "custom-extra", "context_window": 4096}
+                ]
+            }))
+            .into_response()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let endpoint_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, endpoint).await;
+    });
+
+    let (_dir, running, invite) = running_with_config(&format!(
+        "[catalog]\nurl = \"{catalog_base}\"\nrefresh_hours = 24\n"
+    ))
+    .await;
+    let mut socket = admin_socket(&running, &invite).await;
+    command(&mut socket, Id::new(), CommandCall::CatalogRefresh).await;
+
+    // Preview on a non-/v1 base whose /v1 sibling returns 401 must propagate
+    // the auth failure rather than masking it as 404 catalog fallback.
+    let v1_auth = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderPreview(ProviderPreview {
+            vendor: Some("fake".to_owned()),
+            base_url: format!("http://{address}"),
+            protocol: None,
+            api_key: Some("sk-wrong".to_owned()),
+            metadata_vendor: None,
+            models: Vec::new(),
+            discover: true,
+        }),
+    )
+    .await;
+    assert!(
+        matches!(v1_auth, Err((ErrorCode::InvalidArgument, ref msg)) if msg.contains("401")),
+        "expected HTTP 401 propagation, got {v1_auth:?}"
+    );
+
+    // Custom provider_add refuses selected_models + enabled_models together.
+    let both = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: format!("http://{address}/v1"),
+            api_key: "sk-live".to_owned(),
+            models: Vec::new(),
+            declarations: Vec::new(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            metadata_vendor: None,
+            discover: true,
+            selected_models: vec!["fake-tool".to_owned()],
+            enabled_models: vec!["fake-tool".to_owned()],
+            personal: false,
+        }),
+    )
+    .await;
+    assert!(matches!(both, Err((ErrorCode::InvalidArgument, _))));
+
+    // Custom provider_add with enabled_models keeps every discovered model,
+    // marks unselected disabled, and preserves that across refresh.
+    let added = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: format!("http://{address}/v1"),
+            api_key: "sk-live".to_owned(),
+            models: Vec::new(),
+            declarations: Vec::new(),
+            default_model: None,
+            thinking: None,
+            vendor: None,
+            metadata_vendor: None,
+            discover: true,
+            selected_models: Vec::new(),
+            enabled_models: vec!["custom-extra".to_owned()],
+            personal: false,
+        }),
+    )
+    .await;
+    let custom_id: Id = serde_json::from_value(added["provider"].clone()).unwrap();
+    let custom_models = added["models"].as_array().unwrap();
+    assert_eq!(custom_models.len(), 2);
+    assert_eq!(
+        custom_models
+            .iter()
+            .find(|m| m["name"] == "fake-tool")
+            .unwrap()["overrides"]["enabled"],
+        false
+    );
+    let refreshed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderRefresh {
+            provider: custom_id,
+        },
+    )
+    .await;
+    assert_eq!(
+        refreshed["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == "fake-tool")
+            .unwrap()["overrides"]["enabled"],
+        false
+    );
+
+    // Personal ProviderConnect rejects default_model but accepts enabled_models.
+    let personal_default = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderConnect(ProviderConnect {
+            vendor: "fake".to_owned(),
+            name: None,
+            api_key: "sk-live".to_owned(),
+            base_url: Some(format!("http://{address}/v1")),
+            protocol: None,
+            thinking: None,
+            discover: true,
+            enabled_models: vec!["fake-tool".to_owned()],
+            default_model: Some("fake-tool".to_owned()),
+            personal: true,
+        }),
+    )
+    .await;
+    assert!(matches!(
+        personal_default,
+        Err((ErrorCode::InvalidArgument, _))
+    ));
+
+    let personal = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderConnect(ProviderConnect {
+            vendor: "fake".to_owned(),
+            name: None,
+            api_key: "sk-live".to_owned(),
+            base_url: Some(format!("http://{address}/v1")),
+            protocol: None,
+            thinking: None,
+            discover: true,
+            enabled_models: vec!["fake-tool".to_owned()],
+            default_model: None,
+            personal: true,
+        }),
+    )
+    .await;
+    assert_eq!(personal["scope"], "personal");
+    assert_eq!(
+        personal["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == "custom-extra")
+            .unwrap()["overrides"]["enabled"],
+        false
+    );
+
+    socket.close(None).await.unwrap();
+    endpoint_task.abort();
+    catalog_task.abort();
     running.shutdown().await;
 }

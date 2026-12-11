@@ -14,11 +14,10 @@ use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::record::{
     Author, Event, EventDraft, EventKind, RunFinished, RunOrigin, RunQueued, StandingOutcome,
-    StandingSchedule, StandingSkipReason, StandingTrigger, StandingWorkAdded,
-    StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved, StandingWorkUpdate,
-    parse_standing_time,
+    StandingSkipReason, StandingTrigger, StandingWorkAdded, StandingWorkFingerprint,
+    StandingWorkFired, StandingWorkRemoved, StandingWorkUpdate,
 };
-use neha::time::{Timestamp, time_zone};
+use neha::time::Timestamp;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
@@ -27,8 +26,6 @@ use crate::bot::expiry::Expiry;
 use crate::commands::apply;
 use crate::config::LimitsConfig;
 use crate::server::{ApiError, FanoutRouter, SpaceServer};
-#[cfg(any(feature = "postgres", test))]
-use crate::state::State;
 use crate::state::{RunStatus, StandingWorkView};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::Store;
@@ -184,7 +181,7 @@ pub(crate) struct StandingQuota<'a> {
     /// The projected store used for local usage and quota policy lookups.
     pub store: &'a crate::store::ProjectedStore,
     /// Deployment Models and credit accounting when hosted under a Control Plane.
-    pub delegated_models: Option<(Id, &'a Arc<dyn crate::server::DelegatedModels>)>,
+    pub delegated_models: Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)>,
     /// Per-Space in-memory in-flight Model call reservations.
     pub reservations: &'a Arc<crate::billing::QuotaReservations>,
     /// Hosted Compute admission for the Bot's Computer, when this Space bills
@@ -347,7 +344,7 @@ impl<'a> StandingOps<'a> {
         .acting(account);
         draft.validate().map_err(invalid_event)?;
         let at = self.expiry.clock().now();
-        let next = work.updated(&data, at, account);
+        let next = crate::state::update_standing_work(&work, &data, at, account);
         self.append_with_result_at(
             command,
             fingerprint,
@@ -1746,114 +1743,120 @@ fn standing_instruction(
     text
 }
 
-/// Returns the next due instant strictly after `after`.
-///
-/// Monthly schedules clamp a missing day to the month's last day. Local times
-/// are resolved in the saved IANA zone, so daily and weekly work follows DST.
-pub(crate) fn next_due(
-    trigger: &StandingTrigger,
-    after: Timestamp,
-    time_zone_name: &str,
-) -> Option<Timestamp> {
-    let zone = time_zone(time_zone_name)?;
-    let seconds = match trigger {
-        StandingTrigger::Watch(watch) => Some(watch.every_seconds),
-        StandingTrigger::Schedule(StandingSchedule {
-            every_seconds: Some(seconds),
-            ..
-        }) => Some(*seconds),
-        _ => None,
-    };
-    if let Some(seconds) = seconds {
-        let micros = i64::try_from(seconds.checked_mul(1_000_000)?).ok()?;
-        return Timestamp::from_microseconds(after.as_microseconds().checked_add(micros)?);
-    }
-    let StandingTrigger::Schedule(schedule) = trigger else {
-        return None;
-    };
-    if let Some(at) = schedule.at {
-        return (at > after).then_some(at);
-    }
-    let (hour, minute, month_day) = if let Some(daily) = &schedule.daily {
-        let (hour, minute) = parse_standing_time(&daily.time)?;
-        (hour, minute, None)
-    } else if let Some(weekly) = &schedule.weekly {
-        let (hour, minute) = parse_standing_time(&weekly.time)?;
-        return weekly
-            .weekdays
-            .iter()
-            .filter_map(|day| {
-                let weekday = match day {
-                    neha::record::StandingWeekday::Mon => 1,
-                    neha::record::StandingWeekday::Tue => 2,
-                    neha::record::StandingWeekday::Wed => 3,
-                    neha::record::StandingWeekday::Thu => 4,
-                    neha::record::StandingWeekday::Fri => 5,
-                    neha::record::StandingWeekday::Sat => 6,
-                    neha::record::StandingWeekday::Sun => 7,
-                };
-                neha::time::next_local_time(after, zone.clone(), Some(weekday), None, hour, minute)
-            })
-            .min();
-    } else if let Some(monthly) = &schedule.monthly {
-        let (hour, minute) = parse_standing_time(&monthly.time)?;
-        (hour, minute, Some(monthly.day))
-    } else {
-        return None;
-    };
-    neha::time::next_local_time(after, zone, None, month_day, hour, minute)
-}
-
-/// The latest unhandled due instant at or before `now`.
 #[cfg(test)]
-pub(crate) fn latest_due(
-    state: &State,
-    work: &StandingWorkView,
-    now: Timestamp,
-) -> Option<Timestamp> {
-    latest_due_with(work, now, |cursor| {
-        state.standing_fired(work.work, cursor) || state.standing_check_exists(work.work, cursor)
-    })
+pub(crate) use crate::state::schedule::latest_due;
+pub(crate) use crate::state::schedule::{STALE_MICROS, latest_due_with, next_due};
+
+/// A gate the hosting open provides: true once the deployment stopped opening.
+pub(crate) type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Test-only synthetic wake Bot that reaches the startup wake gate.
+#[cfg(feature = "test-support")]
+static FORCED_STARTUP_WAKES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
+    std::sync::Mutex::new(None);
+
+/// Test-only record of the Bots the startup scan woke.
+#[cfg(feature = "test-support")]
+static STARTUP_WAKES: std::sync::Mutex<Vec<(Id, Id)>> = std::sync::Mutex::new(Vec::new());
+
+/// One installed startup wake pause.
+#[cfg(feature = "test-support")]
+type StartupWakePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+/// Test-only pauses at the startup wake gate.
+#[cfg(feature = "test-support")]
+static STARTUP_WAKE_PAUSES: std::sync::Mutex<
+    Option<std::collections::HashMap<Id, StartupWakePause>>,
+> = std::sync::Mutex::new(None);
+
+/// Forces the next startup wake to carry one Bot into the wake gate.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn force_startup_wake_for_test(space: Id, bot: Id) {
+    FORCED_STARTUP_WAKES
+        .lock()
+        .expect("forced standing wake lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .entry(space)
+        .or_default()
+        .push(bot);
 }
 
-fn latest_due_with(
-    work: &StandingWorkView,
-    now: Timestamp,
-    mut is_handled: impl FnMut(Timestamp) -> bool,
-) -> Option<Timestamp> {
-    let mut cursor = work.next_due?;
-    let mut latest = None;
-    for _ in 0..200_000 {
-        if cursor > now {
-            break;
-        }
-        if !is_handled(cursor) {
-            latest = Some(cursor);
-        }
-        let Some(next) = next_due(&work.trigger, cursor, &work.time_zone) else {
-            break;
-        };
-        cursor = next;
+/// Pauses the next startup wake at its gate for one Space.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn pause_startup_wake_for_test(space: Id) -> StartupWakePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    STARTUP_WAKE_PAUSES
+        .lock()
+        .expect("startup wake pause lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(space, pause.clone());
+    pause
+}
+
+/// Returns the Bots the startup scan woke for one Space, and clears them.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn startup_wakes_for_test(space: Id) -> Vec<Id> {
+    let mut records = STARTUP_WAKES.lock().expect("startup wake record");
+    let taken = records
+        .iter()
+        .filter(|(recorded, _)| *recorded == space)
+        .map(|(_, bot)| *bot)
+        .collect();
+    records.retain(|(recorded, _)| *recorded != space);
+    taken
+}
+
+/// Pauses at the startup wake gate, when a test installed a pause.
+#[cfg(feature = "test-support")]
+async fn pause_startup_wake(space: Option<Id>) {
+    let Some(space) = space else { return };
+    let pause = STARTUP_WAKE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&space)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
     }
-    latest
 }
 
-/// The next unhandled due instant, used to re-arm after a throttled occurrence.
-#[cfg(any(feature = "postgres", test))]
-pub(crate) fn next_unhandled(state: &State, work: &StandingWorkView) -> Option<Timestamp> {
-    let mut cursor = work.next_due?;
-    for _ in 0..200_000 {
-        if !state.standing_fired(work.work, cursor)
-            && !state.standing_check_exists(work.work, cursor)
-        {
-            return Some(cursor);
-        }
-        cursor = next_due(&work.trigger, cursor, &work.time_zone)?;
+/// Takes the forced startup wake Bots for one Space.
+#[cfg(feature = "test-support")]
+fn take_forced_startup_wakes(space: Option<Id>) -> Vec<Id> {
+    let Some(space) = space else {
+        return Vec::new();
+    };
+    FORCED_STARTUP_WAKES
+        .lock()
+        .ok()
+        .and_then(|mut forced| forced.as_mut().and_then(|forced| forced.remove(&space)))
+        .unwrap_or_default()
+}
+
+/// Records one startup wake for the test assertion.
+#[cfg(feature = "test-support")]
+fn record_startup_wake(space: Option<Id>, bot: Id) {
+    if let Some(space) = space {
+        STARTUP_WAKES
+            .lock()
+            .expect("startup wake record")
+            .push((space, bot));
     }
-    None
 }
 
-pub(crate) const STALE_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+/// Returns the Space identifier a test hook keys on.
+#[cfg(feature = "test-support")]
+fn startup_space(server: &SpaceServer) -> Option<Id> {
+    server.space_id.parse().ok()
+}
+
+/// Returns whether a startup scan must stop before enqueueing or waking.
+fn startup_stopped(server: &SpaceServer, halt: Option<&StartupHalt>) -> bool {
+    server.is_closed() || halt.is_some_and(|halt| halt())
+}
 
 fn is_stale(now: Timestamp, scheduled_at: Timestamp) -> bool {
     now.as_microseconds()
@@ -1871,7 +1874,18 @@ fn next_backoff(current: Duration) -> Duration {
 
 /// Runs the startup scan and then the record-driven deadline watcher.
 pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, String> {
-    if server.is_closed() {
+    spawn_with_halt(server, None).await
+}
+
+/// Runs the startup scan behind a hosting stop gate, then the watcher.
+///
+/// The scan re-checks the gate before firing or waking Standing Work: an open
+/// that a shutdown refuses must not start a Run pump on an unpublished runtime.
+pub(crate) async fn spawn_with_halt(
+    server: Arc<SpaceServer>,
+    halt: Option<StartupHalt>,
+) -> Result<JoinHandle<()>, String> {
+    if startup_stopped(&server, halt.as_ref()) {
         return Ok(tokio::spawn(async {}));
     }
     let mut events = server.events.subscribe();
@@ -1880,21 +1894,28 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
         // The startup scan runs in the starting task; a spawn does not inherit
         // task-locals, so it enters its own command root here.
         crate::commands::command_root(async {
+            if startup_stopped(&server, halt.as_ref()) {
+                return Ok::<(), String>(());
+            }
             let _decision = server.standing.lock.lock().await;
             let ops = server.standing_ops();
             ops.scan_stale().await.map_err(|error| error.to_string())?;
-            tick(&server, &ops, true)
+            tick_with_halt(&server, &ops, true, halt.as_ref())
                 .await
                 .map_err(|error| error.to_string())?;
             Ok::<(), String>(())
         })
         .await?;
     }
+    // A stop that began after the scan must not start the watcher either.
+    if startup_stopped(&server, halt.as_ref()) {
+        return Ok(tokio::spawn(async {}));
+    }
     Ok(tokio::spawn(crate::commands::command_root(async move {
         let mut backoff = Duration::ZERO;
         let mut pending_check_recovery = false;
         loop {
-            if server.is_closed() {
+            if startup_stopped(&server, halt.as_ref()) {
                 return;
             }
             let now = server.expiry.clock().now();
@@ -1908,10 +1929,13 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                 _ = stopping.recv() => return,
                 result = events.recv() => match result {
                     Ok(event) => {
-                        if server.is_closed() {
+                        if startup_stopped(&server, halt.as_ref()) {
                             return;
                         }
-                        if let Err(error) = on_event(&server, &event, pending_check_recovery).await {
+                        if let Err(error) =
+                            on_event(&server, &event, pending_check_recovery, halt.as_ref())
+                                .await
+                        {
                             pending_check_recovery = true;
                             backoff = next_backoff(backoff);
                             tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot process Standing Work");
@@ -1927,7 +1951,10 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                     }
                     Err(RecvError::Lagged(_)) => {
                         let _decision = server.standing.lock.lock().await;
-                        if let Err(error) = tick(&server, &server.standing_ops(), true).await {
+                        if let Err(error) =
+                            tick_with_halt(&server, &server.standing_ops(), true, halt.as_ref())
+                                .await
+                        {
                             pending_check_recovery = true;
                             backoff = next_backoff(backoff);
                             tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot scan Standing Work");
@@ -1957,7 +1984,9 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
                     if server.is_closed() {
                         return;
                     }
-                    if let Err(error) = tick(&server, &server.standing_ops(), true).await {
+                    if let Err(error) =
+                        tick_with_halt(&server, &server.standing_ops(), true, halt.as_ref()).await
+                    {
                         pending_check_recovery = true;
                         backoff = next_backoff(backoff);
                         tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "cannot fire Standing Work");
@@ -1980,9 +2009,10 @@ async fn on_event(
     server: &Arc<SpaceServer>,
     event: &Event,
     recover_checks: bool,
+    halt: Option<&StartupHalt>,
 ) -> Result<(), String> {
     let _decision = server.standing.lock.lock().await;
-    if server.is_closed() {
+    if startup_stopped(server, halt) {
         return Ok(());
     }
     let ops = server.standing_ops();
@@ -2019,15 +2049,16 @@ async fn on_event(
             }
         }
     }
-    tick(server, &ops, recover_checks).await
+    tick_with_halt(server, &ops, recover_checks, halt).await
 }
 
-async fn tick(
+async fn tick_with_halt(
     server: &Arc<SpaceServer>,
     ops: &StandingOps<'_>,
     recover_checks: bool,
+    halt: Option<&StartupHalt>,
 ) -> Result<(), String> {
-    if server.is_closed() {
+    if startup_stopped(server, halt) {
         return Ok(());
     }
     ops.scan_stale().await.map_err(|error| error.to_string())?;
@@ -2040,7 +2071,7 @@ async fn tick(
         .copied()
         .collect();
     for work in work_ids {
-        if server.is_closed() {
+        if startup_stopped(server, halt) {
             return Ok(());
         }
         ops.maybe_auto_pause(work)
@@ -2072,7 +2103,7 @@ async fn tick(
         }
     }
     for (work, at) in due {
-        if server.is_closed() {
+        if startup_stopped(server, halt) {
             return Ok(());
         }
         let command = fire_command(work, at);
@@ -2088,7 +2119,7 @@ async fn tick(
             .await
             .map_err(|error| error.to_string())?;
         for check in checks {
-            if server.is_closed() {
+            if startup_stopped(server, halt) {
                 return Ok(());
             }
             ops.complete_check(check)
@@ -2096,11 +2127,17 @@ async fn tick(
                 .map_err(|error| error.to_string())?;
         }
     }
-    wake_standing_bots(server).await?;
+    wake_standing_bots(server, halt).await?;
     Ok(())
 }
 
-async fn wake_standing_bots(server: &Arc<SpaceServer>) -> Result<(), String> {
+async fn wake_standing_bots(
+    server: &Arc<SpaceServer>,
+    halt: Option<&StartupHalt>,
+) -> Result<(), String> {
+    if startup_stopped(server, halt) {
+        return Ok(());
+    }
     let active_ids = server
         .store
         .reader()
@@ -2122,73 +2159,26 @@ async fn wake_standing_bots(server: &Arc<SpaceServer>) -> Result<(), String> {
         bots
     };
     for bot in bots {
+        if startup_stopped(server, halt) {
+            return Ok(());
+        }
         server.runs.enqueue(server, bot);
+        #[cfg(feature = "test-support")]
+        record_startup_wake(startup_space(server), bot);
+    }
+    #[cfg(feature = "test-support")]
+    for bot in take_forced_startup_wakes(startup_space(server)) {
+        pause_startup_wake(startup_space(server)).await;
+        if startup_stopped(server, halt) {
+            return Ok(());
+        }
+        record_startup_wake(startup_space(server), bot);
     }
     Ok(())
 }
 
 fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
     server.store.next_standing_wake(now).ok().flatten()
-}
-
-/// Returns the stale-run expiry deadline for an unstarted queued Standing Work Run.
-pub(crate) fn queued_stale_deadline(run: &crate::state::RunView) -> Option<Timestamp> {
-    if run.origin == RunOrigin::StandingWork
-        && run.status == RunStatus::Queued
-        && run.started.is_none()
-        && let Some(at) = run.standing_scheduled_at
-    {
-        Some(
-            Timestamp::from_microseconds(at.as_microseconds().saturating_add(STALE_MICROS))
-                .unwrap_or(Timestamp::UNIX_EPOCH),
-        )
-    } else {
-        None
-    }
-}
-
-/// Returns the earliest durable wakeup represented by one projection.
-#[cfg(any(feature = "postgres", test))]
-pub(crate) fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp> {
-    let mut next = state
-        .standing_work
-        .values()
-        .filter(|work| !work.paused && !work.done)
-        .filter_map(|work| next_unhandled(state, work))
-        .min();
-    for run in state.runs.values() {
-        if let Some(stale) = queued_stale_deadline(run)
-            && stale > now
-        {
-            next = Some(next.map_or(stale, |current| current.min(stale)));
-        }
-    }
-    for (at, _) in crate::bot::expiry::pending_expiries(state) {
-        next = Some(next.map_or(at, |current| current.min(at)));
-    }
-    next
-}
-
-/// Returns the cold-migration wakeup, including stale queued Standing Runs.
-///
-/// Runtime scanning has a separate stale-run recovery path. An offline
-/// migration has no live scanner, so an already-stale queued Standing Run must
-/// become due immediately instead of disappearing from the wakeup table.
-#[cfg(feature = "postgres")]
-pub(crate) fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) -> Option<Timestamp> {
-    let mut next = next_wakeup_at(state, now);
-    let mut overdue = false;
-    for run in state.runs.values() {
-        if let Some(stale) = queued_stale_deadline(run) {
-            overdue |= stale <= now;
-            next = Some(next.map_or(stale, |current| current.min(stale)));
-        }
-    }
-    if overdue {
-        Some(next.map_or(now, |current| current.min(now)))
-    } else {
-        next
-    }
 }
 
 impl SpaceServer {

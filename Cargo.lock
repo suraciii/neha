@@ -62,7 +62,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -2491,6 +2490,7 @@ dependencies = [
  "neha-gateway",
  "neha-space",
  "neha-supervisor-docker",
+ "qrcodegen",
  "rand 0.10.4",
  "reqwest",
  "rpassword",
@@ -2539,7 +2539,6 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
- "ts-rs",
  "windows-sys 0.61.2",
  "x11rb",
 ]
@@ -2569,6 +2568,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "neha-host-api"
+version = "2026.12.1"
+dependencies = [
+ "neha",
+ "serde",
+ "ts-rs",
+]
+
+[[package]]
 name = "neha-loop"
 version = "2026.12.1"
 dependencies = [
@@ -2581,11 +2589,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "neha-mcp"
+version = "2026.12.1"
+dependencies = [
+ "aho-corasick",
+ "axum",
+ "base64 0.23.1",
+ "flate2",
+ "futures-util",
+ "libc",
+ "neha",
+ "neha-computer",
+ "neha-space-api",
+ "rand 0.10.4",
+ "reqwest",
+ "rustix",
+ "semver",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "neha-space"
 version = "2026.12.1"
 dependencies = [
  "aes-gcm",
- "aho-corasick",
  "argon2",
  "axum",
  "base64 0.23.1",
@@ -2600,7 +2635,10 @@ dependencies = [
  "neha",
  "neha-computer",
  "neha-gateway",
+ "neha-host-api",
  "neha-loop",
+ "neha-mcp",
+ "neha-space-api",
  "opendal",
  "opentelemetry",
  "opentelemetry-prometheus",
@@ -2609,13 +2647,10 @@ dependencies = [
  "prometheus",
  "rand 0.10.4",
  "reqwest",
- "rustix",
  "rustls",
  "sad-web-push",
- "semver",
  "serde",
  "serde_json",
- "serde_norway",
  "sha1 0.11.0",
  "sha2",
  "sqlx",
@@ -2630,11 +2665,20 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
- "ts-rs",
  "uuid",
  "webauthn-authenticator-rs",
  "webauthn-rs",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "neha-space-api"
+version = "2026.12.1"
+dependencies = [
+ "neha",
+ "serde",
+ "serde_json",
+ "ts-rs",
 ]
 
 [[package]]
@@ -2689,7 +2733,8 @@ name = "neha-wire"
 version = "2026.12.1"
 dependencies = [
  "neha",
- "neha-space",
+ "neha-host-api",
+ "neha-space-api",
  "ts-rs",
 ]
 
@@ -3356,6 +3401,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quick-error"
@@ -4671,7 +4722,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

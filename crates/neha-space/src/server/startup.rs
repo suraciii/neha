@@ -30,7 +30,7 @@ use crate::computer::HostedBackend;
 use crate::computer_link::ComputerLinks;
 use crate::config::{Config, DeploymentMode, DeploymentPolicy, SecurityPolicy, Storage};
 use crate::conversation::drafts::MessageDraft;
-use crate::local::{LocalPluginRoot, LocalSandboxRoot};
+use crate::local::LocalSandboxRoot;
 use crate::model::ModelClient;
 use crate::proxy::ProxyConfig;
 use crate::secrets::Secrets;
@@ -334,6 +334,9 @@ pub(crate) struct SpaceOptions {
     pub tool_timeout: Duration,
     /// The public origin the browser uses, when this Space has one.
     pub public_url: Option<String>,
+    /// The external HTTPS origin a Local Space also serves, when its operator
+    /// configured a trusted TLS proxy in front of it.
+    pub external_origin: Option<String>,
     /// The Supervisor the deployment configured, when it has one.
     pub worker_config: Option<crate::workers::WorkerConfig>,
     /// The trusted-proxy policy of this deployment.
@@ -358,6 +361,7 @@ impl SpaceOptions {
             ui: None,
             tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
             public_url: None,
+            external_origin: None,
             worker_config: crate::workers::WorkerConfig::from_env(),
             proxy,
             clock: Arc::new(crate::clock::SystemClock),
@@ -431,6 +435,7 @@ impl SpaceServer {
             ui,
             tool_timeout,
             public_url,
+            external_origin,
             worker_config,
             proxy,
             clock,
@@ -564,9 +569,10 @@ impl SpaceServer {
             ),
             None => CatalogStore::with_cache(&config.catalog, catalog_cache, policy.security),
         });
+        crate::metrics::install_mcp_telemetry();
         let local_hosted = local_hosted.then(|| LocalSandboxRoot::from_home(&home));
         let local_plugins = local_plugins.then(|| {
-            LocalPluginRoot::from_home(&home)
+            crate::local::local_plugin_root(&home)
                 .with_private_roots(private_roots.roots().iter().cloned())
         });
         #[cfg(feature = "postgres")]
@@ -652,6 +658,7 @@ impl SpaceServer {
         let worker_config =
             worker_config.map(|config| config.with_registration_space(space_id.clone()));
         let runtime = SharedRuntime::default();
+        store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
             let runtime = Arc::clone(&runtime);
             Arc::new(move |events| {
@@ -695,10 +702,13 @@ impl SpaceServer {
             }
         }
         replay_record(&home, &store, &runtime, &identity, hosted, Some(&space_id)).await?;
+        // A push service's contact must name the origin a phone can reach:
+        // the external HTTPS origin when the Space serves one, not the
+        // loopback origin only this machine can open.
         let (secrets, push, model) = open_services(
             &home,
             &store,
-            public_url.as_deref(),
+            external_origin.as_deref().or(public_url.as_deref()),
             shared.as_deref(),
             policy.security,
         )
@@ -836,6 +846,7 @@ impl SpaceServer {
             uploads: Mutex::new(std::collections::HashMap::new()),
             ui,
             session_cookie,
+            external_origin,
             browser_authority: Mutex::new(None),
             proxy,
             push,
@@ -869,6 +880,24 @@ impl SpaceServer {
     /// Returns whether the Space has stopped accepting work.
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Starts the Pod drain: the Space keeps serving, but its Runs stop at
+    /// their next safe point.
+    ///
+    /// This is intentionally separate from [`Self::close`]: a drain must not
+    /// set `closed`, stop the Run pumps, or tell accepted sockets to end. The
+    /// current Model attempt or Action finishes, no retry or next Step starts,
+    /// and every Run stays `Running` in the record for the new owner to
+    /// resume. The marker is never cleared, so it remains readable while the
+    /// Space unloads.
+    pub(crate) fn begin_pod_drain(&self) {
+        self.runs.begin_drain();
+    }
+
+    /// Returns whether this Pod began draining the Space.
+    pub(crate) fn pod_draining(&self) -> bool {
+        self.runs.draining()
     }
 
     /// Returns the Hosted Compute meter, when this Space bills worker run time.
@@ -1008,6 +1037,7 @@ impl SpaceServer {
             ui: None,
             tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
             public_url: None,
+            external_origin: None,
             worker_config: None,
             proxy: proxy.clone(),
             clock,
@@ -1509,6 +1539,7 @@ pub(super) async fn start_prepared_with(
         ui,
         tool_timeout,
         public_url,
+        external_origin: None,
         worker_config,
         proxy,
         clock,
@@ -2183,22 +2214,7 @@ async fn recover_interrupted(
         match plan {
             Ok(plan) => {
                 if let Some((reason, instruction)) = resume {
-                    let mut drafts = Vec::new();
-                    if let Some(task) = crate::commands::task_state_draft_for_run(
-                        store,
-                        state,
-                        crate::commands::BoardRun {
-                            bot: run.bot,
-                            run: run.id,
-                            acting: run.acting,
-                        },
-                        neha::record::TaskState::Claimed,
-                    )
-                    .await?
-                    {
-                        drafts.push(task);
-                    }
-                    drafts.push(crate::screens::run_resumed_draft(&run, reason, instruction));
+                    let drafts = vec![crate::screens::run_resumed_draft(&run, reason, instruction)];
                     record_startup_events(store, state, format!("run.resume:{}", run.id), drafts)
                         .await?;
                 }
@@ -2249,35 +2265,20 @@ async fn fail_interrupted(
     let error = format!("the Space stopped before the run finished: {reason}");
     let usage = known_usage(state, run.id);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
-    let mut drafts = vec![
+    let drafts = vec![
         MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
             .automation(automation)
             .into_draft(),
-    ];
-    drafts.extend(
-        crate::commands::task_drafts_on_run_finished(
-            store,
-            state,
-            crate::commands::BoardRun {
-                bot: run.bot,
-                run: run.id,
-                acting: run.acting,
-            },
+        crate::bot::run::finish_run(
+            run.bot,
+            run.acting,
+            run.id,
             crate::state::RunStatus::Failed,
-            crate::commands::TaskTransition::Include,
-        )
-        .await
-        .map_err(|error| crate::store::StoreError::Corrupt(error.to_string()))?,
-    );
-    drafts.push(crate::bot::run::finish_run(
-        run.bot,
-        run.acting,
-        run.id,
-        crate::state::RunStatus::Failed,
-        Some(message),
-        usage,
-        Some(error.clone()),
-    ));
+            Some(message),
+            usage,
+            Some(error.clone()),
+        ),
+    ];
     let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
     if let Some((command, confirmation)) = crate::commands::maybe_settle_legacy_command(
         run.settles_command,
@@ -2621,6 +2622,26 @@ mod projected_store_tests {
         let store = Store::open(&home).await.unwrap();
         assert_eq!(index_count().await, 1);
         store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_pod_drain_keeps_the_space_open_until_the_handoff_ends() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let server = Arc::new(SpaceServer::open(home).await.unwrap());
+
+        server.begin_pod_drain();
+        assert!(server.pod_draining());
+        assert!(
+            !server.is_closed(),
+            "a drain keeps the Space serving; only close() refuses work"
+        );
+
+        // The unload closes last, and a socket handler still reads the marker
+        // to choose the standard 1012 answer.
+        server.close();
+        assert!(server.is_closed());
+        assert!(server.pod_draining(), "the drain marker survives the close");
     }
 }
 

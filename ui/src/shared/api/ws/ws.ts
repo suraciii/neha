@@ -40,6 +40,13 @@ interface Pending {
   idempotent: boolean;
   /** The socket the frame last left on; a hello on another socket resends it. */
   sentOn: WebSocket | null;
+  /**
+   * Whether this command is the capability probe whose rejection an older
+   * Space answers with a frame-level protocol_error. Only this command may be
+   * failed certainly by that error; every other in-flight write keeps the
+   * existing uncertain outcome and replay rules.
+   */
+  certainOnFrameError: boolean;
 }
 
 interface Frame {
@@ -95,6 +102,7 @@ const UNIT_COMMAND_NAMES = [
   "catalog_list",
   "catalog_status",
   "catalog_refresh",
+  "attention_list",
   "provider_list",
   "model_list",
   "computer_list",
@@ -135,6 +143,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "computer_admin_stop",
   "computer_delete",
   "computer_update",
+  "computer_grant_add",
+  "computer_grant_remove",
   "bot_create",
   "bot_update",
   "bot_delete",
@@ -287,6 +297,12 @@ export interface CommandOptions {
    * drops instead of being repeated.
    */
   idempotent?: boolean;
+  /**
+   * Whether the command is a probe whose frame an older Space cannot decode.
+   * A frame-level protocol_error then fails this command certainly while it
+   * leaves every other in-flight command under the lost-connection rules.
+   */
+  certainOnFrameError?: boolean;
 }
 
 /**
@@ -296,7 +312,7 @@ export interface CommandOptions {
  * result type through `CommandResultMap`.
  */
 export type CommandCallTuple<K extends CommandName> = K extends UnitCommandName
-  ? [name: K]
+  ? [name: K, args?: undefined, timeoutMs?: number, commandId?: string, options?: CommandOptions]
   : [
       name: K,
       args: CommandArgs<K>,
@@ -503,7 +519,15 @@ export class Commands {
       // Serialize once: these bytes are both what leaves now and what is
       // repeated after a reconnect, even if the caller reuses its object.
       const frame = JSON.stringify(commandFrame(id, name, args));
-      this.pending.set(id, { resolve, reject, timer, frame, idempotent, sentOn: socket });
+      this.pending.set(id, {
+        resolve,
+        reject,
+        timer,
+        frame,
+        idempotent,
+        sentOn: socket,
+        certainOnFrameError: options?.certainOnFrameError === true,
+      });
       try {
         socket.send(frame);
       } catch {
@@ -797,6 +821,33 @@ export class Commands {
             frame.release ?? null,
           );
           this.markOutdated(error);
+          // An older Space cannot decode a command it does not have and
+          // answers the whole frame with protocol_error. The command failed,
+          // but the record subscription is still valid: reject the command,
+          // keep the follower, and let the close reconnect and resubscribe
+          // from its cursor. Only a refused protocol or a bad subscription
+          // may retire the follower.
+          const probes = [...this.pending.values()].filter(
+            (pending) => pending.certainOnFrameError,
+          );
+          if (
+            this.following !== null &&
+            probes.length > 0 &&
+            error.code !== "unsupported_version"
+          ) {
+            // The Space refused the frame before dispatch. Only the probe may
+            // be failed certainly: a concurrent write may already be committed,
+            // so it keeps the lost-connection rules and is repeated under its
+            // original id (or fails uncertain when it cannot be repeated).
+            for (const [id, pending] of this.pending) {
+              if (!pending.certainOnFrameError) continue;
+              this.pending.delete(id);
+              window.clearTimeout(pending.timer);
+              pending.reject(error);
+            }
+            socket.close();
+            return;
+          }
           this.following?.handlers.onError?.(error);
           this.following = null;
           this.rejectAll(error);

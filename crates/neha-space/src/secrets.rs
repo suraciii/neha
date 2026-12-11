@@ -1017,20 +1017,7 @@ impl std::fmt::Debug for StoredMcpCredential {
 }
 
 /// Where one envelope's OAuth client came from.
-///
-/// It decides which credential a later refresh may present: a Space client's
-/// Vault secret, a Deployment client's configuration secret, or no secret for
-/// a dynamically registered public client.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OAuthClientSource {
-    /// The Space's Admin configured it.
-    Space,
-    /// The Deployment Operator's configuration supplies it.
-    Deployment,
-    /// The Space registered it dynamically.
-    Dynamic,
-}
+pub use neha_mcp::oauth::OAuthClientSource;
 
 /// The preconfigured OAuth client secret and the identity it belongs to.
 ///

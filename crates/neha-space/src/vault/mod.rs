@@ -8,12 +8,12 @@
 use std::collections::HashMap;
 
 mod collect;
-mod scrub;
 
-pub(crate) use collect::{add_connection, add_plain_connection, add_run, run as run_scope};
-pub(crate) use scrub::{REDACTED, SecretSet};
 #[cfg(test)]
-pub(crate) use scrub::{distinct_forms, percent_encoded, redaction_spans};
+pub(crate) use neha_mcp::redact::{REDACTED, distinct_forms, percent_encoded, redaction_spans};
+pub(crate) use neha_mcp::redact::{
+    SecretSet, add_connection, add_plain_connection, add_run, run as run_scope,
+};
 
 use neha::id::Id;
 use neha::vault::{VaultBots, VaultKind, secret_variable};

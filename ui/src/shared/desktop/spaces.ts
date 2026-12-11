@@ -32,12 +32,53 @@ export interface BridgeResult {
   message?: string;
 }
 
+/** Remote Access as the launcher edits it: the external HTTPS origin the
+ *  shell's trusted proxy serves, beside the Local Space's loopback origin. */
+export interface RemoteAccessConfig {
+  enabled: boolean;
+  externalOrigin: string;
+  port: number;
+  preventSleep: boolean;
+  trustedProxies: string;
+}
+
+/** Remote Access as the shell has it now, with the state only the shell knows. */
+export interface RemoteAccessView extends RemoteAccessConfig {
+  // The loopback origin the Local Space answers on, when it is running.
+  localOrigin: string | null;
+  // Whether the Local Space behind Remote Access is running.
+  running: boolean;
+}
+
+/** Why a Remote Access probe did not reach the Local Space. */
+export type RemoteAccessTest =
+  | { ok: true; latencyMs: number }
+  | { ok: false; reason: "invalid" | "tls" | "host" | "timeout" | "unreachable" };
+
+/** The saved Remote Access configuration, or the shell's refusal to save it. */
+export type RemoteAccessSave =
+  | {
+      ok: true;
+      view: RemoteAccessView;
+      // The settings were saved, but the Local Space did not come back; the
+      // same draft may be submitted again to retry the start.
+      warning?: string;
+    }
+  | { ok: false; message: string };
+
 /** The two choices a saved Local Space remembers. */
 export interface LocalChoices {
   // Whether its Bots may run commands on this computer's Local Computer.
   localComputer: boolean;
   // Whether its Hosted Computers run in containers through the local Supervisor.
   isolatedComputers: boolean;
+}
+
+export interface SpacesPanelLayout {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 // The list a trusted page reads and changes. It is the picker's whole surface,
@@ -59,6 +100,9 @@ export interface SpacesBridge {
   // Calls back when a Space's waiting count changes, so an open picker reads
   // the list again instead of showing what it saw when it opened.
   onChanged(callback: () => void): () => void;
+  // Calls back when the shell repositions the floating panel inside its
+  // full-window transparent overlay (for example on window resize).
+  onLayout?(callback: (layout: SpacesPanelLayout) => void): () => void;
 }
 
 // The trusted page's half of the shell: start a Space here, or connect one by
@@ -76,6 +120,11 @@ export interface LauncherBridge {
   localSettings?(): Promise<LocalChoices>;
   setIsolatedComputers?(enabled: boolean): Promise<BridgeResult>;
   connectRemote(url: string): Promise<BridgeResult>;
+  // Remote Access is the shell's own Local Space setting. A shell from before
+  // it existed omits these methods, and the launcher hides the section.
+  remoteAccess?(): Promise<RemoteAccessView>;
+  setRemoteAccess?(config: RemoteAccessConfig): Promise<RemoteAccessSave>;
+  testRemoteAccess?(origin?: string): Promise<RemoteAccessTest>;
   platform: string;
 }
 
@@ -108,7 +157,7 @@ export interface NotificationTarget {
 }
 
 export interface SpacePageBridge {
-  openSpaces(rect: SpaceRect): void;
+  openSpaces(rect: SpaceRect, locale?: string): void;
   getSpaceLabel(): Promise<string>;
   // The paired Computer on this machine for this Space and candidate, if any.
   localComputerId?(candidateId?: string): Promise<string | null>;
@@ -134,6 +183,9 @@ export interface SpacePageBridge {
   notify?(notification: DesktopNotification): void;
   // Calls back when the User opens a notification, naming where it lands.
   onNotificationOpen?(callback: (target: NotificationTarget) => void): () => void;
+  // The shell's "Connect phone…" menu entry. A signed-in Space opens Settings
+  // at Account and the Connect phone dialog; an older shell has no such method.
+  onOpenPhoneConnect?(callback: () => void): () => void;
 }
 
 export interface LocalComputerPairResult {

@@ -2461,9 +2461,9 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
     static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
     let groups = GROUPS.get_or_init(super::super::GroupLocks::default);
     let runtime = super::super::RedactingRuntime {
-        inner: super::super::RunRuntime::Managed(
+        inner: std::sync::Arc::new(super::super::RunRuntime::Managed(
             neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
-        ),
+        )),
         secret: None,
         system_env: Vec::new(),
         computer: Id::new(),
@@ -2482,6 +2482,8 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         mcp: super::super::McpCatalog::default(),
         screens: &space.plane.screens,
         standing_aside: Mutex::new(None),
+        granted: Mutex::new(std::collections::HashMap::new()),
+        last: Mutex::new(None),
         plane: None,
     };
     let answer = runtime
@@ -2663,9 +2665,9 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
     assert!(!offered.mcp.specs().is_empty());
     let groups = &super::super::GroupLocks::default();
     let runtime = super::super::RedactingRuntime {
-        inner: super::super::RunRuntime::Managed(
+        inner: std::sync::Arc::new(super::super::RunRuntime::Managed(
             neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
-        ),
+        )),
         secret: None,
         system_env: Vec::new(),
         computer,
@@ -2684,6 +2686,8 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         mcp: offered.mcp,
         screens: &space.plane.screens,
         standing_aside: Mutex::new(None),
+        granted: Mutex::new(std::collections::HashMap::new()),
+        last: Mutex::new(None),
         plane: None,
     };
     let answer = runtime
@@ -4703,8 +4707,12 @@ async fn a_send_carries_an_apps_state_with_its_message() {
         let request = crate::store::read::HistoryRequest::for_run(run_view, &state);
         let mut snapshot = crate::store::read::HistorySnapshot::from_state(request, &state);
         snapshot.messages.push(recorded.clone());
-        let history =
-            crate::bot::run::history_messages_from_snapshot(&snapshot, &state, Some(user_message));
+        let history = crate::bot::run::history_messages_from_snapshot(
+            &snapshot,
+            &state,
+            Some(user_message),
+            &std::collections::HashMap::new(),
+        );
         let request_text = history
             .iter()
             .filter_map(|message| message.content.as_deref())

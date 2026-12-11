@@ -908,7 +908,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v40_expand_refuses_v37_and_installs_missing_objects_on_v38() {
+    async fn postgres_v41_expand_refuses_v38_and_installs_missing_objects_on_v39() {
         let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL v37/v38 expand: NEHA_TEST_DATABASE_URL is not set");
             return;
@@ -925,13 +925,13 @@ mod tests {
         let refused = crate::postgres::verify_schema_versions(&runtime)
             .await
             .unwrap_err();
-        assert!(refused.to_string().contains("older than 38"), "{refused}");
+        assert!(refused.to_string().contains("older than 39"), "{refused}");
         let mut transaction = admin.begin().await.unwrap();
         let refused = apply(&mut transaction, SchemaMigration::Expand)
             .await
             .unwrap_err();
         assert!(
-            refused.to_string().contains("Space 38 through 40"),
+            refused.to_string().contains("Space 39 through 41"),
             "{refused}"
         );
         transaction.rollback().await.unwrap();
@@ -968,7 +968,7 @@ mod tests {
                 .fetch_one(&mut *transaction)
                 .await
                 .unwrap();
-            assert!(present, "expand did not install {table} on v38");
+            assert!(present, "expand did not install {table} on v39");
         }
         transaction.commit().await.unwrap();
         crate::postgres::verify_schema_versions(&admin)

@@ -144,6 +144,13 @@ export type BotUpdate = {
  */
 bot: string, 
 /**
+ * The Computer whose file access this update changes.
+ *
+ * Absent names the Bot's Home Computer. The Bot's owner may name a
+ * Computer the Bot has a Computer Grant for.
+ */
+computer?: string | null, 
+/**
  * Its new name.
  *
  * The Space trims it and refuses an empty name; absent leaves the name
@@ -234,6 +241,10 @@ clear_instructions?: boolean, };
 
 /**
  * A frame a client sends.
+ *
+ * The command payload is the largest variant by design: a frame is decoded
+ * once per Message, so boxing it would add an indirection to every client
+ * and server frame for no runtime benefit.
  */
 export type ClientFrame = { "type": "hello", 
 /**
@@ -388,7 +399,23 @@ computer: string, } } | { "name": "computer_revoke", "args": {
 /**
  * The Local Computer to revoke.
  */
-computer: string, } } | { "name": "computer_capabilities" } | { "name": "computer_wake", "args": { 
+computer: string, } } | { "name": "computer_grant_add", "args": { 
+/**
+ * The Computer the Bot may use.
+ */
+computer: string, 
+/**
+ * The Bot that may use it.
+ */
+bot: string, } } | { "name": "computer_grant_remove", "args": { 
+/**
+ * The Computer the Bot may no longer use.
+ */
+computer: string, 
+/**
+ * The Bot that may no longer use it.
+ */
+bot: string, } } | { "name": "computer_capabilities" } | { "name": "computer_wake", "args": { 
 /**
  * The Desktop.
  */
@@ -692,7 +719,7 @@ subagent: string, } } | { "name": "subagent_stop", "args": {
 /**
  * The Subagent.
  */
-subagent: string, } } | { "name": "approval_list", "args": { 
+subagent: string, } } | { "name": "attention_list" } | { "name": "approval_list", "args": { 
 /**
  * Only this Chat's approvals, when named.
  */
@@ -750,6 +777,13 @@ bot?: string | null, } } | { "name": "rule_add", "args": {
  * The Bot it constrains.
  */
 bot: string, 
+/**
+ * The Computer whose actions the rule covers.
+ *
+ * Absent covers the Bot's Home Computer only. A Computer tool rule
+ * never crosses to another Computer.
+ */
+computer?: string | null, 
 /**
  * Whether matching actions ask or run without asking.
  */
@@ -1981,6 +2015,14 @@ discover?: boolean,
  */
 selected_models?: Array<string>, 
 /**
+ * The discovered Models to keep enabled; empty enables every discovered one.
+ *
+ * Unlike `selected_models`, unselected Models remain recorded as disabled
+ * (`overrides.enabled = Some(false)`) so a later refresh preserves them and
+ * an Admin can enable them in place. Mutually exclusive with `selected_models`.
+ */
+enabled_models?: Array<string>, 
+/**
  * Connect this Provider as a Personal Provider owned by the caller.
  */
 personal?: boolean, };
@@ -2013,6 +2055,21 @@ protocol?: ProviderProtocol | null,
  * The Space's default thinking level.
  */
 thinking?: ThinkingLevel | null, 
+/**
+ * Ask the vendor's `/models` endpoint for its live Model list, falling back
+ * to the catalog only when the endpoint does not expose a readable listing.
+ */
+discover?: boolean, 
+/**
+ * The Models to keep enabled; empty enables every resolved Model.
+ *
+ * Any other resolved Model is recorded as disabled (`overrides.enabled = Some(false)`).
+ */
+enabled_models?: Array<string>, 
+/**
+ * The Model the Space uses by default; absent chooses automatically from enabled Models.
+ */
+default_model?: string | null, 
 /**
  * Connect this Provider as a Personal Provider owned by the caller.
  */
@@ -2076,13 +2133,17 @@ remove_models?: Array<string>, };
  */
 export type ProviderPreview = { 
 /**
- * The endpoint's base address.
+ * A catalog vendor preset to preview; optional overrides still apply.
+ */
+vendor?: string | null, 
+/**
+ * The endpoint's base address; optional when `vendor` names a preset.
  */
 base_url: string, 
 /**
- * The protocol the endpoint speaks.
+ * The protocol the endpoint speaks; optional when `vendor` names a preset.
  */
-protocol: ProviderProtocol, 
+protocol?: ProviderProtocol | null, 
 /**
  * The API key, used only when `discover` asks the endpoint.
  */
@@ -2823,6 +2884,10 @@ export type TraceAction = {
  */
 action: string, 
 /**
+ * The Computer the action ran on, when it is a Computer action.
+ */
+computer?: string, 
+/**
  * The tool's name.
  */
 tool: string, 
@@ -3002,4 +3067,4 @@ hint?: string | null,
 bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 28;
+export const PROTOCOL_VERSION = 29;

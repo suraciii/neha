@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::bot::run::RunLog;
 use crate::commands::plane::CommandPlane;
-use crate::server::ApiError;
+use crate::error::ApiError;
 use crate::state::State;
 
 use crate::commands::viewed_computer;
@@ -80,6 +80,7 @@ async fn serve(
                 BotUpdate {
                     picture: None,
                     bot: arguments.bot,
+                    computer: None,
                     name: arguments.name,
                     full_access: None,
                     full_access_consent: None,

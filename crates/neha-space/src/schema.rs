@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::search::normalize_search_character;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 40;
+pub const SCHEMA_VERSION: i64 = 41;
 
 /// The dead Space-local identity tables retired by schema 39.
 ///
@@ -404,7 +404,7 @@ pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS proj_run_actions (\
          action_id TEXT NOT NULL, run_id TEXT NOT NULL, step INTEGER NOT NULL, \
          seq BIGINT NOT NULL, tool TEXT NOT NULL, arguments_json TEXT NOT NULL, \
-         server_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, \
+         server_id TEXT, computer_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, \
          finished INTEGER NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, \
          shell_json TEXT, truncated INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL, \
          error TEXT, image_sha256 TEXT, PRIMARY KEY (action_id))",
@@ -686,6 +686,12 @@ const VERSION_FORTY_STATEMENTS: [&str; 6] = [
     V40_UNSYNCED_DEPLOYMENT_INDEX,
 ];
 
+/// Version 41 records the target Computer of every projected action.
+///
+/// The column is added by [`ensure_v41_action_column`], which both a fresh
+/// database and an upgraded one pass through, so the migration list is empty.
+const VERSION_FORTY_ONE_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -734,6 +740,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     VERSION_THIRTY_EIGHT_STATEMENTS,
     &VERSION_THIRTY_NINE_STATEMENTS,
     &VERSION_FORTY_STATEMENTS,
+    &VERSION_FORTY_ONE_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -816,9 +823,9 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
     .execute(&mut *transaction)
     .await?;
     // SQLite has no mixed-process rollout. The supported direct upgrade window
-    // is N-2, and a v38 -> v40 upgrade still runs the destructive v39
-    // retirement, so both N-2 and N-1 starts admit only this build. Older
-    // direct upgrades keep their existing gate.
+    // is N-2: both N-2 and N-1 starts admit only this build. A database older
+    // than that still upgrades, but keeps its existing reader gate, so an old
+    // build cannot silently read a schema it does not write.
     if stored_min_reader_version.is_none() || version >= SCHEMA_VERSION - 2 {
         sqlx::query(
             "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?) \
@@ -858,6 +865,9 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_message_automation_column(connection).await?;
     ensure_v38_billing_tables(connection).await?;
     ensure_v40_billing_tables(connection).await?;
+    // A database created before version 41 keeps NULL for an action that ran
+    // before the column existed; a replay names the Run's Computer.
+    ensure_v41_action_column(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -990,6 +1000,28 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     Ok(())
 }
 
+/// Adds the target Computer to an action table created before version 41.
+async fn ensure_v41_action_column(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_run_actions'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_run_actions')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !columns.iter().any(|column| column == "computer_id") {
+        sqlx::query("ALTER TABLE proj_run_actions ADD COLUMN computer_id TEXT")
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Creates the schema 38 File-scope projection on an already expanded database.
 ///
 /// A database created before this table existed keeps a projection marker that
@@ -1015,12 +1047,12 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
     }
     // A brand-new or legacy-restored database has no marker to drop; an
     // expanded schema 38 database whose marker already claims a manifest that
-    // promised this table (3 through the current 14) must rebuild.
+    // promised this table (3 through the current 15) must rebuild.
     sqlx::query(
         "DELETE FROM meta WHERE key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
          AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14'))",
+                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15'))",
     )
     .execute(&mut *connection)
     .await?;
@@ -1054,7 +1086,7 @@ async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result
             "DELETE FROM meta WHERE key IN \
              ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
              AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14'))",
+                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15'))",
         )
         .execute(&mut *connection)
         .await?;

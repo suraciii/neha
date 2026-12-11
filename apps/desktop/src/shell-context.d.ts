@@ -29,10 +29,12 @@ export interface ShellContext {
   computerEnv?: () => any;
   computerHome?: () => any;
   computerWorkspaceFor?: (controller: any) => any;
+  connectPhoneFromMenu?: () => any;
   connectLocalComputer?: (key: any) => Promise<any>;
   connectLocalComputerFromMenu?: () => any;
   controllerBusy?: (controller: any) => any;
   controllerDaemonLive?: (controller: any) => any;
+  controllerInUse?: (controller: any, now?: any) => any;
   controllerOnline?: (controller: any) => any;
   createView?: (url: any, entry?: any, kind?: any) => any;
   createWindow?: () => any;
@@ -76,7 +78,7 @@ export interface ShellContext {
   navigationError?: (error: any) => any;
   notePage?: (entry: any, url: any) => any;
   openLocalSpace?: (useLocalComputer: any, useIsolatedComputers?: boolean) => Promise<any>;
-  openPicker?: (anchor: any) => Promise<any>;
+  openPicker?: (anchor: any, locale?: any) => Promise<any>;
   openReleaseNotesFromMenu?: () => Promise<any>;
   openRoot?: (value: any, url?: any, returnKey?: any) => Promise<any>;
   openRootHandoff?: (handoff: any) => Promise<any>;
@@ -94,6 +96,8 @@ export interface ShellContext {
   recoverLocalSpaceAfterAbortedInstall?: () => any;
   refreshPicker?: () => any;
   refreshSpaceLists?: () => any;
+  remoteAccessStatus?: () => any;
+  remoteAccessView?: () => any;
   registerIpc?: () => any;
   rememberRoot?: (value: any) => any;
   removeSpace?: (key: any) => Promise<any>;
@@ -103,6 +107,7 @@ export interface ShellContext {
   reportSupervisorUnavailable?: () => any;
   requestIsLive?: (request: any) => any;
   requestTicket?: (origin: string, cookie: { name: string; value: string }, signal: AbortSignal) => Promise<string>;
+  restartLocalSpace?: () => Promise<any>;
   restartControllerDaemon?: (controller: any) => any;
   resumeComputerControllers?: () => any;
   resumeLocalComputer?: () => any;
@@ -114,6 +119,7 @@ export interface ShellContext {
   selectionFile?: () => any;
   sessionCookieName?: (origin: any) => any;
   sessionIsLive?: (session: any) => any;
+  setRemoteAccess?: (config: any) => Promise<any>;
   setControllerStatus?: (controller: any, status: any) => any;
   setOnline?: (entry: any, online: any) => any;
   settleEntry?: (entry: any, url: any) => any;
@@ -122,7 +128,9 @@ export interface ShellContext {
   showLocalStartFailure?: (error: any) => any;
   showMainWindow?: () => any;
   showMessageDialog?: (options: object) => Promise<any>;
-  showSpace?: (key: any, handoffUrl?: any, fromRoot?: boolean) => Promise<any>;
+  showRemoteAccessSettings?: () => any;
+  showSpace?: (key: any, handoffUrl?: any, fromRoot?: boolean, options?: any) => Promise<any>;
+  sleepBlocker?: any;
   spaceEntries?: () => any;
   spaceEnv?: () => any;
   spaceHome?: () => any;
@@ -142,8 +150,11 @@ export interface ShellContext {
   stopSpace?: () => any;
   syncCatalog?: (force?: boolean) => any;
   syncCatalogNow?: () => Promise<any>;
+  testRemoteAccess?: (origin?: any) => Promise<any>;
   ticketFileFor?: (origin: any) => any;
+  turnOffRemoteAccess?: () => Promise<any>;
   uiDir?: () => any;
+  updateSleepPrevention?: () => any;
   updaterLocalState?: () => any;
   userDataDir?: () => any;
   wait?: (ms: any, signal: any) => any;
@@ -166,6 +177,7 @@ export interface ShellContext {
   PICKER_WIDTH?: any;
   QUIESCE_MAX_ROUNDS?: any;
   READY_GRACE_MS?: any;
+  REMOTE_ACTION_ACTIVE_MS?: any;
   REPO_ROOT?: any;
   SPACES_URL?: any;
   SPACE_STOP_TIMEOUT_MS?: any;
@@ -194,6 +206,7 @@ export interface ShellContext {
   model?: any;
   pairingSessions?: any;
   pickerAnchor?: any;
+  pickerLocale?: any;
   pickerOpen?: any;
   pickerView?: any;
   quitting?: any;

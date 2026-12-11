@@ -145,7 +145,9 @@ impl CommandPlane {
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        Ok(DepartureImpact::for_state(&state, account))
+        Ok(crate::space_backend::departure_impact_for_state(
+            &state, account,
+        ))
     }
 
     /// Stops every Run that acts for one Account or uses one of its Bots.

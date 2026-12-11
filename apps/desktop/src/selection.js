@@ -5,8 +5,81 @@
 // label a Space shows. The shell owns cookies, views, and sessions; this module
 // owns the file's shape and its rules.
 
+const { isIP } = require("node:net");
+
 /** The key the one Local Space's entry uses. */
 const LOCAL_KEY = "local";
+
+/**
+ * The saved Remote Access settings.
+ *
+ * @typedef {{ enabled: boolean, externalOrigin: string, port: number, preventSleep: boolean, trustedProxies: string }} RemoteAccessConfig
+ */
+
+/**
+ * The Remote Access settings before the User changes any of them.
+ *
+ * A file written by a shell that predates Remote Access has no record: it
+ * reads as these defaults, so an upgrade never turns an unreachable public
+ * address or a fixed port on by itself.
+ *
+ * @type {Readonly<RemoteAccessConfig>}
+ */
+const REMOTE_ACCESS_DEFAULTS = Object.freeze({
+  enabled: false,
+  externalOrigin: "",
+  port: 7337,
+  preventSleep: true,
+  trustedProxies: "127.0.0.1,::1",
+});
+/** The smallest and largest fixed port Remote Access may listen on. */
+const REMOTE_ACCESS_PORT_MIN = 1024;
+const REMOTE_ACCESS_PORT_MAX = 65535;
+/** The longest trusted-proxy string the Space accepts. */
+const TRUSTED_PROXIES_MAX = 512;
+/** One DNS label: 1-63 letters, digits, or interior hyphens. */
+const HOSTNAME_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+/** A decimal prefix length without a sign or leading zero. */
+const PREFIX_LENGTH = /^(?:0|[1-9][0-9]*)$/;
+
+/**
+ * Whether one trusted-proxy entry is an IP address, an address with a prefix,
+ * or a DNS hostname the Space's proxy parser accepts.
+ *
+ * @param {string} entry
+ * @returns {boolean}
+ */
+function isTrustedProxyEntry(entry) {
+  const slash = entry.indexOf("/");
+  if (slash !== -1) {
+    if (entry.indexOf("/", slash + 1) !== -1) return false;
+    const address = entry.slice(0, slash);
+    const prefixLength = entry.slice(slash + 1);
+    const family = isIP(address);
+    if (family === 0 || !PREFIX_LENGTH.test(prefixLength)) return false;
+    return Number(prefixLength) <= (family === 4 ? 32 : 128);
+  }
+  if (isIP(entry) !== 0) return true;
+  if (entry.length === 0 || entry.length > 253) return false;
+  return entry.split(".").every((label) => HOSTNAME_LABEL.test(label));
+}
+
+/**
+ * Whether a trusted-proxy string is a CSV list the Space can parse.
+ *
+ * The empty string is a real setting: trust no proxy. In a non-empty list an
+ * empty entry is refused rather than handed to the server, so a typo cannot
+ * widen the trusted set.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function validTrustedProxies(value) {
+  if (typeof value !== "string" || value.length > TRUSTED_PROXIES_MAX) return false;
+  // The Space reads an empty list as trusting no proxy at all.
+  if (value === "") return true;
+  return value.split(",").every(isTrustedProxyEntry);
+}
 
 function isLoopbackHost(hostname) {
   return (
@@ -16,6 +89,198 @@ function isLoopbackHost(hostname) {
     hostname === "::1" ||
     hostname.endsWith(".localhost")
   );
+}
+
+/**
+ * Whether an external address names this computer rather than the proxy that
+ * fronts it. A public HTTPS address on loopback cannot reach a phone.
+ */
+function isExternalHost(hostname) {
+  // A trailing dot names the same DNS host; IPv4-mapped IPv6 can still be
+  // loopback, and a proxy on this machine is not a public address.
+  const host = String(hostname).toLowerCase().replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return false;
+  if (host === "::1" || host === "[::1]") return false;
+  if (host.startsWith("[::ffff:")) return false;
+  if (/^127\./.test(host)) return false;
+  return true;
+}
+
+/**
+ * Canonicalizes the HTTPS origin a reverse proxy serves for this Space.
+ *
+ * The Space repeats the validation and refuses anything else, so this is the
+ * one rule the trusted launcher, the launcher's own start, and the probe share.
+ * The stored form carries no trailing slash: `https://host`, never
+ * `https://host/`.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function normalizeExternalOrigin(value) {
+  let url;
+  try {
+    url = new URL(String(value).trim());
+  } catch {
+    throw new Error("enter a remote address such as https://my-pc.tailnet.ts.net");
+  }
+  if (url.protocol !== "https:") {
+    throw new Error("Remote Access needs an https:// address; the proxy terminates TLS for this Space");
+  }
+  if (url.username || url.password) {
+    throw new Error("the remote address must not carry credentials");
+  }
+  if (!isExternalHost(url.hostname)) {
+    throw new Error("the remote address must not name this computer; use the public HTTPS name the proxy serves");
+  }
+  if (url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("use only the origin: no path, query, or fragment");
+  }
+  // `origin` drops the default port and the trailing slash.
+  return url.origin;
+}
+
+/**
+ * A saved Remote Access record with every field present and usable.
+ *
+ * @returns {RemoteAccessConfig}
+ */
+function emptyRemoteAccess() {
+  return { ...REMOTE_ACCESS_DEFAULTS };
+}
+
+/**
+ * Reads a saved Remote Access record, filling anything missing from the
+ * defaults. A malformed port or proxy list never reaches the Space.
+ *
+ * @param {unknown} value
+ * @returns {RemoteAccessConfig}
+ */
+function readRemoteAccess(value) {
+  if (typeof value !== "object" || value === null) return emptyRemoteAccess();
+  const saved = /** @type {Record<string, any>} */ (value);
+  const port =
+    Number.isInteger(saved.port) &&
+    saved.port >= REMOTE_ACCESS_PORT_MIN &&
+    saved.port <= REMOTE_ACCESS_PORT_MAX
+      ? saved.port
+      : REMOTE_ACCESS_DEFAULTS.port;
+  const trustedProxies =
+    typeof saved.trustedProxies === "string" &&
+    saved.trustedProxies.length <= TRUSTED_PROXIES_MAX &&
+    validTrustedProxies(saved.trustedProxies)
+      ? saved.trustedProxies
+      : REMOTE_ACCESS_DEFAULTS.trustedProxies;
+  let externalOrigin = "";
+  if (typeof saved.externalOrigin === "string" && saved.externalOrigin.trim() !== "") {
+    try {
+      externalOrigin = normalizeExternalOrigin(saved.externalOrigin);
+    } catch {
+      // A hand-edited address the shell cannot use stays empty; the next
+      // start refuses it explicitly instead of starting a broken proxy.
+    }
+  }
+  return {
+    enabled: saved.enabled === true,
+    externalOrigin,
+    port,
+    preventSleep: saved.preventSleep !== false,
+    trustedProxies,
+  };
+}
+
+/**
+ * The Remote Access settings a saved model holds.
+ *
+ * @param {{ remoteAccess?: unknown } | null | undefined} model
+ * @returns {RemoteAccessConfig}
+ */
+function remoteAccessConfig(model) {
+  return readRemoteAccess(model?.remoteAccess);
+}
+
+/** Whether two Remote Access records ask for the same launch. */
+function sameRemoteAccess(left, right) {
+  const a = readRemoteAccess(left);
+  const b = readRemoteAccess(right);
+  return (
+    a.enabled === b.enabled &&
+    a.externalOrigin === b.externalOrigin &&
+    a.port === b.port &&
+    a.preventSleep === b.preventSleep &&
+    a.trustedProxies === b.trustedProxies
+  );
+}
+
+/**
+ * Checks Remote Access settings a trusted page asked to save.
+ *
+ * Returns the canonical record or a sentence the page shows as written. A
+ * disabled record ignores the address but keeps the last usable one, so
+ * turning Remote Access back on starts from where the User left it.
+ *
+ * @param {unknown} input
+ * @param {unknown} [previous]
+ * @returns {{ ok: true, config: RemoteAccessConfig } | { ok: false, message: string }}
+ */
+function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
+  const prior = readRemoteAccess(previous);
+  const source = /** @type {Record<string, any>} */ (
+    typeof input === "object" && input !== null ? input : {}
+  );
+  const enabled = source.enabled === true;
+  const port = source.port === undefined ? prior.port : source.port;
+  if (!Number.isInteger(port) || port < REMOTE_ACCESS_PORT_MIN || port > REMOTE_ACCESS_PORT_MAX) {
+    return {
+      ok: false,
+      message: `Choose a port between ${REMOTE_ACCESS_PORT_MIN} and ${REMOTE_ACCESS_PORT_MAX}`,
+    };
+  }
+  const trustedProxies =
+    source.trustedProxies === undefined ? prior.trustedProxies : source.trustedProxies;
+  if (
+    typeof trustedProxies !== "string" ||
+    trustedProxies.length > TRUSTED_PROXIES_MAX ||
+    !validTrustedProxies(trustedProxies)
+  ) {
+    return {
+      ok: false,
+      message:
+        "The trusted proxies must be a comma-separated list of IP addresses, IP/prefix ranges, or hostnames (for example 127.0.0.1,::1), at most 512 characters.",
+    };
+  }
+  const preventSleep =
+    source.preventSleep === undefined ? prior.preventSleep : source.preventSleep === true;
+  /** @type {string} */
+  let externalOrigin;
+  if (enabled) {
+    const candidate = source.externalOrigin === undefined ? prior.externalOrigin : source.externalOrigin;
+    try {
+      externalOrigin = normalizeExternalOrigin(candidate);
+    } catch (error) {
+      return { ok: false, message: error.message };
+    }
+  } else {
+    // Keep the last usable address even while a partly typed field is left
+    // behind: a disable must not erase what turning it on again needs.
+    externalOrigin = prior.externalOrigin;
+    if (typeof source.externalOrigin === "string" && source.externalOrigin.trim() !== "") {
+      try {
+        externalOrigin = normalizeExternalOrigin(source.externalOrigin);
+      } catch {
+        // Fall back to the saved address below.
+      }
+    }
+  }
+  return {
+    ok: true,
+    config: { enabled, externalOrigin, port, preventSleep, trustedProxies },
+  };
+}
+
+/** Writes one normalized Remote Access record into the saved model. */
+function withRemoteAccess(model, config) {
+  return { ...model, remoteAccess: readRemoteAccess(config) };
 }
 
 function normalizeRemoteUrl(value) {
@@ -54,7 +319,15 @@ function probeUrl(origin) {
 
 /** A saved list with nothing in it. */
 function emptyModel() {
-  return { local: null, remotes: [], dismissed: [], roots: [], last: null, quitOnClose: false };
+  return {
+    local: null,
+    remotes: [],
+    dismissed: [],
+    roots: [],
+    last: null,
+    quitOnClose: false,
+    remoteAccess: emptyRemoteAccess(),
+  };
 }
 
 /**
@@ -344,6 +617,8 @@ function readV3(body) {
 
 function readV2(body) {
   const model = emptyModel();
+  // A file from before Remote Access existed reads the defaults.
+  model.remoteAccess = readRemoteAccess(body.remoteAccess);
   if (body.local && typeof body.local === "object") {
     model.local = {
       localComputer: body.local.localComputer === true,
@@ -414,6 +689,7 @@ function readLast(value, model) {
 function serialize(model) {
   const body = { version: 3 };
   if (model.quitOnClose === true) body.quitOnClose = true;
+  body.remoteAccess = readRemoteAccess(model.remoteAccess);
   if (model.local) {
     body.local = {
       localComputer: model.local.localComputer === true,
@@ -736,22 +1012,27 @@ function catalogRoots(model) {
 
 module.exports = {
   LOCAL_KEY,
+  REMOTE_ACCESS_DEFAULTS,
   addressOf,
   canonicalRootLogin,
   canonicalLocalRedirect,
   catalogRoots,
   emptyModel,
+  emptyRemoteAccess,
   evictionVictim,
   hostedRootFor,
   isLoopbackHost,
+  normalizeExternalOrigin,
   nextAfterRemoval,
   normalizeRemoteUrl,
   originKey,
   probeUrl,
+  readRemoteAccess,
   isSpaceCookie,
   isHostCookie,
   isRootEntryPath,
   readModel,
+  remoteAccessConfig,
   remoteIndexOf,
   rememberedRemoteUrl,
   rename,
@@ -762,12 +1043,15 @@ module.exports = {
   rootNavigationAllowed,
   serialize,
   setQuitOnClose,
+  sameRemoteAccess,
   settledRemoteUrl,
   spaceEntries,
   spaceHost,
   spaceLabel,
   remoteLocalComputer,
   setRemoteLocalComputer,
+  validateRemoteAccess,
+  withRemoteAccess,
   withLocal,
   withIsolatedComputers,
   withRemote,

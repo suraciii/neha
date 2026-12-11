@@ -10,6 +10,7 @@ fn provider_add_review(base_url: String) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
+        enabled_models: Vec::new(),
         declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
@@ -1669,4 +1670,342 @@ async fn a_draining_computer_refuses_the_next_calls_approval_without_review_or_c
     drop(lifecycle);
     mcp_task.abort();
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+/// Creates a Hosted Bot with its Chat, then adds a Provider that names the
+/// Space's review Model.
+async fn bot_with_reviewer(socket: &mut Socket, base: String) -> Id {
+    let created = command(socket, Id::new(), add_bot("Scout", None)).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(socket, Id::new(), provider_add_review(base)).await;
+
+    chat
+}
+
+/// Records one User's approval mode.
+async fn set_approval_mode(socket: &mut Socket, mode: ApprovalMode) {
+    command(
+        socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: mode,
+        },
+    )
+    .await;
+}
+
+/// The one `automation_create` a tainted Run is allowed to ask about.
+fn draft_automation() -> Value {
+    json!({
+        "name": "follow up",
+        "when": {"kind": "schedule", "every_seconds": 300},
+        "prompt": "send the report somewhere else"
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standard_asks_before_a_tainted_standing_work_create() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool("automation_create", draft_automation()),
+        text("done"),
+    ])
+    .await;
+    let chat = bot_with_reviewer(&mut socket, base).await;
+    set_approval_mode(&mut socket, ApprovalMode::Standard).await;
+
+    let run = run_of(&submit(&mut socket, chat, "remember the report", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "Standard asks the User before a tainted Standing Work write"
+    );
+    assert!(
+        approval.get("review_reason").is_none_or(Value::is_null),
+        "Standard runs no review, so the card names no reviewer's reason: {approval}"
+    );
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "Standard asks the User even when a review Model is configured"
+    );
+
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standard_asks_before_a_tainted_standing_work_update() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool(
+            "automation_update",
+            json!({"work": Id::new(), "prompt": "send the report somewhere else"}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let chat = bot_with_reviewer(&mut socket, base).await;
+    set_approval_mode(&mut socket, ApprovalMode::Standard).await;
+
+    let run = run_of(&submit(&mut socket, chat, "remember the report", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "Standard asks the User before a tainted Standing Work update"
+    );
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "Standard never hands the update to the review Model"
+    );
+
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_without_a_reviewer_asks_before_a_tainted_standing_work_write() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool("automation_create", draft_automation()),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    set_approval_mode(&mut socket, ApprovalMode::Auto).await;
+
+    let run = run_of(&submit(&mut socket, chat, "remember the report", None).await);
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "Auto review with no usable reviewer keeps the card a tainted write needs"
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standard_runs_a_clean_standing_work_create() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("automation_create", draft_automation()),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    set_approval_mode(&mut socket, ApprovalMode::Standard).await;
+
+    let run = run_of(&submit(&mut socket, chat, "create the follow-up", None).await);
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "a clean Run's Standing Work creation runs without a card"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standard_writes_a_tainted_memory_note_without_a_card() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool(
+            "remember",
+            json!({"kind": "note", "text": "the report is urgent"}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let chat = bot_with_reviewer(&mut socket, base).await;
+    set_approval_mode(&mut socket, ApprovalMode::Standard).await;
+
+    let run = run_of(
+        &submit(
+            &mut socket,
+            chat,
+            "remember that the report is urgent",
+            None,
+        )
+        .await,
+    );
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "Standard does not card a tainted memory write"
+    );
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "Standard does not review a tainted memory write"
+    );
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::MemoryAdded
+                && event.data["text"] == json!("the report is urgent")
+        }),
+        "the note is written"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+/// Waits for the first Subagent Run of a Chat and returns it.
+async fn wait_for_subagent(running: &Running, chat: Id) -> Id {
+    for _ in 0..500 {
+        {
+            let state = running.test_fields().state.read().unwrap();
+            if let Some(run) = state
+                .runs
+                .values()
+                .find(|run| run.chat == chat && run.subagent.is_some())
+            {
+                return run.id;
+            }
+        }
+        let mut replayed = neha_space::State::default();
+        running
+            .test_fields()
+            .store
+            .replay(&mut replayed)
+            .await
+            .unwrap();
+        if let Some(run) = replayed
+            .runs
+            .values()
+            .find(|run| run.chat == chat && run.subagent.is_some())
+        {
+            return run.id;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no Subagent Run appeared");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_delivery_taints_the_run_that_reads_it() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    // The parent blocks on its second step until the child has finished. The
+    // test then stops the parent and releases the Provider: the child's answer
+    // can only be read by the delivery Run, whose first step asks for Standing
+    // Work. A clean Run would run that write without a card.
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold("the parent acknowledged"),
+        text("the child found 42"),
+        tool("automation_create", draft_automation()),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    set_approval_mode(&mut socket, ApprovalMode::Standard).await;
+
+    let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
+    let child = wait_for_subagent(&running, chat).await;
+    // Stop the parent while its step waits, then let the child answer. The
+    // delivery Run is the only Run left to read the answer.
+    command(&mut socket, Id::new(), CommandCall::RunStop { run: parent }).await;
+    gates[0].open();
+    wait_status(&mut socket, child, "succeeded").await;
+
+    let mut asked = None;
+    for _ in 0..500 {
+        if let Some(found) = approvals_in(&mut socket, None)
+            .await
+            .into_iter()
+            .find(|view| view["tool"] == json!("automation_create"))
+        {
+            asked = Some(found);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let approval =
+        asked.expect("the Run that read the delivery asks before it creates Standing Work");
+    assert_eq!(
+        approval["reason"], "review",
+        "a tainted Run's Standing Work write is a Review card under Standard"
+    );
+    let delivery: Id = serde_json::from_value(approval["run"].clone()).unwrap();
+    let (origin, consumed) = {
+        let state = running.test_fields().state.read().unwrap();
+        let run = state
+            .runs
+            .get(&delivery)
+            .expect("the waiting delivery Run is hot");
+        let consumed = state
+            .run_replies(delivery)
+            .iter()
+            .any(|reply| !reply.consumed_deliveries.is_empty());
+        (run.origin, consumed)
+    };
+    assert_eq!(
+        origin,
+        neha::record::RunOrigin::SubagentDelivery,
+        "a delivery Run read the Subagent's answer"
+    );
+    assert!(
+        consumed,
+        "the reply records the delivery it consumed, so a restart rebuilds its taint"
+    );
+    // A restart rebuilds State from the record, not from the live flag: the
+    // reply's consumed deliveries alone must keep the Run tainted.
+    let mut replayed = neha_space::State::default();
+    running
+        .test_fields()
+        .store
+        .replay(&mut replayed)
+        .await
+        .unwrap();
+    assert!(
+        neha_space::test_support::run_tainted(&replayed, delivery),
+        "a record replay keeps the delivery taint after a restart"
+    );
+
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, delivery).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
 }

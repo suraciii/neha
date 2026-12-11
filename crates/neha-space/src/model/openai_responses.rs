@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::{
     ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError, ProviderProtocol,
     Reasoning, ReasoningCapture, Usage, image_data_url, protocol_wire, provider_error,
-    says_input_too_long, send, send_response,
+    rejects_named_field, rejects_parameter, says_input_too_long, send_response,
 };
 
 pub(super) async fn openai_responses(
@@ -21,29 +21,46 @@ pub(super) async fn openai_responses(
     reasoning: &Reasoning,
 ) -> Result<ChatReply, ModelError> {
     let url = format!("{}/responses", request.base_url.trim_end_matches('/'));
-    let body = responses_body(request, reasoning, true);
-    let response = match send_response(
-        client.post(&url)?.bearer_auth(request.api_key).json(&body),
-        request,
-    )
-    .await
-    {
-        Ok(response) => response,
-        Err((Some(status), error))
-            if status == reqwest::StatusCode::BAD_REQUEST
-                && reasoning.effort().is_some()
-                && rejects_reasoning_summary(&error) =>
+    let mut include_summary = true;
+    let mut include_cache_key = request.cache_key.is_some();
+    let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
+    // Each optional control degrades at most once, in the order the endpoint
+    // names them; an endpoint that refuses two fields still gets a request
+    // without both instead of stopping at the first fallback.
+    let response = loop {
+        let body = responses_body(
+            request,
+            reasoning,
+            include_summary,
+            include_cache_key,
+            include_disabled_tools,
+        );
+        match send_response(
+            client.post(&url)?.bearer_auth(request.api_key).json(&body),
+            request,
+        )
+        .await
         {
-            // The successful stream has not been touched. Retry this same
-            // request once without the optional summary control.
-            let body = responses_body(request, reasoning, false);
-            send(
-                client.post(&url)?.bearer_auth(request.api_key).json(&body),
-                request,
-            )
-            .await?
+            Ok(response) => break response,
+            Err((Some(status), error)) if status == reqwest::StatusCode::BAD_REQUEST => {
+                // Drop only the fields this endpoint names; the successful
+                // stream has not been touched.
+                let rejected_summary = include_summary
+                    && reasoning.effort().is_some()
+                    && rejects_reasoning_summary(&error);
+                let rejected_cache_key =
+                    include_cache_key && rejects_named_field(&error, "prompt_cache_key");
+                let rejected_tools =
+                    include_disabled_tools && rejects_named_field(&error, "tool_choice");
+                if !rejected_summary && !rejected_cache_key && !rejected_tools {
+                    return Err(error);
+                }
+                include_summary &= !rejected_summary;
+                include_cache_key &= !rejected_cache_key;
+                include_disabled_tools &= !rejected_tools;
+            }
+            Err((_, error)) => return Err(error),
         }
-        Err((_, error)) => return Err(error),
     };
 
     read_responses_stream(response, request).await
@@ -137,25 +154,6 @@ fn names_summary_word(text: &str) -> bool {
     false
 }
 
-fn rejects_parameter(text: &str) -> bool {
-    [
-        "unsupported",
-        "unknown field",
-        "unknown parameter",
-        "unknown_parameter",
-        "unknown_field",
-        "unsupported_parameter",
-        "unrecognized",
-        "not supported",
-        "does not support",
-        "invalid parameter",
-        "extra inputs",
-        "extra_forbidden",
-    ]
-    .iter()
-    .any(|marker| text.contains(marker))
-}
-
 /// Whether a Responses error inside the stream is worth retrying.
 fn responses_error_retryable(value: &Value) -> bool {
     let code = value
@@ -180,6 +178,10 @@ struct ResponsesBody<'a> {
     input: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<ResponsesTool<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<&'a str>,
     stream: bool,
     max_output_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -257,6 +259,8 @@ fn responses_body<'a>(
     request: &'a ChatRequest<'_>,
     reasoning: &Reasoning,
     include_summary: bool,
+    include_cache_key: bool,
+    include_disabled_tools: bool,
 ) -> ResponsesBody<'a> {
     let mut system_texts = Vec::new();
     let mut normalized: Vec<Vec<Value>> = Vec::with_capacity(request.messages.len());
@@ -343,6 +347,9 @@ fn responses_body<'a>(
             parameters: &tool.parameters,
         })
         .collect();
+    // A private call that an endpoint refused gets no tools at all: sending
+    // them back without `tool_choice: none` would let the Model call one.
+    let tools_off = request.disable_tools && !request.tools.is_empty();
     ResponsesBody {
         model: request.model,
         instructions: if system.is_empty() {
@@ -351,7 +358,17 @@ fn responses_body<'a>(
             Some(system)
         },
         input: normalized.into_iter().flatten().collect(),
-        tools,
+        tools: if tools_off && !include_disabled_tools {
+            Vec::new()
+        } else {
+            tools
+        },
+        tool_choice: (tools_off && include_disabled_tools).then_some("none"),
+        prompt_cache_key: if include_cache_key {
+            request.cache_key.as_deref()
+        } else {
+            None
+        },
         stream: true,
         max_output_tokens: request.max_output,
         reasoning: reasoning.effort().map(|effort| ResponsesReasoning {

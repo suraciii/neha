@@ -162,6 +162,8 @@ pub(crate) fn hydrate_hot_state_checked(
                     supports_cwd: local,
                     path_style: neha::folder::PathStyle::default(),
                     sandboxed,
+                    home_bots: Vec::new(),
+                    granted_bots: Vec::new(),
                 };
                 state.computers.insert(view.id, view);
             }
@@ -328,6 +330,7 @@ pub(crate) fn hydrate_hot_state_checked(
                         grants: access.grants,
                         read_grants: access.read_grants,
                         cwd_writable: access.cwd_writable,
+                        computers: access.computers,
                     }),
                     steps: Vec::new(),
                     actions: Vec::new(),
@@ -455,6 +458,9 @@ pub(crate) fn hydrate_hot_state_checked(
                     .first_use_allowed
                     .insert((dto.bot, dto.user, dto.computer));
             }
+            EntityPayload::ComputerGrant(dto) => {
+                state.computer_grants.insert((dto.computer, dto.bot));
+            }
             EntityPayload::ScriptRun(dto) => {
                 state
                     .script_runs
@@ -469,7 +475,7 @@ pub(crate) fn hydrate_hot_state_checked(
                 state.screen_runs.insert(dto.run);
             }
             EntityPayload::AppControlRun(dto) => {
-                state.app_control_runs.insert(dto.run);
+                state.app_control_runs.insert((dto.run, dto.computer));
             }
             EntityPayload::OwnerComputer(dto) => {
                 state
@@ -1116,6 +1122,11 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
         "first_use_allowed",
         hydrated.first_use_allowed,
         replayed.first_use_allowed
+    );
+    check_eq!(
+        "computer_grants",
+        hydrated.computer_grants,
+        replayed.computer_grants
     );
     check_eq!("script_runs", hydrated.script_runs, replayed.script_runs);
     check_eq!("mcp_calls", hydrated.mcp_calls, replayed.mcp_calls);

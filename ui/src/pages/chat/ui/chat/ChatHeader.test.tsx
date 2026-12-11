@@ -327,6 +327,20 @@ describe("ChatHeader Subagent panel", () => {
     flush(() => fireEvent.click(trigger));
     flush(() => view.setConversationId("h2"));
     expect(panel()).toBeNull();
+
+    // Focusing an embedded iframe (such as an AppCard) blurs the host window;
+    // the popover must close instead of staying stranded over the iframe.
+    flush(() => fireEvent.click(trigger));
+    expect(panel()).not.toBeNull();
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    try {
+      frame.focus();
+      flush(() => window.dispatchEvent(new Event("blur")));
+      expect(panel()).toBeNull();
+    } finally {
+      frame.remove();
+    }
   });
 });
 

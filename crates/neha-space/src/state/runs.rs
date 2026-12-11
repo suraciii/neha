@@ -266,6 +266,7 @@ where
         grants: data.grants,
         read_grants: data.read_grants,
         cwd_writable: data.cwd_writable,
+        computers: data.computers,
     });
     Ok(())
 }
@@ -389,12 +390,14 @@ where
     )?;
     let group = state.group(&run.chat).is_some();
     let bot = run.bot;
-    let pair = run.computer.map(|computer| (computer, bot));
+    // An action a record wrote before a Run could reach more than one
+    // Computer has no target of its own; the Run's Computer answers for it.
+    let target = data.computer.or(run.computer);
+    let pair = target.map(|computer| (computer, bot));
     // Only a Local Computer gates a skill's first script run. A Hosted
     // Computer's scripts run without a consent, so their actions must not
     // grant the Acting User a Local script's first-run answer.
-    let local = run
-        .computer
+    let local = target
         .or_else(|| state.bot(&bot).map(|bot| bot.computer))
         .and_then(|computer| state.computer(&computer))
         .is_some_and(|computer| computer.kind == "local");
@@ -432,6 +435,9 @@ where
         tool: data.tool,
         arguments: data.arguments.clone(),
         server: data.server,
+        // The view keeps only the target a record wrote. A Home action stays
+        // `None`, which is what every reader before Grants saw.
+        computer: data.computer,
         skill: data.skill,
         script: data.script,
         script_sha256: data.script_sha256,
@@ -718,6 +724,7 @@ where
             text: data.text,
             answer: data.answer,
             request: data.request,
+            computer: data.computer.or(run.computer),
         },
     )?;
     // The wait records the calls its step skipped before it, so

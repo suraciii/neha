@@ -7,8 +7,8 @@ name: CI
 # Cluster chaos runs on PRs only when failover, schema rollout, hosting,
 # gateway, or toolchain paths change (or the `run-chaos` label is already
 # attached when opened/pushed/reopened), and on every Rust push to main.
-# Main also runs the macOS and MSRV checks when platform code changed, and the
-# Windows check when platform or desktop code changed.
+# Post-merge macOS, Windows, and MSRV checks run in cross-platform.yml so slow
+# platform runners never stall main's Linux checks and cache updates.
 # Packaging runs in nightly.yml.
 on:
   push:
@@ -45,7 +45,6 @@ jobs:
       desktop: ${{ steps.classify.outputs.desktop }}
       android: ${{ steps.classify.outputs.android }}
       deploy: ${{ steps.classify.outputs.deploy }}
-      platform: ${{ steps.classify.outputs.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -135,8 +134,8 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  rust-checks:
-    name: Rust checks
+  rust-lint:
+    name: Rust lint
     needs: preflight
     if: needs.preflight.outputs.rust == 'true'
     # A merged main push can use a trusted self-hosted Linux runner. Pull
@@ -164,7 +163,7 @@ jobs:
           # Only main writes the cache. Pull-request and merge-group runs
           # restore it, avoiding new pull-request-specific entries as
           # concurrency rises.
-          shared-key: rust-checks-v2
+          shared-key: rust-lint-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install just and cargo-deny
@@ -172,15 +171,15 @@ jobs:
         with:
           tool: just,cargo-deny
 
-      - name: Run Rust checks with evidence
-        run: just verify "$RUNNER_TEMP/verification" checks-rust
+      - name: Run Rust lint checks with evidence
+        run: just verify "$RUNNER_TEMP/verification" checks-rust-lint
 
       - name: Publish timing summary
         if: always()
         run: |
           if [ -f "$RUNNER_TEMP/verification/timeline.log" ]; then
             {
-              echo "### Rust checks timings"
+              echo "### Rust lint timings"
               echo '```'
               cat "$RUNNER_TEMP/verification/timeline.log"
               echo '```'
@@ -191,7 +190,58 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verification-rust-checks
+          name: verification-rust-lint
+          path: ${{ runner.temp }}/verification
+          retention-days: 7
+          if-no-files-found: error
+
+  rust-build:
+    name: Rust build & docs
+    needs: preflight
+    if: needs.preflight.outputs.rust == 'true'
+    # Same runner policy as Rust lint.
+    runs-on: ${{ github.event_name == 'push' && vars.CI_MAIN_SELF_HOSTED == 'true' && fromJSON('["self-hosted","linux","x64","neha-main"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust-build-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install just
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just
+
+      - name: Run Rust build, wire-types, and doc checks with evidence
+        run: just verify "$RUNNER_TEMP/verification" checks-rust-build
+
+      - name: Publish timing summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/verification/timeline.log" ]; then
+            {
+              echo "### Rust build & docs timings"
+              echo '```'
+              cat "$RUNNER_TEMP/verification/timeline.log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Preserve verification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-rust-build
           path: ${{ runner.temp }}/verification
           retention-days: 7
           if-no-files-found: error
@@ -343,7 +393,7 @@ jobs:
   # stable while allowing individual domains to skip cleanly.
   checks:
     name: Checks
-    needs: [preflight, rust-checks, ui-checks, shells-deploy]
+    needs: [preflight, rust-lint, rust-build, ui-checks, shells-deploy]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -351,7 +401,8 @@ jobs:
       - name: Verify required check jobs
         env:
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
-          RUST_RESULT: ${{ needs.rust-checks.result }}
+          RUST_LINT_RESULT: ${{ needs.rust-lint.result }}
+          RUST_BUILD_RESULT: ${{ needs.rust-build.result }}
           UI_RESULT: ${{ needs.ui-checks.result }}
           SHELLS_DEPLOY_RESULT: ${{ needs.shells-deploy.result }}
         run: |
@@ -362,7 +413,8 @@ jobs:
           fi
           failed=0
           for pair in \
-            "Rust checks:$RUST_RESULT" \
+            "Rust lint:$RUST_LINT_RESULT" \
+            "Rust build & docs:$RUST_BUILD_RESULT" \
             "UI checks:$UI_RESULT" \
             "Shells & deploy:$SHELLS_DEPLOY_RESULT"; do
             name="${pair%%:*}"
@@ -383,7 +435,7 @@ jobs:
     name: Tests
     needs: preflight
     if: needs.preflight.outputs.rust == 'true'
-    # Same runner policy as Rust checks.
+    # Same runner policy as Rust lint and Rust build & docs.
     runs-on: ${{ github.event_name == 'push' && vars.CI_MAIN_SELF_HOSTED == 'true' && fromJSON('["self-hosted","linux","x64","neha-main"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     services:
@@ -563,6 +615,9 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Keep chaos on its own job-scoped key: `-p neha-app --all-features`
+          # unifies a different feature set than `Tests`'s workspace build, so
+          # sharing a read-only cache would miss 40 third-party dependency crates.
           key: test-profile-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -591,161 +646,3 @@ jobs:
           path: ${{ runner.temp }}/verification
           retention-days: 7
           if-no-files-found: error
-
-  macos:
-    name: macOS check
-    needs: preflight
-    # Checked after merge so pull requests stay on Linux and do not consume the
-    # five macOS runner slots. Skipped when only docs or non-platform files changed.
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.preflight.outputs.platform == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 35
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Restore Cargo cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: test-profile-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Record macOS version and Seatbelt availability
-        run: |
-          sw_vers
-          uname -rm
-          test -x /usr/bin/sandbox-exec
-
-      - name: Check the Rust workspace
-        run: cargo check --locked --workspace --all-targets --all-features
-      - name: Exercise the macOS stdio MCP Seatbelt
-        run: cargo test --locked -p neha-space --lib --all-features mcp::stdio
-      - name: Exercise the macOS Local Computer fence and live permissions
-        run: 'cargo test --locked -p neha-computer --lib local::'
-
-      - name: Probe and request a frame without Screen Recording access
-        run: |
-          cargo build --locked --bin neha
-          dir=$(mktemp -d /private/tmp/neha-watch.XXXXXX)
-          chmod 755 "$dir"
-          cp target/debug/neha eng/test_headless_watch.py "$dir/"
-          cd "$dir"
-          sudo -u nobody /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha"
-          /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha" --sandbox
-
-  # Windows-only code is checked after merge. The desktop shell's Node suite
-  # runs here because Windows is the only platform whose process launcher
-  # differs, so a desktop change is exercised on Windows too; the Rust steps
-  # stay platform-conditional so a desktop-only merge does not rebuild them.
-  windows:
-    name: Windows check
-    needs: preflight
-    if: >-
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      (needs.preflight.outputs.platform == 'true' || needs.preflight.outputs.desktop == 'true')
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install pnpm
-        if: needs.preflight.outputs.desktop == 'true'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 11.21.0
-
-      - name: Install Node
-        if: needs.preflight.outputs.desktop == 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-
-      - name: Install the desktop shell's dependencies
-        if: needs.preflight.outputs.desktop == 'true'
-        run: pnpm --dir apps/desktop install --frozen-lockfile
-
-      - name: Test the desktop shell
-        if: needs.preflight.outputs.desktop == 'true'
-        run: pnpm --dir apps/desktop test
-
-      - name: Restore Cargo cache
-        if: needs.preflight.outputs.platform == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: test-profile-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Check the Rust workspace
-        if: needs.preflight.outputs.platform == 'true'
-        run: cargo check --locked --workspace
-
-      - name: Test the Windows runtime
-        if: needs.preflight.outputs.platform == 'true'
-        run: cargo test --locked -p neha-computer --test it --all-features
-
-      - name: Test Windows Local grant updates on the daemon channel
-        if: needs.preflight.outputs.platform == 'true'
-        run: cargo test --locked -p neha-app --lib --all-features windows_screen_action_reconciles_grants_after_file_transfers
-
-      - name: Probe and request a frame in noninteractive Session 0
-        if: needs.preflight.outputs.platform == 'true'
-        shell: pwsh
-        run: |
-          cargo build --locked --bin neha
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $log = Join-Path $env:RUNNER_TEMP 'headless-watch.log'
-          $argsForProbe = '"{0}" "{1}" "{2}"' -f (Resolve-Path eng/test_headless_watch.py), (Resolve-Path target/debug/neha.exe), $log
-          $action = New-ScheduledTaskAction -Execute (Get-Command python.exe).Source -Argument $argsForProbe
-          $task = Register-ScheduledTask -TaskName NehaHeadlessWatch -Action $action -User SYSTEM
-          try {
-            $task | Start-ScheduledTask
-            $limit = (Get-Date).AddMinutes(1)
-            do {
-              Start-Sleep -Milliseconds 500
-              $info = $task | Get-ScheduledTaskInfo
-            } while ($info.LastTaskResult -in @(267009, 267011) -and (Get-Date) -lt $limit)
-            if (!(Test-Path $log)) { throw "Python probe did not write diagnostics (task exit $($info.LastTaskResult))" }
-            Get-Content $log
-            if ($info.LastTaskResult -ne 0) { throw "Headless probe exited $($info.LastTaskResult)" }
-          } finally { $task | Unregister-ScheduledTask -Confirm:$false }
-
-  # The workspace promises rust-version 1.94 in Cargo.toml. This job checks that
-  # promise with the oldest toolchain the manifest names. Like the Windows
-  # check, it runs after the merge rather than on every pull request.
-  msrv:
-    name: Minimum supported Rust
-    needs: preflight
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.preflight.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      # Overrides the toolchain in rust-toolchain.toml for this job.
-      RUSTUP_TOOLCHAIN: 1.94.0
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install the minimum supported Rust
-        run: rustup toolchain install 1.94.0 --profile minimal
-
-      - name: Restore Cargo cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: msrv-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Check the Rust workspace
-        run: cargo check --locked --workspace

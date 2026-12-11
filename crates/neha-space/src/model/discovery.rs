@@ -59,6 +59,61 @@ pub(crate) enum DiscoveryError {
     InvalidListing,
 }
 
+/// Whether a discovery error means the endpoint answered without a readable
+/// `/models` listing, rather than an auth, network, or policy failure.
+pub(crate) fn is_unsupported_listing(error: &DiscoveryError) -> bool {
+    matches!(
+        error,
+        DiscoveryError::InvalidListing
+            | DiscoveryError::InvalidJson
+            | DiscoveryError::HttpStatus(404 | 405 | 501)
+    )
+}
+
+/// Whether a discovered Model identifier looks like a conversational LLM
+/// rather than a dedicated media, audio, embedding, or moderation endpoint.
+///
+/// Endpoints such as OpenAI's `/v1/models` mix chat Models with embeddings,
+/// TTS/STT, image/video generators, and moderation utilities. Filtering these
+/// clear non-chat families keeps live discovery focused while never blocking
+/// manual Model declarations or catalog entries known to call tools.
+pub(crate) fn is_likely_chat_model(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const SUBSTRINGS: &[&str] = &[
+        "embed",
+        "whisper",
+        "transcrib",
+        "audio",
+        "realtime",
+        "dall-e",
+        "gpt-image",
+        "imagen",
+        "moderation",
+        "rerank",
+        "stable-diffusion",
+        "text-to-speech",
+        "speech-to-text",
+        "davinci",
+        "babbage",
+        "turbo-instruct",
+        "computer-use",
+    ];
+    if SUBSTRINGS.iter().any(|needle| lower.contains(needle)) {
+        return false;
+    }
+    !lower
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|token| {
+            matches!(
+                token,
+                "tts" | "flux" | "sora" | "veo" | "ocr" | "image" | "video"
+            )
+        })
+}
+
 /// Fetches one page of Models from an OpenAI- or Anthropic-compatible endpoint.
 pub(crate) async fn discover_models(
     base_url: &str,
@@ -587,5 +642,76 @@ mod tests {
 
         let public = listing_url("https://8.8.8.8/v1", ProviderProtocol::ChatCompletions).unwrap();
         ensure_destination_allowed(&public).unwrap();
+    }
+
+    #[test]
+    fn non_chat_utility_models_are_filtered_without_blocking_chat_models() {
+        for keep in [
+            "gpt-5.4",
+            "gpt-4o",
+            "o3-mini",
+            "claude-sonnet-4-6",
+            "deepseek-chat",
+            "deepseek-reasoner",
+            "qwen3-vl-plus",
+            "gemini-2.5-pro",
+        ] {
+            assert!(
+                super::is_likely_chat_model(keep),
+                "chat model {keep:?} should pass"
+            );
+        }
+        for skip in [
+            "text-embedding-3-large",
+            "whisper-1",
+            "tts-1",
+            "tts-1-hd",
+            "gpt-4o-audio-preview",
+            "gpt-4o-realtime-preview",
+            "dall-e-3",
+            "gpt-image-1",
+            "omni-moderation-latest",
+            "bge-reranker-v2-m3",
+            "sora-2",
+            "babbage-002",
+            "davinci-002",
+            "gpt-3.5-turbo-instruct",
+            "mistral-ocr-latest",
+        ] {
+            assert!(
+                !super::is_likely_chat_model(skip),
+                "non-chat utility {skip:?} should be filtered"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_listing_never_matches_auth_or_transport_failures() {
+        assert!(super::is_unsupported_listing(
+            &DiscoveryError::InvalidListing
+        ));
+        assert!(super::is_unsupported_listing(&DiscoveryError::InvalidJson));
+        assert!(super::is_unsupported_listing(&DiscoveryError::HttpStatus(
+            404
+        )));
+        assert!(super::is_unsupported_listing(&DiscoveryError::HttpStatus(
+            405
+        )));
+        assert!(super::is_unsupported_listing(&DiscoveryError::HttpStatus(
+            501
+        )));
+        assert!(!super::is_unsupported_listing(&DiscoveryError::HttpStatus(
+            401
+        )));
+        assert!(!super::is_unsupported_listing(&DiscoveryError::HttpStatus(
+            403
+        )));
+        assert!(!super::is_unsupported_listing(&DiscoveryError::HttpStatus(
+            500
+        )));
+        assert!(!super::is_unsupported_listing(&DiscoveryError::Transport));
+        assert!(!super::is_unsupported_listing(
+            &DiscoveryError::AddressNotAllowed
+        ));
     }
 }

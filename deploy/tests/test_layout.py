@@ -81,6 +81,28 @@ class DeploymentLayoutTests(unittest.TestCase):
             single = (ROOT / relative).read_text(encoding="utf-8")
             self.assertIn('name: NEHA_MULTI_SPACE\n              value: "0"', single)
 
+    def test_cluster_host_and_single_space_manifests_state_admission_and_mail(
+        self,
+    ) -> None:
+        host = (ROOT / "k8s/overlays/cluster/host.yaml").read_text(encoding="utf-8")
+        base = (ROOT / "k8s/base/space.yaml").read_text(encoding="utf-8")
+        for manifest in (host, base):
+            self.assertIn(
+                'name: NEHA_REGISTRATION_MODE\n              value: "invite_only"',
+                manifest,
+            )
+            self.assertIn(
+                'name: NEHA_DEFAULT_SPACE_QUOTA\n              value: "1"',
+                manifest,
+            )
+        # The Host Pod is the one that registers Accounts and sends email, so it
+        # carries the mail gateway settings; a copy of the single-Space host
+        # patch would wrongly turn multi-Space off.
+        for variable in ("NEHA_MAIL_URL", "NEHA_MAIL_TOKEN", "NEHA_MAIL_FROM"):
+            self.assertIn(f'name: {variable}\n              value: ""', host)
+        self.assertIn('name: NEHA_MULTI_SPACE\n              value: "1"', host)
+        self.assertNotIn('NEHA_MULTI_SPACE\n              value: "0"', host)
+
     def test_retired_deploy_artifacts_are_absent(self) -> None:
         self.assertFalse((ROOT / "supervisor").exists())
         self.assertFalse((ROOT / "worker.Dockerfile").exists())

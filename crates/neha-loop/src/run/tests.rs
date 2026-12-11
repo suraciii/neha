@@ -95,6 +95,155 @@ async fn a_single_reply_cannot_exceed_the_action_budget() {
 }
 
 #[tokio::test]
+async fn a_drain_before_the_next_step_starts_no_model_request() {
+    let model = FakeModel::with(vec![reply("unused")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        drains: VecDeque::from([true]),
+        ..TestRecorder::default()
+    };
+
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        matches!(outcome, RunOutcome::Draining),
+        "a drain parks the Run instead of failing it: {outcome:?}"
+    );
+    assert!(
+        model.requests.lock().unwrap().is_empty(),
+        "no new Model attempt starts after the drain begins"
+    );
+    assert!(recorder.replies.is_empty());
+    assert!(recorder.steps.is_empty());
+}
+
+#[tokio::test]
+async fn a_drain_after_the_reply_starts_no_action() {
+    let model = FakeModel::with(vec![calls_reply(shell_calls(2))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        // Step top, request loop, then the first tool call.
+        drains: VecDeque::from([false, false, true]),
+        ..TestRecorder::default()
+    };
+
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        matches!(outcome, RunOutcome::Draining),
+        "the recorded reply is kept and the Run parks: {outcome:?}"
+    );
+    assert_eq!(
+        recorder.replies.len(),
+        1,
+        "the finished Model attempt's reply stays recorded"
+    );
+    assert!(recorder.started.is_empty());
+    assert!(recorder.steps.is_empty(), "no step is completed");
+    assert!(runtime.actions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_drain_after_one_action_starts_no_next_action() {
+    let model = FakeModel::with(vec![calls_reply(shell_calls(2))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        // Step top, request loop, the first tool call, its post-approval
+        // recheck, then the second tool call.
+        drains: VecDeque::from([false, false, false, false, true]),
+        ..TestRecorder::default()
+    };
+
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        matches!(outcome, RunOutcome::Draining),
+        "the finished Action is kept and the Run parks: {outcome:?}"
+    );
+    assert_eq!(recorder.started.len(), 1);
+    assert_eq!(recorder.finished.len(), 1);
+    assert_eq!(runtime.actions.lock().unwrap().len(), 1);
+    assert!(recorder.steps.is_empty(), "no step is completed");
+}
+
+#[tokio::test]
+async fn a_drain_during_approval_starts_no_action() {
+    let model = FakeModel::with(vec![call_reply("shell", json!({"command": "true"}))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        approve_drains: true,
+        ..TestRecorder::default()
+    };
+
+    let error = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .expect_err("a drain during approval stops the run");
+
+    assert!(matches!(error, LoopError::Draining), "{error:?}");
+    assert_eq!(
+        recorder.replies.len(),
+        1,
+        "the finished Model attempt's reply stays recorded"
+    );
+    assert_eq!(recorder.approvals.len(), 1);
+    assert!(recorder.started.is_empty());
+    assert!(runtime.actions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_drain_before_action_started_stops_the_run_without_recording_it() {
+    let model = FakeModel::with(vec![call_reply("shell", json!({"command": "true"}))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        action_start_drains: true,
+        ..TestRecorder::default()
+    };
+
+    let error = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .expect_err("a drain at action start stops the run cleanly");
+
+    assert!(matches!(error, LoopError::Draining), "{error:?}");
+    assert_eq!(recorder.replies.len(), 1, "the reply stays recorded");
+    assert!(
+        recorder.started.is_empty(),
+        "an Action that will not run is not recorded as started"
+    );
+    assert!(runtime.actions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_deadline_that_passes_during_the_model_request_stops_the_first_action() {
     let model = FakeModel::with(vec![calls_reply(shell_calls(3))]);
     let runtime = FakeRuntime::default();
@@ -470,11 +619,18 @@ struct TestRecorder {
     compactions: VecDeque<Option<Compaction>>,
     /// The steps and Messages `compact` was asked about.
     compacted: Vec<(u32, Vec<Message>)>,
+    /// The tool table `compact` was asked about.
+    compacted_tools: Vec<Vec<ToolSpec>>,
     /// The instructions `instruction` returns, in order; `None` once it
     /// runs out.
     instructions: VecDeque<Option<String>>,
+    /// The sentences `one_shot_note` returns, in order; `None` once it runs
+    /// out.
+    one_shot_notes: VecDeque<Option<String>>,
     /// The answers `cancelled` returns, in order; `false` once it runs out.
     stops: VecDeque<bool>,
+    /// The answers `draining` returns, in order; `false` once it runs out.
+    drains: VecDeque<bool>,
     /// Whether the Run budget is already exhausted.
     over_budget: bool,
     /// The Action limit the fake recorder enforces after each dispatch.
@@ -489,6 +645,10 @@ struct TestRecorder {
     wall_clock_after_approval: bool,
     /// The reason the next action start is refused with, once.
     refuse_action: Option<String>,
+    /// Whether `approve` reports that the Pod began draining.
+    approve_drains: bool,
+    /// Whether `action_started` reports that the Pod began draining.
+    action_start_drains: bool,
     /// The method that fails, named by its entry in `order`.
     fail_at: Option<&'static str>,
     order: Vec<&'static str>,
@@ -515,6 +675,10 @@ impl TestRecorder {
 impl Recorder for TestRecorder {
     async fn cancelled(&mut self) -> bool {
         self.stops.pop_front().unwrap_or(false)
+    }
+
+    async fn draining(&mut self) -> bool {
+        self.drains.pop_front().unwrap_or(false)
     }
 
     async fn budget_exceeded(&mut self) -> Option<BudgetExceeded> {
@@ -546,6 +710,10 @@ impl Recorder for TestRecorder {
 
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
         Ok(self.instructions.pop_front().flatten())
+    }
+
+    async fn one_shot_note(&mut self) -> Result<Option<String>, LoopError> {
+        Ok(self.one_shot_notes.pop_front().flatten())
     }
 
     async fn step(
@@ -589,6 +757,9 @@ impl Recorder for TestRecorder {
     ) -> Result<Authorization, LoopError> {
         self.record("approve")?;
         self.approvals.push((step, call.tool.clone(), action));
+        if self.approve_drains {
+            return Err(LoopError::Draining);
+        }
         Ok(self
             .decisions
             .pop_front()
@@ -615,6 +786,9 @@ impl Recorder for TestRecorder {
         self.record("action_started")?;
         if let Some(reason) = self.refuse_action.take() {
             return Err(LoopError::Refused(reason));
+        }
+        if self.action_start_drains {
+            return Err(LoopError::Draining);
         }
         self.started.push((step, tool, action));
         self.start_skips.push((step, skipped.to_vec()));
@@ -713,9 +887,11 @@ impl Recorder for TestRecorder {
         &mut self,
         step: u32,
         messages: &[Message],
+        tools: &[ToolSpec],
     ) -> Result<Option<Compaction>, LoopError> {
         self.record("compact")?;
         self.compacted.push((step, messages.to_vec()));
+        self.compacted_tools.push(tools.to_vec());
 
         Ok(self.compactions.pop_front().unwrap_or(None))
     }
@@ -731,6 +907,7 @@ fn reply_outcome(outcome: Result<RunOutcome, LoopError>) -> (String, Usage, bool
         } => (text, usage, succeeded),
         RunOutcome::Waiting { waiting } => panic!("the run waited for {waiting:?}"),
         RunOutcome::Cancelled => panic!("the run was stopped"),
+        RunOutcome::Draining => panic!("the run drained"),
         RunOutcome::StandingAside { reason, .. } => {
             panic!("the run stood aside for {reason:?}")
         }
@@ -759,6 +936,7 @@ fn waiting(outcome: Result<RunOutcome, LoopError>) -> WaitingApproval {
         } => panic!("the run waited for a Question: {question:?}"),
         RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
         RunOutcome::Cancelled => panic!("the run was stopped"),
+        RunOutcome::Draining => panic!("the run drained"),
         RunOutcome::StandingAside { reason, .. } => {
             panic!("the run stood aside for {reason:?}")
         }
@@ -779,6 +957,7 @@ fn waiting_credential(outcome: Result<RunOutcome, LoopError>) -> WaitingCredenti
         } => panic!("the run waited for a Question: {question:?}"),
         RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
         RunOutcome::Cancelled => panic!("the run was stopped"),
+        RunOutcome::Draining => panic!("the run drained"),
         RunOutcome::StandingAside { reason, .. } => {
             panic!("the run stood aside for {reason:?}")
         }
@@ -2689,6 +2868,100 @@ async fn a_request_keeps_its_instruction_when_the_recorder_has_none() {
 }
 
 #[tokio::test]
+async fn a_one_shot_note_rides_only_the_request_that_reads_it() {
+    let model = FakeModel::with(vec![
+        call_reply("shell", json!({"command": "true"})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        one_shot_notes: VecDeque::from([Some("the resumed step reads this".to_owned())]),
+        ..TestRecorder::default()
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("hello")], 100),
+        )
+        .await,
+    );
+    assert_eq!(text, "done");
+    assert!(succeeded);
+
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].messages[0].content.as_deref(),
+        Some("system"),
+        "the note never replaces the system Message"
+    );
+    assert_eq!(
+        requests[0]
+            .messages
+            .last()
+            .and_then(|message| message.content.as_deref()),
+        Some("the resumed step reads this"),
+        "the note is the projection's last turn"
+    );
+    assert!(
+        requests[1]
+            .messages
+            .iter()
+            .all(|message| message.content.as_deref() != Some("the resumed step reads this")),
+        "the next step does not read the one-shot note: {:?}",
+        requests[1].messages
+    );
+    assert_eq!(
+        requests[1].messages[0].content.as_deref(),
+        Some("system"),
+        "the frozen instruction survives the step that read the note"
+    );
+}
+
+#[tokio::test]
+async fn a_compaction_refreshes_the_instruction_for_the_next_step() {
+    let model = FakeModel::with(vec![
+        call_reply("shell", json!({"command": "true"})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("summary")]))]),
+        ..TestRecorder::default()
+    };
+    // The first request keeps the frozen instruction; only the request after
+    // the compaction reads the rebuilt one.
+    recorder.instructions.push_back(None);
+    recorder
+        .instructions
+        .push_back(Some("the refreshed instruction".to_owned()));
+    let request = RunRequest::new("the frozen instruction", vec![Message::user("go")], 100)
+        .with_context_window(200);
+
+    let (_, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+    assert!(succeeded);
+    assert_eq!(
+        recorder.compacted.len(),
+        1,
+        "the tiny window compacts before the first request"
+    );
+
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        requests[0].messages[0].content.as_deref(),
+        Some("the frozen instruction")
+    );
+    assert_eq!(
+        requests[1].messages[0].content.as_deref(),
+        Some("the refreshed instruction"),
+        "the request after a compaction reads the rebuilt instruction"
+    );
+}
+
+#[tokio::test]
 async fn the_projection_keeps_the_three_newest_tool_results_raw() {
     let history = vec![
         Message::user("go"),
@@ -2786,6 +3059,11 @@ async fn the_projection_prunes_at_the_input_budget_not_the_threshold() {
         recorder.compacted.len(),
         1,
         "the compaction threshold is smaller than the input budget"
+    );
+    assert_eq!(
+        recorder.compacted_tools[0],
+        tools::specs(),
+        "the compaction reuses the request's tools"
     );
 }
 

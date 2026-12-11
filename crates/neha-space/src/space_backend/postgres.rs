@@ -395,7 +395,7 @@ impl PgSpaceBackend {
                 };
                 page_rows.push((access, read_only));
             }
-            Ok(Some(DepartureImpact::for_rows(
+            Ok(Some(super::departure_impact_for_rows(
                 entities.iter().filter_map(|payload| match payload {
                     EntityPayload::Bot(bot) => Some(DepartureBotRow {
                         id: bot.id,
@@ -478,14 +478,14 @@ impl PgSpaceBackend {
                 .into());
             }
             let account = match identity
-                .delegated_account(crate::server::DELEGATED_ISSUER, subject)
+                .delegated_account(crate::seam::DELEGATED_ISSUER, subject)
                 .await?
             {
                 Some(account) => account,
                 None => {
                     identity
                         .create_delegated_account(
-                            crate::server::DELEGATED_ISSUER,
+                            crate::seam::DELEGATED_ISSUER,
                             subject,
                             display_name,
                             Role::Owner,
@@ -562,7 +562,7 @@ impl SpaceBackend for PgSpaceBackend {
             };
             let identity = PostgresIdentity::open_read_only(pool, space_id);
             let accounts: HashMap<String, Id> = identity
-                .delegated_accounts(crate::server::DELEGATED_ISSUER)
+                .delegated_accounts(crate::seam::DELEGATED_ISSUER)
                 .await?;
             Ok(OfflineDirectory {
                 roles,
@@ -600,7 +600,7 @@ impl SpaceBackend for PgSpaceBackend {
         Box::pin(async move {
             let identity = PostgresIdentity::open_read_only(pool.clone(), space_id);
             let Some(account) = identity
-                .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+                .delegated_account(crate::seam::DELEGATED_ISSUER, &subject)
                 .await?
             else {
                 return Ok(DepartureImpact::default());
@@ -609,7 +609,7 @@ impl SpaceBackend for PgSpaceBackend {
                 return Ok(impact);
             }
             let state = read_projection(&pool, space_id).await?;
-            Ok(DepartureImpact::for_state(&state, account.id))
+            Ok(super::departure_impact_for_state(&state, account.id))
         })
     }
 
@@ -757,7 +757,7 @@ mod tests {
         .unwrap();
         let owner = identity
             .create_delegated_account(
-                crate::server::DELEGATED_ISSUER,
+                crate::seam::DELEGATED_ISSUER,
                 "owner-subject",
                 "Owner",
                 Role::Owner,
@@ -766,7 +766,7 @@ mod tests {
             .unwrap();
         let member = identity
             .create_delegated_account(
-                crate::server::DELEGATED_ISSUER,
+                crate::seam::DELEGATED_ISSUER,
                 "member-subject",
                 "Member",
                 Role::Member,
@@ -1174,7 +1174,7 @@ mod tests {
             groups_needing_successor: 1,
         };
         assert_eq!(
-            DepartureImpact::for_state(
+            crate::space_backend::departure_impact_for_state(
                 &fixture.projected.shared_state().read().unwrap(),
                 fixture.member,
             ),
@@ -1236,7 +1236,7 @@ mod tests {
             DepartureImpact::default()
         );
         let wrong_account = PostgresIdentity::open_read_only((*fixture.pool).clone(), wrong_space)
-            .delegated_account(crate::server::DELEGATED_ISSUER, "member-subject")
+            .delegated_account(crate::seam::DELEGATED_ISSUER, "member-subject")
             .await
             .unwrap();
         assert!(
@@ -1250,7 +1250,7 @@ mod tests {
              WHERE i.space_id = $1 AND i.issuer = $2 AND i.subject = $3",
         )
         .bind(*fixture.space.as_uuid())
-        .bind(crate::server::DELEGATED_ISSUER)
+        .bind(crate::seam::DELEGATED_ISSUER)
         .bind("member-subject")
         .fetch_one(&*fixture.pool)
         .await

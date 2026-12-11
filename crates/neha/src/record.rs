@@ -45,10 +45,10 @@ mod data {
     pub use run::{
         ActionFinished, ActionStarted, ActionStatus, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
         MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, PlanEntry, PlanState, RecordedCall,
-        RunAccess, RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply,
-        RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason,
-        RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall, SubagentAnswered,
-        TakeoverAnswer,
+        RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued,
+        RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
+        RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
+        SubagentAnswered, TakeoverAnswer,
     };
     pub use standing::{
         MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES, MIN_STANDING_INTERVAL_SECONDS,
@@ -74,11 +74,11 @@ pub use data::{
     MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES,
     MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS, PlanEntry, PlanState, QuestionDecided,
     QuestionDecision, QuestionExpired, QuestionInput, QuestionRequested, RecordedCall, RunAccess,
-    RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason,
-    RunResumed, RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason, RunWaiting,
-    ScreenControl, ScreenControlAction, ShellOutput, SkippedCall, StandingDaily, StandingMonthly,
-    StandingOutcome, StandingSchedule, StandingSkipReason, StandingTrigger, StandingWatch,
-    StandingWeekday, StandingWeekly, StandingWorkAdded, StandingWorkAutoPaused,
+    RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply,
+    RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason,
+    RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall, StandingDaily,
+    StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason, StandingTrigger,
+    StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded, StandingWorkAutoPaused,
     StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved, StandingWorkStopped,
     StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated, TaskState, TaskStateChanged,
     TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
@@ -245,6 +245,8 @@ impl EventKind {
             | Self::ComputerUpdated
             | Self::ComputerRenamed
             | Self::ComputerDeleted
+            | Self::ComputerGrantAdded
+            | Self::ComputerGrantRemoved
             | Self::ChatCreated
             | Self::GroupCreated
             | Self::GroupMemberAdded
@@ -477,6 +479,8 @@ impl EventKind {
             Self::ComputerUpdated => EventData::ComputerUpdated(decode(data)?),
             Self::ComputerRenamed => EventData::ComputerRenamed(decode(data)?),
             Self::ComputerDeleted => EventData::ComputerDeleted(decode(data)?),
+            Self::ComputerGrantAdded => EventData::ComputerGrantAdded(decode(data)?),
+            Self::ComputerGrantRemoved => EventData::ComputerGrantRemoved(decode(data)?),
             Self::ChatCreated => EventData::ChatCreated(decode(data)?),
             Self::GroupCreated => EventData::GroupCreated(decode(data)?),
             Self::GroupMemberAdded => EventData::GroupMemberAdded(decode(data)?),
@@ -760,6 +764,8 @@ impl EventKind {
             | Self::ComputerUpdated
             | Self::ComputerRenamed
             | Self::ComputerDeleted
+            | Self::ComputerGrantAdded
+            | Self::ComputerGrantRemoved
             | Self::ChatCreated
             | Self::GroupCreated
             | Self::GroupMemberAdded
@@ -1438,6 +1444,13 @@ pub struct BotMoved {
 pub struct BotUpdated {
     /// The Bot.
     pub bot: Id,
+    /// The Computer whose access this update changes.
+    ///
+    /// Absent names the Bot's Home Computer, which is how every record written
+    /// before a Bot could use a second Computer replays. A granted Computer's
+    /// access lives in its own entry and never leaks into the Home Computer's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
     /// Whether it may write outside its Workspace fence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_access: Option<bool>,
@@ -1705,6 +1718,16 @@ impl ComputerSharing {
     }
 }
 
+/// One platform's observation of a desktop permission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct PlatformPermission {
+    /// Platform-defined name, such as `screen_recording`.
+    pub kind: String,
+    /// `unknown` until the platform can report a state.
+    pub state: String,
+}
+
 /// The data of `neha.computer.created`.
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -1761,6 +1784,33 @@ pub struct ComputerRenamed {
 pub struct ComputerDeleted {
     /// The Desktop.
     pub computer: Id,
+}
+
+/// The data of `neha.computer.grant.added`.
+///
+/// A Computer's owner lets one of their Bots run actions on that Computer in
+/// addition to the Bot's Home Computer. Only the owner of both may record
+/// one, and the grant applies only while the Bot acts for that owner in their
+/// own private Chat.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ComputerGrantAdded {
+    /// The Computer the Bot may use.
+    pub computer: Id,
+    /// The Bot that may use it.
+    pub bot: Id,
+}
+
+/// The data of `neha.computer.grant.removed`.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ComputerGrantRemoved {
+    /// The Computer the Bot may no longer use.
+    pub computer: Id,
+    /// The Bot that may no longer use it.
+    pub bot: Id,
 }
 
 /// The object a User's notification mute covers.
@@ -2479,6 +2529,13 @@ pub struct RuleAdded {
     pub rule: Id,
     /// The Bot it constrains.
     pub bot: Id,
+    /// The Computer whose actions this rule covers.
+    ///
+    /// Absent covers the Bot's Home Computer only, which is how a rule written
+    /// before a Bot could use a second Computer replays. It never covers a
+    /// granted Computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
     /// The User who made it.
     pub user: Id,
     /// What matching actions do.

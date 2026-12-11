@@ -8,6 +8,12 @@ metadata:
     app.kubernetes.io/part-of: neha
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Surge a full replica set so no request meets a removed Gateway endpoint.
+      maxSurge: "100%"
+      maxUnavailable: 0
   minReadySeconds: 5
   revisionHistoryLimit: 3
   selector:
@@ -80,10 +86,19 @@ spec:
             httpGet:
               path: /readyz
               port: http
+            # /readyz answers 503 while the Gateway drains, so a terminating
+            # Pod leaves the Service endpoints before its listener closes.
+            periodSeconds: 2
+            failureThreshold: 1
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
+          lifecycle:
+            preStop:
+              exec:
+                # Let the readiness change reach the dataplane before shutdown.
+                command: ["/bin/sleep", "5"]
           resources:
             requests:
               cpu: 100m

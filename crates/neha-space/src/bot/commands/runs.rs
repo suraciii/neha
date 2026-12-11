@@ -235,7 +235,7 @@ pub(crate) async fn run_stop(
                 .active
                 .as_ref()
                 .ok_or_else(|| ApiError::invalid_argument("the run is no longer active"))?;
-            let (drafts, confirmation) = stop_end_events(context, active).await?;
+            let (drafts, confirmation) = stop_end_events(context, active)?;
             let appended = append(
                 context.store,
                 command_id,
@@ -360,32 +360,9 @@ async fn stop_target(
 ///
 /// The caller holds the Bot's gate from this read through the append that
 /// records these drafts, so the Run's own loop cannot write between them.
-pub(crate) async fn stop_end_events(
+pub(crate) fn stop_end_events(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,
-) -> Result<(Vec<EventDraft>, Value), ApiError> {
-    let task = crate::commands::task_transition_for_run(
-        context.store,
-        context.state,
-        run,
-        neha::record::TaskState::Ready,
-    )
-    .await?;
-    stop_end_events_with_task(context, run, task)
-}
-
-/// Stops a Run without writing its Task transition; the caller writes one.
-pub(crate) fn stop_end_events_without_task(
-    context: &CommandContext<'_>,
-    run: &crate::state::RunView,
-) -> Result<(Vec<EventDraft>, Value), ApiError> {
-    stop_end_events_with_task(context, run, None)
-}
-
-fn stop_end_events_with_task(
-    context: &CommandContext<'_>,
-    run: &crate::state::RunView,
-    ready_task: Option<EventDraft>,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let usage = known_usage(context.state, run.id);
     let mut drafts = {
@@ -422,9 +399,6 @@ fn stop_end_events_with_task(
             })
             .unwrap_or_default()
     };
-    if let Some(task) = ready_task {
-        drafts.push(task);
-    }
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,
@@ -451,6 +425,30 @@ fn stop_end_events_with_task(
 const RUN_ACTION_ARGUMENT_BYTES: usize = 16 * 1024;
 const RUN_SHOW_BYTES: usize = 700 * 1024;
 
+/// One action of an oversized Run, with its target kept only when recorded.
+fn compact_action(action: &Value) -> Value {
+    let mut compact = json!({
+        "id": action["id"],
+        "step": action["step"],
+        "tool": action["tool"],
+        "status": action["status"],
+        "error": action["error"],
+        "image": action["image"],
+        "truncated": true,
+        "output": action["output"].as_str().map(|text| {
+            text.chars().take(512).collect::<String>()
+        }),
+    });
+    // Keep the omitted-field rule: a null target or server is absent, not an
+    // explicit null.
+    for key in ["computer", "server"] {
+        if !action[key].is_null() {
+            compact[key] = action[key].clone();
+        }
+    }
+    compact
+}
+
 fn bounded_run(run: &crate::state::RunView) -> Result<Value, ApiError> {
     let mut value = serde_json::to_value(run).map_err(json_error)?;
     if let Some(actions) = value.get_mut("actions").and_then(Value::as_array_mut) {
@@ -470,23 +468,7 @@ fn bounded_run(run: &crate::state::RunView) -> Result<Value, ApiError> {
 
     // A very large run still shows its steps and a summary of its actions.
     let actions = value["actions"].as_array().cloned().unwrap_or_default();
-    let compact: Vec<Value> = actions
-        .iter()
-        .map(|action| {
-            json!({
-                "id": action["id"],
-                "step": action["step"],
-                "tool": action["tool"],
-                "status": action["status"],
-                "error": action["error"],
-                "image": action["image"],
-                "truncated": true,
-                "output": action["output"].as_str().map(|text| {
-                    text.chars().take(512).collect::<String>()
-                }),
-            })
-        })
-        .collect();
+    let compact: Vec<Value> = actions.iter().map(compact_action).collect();
     value["actions"] = Value::Array(compact);
     value["truncated"] = json!(true);
     if serde_json::to_vec(&value).map_err(json_error)?.len() <= RUN_SHOW_BYTES {
@@ -592,6 +574,28 @@ mod tests {
     use crate::state::{ActionView, BotView, ChatStatus, ChatView, RunView, StepView};
 
     #[test]
+    fn a_compact_action_keeps_a_recorded_target_and_omits_a_missing_one() {
+        let kept = compact_action(&json!({
+            "id": "a1",
+            "step": 1,
+            "tool": "shell",
+            "computer": "c1",
+            "server": null,
+            "status": "succeeded",
+        }));
+        assert_eq!(kept["computer"], json!("c1"));
+        assert!(kept.get("server").is_none(), "{kept}");
+        let absent = compact_action(&json!({
+            "id": "a2",
+            "step": 1,
+            "tool": "shell",
+            "status": "succeeded",
+        }));
+        assert!(absent.get("computer").is_none(), "{absent}");
+        assert!(absent.get("server").is_none(), "{absent}");
+    }
+
+    #[test]
     fn choose_run_prefers_the_newer_side_and_keeps_one_sided_runs() {
         let mut sql = crate::commands::fixtures::run_view(None);
         sql.seq = Seq::from_i64(10).unwrap();
@@ -679,6 +683,7 @@ mod tests {
             omitted_bytes: 0,
             error: None,
             image: None,
+            computer: None,
         });
         run.steps.push(StepView {
             index: 1,
@@ -891,6 +896,7 @@ mod tests {
             omitted_bytes: 0,
             error: None,
             image: None,
+            computer: None,
         });
         run.steps = (0..20_000)
             .map(|index| StepView {

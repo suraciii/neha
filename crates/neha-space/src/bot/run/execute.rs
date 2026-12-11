@@ -161,6 +161,34 @@ pub enum Finished {
     /// A final answer raced a steer: the reply is recorded, the Run did not
     /// end, and the caller continues at the next step to read the Message.
     SteersPending,
+    /// The Pod began draining at a safe point: the Run keeps its place in the
+    /// record and its new owner resumes it. No cancel or failure was written.
+    Draining,
+}
+
+/// The deterministic cache-affinity key one Run's Conversation sends.
+///
+/// The key hashes the Bot, the Chat, and the Thread (or the Chat itself as the
+/// root of a Conversation with no Thread), plus the Subagent identity when the
+/// Run is one. It carries no User text, and it stays the same for every step
+/// and every later Run in the same place, so a Provider routes them to one
+/// warm cache while another Bot, Thread, or Subagent keeps its own.
+pub(crate) fn cache_key_for_run(state: crate::state::StateRef<'_>, run: Id) -> Option<String> {
+    let state = state.read().ok()?;
+    let run = state.runs.get(&run)?;
+    let thread_or_root = state.run_thread_id(run).unwrap_or(run.chat);
+    let input = match run.subagent {
+        Some(subagent) => {
+            format!(
+                "v1:{}:{}:{thread_or_root}:sub:{subagent}",
+                run.bot, run.chat
+            )
+        }
+        None => format!("v1:{}:{}:{thread_or_root}", run.bot, run.chat),
+    };
+    let digest = crate::blobs::digest(input.as_bytes());
+
+    Some(format!("neha:{}", &digest[..32]))
 }
 
 /// Compacts a Chat's history before a run when the projection reaches the
@@ -198,7 +226,7 @@ pub(crate) async fn compact_history(
         pending.run,
         pending.acting,
         &offered.skills,
-        &log.parts.prerequisite_previews,
+        &offered.mcp.prompt_catalog(),
         &offered.unavailable_mcps,
     ));
     if neha_loop::estimate_tokens_with_system(Some(&system), &history, &offered.tools) < threshold {
@@ -246,8 +274,23 @@ pub(crate) async fn compact_history(
     // that wrote notes leaves the notes in the record and the run with its
     // original history: the loop does not flush the same cut again.
     log.attempted.store(true, Ordering::SeqCst);
-    // The silent turn writes notes first, so the summary can count on them.
-    log.write_notes(compactor, &history).await;
+    let externally_tainted = state.read().map_or(true, |state| {
+        state
+            .runs
+            .get(&pending.run)
+            .is_none_or(|run| super::auto_review::run_externally_tainted(&state, run))
+    });
+    // The silent turn writes notes first when the Run has not read untrusted
+    // external tool output, so the summary can count on them.
+    if !externally_tainted {
+        log.write_notes(
+            compactor,
+            &history,
+            &offered.tools,
+            &offered.mcp.prompt_catalog(),
+        )
+        .await;
+    }
     let Some(summary) = compactor.summarize(&plan.span).await else {
         return (history, history_cursors);
     };
@@ -267,7 +310,12 @@ pub(crate) async fn compact_history(
     let Ok((snapshot, state)) = load_history_snapshot(store, state, pending.run).await else {
         return (history, history_cursors);
     };
-    let history = history_messages_from_snapshot(&snapshot, &state, Some(pending.message));
+    let history = history_messages_from_snapshot(
+        &snapshot,
+        &state,
+        Some(pending.message),
+        &log.parts.prerequisite_previews,
+    );
     let history_cursors =
         crate::bot::run::history_cursors_from_snapshot(&snapshot, Some(pending.message));
     (history, history_cursors)
@@ -357,25 +405,6 @@ pub(crate) async fn finish_recovered_final(
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
-    for task in crate::commands::task_drafts_on_run_finished(
-        store,
-        state,
-        crate::commands::BoardRun {
-            bot: run.bot,
-            run: run.id,
-            acting: run.acting,
-        },
-        if succeeded {
-            crate::state::RunStatus::Succeeded
-        } else {
-            crate::state::RunStatus::Failed
-        },
-        crate::commands::TaskTransition::Include,
-    )
-    .await?
-    {
-        drafts.push(task);
-    }
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,
@@ -450,27 +479,10 @@ pub(crate) async fn record_standing_aside(
     if !skipped.is_empty() {
         data["skipped"] = json!(skipped);
     }
-    let mut drafts = Vec::new();
-    if matches!(reason, Yield::Takeover { .. })
-        && let Some(task) = crate::commands::task_state_draft_for_run(
-            store,
-            state,
-            crate::commands::BoardRun {
-                bot: pending.bot.id,
-                run: pending.run,
-                acting: pending.acting,
-            },
-            neha::record::TaskState::Blocked,
-        )
-        .await
-        .map_err(store_error)?
-    {
-        drafts.push(task);
-    }
-    drafts.push(
+    let drafts = vec![
         EventDraft::new(EventKind::RunWaiting, Author::Bot(pending.bot.id), data)
             .acting(pending.acting),
-    );
+    ];
     store
         .append(AppendRequest::new(
             Id::new(),
@@ -508,6 +520,10 @@ pub(crate) async fn finish_completion(
             runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
             return Ok(Finished::Cancelled);
         }
+        RunOutcome::Draining => {
+            runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+            return Ok(Finished::Draining);
+        }
     };
     // The end is recorded under the Bot's gate: a stop that recorded its end
     // first leaves this run nothing to write.
@@ -537,8 +553,7 @@ pub(crate) async fn finish_completion(
     let (text, silent) =
         settle_completion(state, pending.run, pending.allow_silent, text, succeeded)?;
     let silent = silent || pending.subagent.is_some();
-    let (drafts, result) =
-        completion_drafts(store, state, pending, text, usage, succeeded, silent).await?;
+    let (drafts, result) = completion_drafts(state, pending, text, usage, succeeded, silent)?;
     let completion = append(
         store,
         Id::new(),
@@ -601,8 +616,7 @@ fn settle_completion(
     )
 }
 
-async fn completion_drafts(
-    store: &ProjectedStore,
+fn completion_drafts(
     state: crate::state::StateRef<'_>,
     pending: &PendingRun,
     text: String,
@@ -635,21 +649,6 @@ async fn completion_drafts(
     let mut drafts = Vec::new();
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
-    }
-    for task in crate::commands::task_drafts_on_run_finished(
-        store,
-        state,
-        crate::commands::BoardRun {
-            bot: pending.bot.id,
-            run: pending.run,
-            acting: pending.acting,
-        },
-        status,
-        crate::commands::TaskTransition::Include,
-    )
-    .await?
-    {
-        drafts.push(task);
     }
     drafts.push(crate::bot::run::finish_run(
         pending.bot.id,
@@ -1988,16 +1987,25 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     log.history_cursors = history_cursors;
     let protocol = provider_protocol(&pending.provider)?;
     let provider_id = pending.provider.id.to_string();
-    let budget = || match log.draining_refusal() {
-        // Hosted Compute may have drained this Run's Computer since the last
-        // step. The next Provider attempt would be paid for on a Worker that
-        // is going away, so the Run ends before the request instead.
-        Some(reason) => Err(reason),
-        None => match log.budget_exceeded() {
-            Some(budget) => Err(budget.message()),
-            None if log.is_closed() => Err("the Space is closed".to_owned()),
-            None => Ok(()),
-        },
+    let cache_key = cache_key_for_run(state, pending.run);
+    let budget = || {
+        // The Pod is handing this Run to a new owner: no Provider attempt
+        // starts or retries here. The loop reports the refusal as a clean
+        // drain stop, so this guard never ends the Run.
+        if log.pod_draining() {
+            return Err("the Pod is draining".to_owned());
+        }
+        match log.draining_refusal() {
+            // Hosted Compute may have drained this Run's Computer since the
+            // last step. The next Provider attempt would be paid for on a
+            // Worker that is going away, so the Run ends before the request.
+            Some(reason) => Err(reason),
+            None => match log.budget_exceeded() {
+                Some(budget) => Err(budget.message()),
+                None if log.is_closed() => Err("the Space is closed".to_owned()),
+                None => Ok(()),
+            },
+        }
     };
     let mut space_model = SpaceModel::new(
         model,
@@ -2009,9 +2017,11 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         pending.model.thinking.clone(),
     )
     .with_reads_images(pending.model.reads_images)
-    .with_budget_guard(&budget);
+    .with_budget_guard(&budget)
+    .with_cache_key(cache_key.clone());
     let mut compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
-        .with_budget_guard(&budget);
+        .with_budget_guard(&budget)
+        .with_cache_key(cache_key);
     let review_meter = meter.clone();
     if let Some(meter) = meter {
         let compaction_meter: Arc<dyn crate::billing::UsageMeter> = meter.for_compaction();
@@ -2022,6 +2032,12 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     // A resumed Run rebuilds its taint from the record, so a restart cannot
     // launder a Run that already read untrusted text.
     let tainted = super::auto_review::starting_taint(store, state, pending.run).await;
+    let externally_tainted = state.read().map_or(true, |state| {
+        state
+            .runs
+            .get(&pending.run)
+            .is_none_or(|run| super::auto_review::run_externally_tainted(&state, run))
+    });
     let trusted_mcp_servers = std::collections::HashSet::new();
     let mut recorder = RunRecorder {
         log: log.clone(),
@@ -2038,9 +2054,11 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         trusted_mcp_servers_loaded: false,
         meter: review_meter,
         tainted,
+        externally_tainted,
+        frozen_instruction: None,
+        instruction_refresh: false,
     };
-    let (tools, skills) = (offered.tools, offered.skills);
-    let unavailable_mcps = offered.unavailable_mcps;
+    let tools = offered.tools;
     let mcp = &offered.mcp;
     // A run that resumes after a User held its screen observes the screen
     // before it acts: the coordinates of the reply it stood in changed while
@@ -2059,20 +2077,10 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         // recorded order keeps the tool prefix stable across the restart.
         let mut request_tools = tools.clone();
         restore_loaded_mcp_tools(state, pending.run, mcp, &mut request_tools);
-        // The prompt is rebuilt for every request: the entries that apply now
-        // are the ones this request reads.
+        // The instruction was frozen when the Run started; the steps of one
+        // Run share it byte for byte until a compaction replaces it.
         let mut request = RunRequest::new(
-            prompt_for_with_previews(
-                state,
-                &pending.bot.name,
-                pending.bot.id,
-                pending.chat.id(),
-                pending.run,
-                pending.acting,
-                &skills,
-                &recorder.log.parts.prerequisite_previews,
-                &unavailable_mcps,
-            ),
+            recorder.start_instruction(),
             std::mem::take(&mut history),
             pending.model.max_output,
         )
@@ -2106,6 +2114,13 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
             Ok(RunOutcome::Cancelled) => {
                 runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
                 return Ok(Finished::Cancelled);
+            }
+            // The Pod is draining: the Model attempt or Action that already
+            // ran stays in the record, nothing else starts, and the Run keeps
+            // Running for its new owner instead of failing here.
+            Ok(RunOutcome::Draining) => {
+                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+                return Ok(Finished::Draining);
             }
             Ok(RunOutcome::StandingAside { reason, skipped }) => {
                 // The run's step is recorded as far as it got: the action it
@@ -2143,6 +2158,13 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
             Err(LoopError::Cancelled) => {
                 runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
                 return Ok(Finished::Cancelled);
+            }
+            // An approval path (Auto review or a first-use claim) saw the Pod
+            // draining before the Action started: nothing was recorded, and
+            // the Run stays resumable for its new owner.
+            Err(LoopError::Draining) => {
+                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+                return Ok(Finished::Draining);
             }
             Err(error) => RunOutcome::Reply {
                 text: format!("I could not finish the run: {error}"),
@@ -2216,6 +2238,92 @@ mod tests {
         .unwrap();
         view.allow_silent = true;
         view
+    }
+
+    #[test]
+    fn a_cache_key_is_stable_per_conversation_and_isolated_by_bot_thread_and_subagent() {
+        let bot = Id::new();
+        let other_bot = Id::new();
+        let chat = Id::new();
+        let thread = Id::new();
+        let other_thread = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        let elsewhere = Id::new();
+        let other_bot_run = Id::new();
+        let subagent = Id::new();
+        let sibling = Id::new();
+        let subagent_run = Id::new();
+        let sibling_run = Id::new();
+        let later_subagent_run = Id::new();
+        let mut state = State::default();
+        for (run, run_bot, run_thread) in [
+            (first, bot, thread),
+            (second, bot, thread),
+            (elsewhere, bot, other_thread),
+            (other_bot_run, other_bot, thread),
+        ] {
+            let mut view = run_view(run);
+            view.bot = run_bot;
+            view.chat = chat;
+            view.thread_id = Some(run_thread);
+            state.runs.insert(run, view);
+        }
+        for (run, child) in [
+            (subagent_run, subagent),
+            (sibling_run, sibling),
+            (later_subagent_run, subagent),
+        ] {
+            let mut view = run_view(run);
+            view.bot = bot;
+            view.chat = chat;
+            view.thread_id = Some(thread);
+            view.subagent = Some(child);
+            state.runs.insert(run, view);
+        }
+        let shared = SharedState::from_state(state);
+        let key = super::cache_key_for_run(&shared, first).expect("the Run holds a key");
+
+        assert!(key.starts_with("neha:"), "{key}");
+        assert_eq!(key.len(), "neha:".len() + 32, "the digest is truncated");
+        assert!(
+            key["neha:".len()..]
+                .chars()
+                .all(|character| character.is_ascii_hexdigit()),
+            "the key names no Conversation text: {key}"
+        );
+        assert_eq!(
+            key,
+            super::cache_key_for_run(&shared, second).expect("the other Run holds a key"),
+            "a later Run in the same Bot and Thread keeps the same key"
+        );
+        assert_ne!(
+            key,
+            super::cache_key_for_run(&shared, elsewhere).expect("the other Thread holds a key"),
+            "another Thread keeps its own cache route"
+        );
+        assert_ne!(
+            key,
+            super::cache_key_for_run(&shared, other_bot_run).expect("the other Bot holds a key"),
+            "another Bot keeps its own cache route"
+        );
+        let subagent_key =
+            super::cache_key_for_run(&shared, subagent_run).expect("the Subagent Run holds a key");
+        assert_ne!(
+            key, subagent_key,
+            "a Subagent Run keeps its own cache route"
+        );
+        assert_eq!(
+            subagent_key,
+            super::cache_key_for_run(&shared, later_subagent_run)
+                .expect("the later Subagent Run holds a key"),
+            "a later Run of the same Subagent keeps the same key"
+        );
+        assert_ne!(
+            subagent_key,
+            super::cache_key_for_run(&shared, sibling_run).expect("the sibling Run holds a key"),
+            "sibling Subagents keep their own cache routes"
+        );
     }
 
     #[test]
@@ -2403,6 +2511,7 @@ mod tests {
             thinking: None,
             continuation: None,
             allow_empty: false,
+            disable_tools: false,
         };
 
         let failure = neha_loop::Model::complete(&model, request)

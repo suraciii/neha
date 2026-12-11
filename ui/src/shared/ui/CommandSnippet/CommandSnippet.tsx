@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
@@ -18,7 +18,10 @@ export default function CommandSnippet(props: CommandSnippetProps) {
   const [copyState, setCopyState] = createSignal<CopyState>("idle");
   let copyRequest = 0;
   let code: HTMLPreElement | undefined;
-  let previousCommand = props.command;
+  // The command may follow a field the reader edits (a port, an origin); the
+  // initial value is read outside the effect, so it must not join its tracking
+  // scope. Changes still reach the effect and the rendered code below.
+  let previousCommand = untrack(() => props.command);
 
   createEffect(
     () => props.command,

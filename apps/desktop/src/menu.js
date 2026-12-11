@@ -16,9 +16,13 @@ function buildMenuTemplate({
   canStopAllComputers = false,
   canStopComputer = false,
   showComputerSummary = false,
+  remoteAccess = { enabled: false, port: 7337 },
   onOpenSpaces,
   onAddSpace,
   onOpenLogsFolder,
+  onRemoteAccessSettings,
+  onConnectPhone,
+  onTurnOffRemoteAccess,
   onConnectLocalComputer,
   onStartLocalComputer,
   onStopLocalComputer,
@@ -54,7 +58,7 @@ function buildMenuTemplate({
     computerItems.push({ label: "Connect this computer…", enabled: true, click: onConnectLocalComputer });
   } else if (active?.canStart) {
     computerItems.push({ label: `Start for ${active.label}`, enabled: true, click: onStartLocalComputer });
-  } else if (active?.canStop) {
+  } else if (active?.canStop || active?.inUse) {
     computerItems.push({ label: `Stop for ${active.label}`, enabled: true, click: onStopLocalComputer });
   }
   if (otherStops.length > 0) {
@@ -75,10 +79,11 @@ function buildMenuTemplate({
     });
   }
   if (computerStops.length === 1 && !active?.canStop) {
+    const stop = computerStops[0];
     computerItems.push({
-      label: "Stop Local Computer",
+      label: stop.inUse === true ? `Stop for ${stop.label}` : "Stop Local Computer",
       enabled: true,
-      click: computerStops[0].click,
+      click: stop.click,
     });
   } else if (computerStops.length === 0 && canStopComputer === true) {
     computerItems.push({
@@ -94,6 +99,21 @@ function buildMenuTemplate({
     label: "Local Computer",
     submenu: computerItems,
   };
+  // One reusable Remote Access menu for both platforms. The status is read
+  // only; the actions that change it live in the trusted launcher.
+  const remoteAccessOn = remoteAccess?.enabled === true;
+  const remoteAccessItems = [
+    {
+      label: remoteAccessOn
+        ? `Remote access: On (127.0.0.1:${remoteAccess.port})`
+        : "Remote access: Off",
+      enabled: false,
+    },
+    { label: "Remote access settings…", click: onRemoteAccessSettings },
+    { label: "Connect phone…", enabled: remoteAccessOn, click: onConnectPhone },
+    { label: "Turn off Remote Access", enabled: remoteAccessOn, click: onTurnOffRemoteAccess },
+  ];
+  const remoteAccessMenu = { label: "Remote Access", submenu: remoteAccessItems };
 
   if (platform === "darwin") {
     return [
@@ -130,6 +150,7 @@ function buildMenuTemplate({
         ],
       },
       localComputer,
+      remoteAccessMenu,
       { role: "editMenu" },
       {
         label: "Window",
@@ -156,6 +177,8 @@ function buildMenuTemplate({
         ...savedSpaces,
         { type: "separator" },
         { label: "Add a Space…", click: onAddSpace },
+        { type: "separator" },
+        remoteAccessMenu,
         { label: "Open Logs Folder", click: onOpenLogsFolder },
         ...updateItems,
         { type: "separator" },

@@ -1488,6 +1488,7 @@ mod remote_refresh_tests {
                     storage: crate::hosting::Storage::Local,
                     domain: DOMAIN.to_owned(),
                     origin: ORIGIN.to_owned(),
+                    external_origin: None,
                     ui: None,
                     multi_space: true,
                     worker_config: None,

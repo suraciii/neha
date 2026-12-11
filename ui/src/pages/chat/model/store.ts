@@ -24,7 +24,7 @@ import type {
 } from "@/shared/api";
 import { indexFiles } from "@/shared/api";
 import { sameJson } from "@/shared/lib/same-json";
-import { byApproval } from "./approvals";
+import { byApproval, isAudienceApproval } from "./approvals";
 import { byRequest, isRequestAnswered, mergeCredentials } from "./credentials";
 import { emptyMemories } from "./panels";
 import type { ChatRuns, RunStep } from "./runs";
@@ -34,6 +34,21 @@ import { emptyStandingWork, type StandingWorkState } from "./standing";
 // The chat slice's store setter, so the helpers below write the page's own state
 // without reaching into the shell.
 export type ChatSetter = StoreSetter<ChatState>;
+
+// The identities the Space's attention_list last named for this session, by
+// kind: each id maps to the Conversation that holds it. Ordinary reads and
+// navigation never write this table; only an authoritative calibration
+// replaces it, and a request event adds the identity the Space just sent.
+export interface AttentionIdentities {
+  questions: Record<string, string>;
+  approvals: Record<string, string>;
+  requests: Record<string, string>;
+  takeovers: Record<string, string>;
+}
+
+export function emptyAttentionIdentities(): AttentionIdentities {
+  return { questions: {}, approvals: {}, requests: {}, takeovers: {} };
+}
 
 export interface ChatState {
   bots: Bot[];
@@ -102,6 +117,10 @@ export interface ChatState {
   // asked the User to take control. The record names each wait, so the page
   // can say why a Chat waits without reading it again.
   waits: Record<string, RunWait>;
+  // The requests the Space's attention list last named as answerable for this
+  // User. The selectors count from this table, not from a projection's
+  // placeholder fields, so a Conversation read cannot take a count away.
+  attention: AttentionIdentities;
   // The takeover request whose answer is on its way to the Space.
   takeover: TakeoverPending | null;
   // The Bot details panel: the Bot on screen, the Computer it works on, the
@@ -157,6 +176,7 @@ export function emptyChatState(): ChatState {
     answering: null,
     decidingQuestion: null,
     waits: {},
+    attention: emptyAttentionIdentities(),
     takeover: null,
     pageBot: null,
     pageComputer: null,
@@ -290,9 +310,34 @@ export function forgetAttention(setChat: ChatSetter, approval: string | null) {
 // request ends when its run does, so its Card takes no answer.
 export function forgetRunAttention(setChat: ChatSetter, run: string) {
   setChat((draft) => {
+    const approvals = new Set<string>();
     for (const [id, waiting] of Object.entries(draft.pending)) {
-      if (waiting.run === run) delete draft.pending[id];
+      if (waiting.run !== run) continue;
+      delete draft.pending[id];
+      approvals.add(id);
     }
+    // A Group's bounded projection names no Run, so it cannot match here; a
+    // full Card in a Group map can, and an answered one keeps its result.
+    for (const [conversation, cards] of Object.entries(draft.groupApprovals)) {
+      const kept = cards.filter(
+        (card) => isAudienceApproval(card) || card.run !== run || card.decided !== undefined,
+      );
+      if (kept.length === cards.length) continue;
+      for (const card of cards) {
+        if (!isAudienceApproval(card) && card.run === run && card.decided === undefined) {
+          approvals.add(card.approval);
+        }
+      }
+      draft.groupApprovals[conversation] = kept;
+    }
+    for (const id of approvals) delete draft.attention.approvals[id];
+    for (const [id, question] of Object.entries(draft.questions)) {
+      if (question.run === run) delete draft.attention.questions[id];
+    }
+    for (const [id, request] of Object.entries(draft.requests)) {
+      if (request.run === run) delete draft.attention.requests[id];
+    }
+    delete draft.attention.takeovers[run];
     draft.approvals = draft.approvals.filter(
       (card) => card.run !== run || card.decided !== undefined,
     );

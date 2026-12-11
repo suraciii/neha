@@ -1,8 +1,10 @@
 # Serve a Space on a domain
 
-A Space runs as a Local Space on the computer where the desktop app starts it, or as a Hosted Space on a server. This guide deploys a Hosted Space.
+A Space runs as a Local Space on the computer where the desktop app starts it, or as a Hosted Space on a server. This guide deploys a Hosted Space, so every command that starts the Space below sets `NEHA_DEPLOYMENT_MODE=standalone`.
 
-A Space listens on loopback on the machine that runs it. To reach it from a phone or another computer, put a TLS proxy in front of it and name the public origin with `--domain` or `NEHA_DOMAIN` (a host with an optional port), or with `NEHA_PUBLIC_URL` (a full `https://` origin). The same proxy exposes a Space started with `neha serve`; the desktop app's Local Space does not offer this setup yet.
+A Space listens on loopback on the machine that runs it. A Hosted Space needs a TLS proxy in front of it and a public origin named with `--domain` or `NEHA_DOMAIN` (a host with an optional port), or with `NEHA_PUBLIC_URL` (a full `https://` origin).
+
+A Local Space also accepts an external HTTPS origin beside its loopback origin. [Reach a Local Space from a phone or another computer](remote-access.md) covers that path. A Hosted single-Space Deployment offers the same QR connection in Settings, Account: the phone opens the public origin's `/connect` page and a signed-in computer approves its code.
 
 The proxy is the only public port. The Space never opens one itself.
 
@@ -20,7 +22,7 @@ This guide runs the Space directly on the host, with its Hosted Computers in the
 Run the Space with its home, its client, and the domain users reach:
 
 ```bash
-NEHA_HOME=/srv/neha/home target/debug/neha serve \
+NEHA_HOME=/srv/neha/home NEHA_DEPLOYMENT_MODE=standalone target/debug/neha serve \
   --domain neha.example.com \
   --ui ui/dist
 ```
@@ -36,7 +38,7 @@ Open in a browser: https://neha.example.com
 Keep the process running. A full origin does the same through the environment:
 
 ```bash
-NEHA_PUBLIC_URL=https://neha.example.com neha serve --ui ui/dist
+NEHA_DEPLOYMENT_MODE=standalone NEHA_PUBLIC_URL=https://neha.example.com neha serve --ui ui/dist
 ```
 
 A service manager keeps the process running:
@@ -49,6 +51,7 @@ After=network-online.target
 [Service]
 User=neha
 Environment=NEHA_HOME=/srv/neha/home
+Environment=NEHA_DEPLOYMENT_MODE=standalone
 Environment=NEHA_TRUSTED_PROXIES=127.0.0.1
 ExecStart=/usr/local/bin/neha serve --domain neha.example.com --ui /srv/neha/ui/dist
 Restart=on-failure
@@ -133,7 +136,7 @@ Notifications are available in an installed browser client on the public HTTPS o
 
 ## Operate
 
-- **Address.** The default is one unified single-Space Deployment on one public origin. `--domain` takes the host only, such as `neha.example.com` or `neha.example.com:8443`; `NEHA_PUBLIC_URL` takes the full `https://` origin. A scheme or path passed to `--domain` is refused. Use `--multi-space` only when the Deployment needs Space subdomains.
+- **Address.** `NEHA_DEPLOYMENT_MODE=standalone` runs one unified single-Space Deployment on one public origin. `--domain` takes the host only, such as `neha.example.com` or `neha.example.com:8443`; `NEHA_PUBLIC_URL` takes the full `https://` origin. A scheme or path passed to `--domain` is refused. Use `--multi-space` only when the Deployment needs Space subdomains.
 - **Health.** `GET /healthz` answers `ok` on the public origin.
 - **Upgrade.** Replace the binary and the built client, then restart the Space. [Upgrade a Space](upgrading.md) covers the backup, the schema migration, and the version check. Open clients load the new build on their next open.
 - **Backup.** Stop the Deployment and run `neha deployment backup` before an upgrade; [Upgrade a Space](upgrading.md#back-up-the-deployment) covers the snapshot, `verify`, and `restore`. Keep each Space's master key or the deployment KEK with the home, and copy the objects in an S3-compatible File store separately; [Storage](storage.md#backup) covers the File store. A KEK-enabled Standalone or Cluster restore needs the same KEK. The same homes hold sealed notification keys and device subscriptions, so a backup restores notifications too.

@@ -1,0 +1,20 @@
+// Simplified Chinese copy for the Computer Grant surfaces.
+import type { BotGrantsKey } from "../en/botGrants";
+
+const botGrants: Record<BotGrantsKey, string> = {
+  "botGrants.add": "添加计算机",
+  "botGrants.add.action": "添加授权",
+  "botGrants.add.choose": "选择一台本地计算机",
+  "botGrants.add.failed": "无法授权这台计算机。它可能离线，或只允许一个 Bot 使用。",
+  "botGrants.add.none": "没有可添加的本地计算机。请先在设置中配对新计算机。",
+  "botGrants.local": "本地",
+  "botGrants.noExtra": "无额外文件夹",
+  "botGrants.note": "这些本地计算机只会在你自己的私聊中、由你本人发起时使用。",
+  "botGrants.remove": "移除对 {computer} 的授权",
+  "botGrants.remove.failed": "无法移除这次计算机授权。",
+  "botGrants.rules.computer": "计算机",
+  "botGrants.rules.home": "{computer}（主计算机）",
+  "botGrants.section": "已授权的计算机",
+};
+
+export default botGrants;

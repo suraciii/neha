@@ -22,7 +22,7 @@ use crate::secrets::{
     OAuthClientSecret, OAuthCredential, Secrets, SecretsError, StoredMcpCredential,
 };
 
-use super::oauth::{OAuthClient, OAuthError, OAuthTokenResponse, endpoint_allowed};
+use crate::oauth::{OAuthClient, OAuthError, OAuthTokenResponse, RefreshRequest, endpoint_allowed};
 
 /// How close to its expiry an access token is refreshed.
 ///
@@ -508,7 +508,20 @@ async fn refresh_locked(
         }
     };
 
-    match oauth.refresh(&credential, secret.as_deref()).await {
+    match oauth
+        .refresh(
+            RefreshRequest {
+                refresh_token: credential.refresh_token.as_deref(),
+                token_endpoint: &credential.token_endpoint,
+                send_resource: credential.send_resource,
+                resource: &credential.resource,
+                client_id: &credential.client_id,
+                auth_method: credential.auth_method,
+            },
+            secret.as_deref(),
+        )
+        .await
+    {
         Ok(answer) => {
             let refreshed = refreshed_credential(&credential, answer, unix_seconds_now());
             // The row is replaced only while it still holds the value this
@@ -660,7 +673,7 @@ mod tests {
     use super::{McpCredentialError, refresh_after_rejection, resolve_mcp_bearer};
     use crate::config::SecurityPolicy;
     use crate::home::Home;
-    use crate::mcp::oauth::OAuthClient;
+    use crate::oauth::OAuthClient;
     use crate::secrets::{OAuthCredential, Secrets, StoredMcpCredential};
 
     /// One token request: the headers and the decoded form it carried.

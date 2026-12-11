@@ -258,6 +258,12 @@ async fn delete_one(
                 .execute(&mut *transaction)
                 .await?;
         }
+        ProjectionMutation::CompactionBotDelete { bot_id } => {
+            sqlx::query("DELETE FROM proj_compactions WHERE bot_id = ?")
+                .bind(bot_id.to_string())
+                .execute(&mut *transaction)
+                .await?;
+        }
         ProjectionMutation::CompactionScopeDelete { chat_id } => {
             sqlx::query("DELETE FROM proj_compactions WHERE chat_id = ?")
                 .bind(chat_id.to_string())

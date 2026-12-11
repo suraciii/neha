@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { Approval } from "@/shared/api";
+import type { Approval, Computer } from "@/shared/api";
 import ApprovalCard from "./ApprovalCard";
 
 // The first action of a Bot on the User's own Computer.
@@ -20,6 +20,65 @@ const firstUse: Approval = {
   path_style: "posix",
 };
 
+// The Computers a Chat can name: its Bot's Hosted Home Computer and a Local
+// Computer a Computer Grant lets the Bot use.
+const computers: Computer[] = [
+  {
+    id: "c1",
+    owner: "u1",
+    kind: "hosted",
+    online: true,
+    workspace: "/work",
+    name: "Default Computer",
+    sharing: "shared",
+    space: true,
+    screen: false,
+    app_control: false,
+    permissions: [],
+    asleep: false,
+    starting: false,
+    supports_grants: true,
+    supports_full_access: false,
+    supports_cwd: true,
+    path_style: "posix",
+  },
+  {
+    id: "c2",
+    owner: "u1",
+    kind: "local",
+    online: true,
+    workspace: "/Users/ada",
+    name: "My MacBook",
+    sharing: "exclusive",
+    space: false,
+    screen: true,
+    app_control: true,
+    permissions: [],
+    asleep: false,
+    starting: false,
+    supports_grants: true,
+    supports_full_access: false,
+    supports_cwd: true,
+    path_style: "posix",
+  },
+];
+
+// The cross-boundary guard's card: a Run that read outside its local machine
+// now asks to act on it. The record names the Local Computer it would reach.
+const pivot: Approval = {
+  ...firstUse,
+  approval: "a3",
+  action: "act3",
+  tool: "write_file",
+  summary: "write_file: /Users/ada/Desktop/report.txt",
+  reason: "cross_computer_pivot",
+  computer: "c2",
+  path_style: "posix",
+  // A lasting range the Space could offer for another reason; the pivot must
+  // not offer it.
+  lasting_scope: { files: { path: "/Users/ada/Desktop" } },
+};
+
 // An action a rule of the User's stops every time, as the Space describes it.
 // The Space said no lasting rule can come from this one, so the card promises
 // no Always allow and no scope.
@@ -34,13 +93,14 @@ const byRule: Approval = {
   lasting_scope: null,
 };
 
-function card(approval: Approval, pending = false, canLasting?: boolean) {
+function card(approval: Approval, pending = false, canLasting?: boolean, known: Computer[] = []) {
   return render(() => (
     <ApprovalCard
       approval={approval}
       botName="Scout"
       canLasting={canLasting}
       pending={pending}
+      computers={known}
       onDecide={() => undefined}
     />
   ));
@@ -557,5 +617,43 @@ describe("ApprovalCard", () => {
   it("names the Subagent that asks", () => {
     const screen = card({ ...firstUse, subagent_title: "Research" });
     expect(screen.getByText("From Subagent Research")).toBeTruthy();
+  });
+
+  it("names the target machine and limits a lasting answer to it", () => {
+    const screen = card(
+      {
+        ...byRule,
+        computer: "c2",
+        lasting_scope: { shell: { prefix: "git" } },
+      },
+      false,
+      true,
+      computers,
+    );
+    expect(element(screen.container, ".approval__computer").textContent).toBe(
+      "Runs on My MacBook · Local Computer",
+    );
+    expect(buttons(screen.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Always allow on My MacBook",
+      "Deny",
+    ]);
+  });
+
+  it("explains a Cross-Computer Pivot plainly and takes one answer", () => {
+    const screen = card(pivot, false, true, computers);
+    // The reader sees the machine the Run would leave the record for.
+    expect(element(screen.container, ".approval__computer").textContent).toBe(
+      "Runs on My MacBook · Local Computer",
+    );
+    expect(element(screen.container, ".approval__reason").textContent).toBe(
+      "This run read external or cloud content, and now asks to act on My MacBook. Allow only if you trust this request.",
+    );
+    // A tainted Run never turns its ask into a lasting rule.
+    expect(screen.container.querySelector(".approval__scope")).toBeNull();
+    expect(buttons(screen.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
   });
 });

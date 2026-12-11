@@ -15,10 +15,12 @@ use neha_computer::daemon::diag;
 
 mod account;
 mod approvals;
+mod attention;
 mod board;
 mod bot;
 mod chats;
 mod computer;
+mod connect;
 mod deployment;
 mod mcp;
 #[cfg(feature = "postgres")]
@@ -108,6 +110,8 @@ enum Top {
         #[arg(long)]
         json: bool,
     },
+    /// Show a QR code that connects a phone to this Space's `/connect` page.
+    ConnectQr(#[command(flatten)] connect::ConnectQr),
     /// Approve a CLI's device code from this signed-in client.
     Device {
         #[command(subcommand)]
@@ -255,6 +259,12 @@ enum Top {
         #[command(subcommand)]
         command: approvals::ApprovalCommand,
     },
+    /// List every request waiting for you across Chats and Groups.
+    Attention {
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// List, show, answer, or skip Questions.
     Question {
         #[command(subcommand)]
@@ -354,6 +364,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Space { command } => spaces::run(command).await,
         Top::Whoami => account::whoami().await,
         Top::Diagnostics { json } => diagnostics(json).await,
+        Top::ConnectQr(command) => connect::run(command).await,
         Top::Device { command } => account::device_command(command).await,
         Top::User { command } => account::user(command).await,
         Top::Invitation { command } => account::invitation(command).await,
@@ -387,6 +398,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Run { command } => run::run(command).await,
         Top::Subagent { command } => subagents::subagents(command).await,
         Top::Approval { command } => approvals::approval(command).await,
+        Top::Attention { json } => attention::attention(json).await,
         Top::Question { command } => approvals::question(command).await,
         Top::StandingWork { command } => standing_work::standing_work(command).await,
         Top::Rule { command } => approvals::rule(command).await,

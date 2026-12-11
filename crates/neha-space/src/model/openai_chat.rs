@@ -10,7 +10,8 @@ use serde_json::Value;
 
 use super::{
     ChatImage, ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError, Reasoning,
-    ReasoningCapture, Usage, image_data_url, says_input_too_long, send, text_says_input_too_long,
+    ReasoningCapture, Usage, image_data_url, rejects_named_field, says_input_too_long, send,
+    text_says_input_too_long,
 };
 
 pub(super) async fn chat_completions(
@@ -63,33 +64,42 @@ pub(super) async fn chat_completions(
         }
     }
     push_tool_pictures(&mut messages, &mut pictures);
-    let body = RequestBody {
-        model: request.model,
-        messages,
-        tools: request
-            .tools
-            .iter()
-            .map(|tool| WireTool {
-                kind: "function",
-                function: WireToolDefinition {
-                    name: &tool.name,
-                    description: &tool.description,
-                    parameters: &tool.parameters,
-                },
-            })
-            .collect(),
-        stream: true,
-        stream_options: StreamOptions {
-            include_usage: true,
-        },
-        max_tokens: request.max_output,
-        reasoning_effort: reasoning.effort(),
+    let mut include_cache_key = sends_prompt_cache_key(request);
+    let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
+    // Each optional control degrades at most once, in the order the endpoint
+    // names them; two refused fields still produce a request without both.
+    let response = loop {
+        let body = request_body(
+            request,
+            reasoning,
+            messages.clone(),
+            include_cache_key,
+            include_disabled_tools,
+        );
+        match send(
+            client.post(&url)?.bearer_auth(request.api_key).json(&body),
+            request,
+        )
+        .await
+        {
+            Ok(response) => break response,
+            Err(error) if error.http_status() == Some(400) => {
+                // The public endpoint accepts the cache key; an
+                // OpenAI-compatible deployment behind the same name may not.
+                // It may also refuse `tool_choice`; drop only what it names.
+                let rejected_cache_key =
+                    include_cache_key && rejects_named_field(&error, "prompt_cache_key");
+                let rejected_tools =
+                    include_disabled_tools && rejects_named_field(&error, "tool_choice");
+                if !rejected_cache_key && !rejected_tools {
+                    return Err(error);
+                }
+                include_cache_key &= !rejected_cache_key;
+                include_disabled_tools &= !rejected_tools;
+            }
+            Err(error) => return Err(error),
+        }
     };
-    let response = send(
-        client.post(&url)?.bearer_auth(request.api_key).json(&body),
-        request,
-    )
-    .await?;
 
     let mut events = response.bytes_stream().eventsource();
     let mut text = String::new();
@@ -253,12 +263,74 @@ pub(super) async fn chat_completions(
     })
 }
 
+/// Whether this base URL is the public OpenAI endpoint.
+///
+/// `prompt_cache_key` is an OpenAI extension: a self-hosted Gateway or a
+/// compatible server that does not define it may refuse the unknown top-level
+/// field, so only the public endpoint is trusted with it.
+fn sends_prompt_cache_key(request: &ChatRequest<'_>) -> bool {
+    request.cache_key.is_some()
+        && reqwest::Url::parse(request.base_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .is_some_and(|host| host.eq_ignore_ascii_case("api.openai.com"))
+}
+
+/// Builds the body of one Chat Completions call.
+fn request_body<'a>(
+    request: &'a ChatRequest<'_>,
+    reasoning: &Reasoning,
+    messages: Vec<WireMessage<'a>>,
+    include_cache_key: bool,
+    include_disabled_tools: bool,
+) -> RequestBody<'a> {
+    // A private call that an endpoint refused gets no tools at all: sending
+    // them back without `tool_choice: none` would let the Model call one.
+    let tools_off = request.disable_tools && !request.tools.is_empty();
+    RequestBody {
+        model: request.model,
+        messages,
+        tools: if tools_off && !include_disabled_tools {
+            Vec::new()
+        } else {
+            request
+                .tools
+                .iter()
+                .map(|tool| WireTool {
+                    kind: "function",
+                    function: WireToolDefinition {
+                        name: &tool.name,
+                        description: &tool.description,
+                        parameters: &tool.parameters,
+                    },
+                })
+                .collect()
+        },
+        tool_choice: (tools_off && include_disabled_tools).then_some("none"),
+        prompt_cache_key: if include_cache_key {
+            request.cache_key.as_deref()
+        } else {
+            None
+        },
+        stream: true,
+        stream_options: StreamOptions {
+            include_usage: true,
+        },
+        max_tokens: request.max_output,
+        reasoning_effort: reasoning.effort(),
+    }
+}
+
 #[derive(Serialize)]
 struct RequestBody<'a> {
     model: &'a str,
     messages: Vec<WireMessage<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<&'a str>,
     stream: bool,
     stream_options: StreamOptions,
     max_tokens: u32,
@@ -266,7 +338,7 @@ struct RequestBody<'a> {
     reasoning_effort: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct WireMessage<'a> {
     role: ChatRole,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -278,7 +350,7 @@ struct WireMessage<'a> {
 }
 
 /// What one Chat Completions Message says: its text, or its text and images.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(untagged)]
 enum WireContent<'a> {
     /// Text alone.
@@ -324,7 +396,7 @@ fn push_tool_pictures<'a>(
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct WireToolCall<'a> {
     id: &'a str,
     #[serde(rename = "type")]
@@ -345,7 +417,7 @@ impl<'a> From<&'a ChatToolCall> for WireToolCall<'a> {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct WireFunction<'a> {
     name: &'a str,
     arguments: &'a str,

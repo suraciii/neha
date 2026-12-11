@@ -46,7 +46,6 @@ sha2.workspace = true
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 tempfile.workspace = true
 thiserror.workspace = true
-ts-rs.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"], optional = true }
 tracing.workspace = true

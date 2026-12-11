@@ -5,7 +5,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { api } from "@/shared/api";
+import { api, type RecordEvent } from "@/shared/api";
 import { browserLocation } from "@/shared/lib/navigation";
 import { space } from "@/test/fakeSpace";
 import { element, openChat, renderApp, useView } from "@/test/view";
@@ -46,6 +46,39 @@ describe("the window title", () => {
     });
     renderApp();
     await waitFor(() => expect(document.title).toBe("(1) localhost — Neha"));
+  });
+
+  it("drops the waiting count when a shared Bot's access is revoked", async () => {
+    space.chats = [space.chat, space.otherChat];
+    space.approvals.push({
+      approval: "a-r2",
+      run: "r2",
+      bot: "b2",
+      chat: "h2",
+      action: "act-r2",
+      step: 1,
+      tool: "shell",
+      summary: "printf hi > a.txt",
+      reason: "first_use_local",
+      rule: null,
+    });
+    renderApp();
+    await waitFor(() => expect(document.title).toBe("(1) localhost — Neha"));
+
+    // The Space no longer lists the Approval for this User after the Bot's
+    // sharing is revoked; the authority event asks for the one read that
+    // clears the badge and the title together.
+    space.approvals = [];
+    space.handlers?.onEvent?.({
+      seq: "9",
+      kind: "neha.bot.access.changed",
+      version: 1,
+      at: "2026-01-01T00:00:09.000Z",
+      author: { kind: "user", id: "u1" },
+      acting: null,
+      data: { bot: "b2", access: { kind: "owner_only" } },
+    } as unknown as RecordEvent);
+    await waitFor(() => expect(document.title).toBe("localhost — Neha"));
   });
 
   it("names the Space the desktop shell names", async () => {

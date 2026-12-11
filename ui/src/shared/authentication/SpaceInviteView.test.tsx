@@ -15,6 +15,7 @@ const config: DeploymentConfig = {
   email_otp_enabled: false,
   registration_mode: "invite_only",
   default_space_quota: 0,
+  initial_credit_enabled: false,
   passkey_enabled: false,
   default_space_id: "s1",
   root_origin: "http://neha.test",
@@ -241,8 +242,12 @@ describe("Space invitation", () => {
       <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
     ));
 
-    await waitFor(() => expect(view.getByRole("button", { name: "Join Space" })).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Join Space" })));
+    await waitFor(() =>
+      expect(view.getByRole<HTMLButtonElement>("button", { name: "Join Space" })).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Join Space" })),
+    );
     await waitFor(() => expect(view.getByLabelText("Name in this Space")).toBeTruthy());
     flush(() =>
       fireEvent.input(view.getByLabelText("Name in this Space"), { target: { value: "Ada H" } }),
@@ -260,5 +265,57 @@ describe("Space invitation", () => {
       }),
     );
     expect(fetchSpy.mock.calls.some(([path]) => String(path) === "/api/host/login")).toBe(false);
+  });
+
+  it("cools the verification send for a minute and restarts it on a new email", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(answer({ verification_required: true }));
+    const view = render(() => (
+      <SpaceInviteView
+        config={{ ...config, require_email: true, email_delivery: true, email_verification: true }}
+        token="space-secret"
+        register
+      />
+    ));
+
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "grace@example.test" } }),
+    );
+
+    vi.useFakeTimers();
+    try {
+      flush(() =>
+        fireEvent.click(
+          view.getByRole<HTMLButtonElement>("button", { name: "Send verification code" }),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Resend verification code (60s)" })
+          .disabled,
+      ).toBe(true);
+
+      vi.advanceTimersByTime(1_000);
+      flush();
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Resend verification code (59s)" })
+          .disabled,
+      ).toBe(true);
+
+      vi.advanceTimersByTime(9_000);
+      flush();
+      flush(() =>
+        fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+      );
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Resend verification code" }).disabled,
+      ).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

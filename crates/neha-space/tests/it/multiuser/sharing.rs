@@ -221,6 +221,7 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         })
     };
     let update = |picture| request(picture, None);
@@ -341,11 +342,12 @@ async fn a_bot_owner_shares_it_with_a_member() {
     // A Bot only its owner may use is not in another User's list, and the
     // member cannot open it, show it, or read its memory.
     assert!(
-        command(&mut member, CommandCall::BotList)
+        !command(&mut member, CommandCall::BotList)
             .await
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .any(|entry| entry["id"] == json!(bot))
     );
     for refused in [
         CommandCall::BotShow { bot },
@@ -371,13 +373,16 @@ async fn a_bot_owner_shares_it_with_a_member() {
 
     // The member lists it, without the owner's file access and without a Chat.
     let listed = command(&mut member, CommandCall::BotList).await;
-    let listed = listed.as_array().unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0]["id"], bot.to_string());
-    assert_eq!(listed[0]["owner"], owner_id.to_string());
-    assert!(listed[0]["viewer_chat"].is_null());
-    assert!(listed[0]["grants"].as_array().unwrap().is_empty());
-    assert_eq!(listed[0]["full_access"], false);
+    let shared_row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == bot.to_string())
+        .expect("the shared Bot is listed for the member");
+    assert_eq!(shared_row["owner"], owner_id.to_string());
+    assert!(shared_row["viewer_chat"].is_null());
+    assert!(shared_row["grants"].as_array().unwrap().is_empty());
+    assert_eq!(shared_row["full_access"], false);
 
     // The member opens their own Chat with it; opening again returns it.
     let shown = command(&mut member, CommandCall::BotShow { bot }).await;
@@ -390,12 +395,32 @@ async fn a_bot_owner_shares_it_with_a_member() {
     assert_eq!(again["created"], false);
     assert_eq!(again["chat"]["id"], member_chat.to_string());
 
-    // The member's Chat list holds it; the owner's holds only the owner's Chat.
+    // The member's Chat list holds their Chat with the shared Bot (and not the
+    // owner's Chat); the owner's holds their Chat (and not the member's Chat).
     let member_chats = command(&mut member, CommandCall::ChatList).await;
-    assert_eq!(member_chats.as_array().unwrap().len(), 1);
+    let member_chats = member_chats.as_array().unwrap();
+    assert!(
+        member_chats
+            .iter()
+            .any(|chat| chat["id"] == member_chat.to_string())
+    );
+    assert!(
+        !member_chats
+            .iter()
+            .any(|chat| chat["id"] == owner_chat.to_string())
+    );
     let owner_chats = command(&mut owner, CommandCall::ChatList).await;
-    assert_eq!(owner_chats.as_array().unwrap().len(), 1);
-    assert_eq!(owner_chats[0]["id"], owner_chat.to_string());
+    let owner_chats = owner_chats.as_array().unwrap();
+    assert!(
+        owner_chats
+            .iter()
+            .any(|chat| chat["id"] == owner_chat.to_string())
+    );
+    assert!(
+        !owner_chats
+            .iter()
+            .any(|chat| chat["id"] == member_chat.to_string())
+    );
 
     // The owner cannot read the member's Chat or its Files; the member can
     // read their own.
@@ -500,6 +525,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
 
                 instructions: None,
                 clear_instructions: false,
+                computer: None,
             }),
         )
         .await
@@ -521,11 +547,12 @@ async fn a_bot_owner_shares_it_with_a_member() {
     )
     .await;
     assert!(
-        command(&mut member, CommandCall::BotList)
+        !command(&mut member, CommandCall::BotList)
             .await
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .any(|entry| entry["id"] == json!(bot))
     );
     assert!(
         command(&mut member, CommandCall::ChatList)
@@ -648,11 +675,12 @@ async fn a_bot_owner_shares_it_with_a_member() {
     );
     let (mut newcomer, _, _) = member_socket(&running, "New").await;
     assert!(
-        command(&mut newcomer, CommandCall::ChatList)
+        !command(&mut newcomer, CommandCall::ChatList)
             .await
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .any(|chat| chat["bot"] == bot.to_string())
     );
     newcomer.close(None).await.unwrap();
 
@@ -668,13 +696,21 @@ async fn a_bot_owner_shares_it_with_a_member() {
     )
     .await;
     let listed = command(&mut member, CommandCall::BotList).await;
-    assert_eq!(
-        listed.as_array().unwrap()[0]["viewer_chat"],
-        member_chat.to_string()
-    );
+    let shared_row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == bot.to_string())
+        .expect("the re-shared Bot is listed for the member");
+    assert_eq!(shared_row["viewer_chat"], member_chat.to_string());
     let restored = command(&mut member, CommandCall::ChatList).await;
-    assert_eq!(restored[0]["id"], member_chat.to_string());
-    assert_eq!(restored[0]["bot_usable"], true);
+    let restored_chat = restored
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|chat| chat["id"] == member_chat.to_string())
+        .expect("the member's restored Chat is listed");
+    assert_eq!(restored_chat["bot_usable"], true);
     command(
         &mut member,
         CommandCall::MessageSend(MessageSend {
@@ -897,7 +933,9 @@ async fn sharing_names_only_users_of_the_space() {
             .await
             .as_array()
             .unwrap()
-            .len(),
+            .iter()
+            .filter(|entry| entry["id"] == json!(bot))
+            .count(),
         1
     );
 }
@@ -1667,6 +1705,70 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
     let mut addressed = group_message(fixture.group, "create Group Standing Work");
     addressed.mentions.push(bot);
     group_send(&mut member, addressed).await;
+    // A Group Run reads another member's presence, so it is tainted: its
+    // Standing Work creation asks for an answer even under Standard. Answer
+    // the card, then let the Group Run record its reply before the private
+    // Chat Run starts, so the shared Provider script stays in order.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let approvals = command(
+                &mut member,
+                CommandCall::ApprovalList {
+                    chat: Some(fixture.group),
+                },
+            )
+            .await;
+            for approval in approvals.as_array().into_iter().flatten() {
+                if approval["tool"] != json!("automation_create") {
+                    continue;
+                }
+                command(
+                    &mut member,
+                    CommandCall::ApprovalDecide {
+                        approval: serde_json::from_value(approval["approval"].clone()).unwrap(),
+                        allow: true,
+                        lasting: false,
+                    },
+                )
+                .await;
+            }
+            let created = {
+                let state = fixture.running.test_fields().state.read().unwrap();
+                state
+                    .standing_work
+                    .values()
+                    .any(|work| work.conversation == fixture.group)
+            };
+            if created {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the Group Standing Work is created");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let idle = {
+                let state = fixture.running.test_fields().state.read().unwrap();
+                !state.runs.values().any(|run| {
+                    run.bot == bot
+                        && matches!(
+                            run.status,
+                            neha_space::state::RunStatus::Queued
+                                | neha_space::state::RunStatus::Running
+                                | neha_space::state::RunStatus::Waiting
+                        )
+                })
+            };
+            if idle {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the Group Run finishes");
     let opened = command(&mut member, CommandCall::ChatOpen { bot }).await;
     let private_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
     command(

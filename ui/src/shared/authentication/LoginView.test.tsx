@@ -18,6 +18,7 @@ const baseConfig: DeploymentConfig = {
   registration_mode: "invite_only",
   default_space_quota: 1,
   email_otp_enabled: false,
+  initial_credit_enabled: false,
   domain: "neha.test",
   origin: "https://neha.test",
   email_verification: false,
@@ -75,17 +76,19 @@ describe("LoginView admission and Email OTP", () => {
 
     const view = render(() => <LoginView config={openConfig} onAuthed={onAuthed} />);
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Continue with email code" })));
+    // Open registration with email codes enabled opens on the code entry.
     flush(() =>
       fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
     );
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Send code" })));
+    flush(() =>
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Send code" })),
+    );
 
     await waitFor(() => expect(requestCode).toHaveBeenCalledWith("ada@example.test"));
     const codeInput = await view.findByLabelText("Verification code");
 
     flush(() => fireEvent.input(codeInput, { target: { value: "654321" } }));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Continue" })));
+    flush(() => fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Continue" })));
 
     await waitFor(() => expect(verifyCode).toHaveBeenCalledWith("ada@example.test", "654321"));
     await waitFor(() =>
@@ -117,7 +120,9 @@ describe("LoginView admission and Email OTP", () => {
 
     const view = render(() => <LoginView config={openConfig} onAuthed={onAuthed} />);
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Create an account" })));
+    flush(() =>
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Create an account" })),
+    );
     flush(() => fireEvent.input(view.getByLabelText("Username"), { target: { value: "grace" } }));
     flush(() =>
       fireEvent.input(view.getByLabelText("Display name (optional)"), {
@@ -129,7 +134,9 @@ describe("LoginView admission and Email OTP", () => {
         target: { value: "correct horse battery" },
       }),
     );
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Create account" })));
+    flush(() =>
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Create account" })),
+    );
 
     await waitFor(() =>
       expect(registerOpen).toHaveBeenCalledWith({
@@ -155,7 +162,9 @@ describe("LoginView admission and Email OTP", () => {
     );
 
     const view = render(() => <LoginView config={openConfig} onAuthed={() => {}} />);
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Create an account" })));
+    flush(() =>
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Create an account" })),
+    );
     flush(() =>
       fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
     );
@@ -164,10 +173,132 @@ describe("LoginView admission and Email OTP", () => {
         target: { value: "correct horse battery" },
       }),
     );
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Create account" })));
+    flush(() =>
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Create account" })),
+    );
 
     await waitFor(() =>
       expect(view.getByRole("alert").textContent).toContain("already registered"),
     );
+  });
+});
+
+describe("LoginView email-code entry", () => {
+  const otpConfig: DeploymentConfig = {
+    ...baseConfig,
+    email_delivery: true,
+    email_otp_enabled: true,
+  };
+
+  it("opens the email-code entry first when open registration and email codes are on", () => {
+    const view = render(() => (
+      <LoginView config={{ ...otpConfig, registration_mode: "open" }} onAuthed={() => {}} />
+    ));
+
+    expect(view.getByRole("heading", { name: "Continue with email" })).toBeTruthy();
+    expect(view.queryByLabelText("Password")).toBeNull();
+    expect(
+      view.getByRole<HTMLButtonElement>("button", { name: "Sign in with password" }),
+    ).toBeTruthy();
+  });
+
+  it("keeps the password entry for invite-only, email-code-less, and invitation sign-ins", () => {
+    const inviteOnly = render(() => <LoginView config={otpConfig} onAuthed={() => {}} />);
+    expect(inviteOnly.getByRole("heading", { name: "Sign in to Neha" })).toBeTruthy();
+    expect(inviteOnly.getByLabelText("Password")).toBeTruthy();
+    cleanup();
+
+    const otpOff = render(() => (
+      <LoginView
+        config={{ ...baseConfig, registration_mode: "open", email_otp_enabled: false }}
+        onAuthed={() => {}}
+      />
+    ));
+    expect(otpOff.getByLabelText("Password")).toBeTruthy();
+    cleanup();
+
+    const invited = render(() => (
+      <LoginView
+        config={{ ...otpConfig, registration_mode: "open" }}
+        invitationToken="space-secret"
+        onAuthed={() => {}}
+      />
+    ));
+    expect(invited.getByLabelText("Password")).toBeTruthy();
+  });
+
+  it("counts the resend down for a minute and restarts it when the email changes", async () => {
+    const requestCode = vi.spyOn(api, "requestLoginCode").mockResolvedValue({ sent: true });
+    const view = render(() => <LoginView config={otpConfig} onAuthed={() => {}} />);
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Sign in with email code" }),
+      ),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+    );
+
+    vi.useFakeTimers();
+    try {
+      flush(() => fireEvent.submit(view.container.querySelector("form")!));
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+
+      expect(requestCode).toHaveBeenCalledWith("ada@example.test");
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Resend verification code (60s)" })
+          .disabled,
+      ).toBe(true);
+
+      vi.advanceTimersByTime(1_000);
+      flush();
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Resend verification code (59s)" })
+          .disabled,
+      ).toBe(true);
+
+      vi.advanceTimersByTime(59_000);
+      flush();
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Resend verification code" }).disabled,
+      ).toBe(false);
+
+      flush(() =>
+        fireEvent.click(
+          view.getByRole<HTMLButtonElement>("button", { name: "Resend verification code" }),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(requestCode).toHaveBeenCalledTimes(2);
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Resend verification code (60s)" })
+          .disabled,
+      ).toBe(true);
+
+      vi.advanceTimersByTime(10_000);
+      flush();
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Resend verification code (50s)" }),
+      ).toBeTruthy();
+
+      // A new address is a new code, so its own full window starts.
+      flush(() =>
+        fireEvent.input(view.getByLabelText("Email"), { target: { value: "grace@example.test" } }),
+      );
+      expect(view.getByRole<HTMLButtonElement>("button", { name: "Send code" }).disabled).toBe(
+        false,
+      );
+      flush(() => fireEvent.submit(view.container.querySelector("form")!));
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(requestCode).toHaveBeenLastCalledWith("grace@example.test");
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Resend verification code (60s)" }),
+      ).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

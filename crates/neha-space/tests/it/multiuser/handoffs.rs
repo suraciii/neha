@@ -173,6 +173,7 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;
@@ -203,6 +204,7 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
 
             instructions: None,
             clear_instructions: false,
+            computer: None,
         }),
     )
     .await;

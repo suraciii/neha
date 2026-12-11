@@ -1,0 +1,344 @@
+//! Tests for the single Computer-use authority.
+
+use neha::id::Id;
+use neha::record::{ComputerSharing, RunOrigin};
+use serde_json::json;
+
+use crate::commands::fixtures::{bot_view, run_view};
+use crate::state::{BotView, ComputerView, GroupView, RunView, State};
+
+use super::*;
+
+fn computer(state: &mut State, owner: Id, name: &str) -> Id {
+    let id = Id::new();
+    state.computers.insert(
+        id,
+        ComputerView {
+            id,
+            owner,
+            kind: "local".to_owned(),
+            online: true,
+            workspace: String::new(),
+            name: name.to_owned(),
+            sharing: ComputerSharing::Shared,
+            space: false,
+            screen: false,
+            supports_local_viewing: false,
+            supports_local_control: false,
+            screen_viewers: None,
+            app_control: false,
+            permissions: Vec::new(),
+            asleep: false,
+            starting: false,
+            awake_since: None,
+            draining_reason: None,
+            supports_grants: true,
+            supports_full_access: true,
+            supports_cwd: true,
+            path_style: neha::folder::PathStyle::Posix,
+            sandboxed: None,
+            home_bots: Vec::new(),
+            granted_bots: Vec::new(),
+        },
+    );
+    state.computer_order.push(id);
+    id
+}
+
+fn bot(state: &mut State, owner: Id, home: Id) -> BotView {
+    let mut view = bot_view();
+    view.id = Id::new();
+    view.owner = owner;
+    view.computer = home;
+    view.chat = Id::new();
+    state.bots.insert(view.id, view.clone());
+    view
+}
+
+fn run(state: &mut State, bot: &BotView, origin: RunOrigin) -> RunView {
+    let mut view = run_view(None);
+    view.id = Id::new();
+    view.bot = bot.id;
+    view.acting = bot.owner;
+    view.chat = bot.chat;
+    view.origin = origin;
+    view.computer = Some(bot.computer);
+    state.runs.insert(view.id, view.clone());
+    view
+}
+
+fn group(state: &mut State, owner: Id) -> Id {
+    let id = Id::new();
+    state.groups.insert(
+        id,
+        GroupView {
+            id,
+            owner,
+            name: "Team".to_owned(),
+            created: neha::time::Timestamp::UNIX_EPOCH,
+            members: Vec::new(),
+            everyone: None,
+            status: Default::default(),
+            active_runs: Vec::new(),
+            deleted_bots: Vec::new(),
+            board_id: None,
+            background: None,
+            canvas: None,
+            canvas_present: None,
+        },
+    );
+    id
+}
+
+#[test]
+fn a_home_computer_is_always_allowed() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let bot = bot(&mut state, owner, home);
+    let mut run = run(&mut state, &bot, RunOrigin::User);
+    run.chat = group(&mut state, owner);
+    assert_eq!(
+        resolve_run_computer_use(&state, &run, &bot, home),
+        Ok(ComputerUseKind::Home)
+    );
+}
+
+#[test]
+fn a_grant_needs_the_five_conditions() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let other = computer(&mut state, owner, "Laptop");
+    let bot = bot(&mut state, owner, home);
+    let run = run(&mut state, &bot, RunOrigin::User);
+    state.computer_grants.insert((other, bot.id));
+
+    assert_eq!(
+        resolve_run_computer_use(&state, &run, &bot, other),
+        Ok(ComputerUseKind::Granted)
+    );
+
+    // Another acting User is not the Bot owner.
+    let mut outsider = run.clone();
+    outsider.acting = Id::new();
+    assert_eq!(
+        resolve_run_computer_use(&state, &outsider, &bot, other),
+        Err(ComputerUseError::NotBotOwner)
+    );
+
+    // The Computer must belong to the acting User.
+    let mut foreign = state.computers.get(&other).cloned().unwrap();
+    foreign.owner = Id::new();
+    state.computers.insert(other, foreign);
+    assert_eq!(
+        resolve_run_computer_use(&state, &run, &bot, other),
+        Err(ComputerUseError::NotComputerOwner)
+    );
+    state.computers.get_mut(&other).unwrap().owner = owner;
+
+    // A Group never carries a grant.
+    let mut group = run.clone();
+    group.chat = self::group(&mut state, owner);
+    assert_eq!(
+        resolve_run_computer_use(&state, &group, &bot, other),
+        Err(ComputerUseError::RequiresPrivateAttendedChat)
+    );
+
+    // Nor does an unattended origin.
+    let mut standing = run.clone();
+    standing.origin = RunOrigin::StandingWork;
+    assert_eq!(
+        resolve_run_computer_use(&state, &standing, &bot, other),
+        Err(ComputerUseError::RequiresPrivateAttendedChat)
+    );
+
+    // The grant itself is required.
+    state.computer_grants.clear();
+    assert_eq!(
+        resolve_run_computer_use(&state, &run, &bot, other),
+        Err(ComputerUseError::NotGranted)
+    );
+}
+
+#[test]
+fn an_unknown_computer_is_refused() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let bot = bot(&mut state, owner, home);
+    let run = run(&mut state, &bot, RunOrigin::User);
+    assert_eq!(
+        resolve_run_computer_use(&state, &run, &bot, Id::new()),
+        Err(ComputerUseError::NotFound)
+    );
+}
+
+#[test]
+fn eligible_computers_are_empty_outside_a_private_attended_run() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let other = computer(&mut state, owner, "Laptop");
+    let bot = bot(&mut state, owner, home);
+    let run = run(&mut state, &bot, RunOrigin::User);
+    state.computer_grants.insert((other, bot.id));
+    assert_eq!(eligible_granted_computers(&state, &run, &bot), vec![other]);
+
+    let mut standing = run.clone();
+    standing.origin = RunOrigin::StandingWork;
+    assert!(eligible_granted_computers(&state, &standing, &bot).is_empty());
+
+    let mut group = run.clone();
+    group.chat = self::group(&mut state, owner);
+    assert!(eligible_granted_computers(&state, &group, &bot).is_empty());
+}
+
+#[test]
+fn a_tool_target_accepts_an_id_and_a_unique_name() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let laptop = computer(&mut state, owner, "Laptop");
+    let bot = bot(&mut state, owner, home);
+    let run = run(&mut state, &bot, RunOrigin::User);
+    state.computer_grants.insert((laptop, bot.id));
+
+    assert_eq!(
+        resolve_tool_target(&state, &run, &bot, &json!({})),
+        Ok(home)
+    );
+    assert_eq!(
+        resolve_tool_target(&state, &run, &bot, &json!({"computer": laptop})),
+        Ok(laptop)
+    );
+    assert_eq!(
+        resolve_tool_target(&state, &run, &bot, &json!({"computer": "laptop"})),
+        Ok(laptop)
+    );
+    assert!(resolve_tool_target(&state, &run, &bot, &json!({"computer": "nope"})).is_err());
+    assert!(
+        resolve_tool_target(&state, &run, &bot, &json!({"computer": "NoGrant"})).is_err(),
+        "a name that resolves to a Computer without a grant is refused"
+    );
+}
+
+#[test]
+fn taint_tracks_mcp_and_other_computers() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let laptop = computer(&mut state, owner, "Laptop");
+    let bot = bot(&mut state, owner, home);
+    let mut run = run(&mut state, &bot, RunOrigin::User);
+    state.computer_grants.insert((laptop, bot.id));
+    assert!(!tainted_outside_computer(&state, &run, laptop));
+
+    let view = state.runs.get_mut(&run.id).unwrap();
+    // A Home action records no target; it must still taint another Computer.
+    view.actions.push(action(None, None));
+    run = view.clone();
+    assert!(tainted_outside_computer(&state, &run, laptop));
+
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    view.actions.push(action(Some(home), None));
+    run = view.clone();
+    assert!(tainted_outside_computer(&state, &run, laptop));
+
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    view.actions.push(action(Some(laptop), None));
+    run = view.clone();
+    assert!(!tainted_outside_computer(&state, &run, laptop));
+    assert!(tainted_outside_computer(&state, &run, home));
+
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    view.actions.push(action(None, Some(Id::new())));
+    run = view.clone();
+    assert!(tainted_outside_computer(&state, &run, laptop));
+
+    // A Record call reaches no Computer and never taints one.
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    let mut listing = action(None, None);
+    listing.tool = "list_computers".to_owned();
+    view.actions.push(listing);
+    run = view.clone();
+    assert!(!tainted_outside_computer(&state, &run, laptop));
+
+    // A transfer brings its source's content across, even though its recorded
+    // target is the destination.
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    let mut transfer = action(None, None);
+    transfer.tool = "transfer_file".to_owned();
+    transfer.arguments = json!({"from_path": "/home/a", "to_path": "/tmp/b"});
+    view.actions.push(transfer.clone());
+    run = view.clone();
+    assert!(tainted_outside_computer(&state, &run, laptop));
+
+    let view = state.runs.get_mut(&run.id).unwrap();
+    transfer.arguments = json!({
+        "from_computer": laptop,
+        "from_path": "/tmp/a",
+        "to_path": "/home/b",
+    });
+    view.actions.clear();
+    view.actions.push(transfer);
+    run = view.clone();
+    assert!(!tainted_outside_computer(&state, &run, laptop));
+}
+
+#[test]
+fn the_cross_boundary_card_covers_only_writes_on_a_granted_local_machine() {
+    // A tainted Run writing or executing on a granted Local Computer asks.
+    for tool in ["shell", "write_file", "run_skill_script", "app_click"] {
+        assert!(
+            requires_cross_boundary_card(tool, true, true, true),
+            "{tool} must ask"
+        );
+    }
+    // A read does not.
+    for tool in ["read_file", "list_files", "screenshot"] {
+        assert!(
+            !requires_cross_boundary_card(tool, true, true, true),
+            "{tool} must not ask"
+        );
+    }
+    // The same call on the Home Computer, on a Hosted Computer, or from an
+    // untainted Run asks nothing.
+    assert!(!requires_cross_boundary_card("shell", false, true, true));
+    assert!(!requires_cross_boundary_card("shell", true, false, true));
+    assert!(!requires_cross_boundary_card("shell", true, true, false));
+    // A cross-filesystem copy always asks.
+    assert!(requires_cross_boundary_card(
+        "transfer_file",
+        false,
+        false,
+        false
+    ));
+}
+
+fn action(computer: Option<Id>, server: Option<Id>) -> crate::state::ActionView {
+    crate::state::ActionView {
+        id: Id::new(),
+        step: 1,
+        tool: "shell".to_owned(),
+        arguments: json!({}),
+        server,
+        computer,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: true,
+        status: neha::record::ActionStatus::Succeeded,
+        output: String::new(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: None,
+        image: None,
+    }
+}

@@ -56,6 +56,7 @@ impl TestSpace {
             .unwrap();
         let state = store.shared_state();
         let runtime = SharedRuntime::default();
+        store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
             let runtime = Arc::clone(&runtime);
             Arc::new(move |events| {
@@ -73,6 +74,7 @@ impl TestSpace {
             CatalogStore::open(&home, &CatalogConfig::default(), SecurityPolicy::default());
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);
+        crate::metrics::install_mcp_telemetry();
         let plane = Arc::new(crate::commands::plane::CommandPlane {
             store,
             state,
@@ -80,7 +82,7 @@ impl TestSpace {
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config: Arc::new(SpaceConfig::default()),
             local_hosted: Some(LocalSandboxRoot::from_home(&home)),
-            local_plugins: Some(LocalPluginRoot::from_home(&home)),
+            local_plugins: Some(crate::local::local_plugin_root(&home)),
             blobs: Arc::new(blobs),
             secrets: Arc::new(secrets),
             identity,
@@ -634,6 +636,7 @@ pub(crate) fn ask(tool: &str, command_prefix: Option<&str>, path_prefix: Option<
         screen: false,
         app_computer: None,
         seq: Seq::from_i64(1).unwrap(),
+        computer: None,
     }
 }
 
@@ -661,6 +664,7 @@ pub(crate) fn access(full_access: bool, grants: &[&str]) -> crate::state::Access
         grants: grants.iter().map(|grant| (*grant).to_owned()).collect(),
         read_grants: Vec::new(),
         cwd_writable: true,
+        computers: Vec::new(),
     }
 }
 
@@ -686,6 +690,8 @@ pub(crate) fn bot_view() -> BotView {
         picture: None,
         response_mode: neha::surface::BotResponseMode::Mentions,
         usage: Default::default(),
+        computer_access: Default::default(),
+        granted_computers: Vec::new(),
     }
 }
 

@@ -2,6 +2,7 @@
 //! Space, and creation.
 
 import { createEffect, createSignal, For, Show } from "solid-js";
+import { createResendCooldown } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
@@ -27,6 +28,8 @@ export interface SpacesHomeState {
   renameTo: string;
   /** From HostApp's configured email-verification flag. */
   emailVerification: boolean;
+  /** Whether a verified email unlocks the Deployment's one-time credit. */
+  initialCreditEnabled: boolean;
   /** From HostApp's emailCode signal. */
   emailCode: string;
   /** From HostApp's emailCodeSent signal. */
@@ -97,6 +100,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
   const [joinDraft, setJoinDraft] = createSignal("");
   const [joinError, setJoinError] = createSignal<string | null>(null);
   const [panelChoice, setPanelChoice] = createSignal<"join" | "create" | null>(null);
+  const cooldown = createResendCooldown(60);
   let headingElement: HTMLHeadingElement | undefined;
   let joinTrigger: HTMLButtonElement | undefined;
   let createTrigger: HTMLButtonElement | undefined;
@@ -151,6 +155,25 @@ export default function SpacesHome(props: SpacesHomeProps) {
       });
     },
   );
+
+  // A different Account asks for a code at a different address, so it starts a
+  // fresh wait instead of inheriting the previous one.
+  createEffect(
+    () => props.state.account?.email,
+    () => cooldown.reset(),
+  );
+
+  function requestEmailCode() {
+    cooldown.start();
+    props.actions.requestEmailCode();
+  }
+
+  // Append the wait to the button's own words, so the translated labels keep
+  // their wording and only the seconds change.
+  const verifyLabel = (idle: "send" | "resend") => {
+    const label = t(idle === "send" ? "host.verify.send" : "host.verify.resend");
+    return cooldown.active() ? `${label} (${cooldown.remaining()}s)` : label;
+  };
 
   async function submitCreate(event: SubmitEvent) {
     if (await props.actions.create(event)) {
@@ -269,18 +292,22 @@ export default function SpacesHome(props: SpacesHomeProps) {
             <div class="host__verify-head">
               <div class="host__verify-copy">
                 <h2 id="host-verify-title">{t("host.verify.title")}</h2>
-                <p class="host__muted">{t("host.verify.hint")}</p>
+                <p class="host__muted">
+                  {props.state.initialCreditEnabled
+                    ? t("host.verify.hint_credit")
+                    : t("host.verify.hint")}
+                </p>
               </div>
               <Show when={!props.state.emailCodeSent}>
                 <button
                   class="btn btn--primary"
                   type="button"
-                  onClick={props.actions.requestEmailCode}
-                  disabled={props.state.busy}
+                  onClick={requestEmailCode}
+                  disabled={props.state.busy || cooldown.active()}
                 >
                   {props.state.emailCodeBusy === "request"
                     ? t("host.verify.sending")
-                    : t("host.verify.send")}
+                    : verifyLabel("send")}
                 </button>
               </Show>
             </div>
@@ -333,12 +360,12 @@ export default function SpacesHome(props: SpacesHomeProps) {
                   <button
                     class="btn btn--quiet"
                     type="button"
-                    onClick={props.actions.requestEmailCode}
-                    disabled={props.state.busy}
+                    onClick={requestEmailCode}
+                    disabled={props.state.busy || cooldown.active()}
                   >
                     {props.state.emailCodeBusy === "request"
                       ? t("host.verify.sending")
-                      : t("host.verify.resend")}
+                      : verifyLabel("resend")}
                   </button>
                 </div>
               </form>

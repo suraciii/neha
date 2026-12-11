@@ -10,9 +10,7 @@ use axum::http::{HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use super::{
-    ApiError, MatchedRoute, SpaceServer, is_browser_authority, loopback_host, same_authority,
-};
+use super::{ApiError, MatchedRoute, SpaceServer, resolve, same_authority};
 use crate::error::ErrorCause;
 
 /// Seeds the debug lock-order root for one HTTP request.
@@ -160,11 +158,12 @@ pub(super) async fn guard(
         tracing::warn!(target: "neha::security", event = "security.reject", reason = "host", "a request named no valid Host");
         return ApiError::forbidden("the Host header must name this Space").into_response();
     };
-    let browser_host = is_browser_authority(&server, host);
-    if !loopback_host(host) && !browser_host {
+    // The resolver is the one authority for which origins this Space serves;
+    // a Host it refuses is a request for another site.
+    let Some(resolved) = resolve(&server, host) else {
         tracing::warn!(target: "neha::security", event = "security.reject", reason = "host", "a request named no valid Host");
         return ApiError::forbidden("the Host header must name this Space").into_response();
-    }
+    };
     let origin = request
         .headers()
         .get(ORIGIN)
@@ -181,15 +180,20 @@ pub(super) async fn guard(
         }
     };
     if let Some(origin) = origin {
-        let same_site = same_authority(origin, host, server.browser_scheme());
-        if (!same_site || !browser_host) && !bearer {
+        let same_site = same_authority(origin, host, resolved.scheme);
+        if (!same_site || !resolved.is_browser()) && !bearer {
             tracing::warn!(target: "neha::security", event = "security.reject", reason = "origin", "a browser Origin did not name this Space");
             return ApiError::forbidden("a browser Origin must name this Space").into_response();
         }
     }
 
     let mut response = next.run(request).await;
-    add_space_security_headers(&mut response, server.public_url.as_deref(), host);
+    add_space_security_headers(
+        &mut response,
+        Some(resolved.origin.as_str()),
+        resolved.emit_hsts,
+        host,
+    );
     if path == "/healthz" || path == "/api" || path.starts_with("/api/") {
         let headers = response.headers_mut();
         if !headers.contains_key("cache-control") {
@@ -203,6 +207,7 @@ pub(super) async fn guard(
 pub(crate) fn add_space_security_headers(
     response: &mut Response,
     public_url: Option<&str>,
+    emit_hsts: bool,
     host: &str,
 ) {
     let headers = response.headers_mut();
@@ -223,7 +228,7 @@ pub(crate) fn add_space_security_headers(
     {
         headers.insert("content-security-policy", value);
     }
-    if public_url.is_some_and(|url| url.starts_with("https://")) {
+    if emit_hsts {
         headers.insert(
             "strict-transport-security",
             HeaderValue::from_static("max-age=31536000"),

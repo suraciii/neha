@@ -1,10 +1,29 @@
-import { cleanup, render } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, MemoryList, Rule } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Bot, Computer, MemoryList, Rule } from "@/shared/api";
+import { setLocale, useCatalogs } from "@/shared/i18n";
 import RulesTab from "./RulesTab";
 
-const bot = { id: "b1", name: "Scout", owner: "u1" } as Bot;
+const home = {
+  id: "p1",
+  owner: "u1",
+  kind: "local",
+  online: true,
+  name: "Studio Laptop",
+} as Computer;
+const laptop = { ...home, id: "p2", online: false, name: "My MacBook" } as Computer;
+
+const bot = {
+  id: "b1",
+  name: "Scout",
+  owner: "u1",
+  computer: "p1",
+  granted_computers: [],
+  computer_access: {},
+} as unknown as Bot;
+const grantedBot = { ...bot, granted_computers: ["p2"] } as Bot;
+
 const memories = { entries: [], used: {}, limits: {} } as MemoryList;
 
 function rule(overrides: Partial<Rule> = {}): Rule {
@@ -22,21 +41,30 @@ function rule(overrides: Partial<Rule> = {}): Rule {
   };
 }
 
-function renderTab(rules: Rule[]) {
+interface TabOptions {
+  bot?: Bot;
+  computers?: Computer[];
+  hosted?: boolean;
+  tool?: string;
+  addRule?: (computer?: string | null) => void | Promise<void>;
+}
+
+function renderTab(rules: Rule[], options: TabOptions = {}) {
   return render(() => (
     <RulesTab
-      bot={() => bot}
+      bot={() => options.bot ?? bot}
+      computers={() => options.computers ?? [home]}
       isOwner={() => true}
       rules={() => rules}
       memories={() => memories}
-      hosted={() => false}
+      hosted={() => options.hosted ?? false}
       busy={() => false}
       effect={() => "ask"}
-      tool={() => ""}
+      tool={() => options.tool ?? ""}
       command={() => ""}
       path={() => ""}
       patch={() => {}}
-      addRule={() => {}}
+      addRule={options.addRule ?? (() => {})}
       onRuleRemove={vi.fn(async () => {})}
       onMemorySave={vi.fn(async () => true)}
       onMemoryRemove={vi.fn(async () => {})}
@@ -44,6 +72,10 @@ function renderTab(rules: Rule[]) {
   ));
 }
 
+beforeAll(async () => {
+  setLocale("en-US");
+  await useCatalogs("botGrants");
+});
 beforeEach(() => setLocale("en-US"));
 afterEach(cleanup);
 
@@ -68,5 +100,58 @@ describe("RulesTab tool names", () => {
     expect(options).toContain("Shell command");
     expect(options).toContain("Read file");
     expect(options).not.toContain("shell");
+  });
+});
+
+describe("RulesTab Computers", () => {
+  it("names the Computer a rule covers and leaves a Home rule plain", () => {
+    const view = renderTab(
+      [rule({ rule: "r1", tool: "shell", computer: "p2" }), rule({ rule: "r2", tool: "shell" })],
+      { bot: grantedBot, computers: [home, laptop] },
+    );
+    const names = [...view.container.querySelectorAll(".row__name")].map(
+      (node) => node.textContent,
+    );
+    expect(names).toEqual(["My MacBook · Shell command", "Shell command"]);
+  });
+
+  it("offers the Home and granted Computers and sends the chosen one", () => {
+    const addRule = vi.fn(async () => {});
+    const view = renderTab([], {
+      bot: grantedBot,
+      computers: [home, laptop],
+      tool: "shell",
+      addRule,
+    });
+    const select = view.container.querySelector<HTMLSelectElement>('select[name="rule_computer"]');
+    expect(select).not.toBeNull();
+    expect([...(select?.options ?? [])].map((option) => option.textContent)).toEqual([
+      "Studio Laptop (Home)",
+      "My MacBook",
+    ]);
+    const form = view.container.querySelector("form.bot-form") as HTMLFormElement;
+    // A rule left on the Home Computer sends no Computer, which keeps covering
+    // the Home alone.
+    fireEvent.submit(form);
+    expect(addRule).toHaveBeenLastCalledWith(null);
+    flush(() => fireEvent.change(select as HTMLSelectElement, { target: { value: "p2" } }));
+    fireEvent.submit(form);
+    expect(addRule).toHaveBeenLastCalledWith("p2");
+  });
+
+  it("hides the Computer choice on a single-Computer Bot", () => {
+    const view = renderTab([], { bot, computers: [home] });
+    expect(view.container.querySelector('select[name="rule_computer"]')).toBeNull();
+  });
+
+  it("keeps offering Computer rules to a Hosted Bot that holds a Local grant", () => {
+    const view = renderTab([], {
+      bot: grantedBot,
+      computers: [home, laptop],
+      hosted: true,
+    });
+    // The local tools run on the granted Computer, so its rules stay editable.
+    expect(view.container.querySelector('select[name="rule_computer"]')).not.toBeNull();
+    expect(view.container.textContent).toContain("My MacBook");
   });
 });

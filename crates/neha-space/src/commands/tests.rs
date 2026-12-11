@@ -2,6 +2,7 @@
 
 mod admission;
 mod canvas;
+mod computer_grants;
 mod mcp;
 mod memory;
 mod oauth;

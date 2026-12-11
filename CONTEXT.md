@@ -25,14 +25,14 @@ A Grant is not one context's aggregate: each resource owns the Grants over it, a
 
 ### Relationships
 
-Each row reads from the downstream context to the one it depends on. Partners depend on each other both ways; a conformist takes the upstream model as is.
+Each row reads from the downstream context to the one it depends on. Every cross-context relationship is unidirectional; where two contexts work together on one User flow, an application-layer coordinator (`Dispatch`, the commit-time Board policy reactor, or Screen coordination) owns the orchestration instead of a mutual partnership.
 
 | Downstream | Upstream | Relationship |
 | --- | --- | --- |
 | Every context | Space / Record | Depends on it for the Record |
 | Client, CLI, and a Bot's loop | Space / Record | Reach it through the Command surface; File bytes travel over HTTP and a Computer over its own channel |
-| Bot | Computer | Partners: a Bot's owner chooses its Computer; a Computer serves the Bots assigned to it |
-| Bot | Messaging | Partners: a Bot works in the Chats and Groups it is given; a Chat or Group opens on its Bots |
+| Bot | Computer | Depends: a Bot runs its Computer Actions and Watchers on its Home Computer or a granted Local Computer; Computer does not depend on Bot |
+| Bot | Messaging | Depends: a Run reads a Chat or Group stream and writes replies and Cards; Messaging owns Chats, Groups, and Messages without depending on Bot (User sends enter Bot Runs through Dispatch) |
 | Bot | Model access | Depends: a Bot chooses a Model |
 | Bot | Billing | Depends: a Run's Model usage and its Computer's Hosted Compute settle there |
 | Bot | Vault | Depends: asks for and uses Vault entries |
@@ -41,13 +41,13 @@ Each row reads from the downstream context to the one it depends on. Partners de
 | Computer | Identity | Depends: a Local Computer pairs with a local ticket or a pairing code |
 | Computer | Billing | Depends: a worker-backed Hosted Computer opens a Compute session, and Billing stops one that may not run |
 | Messaging | Space / Record | Depends: Record and File bytes |
-| Board | Messaging, Bot | Depends: a Task is a Card on a Group Root Message, and the Bots that run it |
+| Board | Messaging, Bot | Depends: a Task is a Card on a Group Root Message, and Board schedules ready Tasks and derives Task lifecycle transitions from Run Events at commit time; neither Bot nor Computer depends on Board |
 | Vault | Space / Record, Identity | Depends: storage and the master key; the owner's Account |
 | Model access | Space / Record, Control Plane | Depends: the Space holds Space and Personal Providers; the Control Plane holds Deployment Providers and published Model prices |
 | Model access | Billing | Depends: a Model call records its Usage and settles its charge there |
 | Billing | Space / Record, Control Plane | Depends: the Space holds the Model and Compute ledgers and Member quotas; the Control Plane holds Deployment credit balances and the Deployment ledgers |
 | Plugin | Space / Record, Vault | Depends: Plugin installation writes Events; MCP credentials live in the Vault |
-| Plugin | Messaging | Partners: an MCP tool stages an `app` Card on a Message; the host relays Card calls and attaches `app_context` to the next Message |
+| Plugin | Messaging | Depends: an MCP tool stages an `app` Card on a Message and receives `app_context` from the next Message through the application layer; Messaging carries `app` Cards and `app_context` as opaque payloads without depending on Plugin |
 | Client, CLI | Identity | Holds a User's Session; a Bot's shell holds a Run token |
 | Client | Messaging | Depends: the Chat view |
 | Client | Plugin | Depends: the Plugins view reads Plugins, MCP servers, and Skills |
@@ -152,7 +152,7 @@ How many Spaces one Account may own at once on a multi-Space deployment. Zero me
 _Avoid_: max Spaces, plan limit
 
 **Grant**:
-A lasting permission a User gives over something the User owns, to a Bot, to a User, to every Bot acting for a User, or to every User in the Space: to use a Bot, to read a Page, to use a Vault entry, or to write in a folder. The owner may revoke it. Each resource owns its Grants. An Approval rule decides whether the Actions it covers ask for an Approval; a Grant decides whether a Bot or a User may touch something.
+A lasting permission a User gives over something the User owns, to a Bot, to a User, to every Bot acting for a User, or to every User in the Space: to use a Bot, to use a Computer, to read a Page, to use a Vault entry, or to write in a folder. The owner may revoke it. Each resource owns its Grants. An Approval rule decides whether the Actions it covers ask for an Approval; a Grant decides whether a Bot or a User may touch something.
 _Avoid_: access (as the term), share (as the term)
 
 **Account invitation**:
@@ -188,8 +188,16 @@ The Bot a User opens first: the Bot the User chose among the Bots they own, or t
 _Avoid_: first bot (the Space setting is First Bot), main bot, default bot
 
 **Computer**:
-Where a Bot's computer operations run, Hosted or Local. A Bot's Record remains in its Space; only its computer operations run on its Computer. A Bot has one Computer at a time, chosen by its owner. A Computer is either shared by several Bots or exclusive to one.
+Where a Bot's computer operations run, Hosted or Local. A Bot's Record remains in its Space; only its computer operations run on its Computer. Every Bot has exactly one Home Computer, chosen by its owner. A Computer is either shared by several Bots or exclusive to one; a Computer's owner may also grant one of their Bots use of it beside that Bot's Home Computer.
 _Avoid_: host, sandbox (as the umbrella), VM, device
+
+**Home Computer**:
+The one Computer a Bot lives on: its default Workspace, default computer actions, and Watchers run there. Moving a Bot changes its Home Computer.
+_Avoid_: primary computer, main computer, resident computer, host computer
+
+**Computer Grant**:
+A lasting permission a Local Computer's owner gives one of their Bots to run actions on it, in addition to the Bot's Home Computer. This version grants Local Computers only. Each Computer owns its Grants, and its owner may revoke one at any time. A Computer Grant applies only when the Bot acts for that owner in their own private Chat during an attended Run.
+_Avoid_: attached device, remote node, linked computer, secondary computer, paired bot
 
 **Local Computer**:
 A shared Computer provided by a machine a User controls. It runs Neha's Computer process and connects out to a Space; the machine may be the one running the Space or another machine the User controls. One machine may serve several Spaces, holding a separate Local Computer in each.

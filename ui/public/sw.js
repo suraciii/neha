@@ -238,6 +238,7 @@ self.addEventListener("activate", (event) => {
 const SERVER_PAGES = new Set([
   "/account",
   "/admin",
+  "/connect",
   "/desktop.html",
   "/device",
   "/host.html",

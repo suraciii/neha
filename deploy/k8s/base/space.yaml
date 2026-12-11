@@ -38,7 +38,9 @@ spec:
         app.kubernetes.io/part-of: neha
     spec:
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 30
+      # The Space keeps serving in-flight work while draining; 150s covers the
+      # 120s Model/Action budget plus the preStop and shutdown margin.
+      terminationGracePeriodSeconds: 150
       securityContext:
         fsGroup: 10001
         runAsNonRoot: true
@@ -79,6 +81,12 @@ spec:
               value: neha.example.com
             - name: NEHA_MAX_SPACES
               value: "0"
+            # Admission defaults match the Compose stack and the Cluster Host
+            # overlay.
+            - name: NEHA_REGISTRATION_MODE
+              value: "invite_only"
+            - name: NEHA_DEFAULT_SPACE_QUOTA
+              value: "1"
             - name: NEHA_MAIL_URL
               value: ""
             - name: NEHA_MAIL_TOKEN

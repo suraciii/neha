@@ -10,87 +10,11 @@ use neha::record::{
     StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved,
     StandingWorkUpdate,
 };
-use neha::seq::Seq;
 use neha::time::Timestamp;
-use serde::{Deserialize, Serialize};
-use ts_rs::TS;
+
+pub use neha_space_api::state::{StandingWorkFireView, StandingWorkView};
 
 use super::{RunStatus, State, StateAccess, optional, required};
-
-/// A Standing Work item as a client reads it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-#[serde(deny_unknown_fields)]
-pub struct StandingWorkView {
-    /// The Standing Work identifier.
-    pub work: Id,
-    /// The Bot that performs it.
-    pub bot: Id,
-    /// The Chat or Group its results return to.
-    pub conversation: Id,
-    /// The User who created it and receives its results.
-    pub creator: Id,
-    /// Its short display name.
-    pub name: String,
-    /// Its schedule or Watcher.
-    pub trigger: StandingTrigger,
-    /// The instruction a normal run receives.
-    pub prompt: String,
-    /// The User who last wrote its prompt.
-    ///
-    /// Auto review reads it to prove the prompt that authorizes an Automation
-    /// write is still its creator's: a Bot owner's edit moves authority to that
-    /// owner and fails the review closed. A record written before the
-    /// projection kept the author reads as `None`.
-    #[serde(skip)]
-    pub prompt_author: Option<Id>,
-    /// The creator's IANA time zone at creation.
-    pub time_zone: String,
-    /// Whether the work is paused.
-    pub paused: bool,
-    /// Whether a one-time work has fired and is kept until removal.
-    pub done: bool,
-    /// The next due instant; absent while paused or done.
-    pub next_due: Option<Timestamp>,
-    /// Consecutive failed normal runs.
-    pub failures: u32,
-    /// The cursor of the event that created or last changed it.
-    pub seq: Seq,
-    /// Monotonic Watcher/Schedule configuration generation.
-    #[serde(skip)]
-    pub trigger_generation: u64,
-    /// The last failed normal run, used only for auto-pause idempotency.
-    #[serde(skip)]
-    pub last_failed_run: Option<Id>,
-    /// The last Watcher fingerprint. It is implementation detail, not wire data.
-    #[serde(skip)]
-    pub fingerprint: Option<String>,
-    /// Whether the caller may change this Automation: its creator or the Bot's
-    /// owner. It is filled per read, so the stored entity never carries it.
-    /// Absent means the reader may not manage it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub can_manage: Option<bool>,
-}
-
-/// One Standing Work occurrence in history.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-#[serde(deny_unknown_fields)]
-pub struct StandingWorkFireView {
-    /// The original scheduled instant.
-    pub scheduled_at: Timestamp,
-    /// When the Space recorded the outcome.
-    pub fired_at: Timestamp,
-    /// What the occurrence did.
-    pub outcome: StandingOutcome,
-    /// The normal or quiet run's current status.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_status: Option<RunStatus>,
-    /// The run's failure or stale explanation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_error: Option<String>,
-}
 
 /// Projects a Standing Work creation.
 pub(super) fn apply_added<S>(
@@ -115,10 +39,10 @@ where
     let next_due = match &data.trigger {
         StandingTrigger::Schedule(schedule) => match schedule.at {
             Some(at) => Some(at),
-            None => crate::bot::automation::next_due(&data.trigger, event.at, &data.time_zone),
+            None => crate::state::schedule::next_due(&data.trigger, event.at, &data.time_zone),
         },
         StandingTrigger::Watch(_) => {
-            crate::bot::automation::next_due(&data.trigger, event.at, &data.time_zone)
+            crate::state::schedule::next_due(&data.trigger, event.at, &data.time_zone)
         }
     };
     state.insert_standing_work(
@@ -147,29 +71,16 @@ where
     Ok(())
 }
 
-impl StandingWorkView {
-    /// Applies an update to a cloned view; the projection and atomic command
-    /// result share this one transition.
-    pub(crate) fn updated(
-        &self,
-        data: &StandingWorkUpdate,
-        at: Timestamp,
-        acting: Id,
-    ) -> StandingWorkView {
-        let mut next = self.clone();
-        if next.done {
-            if let Some(name) = &data.name {
-                next.name = name.clone();
-            }
-            if let Some(prompt) = &data.prompt {
-                next.prompt = prompt.clone();
-                next.prompt_author = Some(acting);
-            }
-            next.paused = false;
-            next.next_due = None;
-            return next;
-        }
-        let trigger_changed = data.trigger.is_some();
+/// Applies an update to a cloned view; the projection and atomic command
+/// result share this one transition.
+pub(crate) fn update_standing_work(
+    view: &StandingWorkView,
+    data: &StandingWorkUpdate,
+    at: Timestamp,
+    acting: Id,
+) -> StandingWorkView {
+    let mut next = view.clone();
+    if next.done {
         if let Some(name) = &data.name {
             next.name = name.clone();
         }
@@ -177,26 +88,37 @@ impl StandingWorkView {
             next.prompt = prompt.clone();
             next.prompt_author = Some(acting);
         }
-        if let Some(trigger) = &data.trigger {
-            next.trigger = trigger.clone();
-            next.trigger_generation = next.trigger_generation.saturating_add(1);
-            next.fingerprint = None;
-            next.failures = 0;
-        }
-        if let Some(paused) = data.paused {
-            next.paused = paused;
-            if !paused {
-                next.failures = 0;
-                next.last_failed_run = None;
-            }
-        }
-        if next.paused || next.done {
-            next.next_due = None;
-        } else if trigger_changed || data.paused == Some(false) {
-            next.next_due = crate::bot::automation::next_due(&next.trigger, at, &next.time_zone);
-        }
-        next
+        next.paused = false;
+        next.next_due = None;
+        return next;
     }
+    let trigger_changed = data.trigger.is_some();
+    if let Some(name) = &data.name {
+        next.name = name.clone();
+    }
+    if let Some(prompt) = &data.prompt {
+        next.prompt = prompt.clone();
+        next.prompt_author = Some(acting);
+    }
+    if let Some(trigger) = &data.trigger {
+        next.trigger = trigger.clone();
+        next.trigger_generation = next.trigger_generation.saturating_add(1);
+        next.fingerprint = None;
+        next.failures = 0;
+    }
+    if let Some(paused) = data.paused {
+        next.paused = paused;
+        if !paused {
+            next.failures = 0;
+            next.last_failed_run = None;
+        }
+    }
+    if next.paused || next.done {
+        next.next_due = None;
+    } else if trigger_changed || data.paused == Some(false) {
+        next.next_due = crate::state::schedule::next_due(&next.trigger, at, &next.time_zone);
+    }
+    next
 }
 
 /// Projects a partial Standing Work update.
@@ -219,7 +141,7 @@ where
     if event.author != Author::Bot(work.bot) {
         return Err("a Standing Work update is written by its Bot for a User".to_owned());
     }
-    let mut next = work.updated(&data, event.at, acting);
+    let mut next = update_standing_work(&work, &data, event.at, acting);
     next.seq = event.seq;
     let work = state
         .standing_work_item_mut(&data.work)
@@ -324,7 +246,7 @@ where
         work.next_due = None;
     } else {
         work.next_due =
-            crate::bot::automation::next_due(&work.trigger, data.scheduled_at, &work.time_zone);
+            crate::state::schedule::next_due(&work.trigger, data.scheduled_at, &work.time_zone);
     }
     Ok(())
 }

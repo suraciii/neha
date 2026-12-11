@@ -176,6 +176,16 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"computer": Id::new()}),
         ),
+        EventKind::ComputerGrantAdded => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"computer": Id::new(), "bot": Id::new()}),
+        ),
+        EventKind::ComputerGrantRemoved => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"computer": Id::new(), "bot": Id::new()}),
+        ),
         EventKind::ChatCreated => EventDraft::new(
             kind,
             Author::User(user),

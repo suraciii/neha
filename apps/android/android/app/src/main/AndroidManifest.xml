@@ -28,6 +28,13 @@
 
         </activity>
 
+        <!-- The QR scanner is reachable only from the bundled chooser; it is
+             started for result by NehaSpacePlugin.scanQr and never exported. -->
+        <activity
+            android:name=".ScanActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.NoActionBar" />
+
         <receiver
             android:name=".UpdateInstallReceiver"
             android:exported="false" />
@@ -45,6 +52,12 @@
 
     <!-- Permissions -->
 
+    <!-- The camera is requested only when the User taps Scan QR code; a device
+         without a camera still installs because the feature is not required. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- DownloadManager writes to public Downloads without this permission on

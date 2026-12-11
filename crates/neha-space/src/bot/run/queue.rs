@@ -16,7 +16,7 @@
 //! the pump, and the next start of the Space recovers what it left.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -140,6 +140,22 @@ pub struct RunQueue {
     first_use_token: std::sync::atomic::AtomicU64,
     /// Tells every pump that the Space stops.
     stop: watch::Sender<bool>,
+    /// Set once the Pod begins handing this Space to another owner.
+    ///
+    /// A drain is not a close: the record and its in-flight work stay intact,
+    /// but no pump starts a new Run, Step, Model attempt, or Action. The flag
+    /// is never cleared; a new owner opens the same record elsewhere.
+    draining: AtomicBool,
+    /// Publishes the drain transition, so a waiting claimant or subscriber
+    /// can stop without polling.
+    drain: watch::Sender<bool>,
+    /// Serializes a drain start with a pump taking new work: no Run execution
+    /// begins after [`RunQueue::begin_drain`] returns.
+    drain_gate: Mutex<()>,
+    /// The Run executions in flight.
+    active_work: Mutex<usize>,
+    /// Wakes a drain waiter when the last execution ends.
+    drain_idle: Notify,
 }
 
 impl Default for RunQueue {
@@ -189,6 +205,21 @@ impl Pump {
     }
 }
 
+/// One in-flight Run execution, counted by [`RunQueue::wait_for_drain`].
+///
+/// The guard is taken immediately before a Run starts or resumes and dropped
+/// when its pump work returns, so a timed-out drain leaves the abort fallback
+/// to [`RunQueue::shutdown`].
+struct DrainWork<'a> {
+    runs: &'a RunQueue,
+}
+
+impl Drop for DrainWork<'_> {
+    fn drop(&mut self) {
+        self.runs.end_work();
+    }
+}
+
 /// One execution lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lane {
@@ -221,6 +252,7 @@ impl RunQueue {
     #[must_use]
     pub fn new() -> Self {
         let (stop, _) = watch::channel(false);
+        let (drain, _) = watch::channel(false);
 
         Self {
             bots: Mutex::new(HashMap::new()),
@@ -229,6 +261,87 @@ impl RunQueue {
             first_use: Mutex::new(HashMap::new()),
             first_use_token: std::sync::atomic::AtomicU64::new(0),
             stop,
+            draining: AtomicBool::new(false),
+            drain,
+            drain_gate: Mutex::new(()),
+            active_work: Mutex::new(0),
+            drain_idle: Notify::new(),
+        }
+    }
+
+    /// Starts the Pod drain: no new Run, Step, Model attempt, or Action starts.
+    ///
+    /// Unlike [`Self::stop`], a drain does not abort a pump or abandon the Run
+    /// it works: the current Model attempt or Action finishes, and the Run
+    /// stays `Running` in the record for its new owner to resume. A pump that
+    /// was waiting for the next queued Run stops at its next check.
+    pub(crate) fn begin_drain(&self) {
+        let _gate = self.drain_gate.lock().expect("drain gate");
+        self.draining.store(true, Ordering::SeqCst);
+        let _ = self.drain.send_replace(true);
+    }
+
+    /// Returns whether the Pod began draining.
+    pub(crate) fn draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
+    }
+
+    /// Takes one Run execution slot unless the Pod is draining.
+    ///
+    /// The caller holds the returned guard until the Run's pump work ends;
+    /// [`Self::wait_for_drain`] waits for the last guard to drop. The drain
+    /// gate makes the check and the count change atomic with
+    /// [`Self::begin_drain`], so no execution begins after a drain returns.
+    fn begin_work(&self) -> Option<DrainWork<'_>> {
+        let _gate = self.drain_gate.lock().expect("drain gate");
+        if self.draining.load(Ordering::SeqCst) {
+            return None;
+        }
+        *self.active_work.lock().expect("drain accounting") += 1;
+        Some(DrainWork { runs: self })
+    }
+
+    /// Ends one Run execution and wakes a drain waiter when it was the last.
+    fn end_work(&self) {
+        let last = {
+            let mut active = self.active_work.lock().expect("drain accounting");
+            *active -= 1;
+            *active == 0
+        };
+        if last {
+            self.drain_idle.notify_waiters();
+        }
+    }
+
+    /// Waits until every Run pump reached a safe point, or the budget expires.
+    ///
+    /// Returns `true` when no Run execution is in flight: every active pump
+    /// either returned or parked, and the record is ready to hand off.
+    /// Returns `false` when `budget` elapsed; the caller then falls back to
+    /// [`Self::shutdown`], which aborts what is left. Call
+    /// [`Self::begin_drain`] first, or a pump may still take new work.
+    pub(crate) async fn wait_for_drain(&self, budget: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + budget;
+        loop {
+            if *self.active_work.lock().expect("drain accounting") == 0 {
+                return true;
+            }
+            let idle = self.drain_idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if *self.active_work.lock().expect("drain accounting") == 0 {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            if tokio::time::timeout(remaining, idle.as_mut())
+                .await
+                .is_err()
+            {
+                return *self.active_work.lock().expect("drain accounting") == 0;
+            }
         }
     }
 
@@ -261,6 +374,17 @@ impl RunQueue {
         state: Option<crate::state::StateRef<'_>>,
     ) -> FirstUseClaim<'_> {
         loop {
+            // A draining Pod hands the Space to a new owner: a Lane waiting
+            // behind another Lane's first-use card stops waiting here instead
+            // of holding the drain open. The unowned claim releases nothing.
+            if self.draining() {
+                return FirstUseClaim {
+                    runs: self,
+                    key,
+                    token: 0,
+                    held: false,
+                };
+            }
             let (token, wait) = {
                 let mut claims = self.first_use.lock().expect("first use lock");
                 let existing = claims.get(&key).map(|(existing_owner, token, sender)| {
@@ -302,13 +426,24 @@ impl RunQueue {
                     held: true,
                 };
             };
+            let mut drain = self.drain.subscribe();
+            if *drain.borrow_and_update() {
+                continue;
+            }
             if state.is_some() {
                 // A cancellation can end the owner without running the
                 // recorder's cleanup (a Group member removal cancels the Run).
                 // Recheck the owner periodically instead of sleeping forever.
-                let _ = tokio::time::timeout(Duration::from_secs(1), receiver.changed()).await;
+                tokio::select! {
+                    _ = receiver.changed() => {}
+                    _ = drain.changed() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
             } else {
-                let _ = receiver.changed().await;
+                tokio::select! {
+                    _ = receiver.changed() => {}
+                    _ = drain.changed() => {}
+                }
             }
         }
     }
@@ -616,7 +751,7 @@ impl RunQueue {
         {
             let mut bots = self.bots.lock().expect("run queue lock");
             // A shutdown that began before this call must not see a new pump.
-            if *self.stop.borrow() || deps.is_closed() {
+            if *self.stop.borrow() || deps.is_closed() || self.draining() {
                 return;
             }
             let pump = bots.entry(bot).or_insert_with(Pump::new);
@@ -659,7 +794,7 @@ impl RunQueue {
     ) {
         let mut tasks = self.wake_tasks.lock().expect("wake tasks lock");
         tasks.retain(|handle| !handle.is_finished());
-        if *self.stop.borrow() || deps.is_closed() {
+        if *self.stop.borrow() || deps.is_closed() || self.draining() {
             return;
         }
         let deps = deps.clone();
@@ -722,14 +857,14 @@ impl RunQueue {
         deps.notify_worker_demand();
         let (admit, gate) = {
             let mut bots = self.bots.lock().expect("run queue lock");
-            if *self.stop.borrow() || deps.is_closed() {
+            if *self.stop.borrow() || deps.is_closed() || self.draining() {
                 return;
             }
             let pump = bots.entry(bot).or_insert_with(Pump::new);
             (Arc::clone(&pump.admit), Arc::clone(&pump.gate))
         };
         let mut subagents = self.subagents.lock().expect("subagent queue lock");
-        if *self.stop.borrow() || deps.is_closed() {
+        if *self.stop.borrow() || deps.is_closed() || self.draining() {
             return;
         }
         let pump = subagents
@@ -759,7 +894,7 @@ impl RunQueue {
     /// remembered.
     pub(crate) fn wake_all_deps(&self, deps: &RunDeps) {
         deps.notify_worker_demand();
-        if *self.stop.borrow() || deps.is_closed() {
+        if *self.stop.borrow() || deps.is_closed() || self.draining() {
             return;
         }
         let bots: Vec<Id> = {
@@ -1328,7 +1463,9 @@ async fn work_inner(
         // skipped until the acting User answers.
         let mut stale_projection_retries = 0u8;
         loop {
-            if deps.is_closed() || *stop.borrow() {
+            // A draining Pod starts no new Run or Step; the current one was
+            // allowed to reach its safe point by the code that ran it.
+            if deps.is_closed() || *stop.borrow() || deps.plane.runs.draining() {
                 return;
             }
             #[cfg(any(test, feature = "test-support"))]
@@ -1475,6 +1612,11 @@ async fn work_inner(
                 }
                 Work::Resume(run) => {
                     drop(admit);
+                    // A drain that began after the pump picked this Run keeps
+                    // it resumable in the record instead of starting it here.
+                    let Some(_drain_work) = deps.plane.runs.begin_work() else {
+                        continue;
+                    };
                     let recovering = deps
                         .plane
                         .state
@@ -1529,6 +1671,11 @@ async fn work_inner(
                         }
                         // The stop command already recorded the end.
                         Ok(commands::Finished::Cancelled) => {
+                            log_run_finish(&deps, &run, started_at, &run_span);
+                        }
+                        // The Pod is draining: the Run keeps its place in the
+                        // record, and its new owner resumes it.
+                        Ok(commands::Finished::Draining) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         // The execution loop continues a run that raced a
@@ -1884,6 +2031,14 @@ async fn work_inner(
                         wake_child_slot(&deps, bot, lane);
                         continue;
                     }
+                    // The drain gate makes this check and the execution count
+                    // atomic with `begin_drain`: no Run starts after it returns.
+                    let Some(_drain_work) = deps.plane.runs.begin_work() else {
+                        drop(commit);
+                        drop(revoking);
+                        drop(admit);
+                        continue;
+                    };
                     match start_run(
                         &deps.plane.store,
                         &deps.plane.state,
@@ -1963,6 +2118,11 @@ async fn work_inner(
                         }
                         // The stop command already recorded the end.
                         Ok(commands::Finished::Cancelled) => {
+                            log_run_finish(&deps, &run, started_at, &run_span);
+                        }
+                        // The Pod is draining: the Run keeps its place in the
+                        // record, and its new owner resumes it.
+                        Ok(commands::Finished::Draining) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         // The execution loop continues a steered run before
@@ -2111,66 +2271,10 @@ fn log_run_finish(
     });
 }
 
-/// Watches the events a successful record append wrote and counts a run when
-/// its `RunFinished` first lands. The start time comes from the observed
-/// `RunStarted`, so a run that waited for an approval keeps the whole duration.
-pub(crate) fn observe_recorded_events(events: &[neha::record::Event]) {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-
-    static STARTS: OnceLock<Mutex<HashMap<Id, std::time::Instant>>> = OnceLock::new();
-    let starts = STARTS.get_or_init(|| Mutex::new(HashMap::new()));
-
-    for event in events {
-        let Some(run) = event
-            .data
-            .get("run")
-            .and_then(|run| serde_json::from_value::<Id>(run.clone()).ok())
-        else {
-            continue;
-        };
-        match event.kind {
-            neha::record::EventKind::RunStarted => {
-                starts
-                    .lock()
-                    .expect("run start map")
-                    .insert(run, std::time::Instant::now());
-            }
-            neha::record::EventKind::RunFinished => {
-                let status = event
-                    .data
-                    .get("status")
-                    .and_then(|status| serde_json::from_value::<RunStatus>(status.clone()).ok());
-                let Some(status) = status.and_then(terminal_status) else {
-                    continue;
-                };
-                let started = starts.lock().expect("run start map").remove(&run);
-                match started {
-                    Some(started) => crate::metrics::install()
-                        .run_finished(status, started.elapsed().as_secs_f64()),
-                    None => crate::metrics::install().run_finished_without_duration(status),
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The metric label for a persisted terminal run status.
-///
-/// A queued, running, or waiting run is not finished: counting it here would
-/// count a run twice after it resumes and skew the failure rate.
-fn terminal_status(status: RunStatus) -> Option<&'static str> {
-    if !status.is_terminal() {
-        return None;
-    }
-    match status {
-        RunStatus::Succeeded => Some("succeeded"),
-        RunStatus::Failed => Some("failed"),
-        RunStatus::Cancelled => Some("cancelled"),
-        _ => None,
-    }
-}
+#[cfg(test)]
+use crate::metrics::observe_recorded_events;
+#[cfg(test)]
+use crate::metrics::terminal_run_status as terminal_status;
 
 /// The work one turn of a pump does.
 enum Work {
@@ -2993,6 +3097,68 @@ mod tests {
             .await
             .expect("a terminal Run releases its claim")
             .expect("the waiter does not panic");
+    }
+
+    #[tokio::test]
+    async fn draining_interrupts_a_blocked_first_use_claim() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let queue = Arc::new(super::RunQueue::new());
+        let key = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        queue.claim_first_use(key, neha::id::Id::new()).await.keep();
+        let waiting = Arc::clone(&queue);
+        let second = tokio::spawn(async move {
+            waiting
+                .claim_first_use(key, neha::id::Id::new())
+                .await
+                .keep();
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!second.is_finished(), "the second lane waits");
+
+        queue.begin_drain();
+
+        tokio::time::timeout(Duration::from_secs(1), second)
+            .await
+            .expect("a drain wakes the blocked claim instead of holding the handoff")
+            .expect("the waiter does not panic");
+    }
+
+    #[tokio::test]
+    async fn a_drain_refuses_new_work_and_waits_for_the_active_one() {
+        use std::time::Duration;
+
+        let queue = super::RunQueue::new();
+        let work = queue.begin_work().expect("a clean queue admits work");
+        queue.begin_drain();
+        assert!(
+            queue.begin_work().is_none(),
+            "a draining Pod starts no new Run"
+        );
+        assert!(
+            !queue.wait_for_drain(Duration::from_millis(20)).await,
+            "an active Run keeps the drain from finishing"
+        );
+        drop(work);
+        assert!(
+            queue.wait_for_drain(Duration::from_secs(1)).await,
+            "the last safe point completes the drain"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_idle_drain_reaches_its_safe_point_at_once() {
+        use std::time::Duration;
+
+        let queue = super::RunQueue::new();
+        queue.begin_drain();
+        assert!(queue.draining());
+        assert!(queue.wait_for_drain(Duration::from_millis(1)).await);
     }
 
     #[tokio::test]

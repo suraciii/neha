@@ -26,9 +26,10 @@ pub use execute::Finished;
 pub(crate) use execute::{
     ActionScrubber, McpCredentialFuture, OfferedTools, RunActionRuntime, RunExecution,
     RunMcpCapabilities, RunRecoveryPlanner, RunRuntime, StdioSpecFuture, bot_environment,
-    compact_history, discover_tools, execute_run, finish_completion, finish_recovered_final,
-    load_resume_continuation, maybe_settle_legacy_command, mcp_tool_fits_run, replay_pictures,
-    restore_loaded_mcp_tools, run_access, screens_offered, server_secret_set,
+    cache_key_for_run, compact_history, discover_tools, execute_run, finish_completion,
+    finish_recovered_final, load_resume_continuation, maybe_settle_legacy_command,
+    mcp_tool_fits_run, replay_pictures, restore_loaded_mcp_tools, run_access, screens_offered,
+    server_secret_set,
 };
 #[cfg(test)]
 pub(crate) use execute::{
@@ -66,7 +67,6 @@ pub(crate) use lifecycle::{pinned_access, resumed_access};
 #[cfg(test)]
 pub(crate) use prompt::delivery_text;
 pub(crate) use prompt::load_prerequisite_previews;
-pub(crate) use prompt::prompt_line;
 pub(crate) use prompt::snapshot_message_text;
 pub(crate) use prompt::{
     HistoryCursor, build_history_from_snapshot, history_cursors_from_snapshot,

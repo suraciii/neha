@@ -226,6 +226,8 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 usage: Default::default(),
 
                 instructions: None,
+                computer_access: Default::default(),
+                granted_computers: Vec::new(),
             },
         );
         state.chats.insert(
@@ -450,6 +452,8 @@ async fn a_mute_stops_the_next_device_in_the_same_event() {
                 usage: Default::default(),
 
                 instructions: None,
+                computer_access: Default::default(),
+                granted_computers: Vec::new(),
             },
         );
         state.chats.insert(
@@ -676,6 +680,8 @@ async fn a_revoked_device_behind_a_slow_endpoint_receives_nothing() {
                 usage: Default::default(),
 
                 instructions: None,
+                computer_access: Default::default(),
+                granted_computers: Vec::new(),
             },
         );
         state.chats.insert(

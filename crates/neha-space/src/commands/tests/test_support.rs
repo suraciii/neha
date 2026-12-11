@@ -228,6 +228,7 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
             full_access: false,
             grants: Vec::new(),
             cwd_writable: false,
+            computers: Vec::new(),
         },
         once_grant: None,
         once_read_grant: None,
@@ -313,9 +314,9 @@ pub(super) fn vault_runtime<'a>(
     static GROUPS: std::sync::OnceLock<super::super::GroupLocks> = std::sync::OnceLock::new();
     let groups = GROUPS.get_or_init(super::super::GroupLocks::default);
     super::super::RedactingRuntime {
-        inner: super::super::RunRuntime::Managed(
+        inner: std::sync::Arc::new(super::super::RunRuntime::Managed(
             neha_computer::LocalRuntime::new(workspace).unwrap(),
-        ),
+        )),
         secret: None,
         system_env: Vec::new(),
         computer,
@@ -334,6 +335,8 @@ pub(super) fn vault_runtime<'a>(
         mcp: super::super::McpCatalog::default(),
         screens: &space.plane.screens,
         standing_aside: Mutex::new(None),
+        granted: Mutex::new(std::collections::HashMap::new()),
+        last: Mutex::new(None),
         plane: None,
     }
 }
@@ -515,6 +518,9 @@ pub(super) fn vault_recorder<'a>(
         trusted_mcp_servers: std::collections::HashSet::new(),
         trusted_mcp_servers_loaded: false,
         tainted: false,
+        externally_tainted: false,
+        frozen_instruction: None,
+        instruction_refresh: false,
     }
 }
 
