@@ -2040,10 +2040,8 @@ async fn sessions_for_returns_only_live_sessions_with_client_metadata() {
         .await
         .expect("an aged Session");
     let now = neha::time::Timestamp::now().as_microseconds();
-    let idle_cutoff =
-        now.saturating_sub(neha_space::identity::SESSION_IDLE_TTL_SECS.saturating_mul(1_000_000));
-    let age_cutoff =
-        now.saturating_sub(neha_space::identity::SESSION_AGE_TTL_SECS.saturating_mul(1_000_000));
+    let idle_cutoff = now.saturating_sub(super::SESSION_IDLE_TTL_SECS.saturating_mul(1_000_000));
+    let age_cutoff = now.saturating_sub(super::SESSION_AGE_TTL_SECS.saturating_mul(1_000_000));
     sqlx::query("UPDATE sessions SET last_seen = ? WHERE id = ?")
         .bind(idle_cutoff - 1)
         .bind(idle.id.to_string())

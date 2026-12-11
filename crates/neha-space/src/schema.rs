@@ -12,9 +12,6 @@ use crate::search::normalize_search_character;
 /// The schema version this build writes.
 pub const SCHEMA_VERSION: i64 = 41;
 
-/// The Control Plane Host schema version this build writes.
-pub const HOST_SCHEMA_VERSION: i64 = 12;
-
 /// The dead Space-local identity tables retired by schema 39.
 ///
 /// SQLite drops them in the schema 39 migration; PostgreSQL keeps them across
@@ -97,14 +94,6 @@ pub fn build_schema_version() -> i64 {
         return version;
     }
     SCHEMA_VERSION
-}
-
-/// Returns the Host schema version this build claims to understand, tracking
-/// any test override applied to [`build_schema_version`].
-#[must_use]
-pub fn host_build_schema_version() -> i64 {
-    let space = build_schema_version();
-    (HOST_SCHEMA_VERSION - (SCHEMA_VERSION - space)).max(1)
 }
 
 /// Returns the build label stored in `cluster_nodes.app_version`.

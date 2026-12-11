@@ -28,8 +28,7 @@ pub fn canonical_authority(value: &str, scheme: &str) -> Option<String> {
     })
 }
 
-#[doc(hidden)]
-pub fn split_authority(value: &str) -> Option<(&str, Option<&str>)> {
+pub(crate) fn split_authority(value: &str) -> Option<(&str, Option<&str>)> {
     if let Some(rest) = value.strip_prefix('[') {
         let (host, tail) = rest.split_once(']')?;
         let port = if tail.is_empty() {

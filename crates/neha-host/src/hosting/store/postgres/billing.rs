@@ -838,7 +838,7 @@ mod tests {
         let Some(url) = neha_space::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = neha_space::postgres::test_pool(&url)
+        let (pool, _schema) = crate::postgres::test_pool(&url)
             .await
             .expect("a PostgreSQL fixture");
         let store = crate::hosting::HostStore::open_postgres((*pool).clone())

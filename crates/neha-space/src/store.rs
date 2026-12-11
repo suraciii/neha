@@ -30,14 +30,12 @@ use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, State};
 
 pub(crate) mod append_rules;
 #[cfg(feature = "postgres")]
-#[doc(hidden)]
-pub mod postgres;
+pub(crate) mod postgres;
 pub(crate) mod preload;
 pub(crate) mod projected;
 pub(crate) mod read;
 pub(crate) mod rows;
-#[doc(hidden)]
-pub mod sqlite;
+pub(crate) mod sqlite;
 
 pub use projected::ProjectedStore;
 pub(crate) use projected::{CommitReactor, EventPublisher};
@@ -562,11 +560,9 @@ pub(crate) struct RawEvent {
 
 /// A page that includes physical rows skipped by the normal event reader.
 #[derive(Clone, Debug)]
-#[doc(hidden)]
-pub struct RawEventPage {
+pub(crate) struct RawEventPage {
     pub(crate) events: Vec<RawEvent>,
-    #[doc(hidden)]
-    pub next: Seq,
+    pub(crate) next: Seq,
 }
 
 /// The resource identifiers one record page needs to route its events.
@@ -647,8 +643,7 @@ impl RawEventPage {
     /// Validates physical sequence continuity and returns only events this
     /// build can decode. A missing authority row is therefore indistinguishable
     /// from a corrupt record gap and is rejected before projection replay.
-    #[doc(hidden)]
-    pub fn into_events(self, cursor: Seq) -> Result<Vec<Event>, StoreError> {
+    pub(crate) fn into_events(self, cursor: Seq) -> Result<Vec<Event>, StoreError> {
         let mut expected = Some(cursor.next().ok_or_else(|| {
             StoreError::Corrupt("the record sequence space is exhausted".to_owned())
         })?);
@@ -682,8 +677,11 @@ impl RawEventPage {
 
     /// Validates a bounded replay page. Rows beyond the authoritative cursor
     /// are rejected before their events can reach State or projection writers.
-    #[doc(hidden)]
-    pub fn into_events_until(self, cursor: Seq, last: Seq) -> Result<Vec<Event>, StoreError> {
+    pub(crate) fn into_events_until(
+        self,
+        cursor: Seq,
+        last: Seq,
+    ) -> Result<Vec<Event>, StoreError> {
         if self.next > last {
             return Err(StoreError::Corrupt(format!(
                 "the record contains events beyond last_seq {last:?}: found {}",
@@ -1130,8 +1128,10 @@ impl StoreReader {
     }
 
     /// Reads one Message from its projection row.
-    #[doc(hidden)]
-    pub async fn message_by_id(&self, message: Id) -> Result<Option<MessageView>, StoreError> {
+    pub(crate) async fn message_by_id(
+        &self,
+        message: Id,
+    ) -> Result<Option<MessageView>, StoreError> {
         self.backend
             .projection_read(read::ReadRequest::Message { message })
             .await?
@@ -1480,8 +1480,7 @@ impl Store {
 
     /// Returns the Pod membership for heartbeat-driven self-fencing.
     #[cfg(feature = "postgres")]
-    #[doc(hidden)]
-    pub fn cluster_node(&self) -> Option<Arc<crate::postgres::cluster::ClusterNode>> {
+    pub(crate) fn cluster_node(&self) -> Option<Arc<crate::postgres::cluster::ClusterNode>> {
         self.backend.cluster_node()
     }
 

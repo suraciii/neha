@@ -229,8 +229,7 @@ impl FanoutRouter {
 
     /// Returns the number of registered connections for lifecycle tests.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn connection_count(&self) -> usize {
+    pub(crate) fn connection_count(&self) -> usize {
         self.registry
             .lock()
             .expect("fanout registry")

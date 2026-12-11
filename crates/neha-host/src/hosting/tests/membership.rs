@@ -899,8 +899,7 @@ async fn concurrent_removals_are_safe_and_revoke_access_before_cleanup_finishes(
             .expect("the Member identity")
             .expect("the local Member")
     };
-    let (reached, release) =
-        neha_space::commands::member_leave::pause_member_leave_for_test(member_local.id);
+    let (reached, release) = neha_space::server::test_support::pause_member_leave(member_local.id);
     let path = format!("/api/host/spaces/{space_id}/members/{}/remove", member.id);
     let first = {
         let client = fixture.client.clone();
@@ -1649,18 +1648,14 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
             .expect("the Member identity")
             .expect("the local Member");
         let computer = Id::new();
-        let workspace =
-            fixture
-                ._running
-                .hosting
-                .cp
-                .root()
-                .join(neha_space::workers::workspace_path(
-                    Some(&space_key.to_string()),
-                    computer,
-                ));
+        let workspace = fixture._running.hosting.cp.root().join(
+            neha_space::server::test_support::workspace_path_for_test(
+                Some(&space_key.to_string()),
+                computer,
+            ),
+        );
         std::fs::create_dir_all(&workspace).expect("the Workspace");
-        neha_space::commands::append(
+        neha_space::commands::test_support::commit_append_for_test(
             &server.store,
             Id::new(),
             "disabled-leave-computer".to_owned(),
@@ -1822,7 +1817,7 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
             .expect("the Owner identity")
             .expect("the local Owner");
         let computer = Id::new();
-        neha_space::commands::append(
+        neha_space::commands::test_support::commit_append_for_test(
             &server.store,
             Id::new(),
             "page-race-computer".to_owned(),
@@ -1875,8 +1870,7 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
         .expect("the shared Page");
         (member_local, owner_local, page)
     };
-    let (reached, release) =
-        neha_space::commands::member_leave::pause_page_transfer_for_test(member_local.id);
+    let (reached, release) = neha_space::server::test_support::pause_page_transfer(member_local.id);
     let leaving_server = Arc::clone(&server);
     let leaving =
         tokio::spawn(async move { leaving_server.remove_delegated_member(&subject, 1).await });
@@ -1947,7 +1941,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .expect("the Owner identity")
         .expect("the local Owner");
     let computer = Id::new();
-    neha_space::commands::append(
+    neha_space::commands::test_support::commit_append_for_test(
         &server.store,
         Id::new(),
         "impact-computer".to_owned(),
@@ -2042,25 +2036,23 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .expect("the Group id")
         .parse::<Id>()
         .expect("a Group identifier");
-    let work = server
-        .standing_ops()
-        .create(
-            Id::new(),
-            "impact-standing".to_owned(),
-            bot,
-            group,
-            owner_local.id,
-            "Secret Standing".to_owned(),
-            neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
-                every_seconds: Some(300),
-                ..Default::default()
-            }),
-            "Keep this private".to_owned(),
-            "UTC".to_owned(),
-        )
-        .await
-        .expect("the other Member's Standing Work")
-        .work;
+    let work = neha_space::server::test_support::create_standing_work_for_test(
+        &server,
+        Id::new(),
+        "impact-standing".to_owned(),
+        bot,
+        group,
+        owner_local.id,
+        "Secret Standing".to_owned(),
+        neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            every_seconds: Some(300),
+            ..Default::default()
+        }),
+        "Keep this private".to_owned(),
+        "UTC".to_owned(),
+    )
+    .await
+    .expect("the other Member's Standing Work");
     let owner_chat = execute_test_command(&server, &owner_local, CommandCall::ChatOpen { bot })
         .await
         .expect("the Owner Chat")["chat"]["id"]
@@ -2068,25 +2060,23 @@ async fn departure_previews_count_the_members_resources_without_names() {
         .expect("the Chat id")
         .parse::<Id>()
         .expect("a Chat identifier");
-    let chat_work = server
-        .standing_ops()
-        .create(
-            Id::new(),
-            "impact-chat-standing".to_owned(),
-            bot,
-            owner_chat,
-            owner_local.id,
-            "Private Standing".to_owned(),
-            neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
-                every_seconds: Some(300),
-                ..Default::default()
-            }),
-            "Keep this private too".to_owned(),
-            "UTC".to_owned(),
-        )
-        .await
-        .expect("the Chat Standing Work")
-        .work;
+    let chat_work = neha_space::server::test_support::create_standing_work_for_test(
+        &server,
+        Id::new(),
+        "impact-chat-standing".to_owned(),
+        bot,
+        owner_chat,
+        owner_local.id,
+        "Private Standing".to_owned(),
+        neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            every_seconds: Some(300),
+            ..Default::default()
+        }),
+        "Keep this private too".to_owned(),
+        "UTC".to_owned(),
+    )
+    .await
+    .expect("the Chat Standing Work");
     assert!(
         server
             .state
@@ -2451,14 +2441,14 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         .await
         .expect("the Computer Welcome");
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !server.links.online(computer) {
+            while !neha_space::server::test_support::links(server).online(computer) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
         .expect("the Computer channel is online");
         let run = Id::new();
-        neha_space::commands::append(
+        neha_space::commands::test_support::commit_append_for_test(
             &server.store,
             Id::new(),
             "queued-run".to_owned(),
@@ -2493,8 +2483,8 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             .await
             .expect("the Membership leaves");
         let run_view = server.state.read().unwrap().runs[&run].clone();
-        let deps = server.run_deps();
-        let resumed = neha_space::commands::resume_run(&deps, &run_view, false).await;
+        let resumed =
+            neha_space::server::test_support::resume_run_for_test(server, &run_view, false).await;
         assert!(
             matches!(resumed, Err(ref error) if error.code() == neha::error::ErrorCode::Forbidden)
         );
@@ -2504,14 +2494,14 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         // the Run must end in it too.
         drop(device);
         tokio::time::timeout(Duration::from_secs(10), async {
-            while server.links.online(computer) {
+            while neha_space::server::test_support::links(server).online(computer) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
         .expect("the Computer channel closes with its member");
         let messages_before = server.state.read().unwrap().messages.len();
-        server.runs.enqueue_deps(&server.run_deps(), bot);
+        neha_space::server::test_support::enqueue_bot_for_test(server, bot);
         (run, bot, messages_before)
     };
     // The Run ends once the pump finds nothing it can start, so the bound only
@@ -2658,7 +2648,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
             .expect("the other identity")
             .expect("the local other User");
         let computer = Id::new();
-        neha_space::commands::append(
+        neha_space::commands::test_support::commit_append_for_test(
             &server.store,
             Id::new(),
             "run-leave-computer".to_owned(),
@@ -2715,7 +2705,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         let run = Id::new();
         let command = Id::new();
         let message = Id::new();
-        neha_space::commands::append(
+        neha_space::commands::test_support::commit_append_for_test(
             &server.store,
             Id::new(),
             "run-leave-queued".to_owned(),
@@ -2739,7 +2729,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         )
         .await
         .expect("the queued Run");
-        neha_space::commands::append(
+        neha_space::commands::test_support::commit_append_for_test(
             &server.store,
             Id::new(),
             "run-leave-started".to_owned(),
@@ -2765,8 +2755,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
         .expect("the started Run");
         (run, bot, owner_local)
     };
-    let (reached, release) =
-        neha_space::commands::member_leave::pause_member_leave_for_test(owner_local.id);
+    let (reached, release) = neha_space::server::test_support::pause_member_leave(owner_local.id);
     let client = fixture.client.clone();
     let base = fixture.base.clone();
     let leave = tokio::spawn(async move {

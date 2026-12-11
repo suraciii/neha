@@ -18,9 +18,10 @@ use super::{
     HostAccount, HostError, HostSession, HostingError,
 };
 use crate::authenticator;
+use crate::passkey::normalize_passkey_name;
 use crate::passkey::{PasskeyError, PasskeyView, Passkeys, Principal};
 use neha_space::auth_state::{self, AuthStateBackend, RateLimitPermit};
-use neha_space::identity::{SessionClient, normalize_passkey_name};
+use neha_space::identity::SessionClient;
 
 /// The result of checking a password at the Control Plane.
 #[derive(Clone, Debug)]
@@ -420,14 +421,7 @@ impl ControlPlane {
                 &client.kind,
                 &client.name,
                 &token_hash,
-                Box::new(|stored| {
-                    crate::passkey::settle_passkey(stored, &result).map_err(|error| match error {
-                        neha_space::identity::IdentityError::Corrupt => {
-                            HostError::Invalid("a stored passkey cannot be read".to_owned())
-                        }
-                        _ => HostError::PasskeyReplayed,
-                    })
-                }),
+                Box::new(|stored| crate::passkey::settle_passkey(stored, &result)),
             )
             .await;
         match session {
@@ -712,7 +706,7 @@ impl ControlPlane {
                 "hosting-device-start",
                 &source_key,
                 60,
-                neha_space::identity::ticket::MAX_PAIR_ATTEMPTS as u32,
+                neha_space::ticket::MAX_PAIR_ATTEMPTS as u32,
                 10_000,
                 auth_state::unix_micros_now(),
             )
@@ -806,7 +800,7 @@ impl ControlPlane {
                 "hosting-device-code",
                 &format!("account:{account}"),
                 60,
-                neha_space::identity::ticket::MAX_PAIR_ATTEMPTS as u32,
+                neha_space::ticket::MAX_PAIR_ATTEMPTS as u32,
                 10_000,
                 auth_state::unix_micros_now(),
             )

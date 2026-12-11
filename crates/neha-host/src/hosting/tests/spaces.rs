@@ -175,37 +175,36 @@ async fn hosted_spaces_share_only_their_http_pools() {
     let first = open("first", "First", 11, "space=first").await;
     let second = open("second", "Second", 22, "space=second").await;
 
-    assert!(Arc::ptr_eq(&first.server.model, &second.server.model));
-    assert!(Arc::ptr_eq(
-        first.server.model.http_for_test(),
-        second.server.model.http_for_test()
+    let first_pools = neha_space::server::test_support::http_pools_for_test(&first.server);
+    let second_pools = neha_space::server::test_support::http_pools_for_test(&second.server);
+    assert!(neha_space::server::test_support::model_ptr_eq_for_test(
+        &first.server,
+        &second.server
     ));
-    assert!(!Arc::ptr_eq(&first.server.catalog, &second.server.catalog));
-    assert!(Arc::ptr_eq(
-        first.server.catalog.http_for_test().unwrap(),
-        second.server.catalog.http_for_test().unwrap()
-    ));
-    assert!(Arc::ptr_eq(
-        first.server.oauth.http_for_test(),
-        second.server.oauth.http_for_test()
+    assert!(Arc::ptr_eq(&first_pools.model, &second_pools.model));
+    assert!(!neha_space::server::test_support::catalog_ptr_eq_for_test(
+        &first.server,
+        &second.server
     ));
     assert!(Arc::ptr_eq(
-        first.server.push.http_for_test(),
-        second.server.push.http_for_test()
+        first_pools.catalog.as_ref().unwrap(),
+        second_pools.catalog.as_ref().unwrap()
     ));
-    let first_workers = first.server.worker_runtime.as_ref().unwrap();
-    let second_workers = second.server.worker_runtime.as_ref().unwrap();
+    assert!(Arc::ptr_eq(&first_pools.oauth, &second_pools.oauth));
+    assert!(Arc::ptr_eq(&first_pools.push, &second_pools.push));
+    let first_workers = neha_space::server::test_support::worker_runtime(&first.server).unwrap();
+    let second_workers = neha_space::server::test_support::worker_runtime(&second.server).unwrap();
     assert!(Arc::ptr_eq(
-        first_workers.http_for_test(),
-        second_workers.http_for_test()
+        first_pools.worker.as_ref().unwrap(),
+        second_pools.worker.as_ref().unwrap()
     ));
 
     let pools = [
-        first.server.model.http_for_test(),
-        first.server.catalog.http_for_test().unwrap(),
-        first.server.oauth.http_for_test(),
-        first.server.push.http_for_test(),
-        first_workers.http_for_test(),
+        &first_pools.model,
+        first_pools.catalog.as_ref().unwrap(),
+        &first_pools.oauth,
+        &first_pools.push,
+        first_pools.worker.as_ref().unwrap(),
     ];
     for (index, pool) in pools.iter().enumerate() {
         for other in &pools[index + 1..] {
@@ -213,33 +212,35 @@ async fn hosted_spaces_share_only_their_http_pools() {
         }
     }
 
-    assert_eq!(first.server.catalog.refresh_hours(), 11);
-    assert_eq!(second.server.catalog.refresh_hours(), 22);
-    let first_cache = first.server.catalog.status().await.unwrap().cache_path;
-    let second_cache = second.server.catalog.status().await.unwrap().cache_path;
+    let first_catalog = neha_space::server::test_support::catalog_for_test(&first.server);
+    let second_catalog = neha_space::server::test_support::catalog_for_test(&second.server);
+    assert_eq!(first_catalog.refresh_hours(), 11);
+    assert_eq!(second_catalog.refresh_hours(), 22);
+    let first_cache = first_catalog.status().await.unwrap().cache_path;
+    let second_cache = second_catalog.status().await.unwrap().cache_path;
     assert_ne!(first_cache, second_cache);
-    assert!(first.server.catalog.status().await.unwrap().builtin);
-    assert!(second.server.catalog.status().await.unwrap().builtin);
-    first.server.catalog.refresh().await.unwrap();
-    assert!(!first.server.catalog.status().await.unwrap().builtin);
+    assert!(first_catalog.status().await.unwrap().builtin);
+    assert!(second_catalog.status().await.unwrap().builtin);
+    first_catalog.refresh().await.unwrap();
+    assert!(!first_catalog.status().await.unwrap().builtin);
     assert!(
-        second.server.catalog.status().await.unwrap().builtin,
+        second_catalog.status().await.unwrap().builtin,
         "one Space's catalog refresh populated another Space's cache"
     );
     assert_eq!(
-        first.server.catalog.status().await.unwrap().source,
+        first_catalog.status().await.unwrap().source,
         format!("{catalog_url}?space=first")
     );
-    second.server.catalog.refresh().await.unwrap();
+    second_catalog.refresh().await.unwrap();
     assert_eq!(
-        second.server.catalog.status().await.unwrap().source,
+        second_catalog.status().await.unwrap().source,
         format!("{catalog_url}?space=second")
     );
 
+    let first_oauth = neha_space::server::test_support::oauth_for_test(&first.server);
+    let second_oauth = neha_space::server::test_support::oauth_for_test(&second.server);
     let sign_in = Id::new();
-    first
-        .server
-        .oauth
+    first_oauth
         .remember_nonce(
             "shared-pool",
             sign_in,
@@ -248,9 +249,7 @@ async fn hosted_spaces_share_only_their_http_pools() {
         )
         .await
         .unwrap();
-    second
-        .server
-        .oauth
+    second_oauth
         .remember_nonce(
             "shared-pool",
             sign_in,
@@ -260,27 +259,23 @@ async fn hosted_spaces_share_only_their_http_pools() {
         .await
         .unwrap();
     assert_eq!(
-        first.server.oauth.nonce("shared-pool", sign_in).await,
+        first_oauth.nonce("shared-pool", sign_in).await,
         Some("first-nonce".to_owned())
     );
     assert_eq!(
-        second.server.oauth.nonce("shared-pool", sign_in).await,
+        second_oauth.nonce("shared-pool", sign_in).await,
         Some("second-nonce".to_owned())
     );
-    first
-        .server
-        .oauth
-        .forget_nonce("shared-pool", sign_in)
-        .await;
-    assert_eq!(first.server.oauth.nonce("shared-pool", sign_in).await, None);
+    first_oauth.forget_nonce("shared-pool", sign_in).await;
+    assert_eq!(first_oauth.nonce("shared-pool", sign_in).await, None);
     assert_eq!(
-        second.server.oauth.nonce("shared-pool", sign_in).await,
+        second_oauth.nonce("shared-pool", sign_in).await,
         Some("second-nonce".to_owned())
     );
 
     assert_ne!(
-        first.server.push.status().unwrap().key,
-        second.server.push.status().unwrap().key
+        neha_space::server::test_support::push_key_for_test(&first.server).unwrap(),
+        neha_space::server::test_support::push_key_for_test(&second.server).unwrap()
     );
     let computer = Id::new();
     first_workers.set_epoch(41);
@@ -666,18 +661,13 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
         .expect("the open Space");
     let expected_origin = format!("https://{}.{}", space.address, DOMAIN);
     assert_eq!(
-        runtime
-            .server
-            .runtime
-            .lock()
-            .unwrap()
-            .url
-            .clone()
-            .as_deref(),
+        neha_space::server::test_support::runtime_url_for_test(&runtime.server).as_deref(),
         Some(expected_origin.as_str())
     );
     assert_eq!(
-        runtime.server.links.public_host().as_deref(),
+        neha_space::server::test_support::links(&runtime.server)
+            .public_host()
+            .as_deref(),
         Some(expected_origin.trim_start_matches("https://"))
     );
     let computer = neha::id::Id::new();
@@ -1207,17 +1197,20 @@ async fn deleting_a_space_checks_the_name_before_stopping_its_runtime_and_runs()
         .expect("the Space state")
         .runs
         .insert(run_id, run);
-    let (reached, release) = neha_space::bot::run::pause_work_for_test(bot);
+    let (reached, release) = neha_space::server::test_support::pause_work_for_test(bot);
     let reached = reached.notified();
-    runtime.server.runs.set_active_run(bot, run_id, None);
-    runtime
-        .server
-        .runs
-        .enqueue_deps(&runtime.server.run_deps(), bot);
+    neha_space::server::test_support::set_active_run_and_enqueue_for_test(
+        &runtime.server,
+        bot,
+        run_id,
+    );
     tokio::time::timeout(Duration::from_secs(2), reached)
         .await
         .expect("the Run pump reaches its pause");
-    assert_eq!(runtime.server.runs.active_run(bot), Some(run_id));
+    assert_eq!(
+        neha_space::server::test_support::active_run_for_test(&runtime.server, bot),
+        Some(run_id)
+    );
 
     assert_eq!(
         fixture
@@ -1227,7 +1220,7 @@ async fn deleting_a_space_checks_the_name_before_stopping_its_runtime_and_runs()
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        runtime.server.runs.active_run(bot),
+        neha_space::server::test_support::active_run_for_test(&runtime.server, bot),
         Some(run_id),
         "a wrong confirmation must not shut down the Run pump"
     );
@@ -1248,7 +1241,7 @@ async fn deleting_a_space_checks_the_name_before_stopping_its_runtime_and_runs()
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        runtime.server.runs.active_run(bot),
+        neha_space::server::test_support::active_run_for_test(&runtime.server, bot),
         None,
         "deletion shuts down the pump instead of leaving an active Run behind"
     );
@@ -1324,13 +1317,13 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         .expect("the Space state")
         .runs
         .insert(run_id, running_run(bot, run_id));
-    let (reached, release) = neha_space::bot::run::pause_work_for_test(bot);
+    let (reached, release) = neha_space::server::test_support::pause_work_for_test(bot);
     let reached = reached.notified();
-    runtime.server.runs.set_active_run(bot, run_id, None);
-    runtime
-        .server
-        .runs
-        .enqueue_deps(&runtime.server.run_deps(), bot);
+    neha_space::server::test_support::set_active_run_and_enqueue_for_test(
+        &runtime.server,
+        bot,
+        run_id,
+    );
     tokio::time::timeout(Duration::from_secs(2), reached)
         .await
         .expect("the Run pump reaches its pause");
@@ -1363,8 +1356,13 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         .expect("the delete task")
         .expect("the Space deletion");
     assert_eq!(deleted.status, "deleted");
-    assert!(runtime.server.is_closed());
-    assert_eq!(runtime.server.runs.active_run(bot), None);
+    assert!(neha_space::server::test_support::is_closed_for_test(
+        &runtime.server
+    ));
+    assert_eq!(
+        neha_space::server::test_support::active_run_for_test(&runtime.server, bot),
+        None
+    );
     assert!(!hosting.spaces.lock().await.contains_key(&space_id));
     assert!(!hosting.opening.lock().await.contains_key(&space_id));
     release.notify_one();
@@ -2209,7 +2207,7 @@ async fn a_pending_legacy_import_rejects_mutations_before_append() {
         .expect("the MCP id")
         .parse()
         .expect("an MCP identifier");
-    server.secrets.mark_legacy_import_pending();
+    neha_space::server::test_support::secrets_for_test(server).mark_legacy_import_pending();
     let before = server.store.last_seq().await.expect("the record cursor");
 
     for command in [

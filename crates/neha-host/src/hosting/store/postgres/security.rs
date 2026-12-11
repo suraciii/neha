@@ -18,9 +18,9 @@ use crate::hosting::store::{
     HostPasskey, HostPasskeyUpdate, HostSession, SessionRevocation, device_code_hash,
     random_device_code, random_device_id,
 };
-use neha_space::identity::{
-    MAX_PENDING_PAIRINGS, PAIRING_TTL_SECS, SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS,
-};
+use neha_space::identity::{MAX_PENDING_PAIRINGS, PAIRING_TTL_SECS};
+
+use super::super::{SESSION_AGE_TTL_SECS, SESSION_IDLE_TTL_SECS};
 
 /// The fixed lifetime of a CLI device code.
 const DEVICE_TTL: Duration = Duration::from_secs(PAIRING_TTL_SECS as u64);
@@ -868,7 +868,7 @@ mod tests {
         let Some(url) = neha_space::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = neha_space::postgres::test_pool(&url)
+        let (pool, _schema) = crate::postgres::test_pool(&url)
             .await
             .expect("a PostgreSQL fixture");
         let store = crate::hosting::HostStore::open_postgres((*pool).clone())
@@ -885,7 +885,7 @@ mod tests {
         let Some(url) = neha_space::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = neha_space::postgres::test_pool(&url)
+        let (pool, _schema) = crate::postgres::test_pool(&url)
             .await
             .expect("a PostgreSQL fixture");
         let store = crate::hosting::HostStore::open_postgres((*pool).clone())
@@ -947,7 +947,7 @@ mod tests {
         let Ok(url) = std::env::var("NEHA_TEST_DATABASE_URL") else {
             return;
         };
-        let (pool, _schema) = neha_space::postgres::test_pool(&url)
+        let (pool, _schema) = crate::postgres::test_pool(&url)
             .await
             .expect("a PostgreSQL fixture");
         let store = crate::hosting::HostStore::open_postgres((*pool).clone())

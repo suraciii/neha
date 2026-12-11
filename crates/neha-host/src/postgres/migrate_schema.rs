@@ -3,21 +3,23 @@
 use std::fmt;
 
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
+use neha_space::postgres::PostgresError;
+use neha_space::postgres::schema::{
+    OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES, column_exists, configured_runtime_role,
+    event_guard_finalized, expand_space_in_tx, finalize_event_delete_guard,
+    preserve_finalized_event_delete_guard, quote_pg_identifier, table_exists, v37_tables_present,
+    v38_tables_present, v40_tables_present,
+};
+use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
 use sqlx::postgres::{PgConnection, PgPoolOptions};
 use uuid::Uuid;
 
-use crate::schema::{HOST_SCHEMA_VERSION, SCHEMA_VERSION, SchemaError, schema_build_label};
+use crate::HOST_SCHEMA_VERSION;
 
-use super::PostgresError;
 use super::schema::{
-    OLDEST_SUPPORTED_HOST_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_SPACE_TABLES,
-    column_exists, configured_runtime_role, enable_space_security, ensure_cluster_schema,
-    ensure_event_delete_guard, ensure_host_schema, ensure_migrate_reader, ensure_v37_schema,
-    ensure_v38_schema, ensure_v40_schema, event_guard_finalized, finalize_event_delete_guard,
-    grant_runtime_role, host_v11_schema_present, host_v12_schema_present,
-    preserve_finalized_event_delete_guard, quote_pg_identifier, table_exists, v37_tables_present,
-    v38_tables_present, v40_tables_present,
+    OLDEST_SUPPORTED_HOST_VERSION, ensure_host_cluster_schema, ensure_host_schema,
+    grant_gateway_host_role, host_v11_schema_present, host_v12_schema_present,
 };
 
 /// The rollout phase to run.
@@ -313,17 +315,11 @@ async fn apply(
     })
 }
 
-#[doc(hidden)]
-pub async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
-    ensure_cluster_schema(connection).await?;
+pub(crate) async fn expand(connection: &mut PgConnection) -> Result<(), PostgresError> {
+    ensure_host_cluster_schema(connection).await?;
     ensure_host_schema(connection).await?;
-    ensure_v37_schema(connection).await?;
-    ensure_v38_schema(connection).await?;
-    ensure_v40_schema(connection).await?;
-    ensure_event_delete_guard(connection).await?;
-    ensure_migrate_reader(connection).await?;
-    enable_space_security(connection).await?;
-    grant_runtime_role(connection).await?;
+    expand_space_in_tx(connection).await?;
+    grant_gateway_host_role(connection).await?;
     Ok(())
 }
 
@@ -469,15 +465,17 @@ async fn read_version(
 mod tests {
     use std::process::Command;
 
+    use neha_space::postgres::PostgresError;
+    use neha_space::postgres::schema::{RETIRED_SPACE_TABLES, SPACE_TABLES};
+    use neha_space::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES};
+    use neha_space::test_support::postgres::purge_space_for_test as purge;
     use sqlx::Connection as _;
 
     use super::{ContractState, SchemaMigration, apply, contract_state, read_version};
+    use crate::HOST_SCHEMA_VERSION;
     use crate::postgres::{
-        PostgresError, RETIRED_SPACE_TABLES, SPACE_TABLES, test_admin_pool, test_pool,
+        initialize, test_admin_pool, test_database_url, test_pool, verify_schema_versions,
     };
-    use crate::schema::HOST_SCHEMA_VERSION;
-    use crate::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES};
-    use crate::store::postgres::{PostgresStore, purge};
 
     const CREATE_RETIRED_TABLES_SQL: &str = "\
         CREATE TABLE IF NOT EXISTS space_snapshots (space_id UUID PRIMARY KEY, schema_version BIGINT NOT NULL, state_format_version INTEGER NOT NULL, seq BIGINT NOT NULL, state_blob BYTEA NOT NULL);\n\
@@ -683,7 +681,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_expand_refuses_host_nine() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = test_database_url() else {
             return;
         };
         let (runtime, schema) = test_pool(&url).await.unwrap();
@@ -702,9 +700,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let refused = crate::postgres::verify_schema_versions(&runtime)
-            .await
-            .unwrap_err();
+        let refused = verify_schema_versions(&runtime).await.unwrap_err();
         assert!(refused.to_string().contains("older than 10"), "{refused}");
 
         let mut transaction = admin.begin().await.unwrap();
@@ -720,7 +716,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_v40_expand_preserves_previously_expanded_v38() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = test_database_url() else {
             eprintln!("skipping PostgreSQL v38 rollout: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -781,16 +777,12 @@ mod tests {
             .await
             .unwrap();
 
-        let error = crate::postgres::schema::initialize(&admin)
-            .await
-            .unwrap_err();
+        let error = initialize(&admin).await.unwrap_err();
         assert!(
             error.to_string().contains("migrate-schema --expand"),
             "{error}"
         );
-        let error = crate::postgres::verify_schema_versions(&runtime)
-            .await
-            .unwrap_err();
+        let error = verify_schema_versions(&runtime).await.unwrap_err();
         assert!(
             error.to_string().contains("migrate-schema --expand"),
             "{error}"
@@ -867,7 +859,7 @@ mod tests {
         }
         transaction.commit().await.unwrap();
 
-        crate::postgres::schema::initialize(&admin).await.unwrap();
+        initialize(&admin).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();
         assert_eq!(
             read_version(&mut connection, "neha_schema").await.unwrap(),
@@ -879,9 +871,7 @@ mod tests {
             (HOST_SCHEMA_VERSION, Some(HOST_SCHEMA_VERSION))
         );
         drop(connection);
-        crate::postgres::verify_schema_versions(&admin)
-            .await
-            .unwrap();
+        verify_schema_versions(&admin).await.unwrap();
 
         // A current baseline is a version-preserving no-op as well.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
@@ -909,7 +899,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_v41_expand_refuses_v38_and_installs_missing_objects_on_v39() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = test_database_url() else {
             eprintln!("skipping PostgreSQL v37/v38 expand: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -922,9 +912,7 @@ mod tests {
             .execute(&admin)
             .await
             .unwrap();
-        let refused = crate::postgres::verify_schema_versions(&runtime)
-            .await
-            .unwrap_err();
+        let refused = verify_schema_versions(&runtime).await.unwrap_err();
         assert!(refused.to_string().contains("older than 39"), "{refused}");
         let mut transaction = admin.begin().await.unwrap();
         let refused = apply(&mut transaction, SchemaMigration::Expand)
@@ -971,14 +959,12 @@ mod tests {
             assert!(present, "expand did not install {table} on v39");
         }
         transaction.commit().await.unwrap();
-        crate::postgres::verify_schema_versions(&admin)
-            .await
-            .unwrap();
+        verify_schema_versions(&admin).await.unwrap();
     }
 
     #[tokio::test]
     async fn postgres_v39_expand_and_contract_drop_retired_tables_and_advance_versions() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = test_database_url() else {
             eprintln!("skipping PostgreSQL schema rollout: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -1044,9 +1030,7 @@ mod tests {
             .unwrap();
         transaction.commit().await.unwrap();
 
-        let refused = crate::postgres::schema::initialize(&admin)
-            .await
-            .unwrap_err();
+        let refused = initialize(&admin).await.unwrap_err();
         assert!(
             refused.to_string().contains("run migrate-schema --expand"),
             "{refused}"
@@ -1055,9 +1039,7 @@ mod tests {
             read_version(&mut connection, "neha_schema").await.unwrap(),
             (SCHEMA_VERSION - 1, Some(SCHEMA_VERSION - 1))
         );
-        let refused = crate::postgres::verify_schema_versions(&runtime)
-            .await
-            .unwrap_err();
+        let refused = verify_schema_versions(&runtime).await.unwrap_err();
         assert!(
             refused.to_string().contains("run migrate-schema --expand"),
             "{refused}"
@@ -1248,9 +1230,12 @@ mod tests {
         }
         {
             let mut tx = runtime.begin().await.unwrap();
-            PostgresStore::invalidate_restored_credentials_in(&mut tx, pre_contract_restored)
-                .await
-                .unwrap();
+            neha_space::test_support::postgres::invalidate_restored_credentials_in_for_test(
+                &mut tx,
+                pre_contract_restored,
+            )
+            .await
+            .unwrap();
             tx.commit().await.unwrap();
         }
         {
@@ -1606,7 +1591,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_event_delete_guard_defers_revocation_until_contract() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL event-delete rollout: NEHA_TEST_DATABASE_URL is not set"
             );
@@ -1636,10 +1621,8 @@ mod tests {
             return;
         }
 
-        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
 
         // Simulate a real N-1 schema 39 database: the old binary shares this
         // physical version, has no guard, no finalization marker, and restores
@@ -1659,7 +1642,7 @@ mod tests {
 
         // New-build startup convergence on the shared 39 baseline must also
         // keep the N-1 direct grant; only the marker may finalize.
-        crate::postgres::initialize(&admin).await.unwrap();
+        initialize(&admin).await.unwrap();
         let finalized: bool = sqlx::query_scalar("SELECT event_guard_finalized FROM neha_schema")
             .fetch_one(&admin)
             .await
@@ -1770,9 +1753,7 @@ mod tests {
             .await
             .unwrap();
         assert!(finalized, "contract must record finalization durably");
-        crate::postgres::verify_schema_versions(&runtime)
-            .await
-            .unwrap();
+        verify_schema_versions(&runtime).await.unwrap();
 
         // A repeated expand on the finalized shared 39 baseline must not reopen
         // the direct event grant.
@@ -1832,7 +1813,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_contract_requires_the_runtime_role_before_finalizing() {
-        let Some(url) = crate::postgres::test_database_url() else {
+        let Some(url) = test_database_url() else {
             eprintln!("skipping PostgreSQL contract-role test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
@@ -1858,10 +1839,8 @@ mod tests {
             return;
         }
 
-        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
         // Simulate an expanded 38/38 + Host 11/11 record with no guard, no
         // finalization marker, and the prior runtime event grant.
         sqlx::query("DROP FUNCTION neha_purge_space_events(UUID)")

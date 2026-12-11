@@ -404,7 +404,7 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
             .expect("the Owner identity")
             .expect("the local Owner");
         let computer = Id::new();
-        neha_space::commands::append(
+        neha_space::commands::test_support::commit_append_for_test(
             &quiet_server.store,
             Id::new(),
             "reset-computer".to_owned(),
@@ -443,7 +443,7 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
         let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
         let chat: Id = created["chat"]["id"].as_str().unwrap().parse().unwrap();
         let run = Id::new();
-        neha_space::commands::append(
+        neha_space::commands::test_support::commit_append_for_test(
             &quiet_server.store,
             Id::new(),
             "reset-queued-run".to_owned(),

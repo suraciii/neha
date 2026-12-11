@@ -2712,7 +2712,6 @@ dependencies = [
  "libc",
  "neha",
  "neha-computer",
- "neha-gateway",
  "neha-loop",
  "neha-mcp",
  "neha-space-api",

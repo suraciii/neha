@@ -96,9 +96,11 @@ CHAOS_CRATE_FILES = {
     "crates/neha-app/src/cli/migrate_schema.rs",
     "crates/neha-app/src/host.rs",
     "crates/neha-space/src/deployment.rs",
+    "crates/neha-space/src/migration.rs",
     "crates/neha-space/src/ownership.rs",
     "crates/neha-space/src/schema.rs",
     "crates/neha-space/src/server/startup.rs",
+    "crates/neha-space/src/space.rs",
     "crates/neha-space/src/space_backend.rs",
     "crates/neha-space/src/workers.rs",
 }

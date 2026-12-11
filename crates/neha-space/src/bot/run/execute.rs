@@ -152,7 +152,7 @@ pub(crate) struct RunExecution<'a, R> {
 /// What a finished entry point left for the pump.
 pub enum Finished {
     /// The run wrote events; the pump streams them.
-    Completed(Vec<Event>),
+    Completed(#[cfg_attr(not(test), allow(dead_code))] Vec<Event>),
     /// The run is waiting on a User response or screen control and wrote no final event.
     Waiting,
     /// The acting User stopped the run, and the stop command already recorded

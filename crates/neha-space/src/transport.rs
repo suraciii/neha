@@ -55,26 +55,22 @@ impl SharedTransport {
     }
 
     /// Returns the one Model client every hosted Space shares.
-    #[doc(hidden)]
-    pub fn model_client(&self) -> Arc<ModelClient> {
+    pub(crate) fn model_client(&self) -> Arc<ModelClient> {
         Arc::clone(&self.model)
     }
 
     /// Returns the catalog pool, which keeps the Model egress policy.
-    #[doc(hidden)]
-    pub fn catalog_http(&self) -> Arc<Client> {
+    pub(crate) fn catalog_http(&self) -> Arc<Client> {
         Arc::clone(&self.catalog)
     }
 
     /// Returns the OAuth pool, including its loopback and timeout policy.
-    #[doc(hidden)]
-    pub fn oauth_http(&self) -> Arc<Client> {
+    pub(crate) fn oauth_http(&self) -> Arc<Client> {
         Arc::clone(&self.oauth)
     }
 
     /// Returns the Web Push pool with its public-address resolver.
-    #[doc(hidden)]
-    pub fn push_http(&self) -> Arc<Client> {
+    pub(crate) fn push_http(&self) -> Arc<Client> {
         Arc::clone(&self.push)
     }
 
@@ -86,15 +82,13 @@ impl SharedTransport {
 
     /// Returns the Model pool for strict-policy tests.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn model_http_for_test(&self) -> &Arc<Client> {
+    pub(crate) fn model_http_for_test(&self) -> &Arc<Client> {
         self.model.http_for_test()
     }
 
     /// Returns the catalog pool for strict-policy tests.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn catalog_http_for_test(&self) -> &Arc<Client> {
+    pub(crate) fn catalog_http_for_test(&self) -> &Arc<Client> {
         &self.catalog
     }
 }

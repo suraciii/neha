@@ -10,14 +10,11 @@
 //! command authority, while this module owns the Bot-specific handlers.
 
 pub(crate) mod approval;
-#[doc(hidden)]
-pub mod automation;
+pub(crate) mod automation;
 pub(crate) mod commands;
 pub(crate) mod computer_access;
-#[doc(hidden)]
-pub mod expiry;
+pub(crate) mod expiry;
 pub(crate) mod management;
 pub(crate) mod memory;
-#[doc(hidden)]
-pub mod run;
+pub(crate) mod run;
 pub(crate) mod secret;

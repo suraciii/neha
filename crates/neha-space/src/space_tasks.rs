@@ -13,8 +13,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 /// The background tasks one running Space owns.
 #[derive(Clone, Default)]
-#[doc(hidden)]
-pub struct SpaceTasks(Arc<Mutex<Inner>>);
+pub(crate) struct SpaceTasks(Arc<Mutex<Inner>>);
 
 #[derive(Default)]
 struct Inner {
@@ -26,26 +25,22 @@ struct Inner {
 
 impl SpaceTasks {
     /// Builds an empty set.
-    #[doc(hidden)]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Spawns one task into the set.
-    #[doc(hidden)]
-    pub fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
+    pub(crate) fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
         self.0.lock().expect("space tasks").spawned.spawn(future);
     }
 
     /// Adopts an already spawned task, so this set can abort and join it too.
-    #[doc(hidden)]
-    pub fn track(&self, task: JoinHandle<()>) {
+    pub(crate) fn track(&self, task: JoinHandle<()>) {
         self.0.lock().expect("space tasks").tracked.push(task);
     }
 
     /// Cancels every task without waiting.
-    #[doc(hidden)]
-    pub fn abort_all(&self) {
+    pub(crate) fn abort_all(&self) {
         let mut inner = self.0.lock().expect("space tasks");
         inner.spawned.abort_all();
         for task in &inner.tracked {
@@ -54,8 +49,7 @@ impl SpaceTasks {
     }
 
     /// Cancels every task and waits until each one ends.
-    #[doc(hidden)]
-    pub async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self) {
         let (mut spawned, tracked) = {
             let mut inner = self.0.lock().expect("space tasks");
             (
@@ -73,8 +67,7 @@ impl SpaceTasks {
 
     /// Returns how many tasks are still running.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn running_for_test(&self) -> usize {
+    pub(crate) fn running_for_test(&self) -> usize {
         let mut inner = self.0.lock().expect("space tasks");
         while inner.spawned.try_join_next().is_some() {}
         inner.spawned.len()
@@ -87,8 +80,7 @@ impl SpaceTasks {
 
     /// Waits for every task without aborting them.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub async fn join_for_test(&self) {
+    pub(crate) async fn join_for_test(&self) {
         let (mut spawned, tracked) = {
             let mut inner = self.0.lock().expect("space tasks");
             (

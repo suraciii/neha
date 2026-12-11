@@ -453,11 +453,15 @@ async fn space_settings_members_invitations_and_authenticator_reset_follow_host_
     );
 
     let viewer_runtime = open_runtime(&fixture, space_key).await;
-    assert_eq!(viewer_runtime.server.fanout.connection_count(), 0);
-    let viewer = viewer_runtime
-        .server
-        .screens
-        .open(Id::new(), Id::new(), member_local_id);
+    assert_eq!(
+        neha_space::server::test_support::fanout_connection_count_for_test(&viewer_runtime.server),
+        0
+    );
+    let viewer = neha_space::server::test_support::screens_for_test(&viewer_runtime.server).open(
+        Id::new(),
+        Id::new(),
+        member_local_id,
+    );
     let mut viewer_cancelled = viewer.cancelled;
     assert_eq!(
         space_post(
@@ -981,11 +985,12 @@ async fn delegated_space_logout_never_reads_or_writes_the_local_sessions_table()
         .await
         .expect("Host Sessions")[0]
         .id;
-    let mut revocations = runtime.server.revocations.subscribe();
+    let mut revocations =
+        neha_space::server::test_support::subscribe_revocations_for_test(&runtime.server);
     let sessions_table: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sessions'",
     )
-    .fetch_one(neha_space::identity::sqlite::test_support::pool(
+    .fetch_one(neha_space::identity::test_support::pool(
         &runtime.server.identity,
     ))
     .await
@@ -1280,7 +1285,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
         credential_source: None,
     };
     let failed = match neha_space::commands::execute(
-        &server.command_context(),
+        &neha_space::server::test_support::command_context(&server),
         &owner_local,
         &session,
         command_id,
@@ -1317,7 +1322,7 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
         1
     );
     neha_space::commands::execute(
-        &server.command_context(),
+        &neha_space::server::test_support::command_context(&server),
         &owner_local,
         &session,
         command_id,
@@ -1559,7 +1564,7 @@ mod remote_refresh_tests {
         let Some(database_url) = neha_space::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = neha_space::postgres::test_pool(&database_url)
+        let (pool, _schema) = crate::postgres::test_pool(&database_url)
             .await
             .expect("a PostgreSQL test schema");
         let control = neha_space::postgres::control_pool_from(&pool)

@@ -153,8 +153,7 @@ impl CatalogStore {
 
     /// Returns the injected pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn http_for_test(&self) -> Option<&Arc<reqwest::Client>> {
+    pub(crate) fn http_for_test(&self) -> Option<&Arc<reqwest::Client>> {
         self.http.as_ref()
     }
 

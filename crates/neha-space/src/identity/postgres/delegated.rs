@@ -151,19 +151,6 @@ impl PostgresIdentity {
         finish_transaction(transaction, result).await
     }
 
-    /// Returns the account identifiers that hold a delegated identity.
-    pub async fn delegated_account_ids(&self) -> Result<Vec<Id>, IdentityError> {
-        let rows = space_query_scalar::<String>(
-            self.space_id,
-            "SELECT account_id FROM account_identities",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        rows.into_iter()
-            .map(|id| id.parse().map_err(|_| IdentityError::Corrupt))
-            .collect()
-    }
-
     /// Drops an unrecorded delegated Membership without touching Space Sessions.
     pub async fn forget_delegated_account(&self, account: Id) -> Result<(), IdentityError> {
         let (_identity_permit, mut transaction) = self.begin_permitted().await?;

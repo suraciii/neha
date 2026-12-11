@@ -305,14 +305,12 @@ impl ModelClient {
 
     /// Returns the shared pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn http_for_test(&self) -> &Arc<reqwest::Client> {
+    pub(crate) fn http_for_test(&self) -> &Arc<reqwest::Client> {
         &self.http
     }
 
     /// Opens one Provider request after checking an address literal.
-    #[doc(hidden)]
-    pub fn post(&self, url: &str) -> Result<reqwest::RequestBuilder, ModelError> {
+    pub(crate) fn post(&self, url: &str) -> Result<reqwest::RequestBuilder, ModelError> {
         let parsed = reqwest::Url::parse(url).map_err(|_| ModelError::Transport {
             kind: TransportKind::Policy,
             detail: "the Provider address is not a valid URL".to_owned(),
