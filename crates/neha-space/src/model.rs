@@ -215,6 +215,17 @@ pub struct ChatRequest<'a> {
     pub continuation: Option<neha_loop::Continuation>,
     /// Whether an empty reply is valid.
     pub allow_empty: bool,
+    /// The stable cache-affinity key this Conversation sends, when a Protocol
+    /// accepts one.
+    ///
+    /// The key is opaque: an adapter forwards it only where its Provider
+    /// defines it, so a compatible gateway never receives an unknown field.
+    pub cache_key: Option<String>,
+    /// Whether the Protocol should offer the tools but forbid calling them.
+    ///
+    /// The tools stay in the request so the cached prefix keeps them; only
+    /// the Model's choice is disabled.
+    pub disable_tools: bool,
 }
 
 impl ChatRequest<'_> {
@@ -1115,6 +1126,72 @@ fn body_says_input_too_long(body: &str) -> bool {
     serde_json::from_str::<Value>(body).is_ok_and(|value| says_input_too_long(&value))
 }
 
+/// Whether one error text says a parameter is not accepted.
+///
+/// The phrases are the protocol's own refusals. A body that merely mentions a
+/// parameter is not a rejection: an unrelated error that quotes the field name
+/// must keep the request as it is.
+pub(super) fn rejects_parameter(text: &str) -> bool {
+    [
+        "unsupported",
+        "unknown field",
+        "unknown parameter",
+        "unknown_parameter",
+        "unknown_field",
+        "unsupported_parameter",
+        "unrecognized",
+        "not supported",
+        "does not support",
+        "invalid parameter",
+        "extra inputs",
+        "extra_forbidden",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+}
+
+/// Whether a rejected request says the Provider does not accept one field.
+///
+/// Only the protocol's own error fields are read. A structured `param` names
+/// the field authoritatively, so a sibling such as `reasoning.summary_format`
+/// never triggers a fallback meant for `reasoning.summary`; a prose error must
+/// name the field and one of the protocol's rejection phrases.
+pub(super) fn rejects_named_field(error: &ModelError, field: &str) -> bool {
+    let ModelError::Request { body, .. } = error else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        let body = body.to_ascii_lowercase();
+        return body.contains(field) && rejects_parameter(&body);
+    };
+    for base in ["/error", "/response/error", ""] {
+        let Some(error) = value.pointer(base) else {
+            continue;
+        };
+        let texts: Vec<String> = ["code", "type", "message"]
+            .iter()
+            .filter_map(|name| error.get(*name).and_then(Value::as_str))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let names_field = texts.iter().any(|text| text.contains(field));
+        let rejected = texts.iter().any(|text| rejects_parameter(text));
+        if let Some(param) = error.get("param").and_then(Value::as_str)
+            && !param.is_empty()
+        {
+            // A structured parameter is authoritative: only the exact field,
+            // never a sibling that shares a prefix.
+            if param == field {
+                return true;
+            }
+            continue;
+        }
+        if names_field && rejected {
+            return true;
+        }
+    }
+    false
+}
+
 /// A Model call failed.
 /// Names a Provider protocol for a metric label.
 fn protocol_label(protocol: ProviderProtocol) -> &'static str {
@@ -1529,6 +1606,8 @@ mod tests {
             thinking_map: None,
             continuation: None,
             allow_empty: false,
+            cache_key: None,
+            disable_tools: false,
         }
     }
 
@@ -2248,8 +2327,9 @@ mod tests {
         };
 
         assert_eq!(kind, TransportKind::ConnectionRefused);
+        let lower = detail.to_ascii_lowercase();
         assert!(
-            detail.to_ascii_lowercase().contains("connection refused"),
+            lower.contains("connection refused") || lower.contains("actively refused"),
             "{detail}"
         );
         assert!(!detail.contains(&address.to_string()), "{detail}");

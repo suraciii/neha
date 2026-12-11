@@ -257,9 +257,24 @@ pub(crate) fn plan_memory(
             scope,
             text,
             replaces,
-        } => plan_remember(
-            state, bot, owner, acting, chat, run, *kind, *scope, text, replaces,
-        ),
+        } => {
+            // A credential belongs in the Vault, not in Memory: the record
+            // keeps memory text readable by the owner, and a value pasted into
+            // a note outlives the Run that saw it. Only the Model's tool is
+            // refused here; a User's own save from a client does not pass
+            // through this planner.
+            if crate::bot::secret::has_credential(text) {
+                return MemoryWrite::Nothing(
+                    "I cannot remember that: the text carries a private key or an API key. \
+                     Secrets belong in the Vault, not in Memory: save the value with the vault \
+                     tool and remember only what it is for."
+                        .to_owned(),
+                );
+            }
+            plan_remember(
+                state, bot, owner, acting, chat, run, *kind, *scope, text, replaces,
+            )
+        }
         MemoryCall::Forget { ids, text } => {
             plan_forget(state, bot, owner, acting, chat, ids, text.as_deref())
         }

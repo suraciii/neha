@@ -4601,6 +4601,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     await botPage.updateBot({ grant_remove: path });
   }
 
+  // A read-only grant lives in its own list: the shell mounts it read-only and
+  // the file tools accept reads through it, never writes.
+  async function grantReadFolder(path: string) {
+    await botPage.updateBot({ read_grant_add: path });
+  }
+
+  async function dropReadGrant(path: string) {
+    await botPage.updateBot({ read_grant_remove: path });
+  }
+
   // Widening a Bot's access carries the owner's answer at the current consent
   // version; an older client cannot turn full access on without it.
   async function setFullAccess(on: boolean) {
@@ -4918,6 +4928,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     declineCredential,
     dispose,
     dropGrant,
+    dropReadGrant,
     editStandingWork,
     beginInitialOpen,
     finishChatRetire: paneHandoff.finishChatRetire,
@@ -4925,6 +4936,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     focus,
     focusMessage,
     grantFolder,
+    grantReadFolder,
     groupProgress,
     groupStates,
     groupWaitingOn,

@@ -57,20 +57,33 @@ async fn a_bot_keeps_one_plan_for_its_run() {
     assert_eq!(writes[1].data["entries"].as_array().unwrap().len(), 3);
     assert_eq!(writes[1].data["run"], json!(run));
 
-    // The prompt is rebuilt for every request: the second step read the first
-    // plan and its tool answer, and the third read the second plan.
-    let (second, third) = {
+    // The system prompt is frozen at Run start, so every step sends the same
+    // bytes even while the Bot writes its plan. Each later step still reads
+    // the write in its own assistant call and the tool answer.
+    let (system, second, third) = {
         let requests = recorded.lock().unwrap();
         assert_eq!(requests.len(), 3, "two plan steps and the answer");
-        (requests[1].to_string(), requests[2].to_string())
+        (
+            requests[0]["messages"][0]["content"].clone().to_string(),
+            requests[1].to_string(),
+            requests[2].to_string(),
+        )
     };
+    for request in recorded.lock().unwrap().iter() {
+        assert_eq!(
+            request["messages"][0]["content"].clone().to_string(),
+            system,
+            "a plan write never rewrites the frozen system prompt"
+        );
+    }
     assert!(
-        second.contains("Your plan for this request, oldest line first:"),
-        "{second}"
+        !system.contains("Your plan for this request"),
+        "the Run started without a plan: {system}"
     );
-    assert!(second.contains("- doing: Buy the pass"), "{second}");
+    assert!(second.contains("Read the receipts"), "{second}");
+    assert!(second.contains("Buy the pass"), "{second}");
     assert!(second.contains("Plan updated: 1 of 2 done."), "{second}");
-    assert!(third.contains("- pending: Email finance"), "{third}");
+    assert!(third.contains("Email finance"), "{third}");
     assert!(third.contains("Plan updated: 2 of 3 done."), "{third}");
 
     reader.close(None).await.unwrap();

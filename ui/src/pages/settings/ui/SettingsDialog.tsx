@@ -577,7 +577,13 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   }
 
   return (
-    <div class="dialog-layer" ref={layer}>
+    <div
+      class="dialog-layer"
+      ref={layer}
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget && !props.state.busy) props.actions.onClose();
+      }}
+    >
       <div
         class="dialog settings"
         role="dialog"

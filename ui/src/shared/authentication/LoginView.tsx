@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import { getPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
 import AuthShell from "./AuthShell";
+import { createResendCooldown } from "./cooldown";
 import {
   clearFragment,
   entryError,
@@ -26,7 +27,14 @@ export interface LoginViewProps {
 type AuthMode = "password" | "otp" | "register";
 
 export default function LoginView(props: LoginViewProps) {
-  const [mode, setMode] = createSignal<AuthMode>("password");
+  const openRegistration = () =>
+    props.config?.registration_mode === "open" && !props.invitationToken;
+  const emailOtpEnabled = () => props.config?.email_otp_enabled === true && !props.invitationToken;
+  // A Deployment that signs people in with an email code leads with it; every
+  // other entry point still opens on the password it has always used.
+  const [mode, setMode] = createSignal<AuthMode>(
+    openRegistration() && emailOtpEnabled() ? "otp" : "password",
+  );
   const [identifier, setIdentifier] = createSignal("");
   const [displayName, setDisplayName] = createSignal("");
   const [password, setPassword] = createSignal("");
@@ -39,11 +47,9 @@ export default function LoginView(props: LoginViewProps) {
   const [error, setError] = createSignal<string | null>(null);
   const [note, setNote] = createSignal<string | null>(null);
   const [nameTakenAccount, setNameTakenAccount] = createSignal<HostAccount | null>(null);
+  const cooldown = createResendCooldown(60);
   const browserPasskey = createMemo(passkeySupported);
   const needsCode = () => challenge() !== null;
-  const openRegistration = () =>
-    props.config?.registration_mode === "open" && !props.invitationToken;
-  const emailOtpEnabled = () => props.config?.email_otp_enabled === true && !props.invitationToken;
   const canUsePasskey = () =>
     mode() === "password" &&
     props.config?.passkey_enabled === true &&
@@ -54,6 +60,10 @@ export default function LoginView(props: LoginViewProps) {
     props.config?.passkey_enabled === true &&
     !needsCode() &&
     !browserPasskey();
+  // The wait is appended to the button's own words instead of a second key, so
+  // every translated label keeps its wording and only the seconds change.
+  const withCooldown = (label: string) =>
+    cooldown.active() ? `${label} (${cooldown.remaining()}s)` : label;
 
   function switchMode(next: AuthMode) {
     setMode(next);
@@ -63,6 +73,7 @@ export default function LoginView(props: LoginViewProps) {
     setEmailCodeSent(false);
     setError(null);
     setNote(null);
+    cooldown.reset();
   }
 
   function restoreReturn() {
@@ -119,6 +130,7 @@ export default function LoginView(props: LoginViewProps) {
       await api.requestLoginCode(identifier().trim());
       setEmailCodeSent(true);
       setNote(t("auth.otp.sent"));
+      cooldown.start();
     } catch (reason) {
       setError(
         entryError(
@@ -150,6 +162,7 @@ export default function LoginView(props: LoginViewProps) {
           await api.requestLoginCode(identifier().trim());
           setEmailCodeSent(true);
           setNote(t("auth.otp.sent"));
+          cooldown.start();
           return;
         }
         const result = await api.verifyLoginCode(identifier().trim(), emailCode().trim());
@@ -313,6 +326,7 @@ export default function LoginView(props: LoginViewProps) {
                         value={identifier()}
                         onInput={(event) => {
                           setIdentifier(event.currentTarget.value);
+                          cooldown.reset();
                           if (emailCodeSent()) {
                             setEmailCodeSent(false);
                             setEmailCode("");
@@ -345,14 +359,21 @@ export default function LoginView(props: LoginViewProps) {
                         <button
                           class="btn btn--quiet"
                           type="button"
-                          disabled={pending() || sendingCode() || identifier().trim() === ""}
+                          disabled={
+                            pending() ||
+                            sendingCode() ||
+                            cooldown.active() ||
+                            identifier().trim() === ""
+                          }
                           onClick={() => void sendEmailOtp()}
                         >
                           {sendingCode()
                             ? t("auth.working")
-                            : emailCodeSent()
-                              ? t("auth.verification.resend")
-                              : t("auth.verification.send")}
+                            : withCooldown(
+                                emailCodeSent()
+                                  ? t("auth.verification.resend")
+                                  : t("auth.verification.send"),
+                              )}
                         </button>
                       </div>
                       <Show when={emailCodeSent()}>
@@ -477,10 +498,10 @@ export default function LoginView(props: LoginViewProps) {
                   <button
                     class="link-btn"
                     type="button"
-                    disabled={pending() || sendingCode()}
+                    disabled={pending() || sendingCode() || cooldown.active()}
                     onClick={() => void sendEmailOtp()}
                   >
-                    {t("auth.verification.resend")}
+                    {withCooldown(t("auth.verification.resend"))}
                   </button>
                 </div>
               </Show>

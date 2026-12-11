@@ -12,7 +12,7 @@ const source = path.join(__dirname, "../src");
 
 test("every IPC channel is named once and the preload names exactly those", () => {
   const declared = Object.values(CHANNELS);
-  assert.equal(declared.length, 33);
+  assert.equal(declared.length, 34);
   assert.equal(new Set(declared).size, declared.length, "channel names are unique");
 
   const preload = fs.readFileSync(path.join(source, "preload.js"), "utf8");

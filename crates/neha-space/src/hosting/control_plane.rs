@@ -18,6 +18,28 @@ mod identity;
 #[cfg(test)]
 mod tests;
 
+/// Which deployment origin a Control Plane request addressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostOriginKind {
+    /// The deployment's canonical root or Local browser origin.
+    Local,
+    /// The external HTTPS origin a Local Space additionally serves.
+    External,
+}
+
+/// One Control Plane request's resolved origin and cookie policy.
+#[derive(Clone, Debug)]
+pub(crate) struct HostOrigin {
+    /// Which origin shape the request named.
+    pub kind: HostOriginKind,
+    /// The canonical origin, with no trailing slash.
+    pub origin: String,
+    /// Whether the origin is served over TLS.
+    pub secure: bool,
+    /// The Host Session cookie name this origin uses.
+    pub cookie_name: String,
+}
+
 /// The deployment-wide data and identity state one Control Plane owns.
 pub(crate) struct ControlPlane {
     /// The deployment root, origin, domain, mailer, and UI location.
@@ -36,8 +58,12 @@ pub(crate) struct ControlPlane {
     pub(super) key: [u8; 32],
     /// Sign-in budget, email-code, and WebAuthn state.
     pub(super) auth_state: Arc<dyn AuthStateBackend>,
-    /// The deployment's Passkey configuration, when enabled.
+    /// The deployment's Passkey configuration for its canonical origin.
     pub(super) passkeys: Option<crate::passkey::Passkeys>,
+    /// The Passkey configuration for the external HTTPS origin a Local Space
+    /// also serves. Its RP ID is that host, so a credential registered there
+    /// would not verify under the loopback RP ID, and vice versa.
+    pub(super) external_passkeys: Option<crate::passkey::Passkeys>,
     /// Authenticator enrollment challenges.
     pub(super) authenticators: crate::authenticator::Challenges,
     /// The proxy policy every Space inherits.
@@ -177,6 +203,75 @@ impl ControlPlane {
         self.config.origin.clone()
     }
 
+    /// Returns the external HTTPS origin this deployment also serves.
+    #[must_use]
+    pub fn external_origin(&self) -> Option<&str> {
+        self.config.external_origin.as_deref()
+    }
+
+    /// Returns the origin a link meant to be shared names.
+    ///
+    /// When the deployment serves an external origin, a link another device
+    /// opens must use it; the loopback origin reaches only this machine.
+    #[must_use]
+    pub fn sharing_origin(&self) -> String {
+        self.external_origin()
+            .unwrap_or(&self.config.origin)
+            .trim_end_matches('/')
+            .to_owned()
+    }
+
+    /// Returns the origin a phone's `/connect` link names.
+    ///
+    /// A Local single-Space deployment uses its external origin. A Hosted
+    /// single-Space deployment serves one public origin, and its `/connect`
+    /// page lives there. A multi-Space deployment has no single page to name,
+    /// so it offers no QR link.
+    #[must_use]
+    pub fn connect_origin(&self) -> Option<String> {
+        if let Some(external) = self.external_origin() {
+            return Some(external.to_owned());
+        }
+        let origin = self.public_origin();
+        (self.single_origin() && origin.starts_with("https://")).then_some(origin)
+    }
+
+    /// Resolves the deployment origin one request's Host names.
+    ///
+    /// A Local Space with remote access answers on its loopback origin and one
+    /// external HTTPS origin; every other deployment has exactly the configured
+    /// root origin. A Host that names neither is a request for another site.
+    #[must_use]
+    pub fn request_origin(&self, headers: &axum::http::HeaderMap) -> Option<HostOrigin> {
+        let host = headers
+            .get(axum::http::header::HOST)
+            .and_then(|value| value.to_str().ok())?;
+        if let Some(external) = self.external_origin()
+            && crate::authority::same_authority(external, host, "https")
+        {
+            return Some(HostOrigin {
+                kind: HostOriginKind::External,
+                origin: external.to_owned(),
+                secure: true,
+                cookie_name: "__Host-neha_host".to_owned(),
+            });
+        }
+        let origin = self.config.origin.trim_end_matches('/');
+        let scheme = if origin.starts_with("https://") {
+            "https"
+        } else {
+            "http"
+        };
+        let ours = crate::authority::same_authority(origin, host, scheme)
+            || crate::authority::same_host_name(origin, host);
+        ours.then(|| HostOrigin {
+            kind: HostOriginKind::Local,
+            origin: origin.to_owned(),
+            secure: scheme == "https",
+            cookie_name: self.session_cookie_name(),
+        })
+    }
+
     /// Returns whether Account email verification and reset are enabled.
     #[must_use]
     pub fn verification_required(&self) -> bool {
@@ -199,6 +294,19 @@ impl ControlPlane {
             .space_by_address(default_address)
             .await?
             .map(|space| space.id))
+    }
+
+    /// Returns the origin a Space link or listing names for one address.
+    ///
+    /// A Local single-Space deployment names its external origin when it
+    /// serves one, because a shared link must reach another device; the
+    /// Space's own canonical origin keeps naming the loopback listener.
+    #[must_use]
+    pub fn shared_space_origin(&self, address: &str) -> String {
+        if self.single_origin() {
+            return self.sharing_origin();
+        }
+        self.space_origin(address)
     }
 
     /// Returns the Space's origin from its address.
@@ -234,7 +342,8 @@ impl ControlPlane {
         &self,
         headers: &axum::http::HeaderMap,
     ) -> Option<(HostAccount, HostSession)> {
-        let token = cookie_token(headers, &self.session_cookie_name())?;
+        let origin = self.request_origin(headers)?;
+        let token = cookie_token(headers, &origin.cookie_name)?;
         let hash = store::hash_token(token);
         self.store.authenticate(&hash).await.ok().flatten()
     }

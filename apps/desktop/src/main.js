@@ -91,12 +91,10 @@ ctx.LAUNCHER_KEY = "launcher";
 // WebSocket, so the cap trades the oldest one for memory; a Space beyond the cap
 // reloads from its cookie when it comes back.
 ctx.MAX_RESIDENT = 4;
-// The picker's view is larger than the panel it draws: the page keeps a margin
-// around the panel so its shadow lands inside the view.
-ctx.PICKER_WIDTH = 344;
-ctx.PICKER_HEIGHT = 452;
-// The page keeps this much space around the panel for its shadow, so the panel
-// itself sits on the chip's own corner.
+// The picker floats over the Space's page inside a full-window transparent
+// overlay. These constants bound the panel card's width, height, and margin.
+ctx.PICKER_WIDTH = 320;
+ctx.PICKER_HEIGHT = 460;
 ctx.PICKER_MARGIN = 12;
 ctx.PICKER_GAP = 6;
 
@@ -130,6 +128,7 @@ ctx.isolatedSupervisorUnavailable = false;
 ctx.activeKey = null;
 ctx.pickerOpen = false;
 ctx.pickerAnchor = null;
+ctx.pickerLocale = null;
 ctx.quitting = false;
 ctx.userQuitting = false;
 ctx.cleanupDone = false;
@@ -1028,7 +1027,11 @@ function installMenu() {
     updateAvailableItems: ctx.desktopUpdateAvailableMenu(),
     onOpenSpaces: () => {
       ctx.showMainWindow();
-      void ctx.openPicker(null);
+      if (ctx.pickerOpen) {
+        ctx.closePicker();
+        return;
+      }
+      void ctx.openPicker(null, ctx.pickerLocale);
     },
     onAddSpace: () => {
       ctx.showMainWindow();

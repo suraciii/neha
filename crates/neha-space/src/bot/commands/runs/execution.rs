@@ -23,9 +23,9 @@ use crate::bot::run::RunDeps;
 use crate::bot::run::{
     Compactor, Finished, McpCatalog, McpCredentialFuture, OfferedTools, PendingRun, PromptParts,
     RunExecution, RunLog, RunMcpCapabilities, RunQueue, RunRecorder, RunRuntime, StdioSpecFuture,
-    bot_environment, build_history_from_snapshot, compact_history, discover_tools, exceeded_budget,
-    execute_run, finish_completion, load_history_snapshot, run_access, run_is_active,
-    screens_offered,
+    bot_environment, build_history_from_snapshot, cache_key_for_run, compact_history,
+    discover_tools, exceeded_budget, execute_run, finish_completion, load_history_snapshot,
+    run_access, run_is_active, screens_offered,
 };
 use crate::commands::{append, provider_protocol};
 use crate::commands::{selected_mcp_credential, stdio_spec};
@@ -260,6 +260,8 @@ pub(crate) async fn finish_quiet_run(
         trusted_mcp_servers: std::collections::HashSet::new(),
         trusted_mcp_servers_loaded: false,
         tainted,
+        frozen_instruction: None,
+        instruction_refresh: false,
     };
     let arguments = json!({"command": command});
     let parsed = neha_loop::tools::action(neha_loop::tools::SHELL, &arguments.to_string())
@@ -554,9 +556,12 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
     let links: &ComputerLinks = &plane.links;
 
+    let prerequisite_previews =
+        crate::bot::run::load_prerequisite_previews(store, state, pending.run).await;
     let (history_snapshot, history) = {
         let (snapshot, state_guard) = load_history_snapshot(store, state, pending.run).await?;
-        let history = build_history_from_snapshot(&snapshot, &state_guard, &pending);
+        let history =
+            build_history_from_snapshot(&snapshot, &state_guard, &pending, &prerequisite_previews);
         (snapshot, history)
     };
     let history_cursors =
@@ -578,8 +583,6 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     .await;
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
-    let prerequisite_previews =
-        crate::bot::run::load_prerequisite_previews(store, state, pending.run).await;
     let log = RunLog {
         plane: plane.as_ref(),
         deps,
@@ -621,9 +624,11 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         }
     };
     let meter = build_run_usage_meter(deps, &pending);
+    let cache_key = cache_key_for_run(state, pending.run);
     let compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
         .with_budget_guard(&budget)
-        .with_usage_meter(meter.for_compaction());
+        .with_usage_meter(meter.for_compaction())
+        .with_cache_key(cache_key);
     let (history, history_cursors) = compact_history(
         store,
         state,

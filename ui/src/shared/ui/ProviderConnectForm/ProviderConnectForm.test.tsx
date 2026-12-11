@@ -218,8 +218,10 @@ describe("ProviderConnectForm", () => {
     expect(view.tested()?.protocol).toBe("chat_completions");
   });
 
-  it("passes the optional Provider name to the connection", async () => {
+  it("keeps the optional Provider name under Advanced and passes it when filled", async () => {
     const view = form({ initialMode: "custom" });
+    expect(view.container.querySelector('[name="provider_name"]')).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Advanced/ })));
     input(view.container, "provider_name", "Atlas");
     input(view.container, "base_url", "https://api.acme.test/v1");
     input(view.container, "api_key", "sk-test");
@@ -227,6 +229,74 @@ describe("ProviderConnectForm", () => {
     submit(view.container);
     await waitFor(() => expect(view.onProvider).toHaveBeenCalled());
     expect(view.submitted()?.name).toBe("Atlas");
+  });
+
+  it("hides Submit before a vendor is picked, focuses API key, and links docs when picked", async () => {
+    const withDoc: CatalogVendor = {
+      ...vendor("openai", "OpenAI", "https://api.openai.com/v1"),
+      doc: "https://platform.openai.com/api-keys",
+    };
+    const view = form({ vendors: [withDoc] });
+    expect(view.container.querySelector('button[type="submit"]')).toBeNull();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: /OpenAI/ })));
+    const key = view.container.querySelector<HTMLInputElement>('input[name="api_key"]');
+    if (!key) throw new Error("no API key input");
+    await waitFor(() => expect(document.activeElement).toBe(key));
+    const docLink = view.container.querySelector<HTMLAnchorElement>(".provider-key-field__doc");
+    expect(docLink?.href).toBe("https://platform.openai.com/api-keys");
+    const submitBtn = view.container.querySelector<HTMLButtonElement>('button[type="submit"]');
+    expect(submitBtn?.disabled).toBe(true);
+
+    input(view.container, "api_key", "sk-live");
+    expect(submitBtn?.disabled).toBe(false);
+  });
+
+  it("omits the API key docs link for non-https vendor doc URLs", () => {
+    const unsafeDoc: CatalogVendor = {
+      ...vendor("acme", "Acme", "https://api.acme.test/v1"),
+      doc: "javascript:alert(1)",
+    };
+    const httpDoc: CatalogVendor = {
+      ...vendor("beta", "Beta", "https://api.beta.test/v1"),
+      doc: "http://beta.test/keys",
+    };
+    const view = form({ vendors: [unsafeDoc, httpDoc] });
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Acme/ })));
+    expect(view.container.querySelector(".provider-key-field__doc")).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Change Provider" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Beta/ })));
+    expect(view.container.querySelector(".provider-key-field__doc")).toBeNull();
+  });
+
+  it("prioritizes real mainstream selectable vendors over alphabetical entries", () => {
+    const directory = [
+      vendor("302ai", "302.AI"),
+      vendor("abacus", "Abacus"),
+      vendor("abliterated", "AbliteratedLLM"),
+      vendor("openai", "OpenAI"),
+      vendor("anthropic", "Anthropic"),
+      vendor("deepseek", "DeepSeek"),
+      vendor("siliconflow", "SiliconFlow"),
+      vendor("alibaba", "Alibaba"),
+      vendor("moonshotai", "Moonshot AI"),
+      vendor("zhipuai", "Zhipu AI"),
+      vendor("volcengine", "Volcengine"),
+      vendor("fireworks-ai", "Fireworks AI"),
+      vendor("minimax", "MiniMax"),
+    ];
+    const view = form({ vendors: directory });
+    const names = [...view.container.querySelectorAll(".provider-catalog__card-name")].map((n) =>
+      n.textContent?.trim(),
+    );
+    expect(names).toEqual([
+      "OpenAI",
+      "Anthropic",
+      "DeepSeek",
+      "SiliconFlow",
+      "Alibaba",
+      "Moonshot AI",
+    ]);
   });
 
   it("turns only the field that failed red", () => {

@@ -105,10 +105,16 @@ function page(
 }
 
 describe("first run", () => {
-  it("asks only for a Provider", () => {
+  it("welcomes the User with Neha and asks only for a Provider", () => {
     const view = page();
 
-    expect(view.container.querySelector("h1")?.textContent).toBe("Connect a Provider");
+    expect(view.container.querySelector("h1")?.textContent).toBe(
+      "Hi, I'm Neha. I don't have a model yet. Pick a provider to get started.",
+    );
+    expect(view.container.querySelector(".setup__bot-identity")?.textContent).toContain("Neha");
+    expect(view.container.querySelector(".setup__composer-bar")?.textContent).toContain(
+      "Connect a model and Neha can get to work.",
+    );
     // The first Bot is the Space's own work; first run never names one.
     expect(view.container.querySelector(".setup__progress")).toBeNull();
     expect(view.container.querySelector('[name="bot_name"]')).toBeNull();
@@ -117,63 +123,35 @@ describe("first run", () => {
     expect(view.container.querySelector('[aria-label="Help"]')).toBeTruthy();
   });
 
-  it("keeps field help in an inline disclosure, never over the form", () => {
+  it("opens concise help in a dismissible popover without shifting the header", async () => {
     const view = page();
 
-    const help = view.container.querySelector<HTMLDetailsElement>(".setup__help-inline");
-    if (!help) throw new Error("no inline help");
-    // The same words as the wide popover, in the head's own flow.
-    expect(help.querySelector("summary")?.getAttribute("aria-label")).toBe("Help");
-    expect(help.textContent).toContain("Space Provider");
-    expect(help.textContent).toContain("Stored encrypted in this Space. It can't be read back.");
-    // No floating layer exists to cover the form or its Connect action.
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(view.container.querySelector("form.provider-connect")).toBeTruthy();
-  });
-
-  it("uses the floating help only when the wide layout has a free margin", async () => {
-    const original = window.matchMedia;
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      writable: true,
-      value: (query: string) => ({
-        matches: query.includes("min-width: 1400px"),
-        media: query,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      }),
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Help" })));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="dialog"]');
+      if (!found) throw new Error("no help dialog");
+      return found;
     });
-    try {
-      const view = page();
-      expect(view.container.querySelector(".setup__help-inline")).toBeNull();
-      flush(() => fireEvent.click(view.getByRole("button", { name: "Help" })));
-      await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
-    } finally {
-      Object.defineProperty(window, "matchMedia", {
-        configurable: true,
-        writable: true,
-        value: original,
-      });
-    }
+    expect(dialog.textContent).toContain("Space Provider");
+    expect(dialog.textContent).toContain("Stored encrypted in this Space. It can't be read back.");
+    // Pressing outside dismisses the popover cleanly.
+    flush(() => fireEvent.pointerDown(document.body));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
   });
 
-  it("centres the title and form in the reading column on the widest layout", () => {
-    const wide = { path: "pages/setup/ui/SetupPage.css", media: "(min-width: 1400px)" };
-    const title = findRules(".setup__head h1", wide)[0];
-    if (!title) throw new Error("no wide title rule");
-    expect(declValue(title, "width")).toBe("min(100%, 720px)");
-    expect(declValue(title, "margin-inline")).toBe("auto");
+  it("centres the conversational stage and composer bar in the 720px reading column", () => {
+    const stage = findRules(".setup__stage", { path: "pages/setup/ui/SetupPage.css" })[0];
+    if (!stage) throw new Error("no .setup__stage rule");
+    expect(declValue(stage, "width")).toBe("min(100%, 720px)");
+    expect(declValue(stage, "margin")).toBe("0 auto");
 
-    const column = findRules(".setup > :not(.setup__head)", wide)[0];
-    if (!column) throw new Error("no wide form rule");
-    expect(declValue(column, "width")).toBe("min(100%, 720px)");
-    expect(declValue(column, "margin-inline")).toBe("auto");
-
-    // The head row keeps the page's width so the help note lands in the right
-    // margin rather than over the form.
-    const head = findRules(".setup__head", wide)[0];
-    if (!head) throw new Error("no wide head rule");
-    expect(declValue(head, "width")).toBe("100%");
+    const composer = findRules(".setup__composer-wrap", {
+      path: "pages/setup/ui/SetupPage.css",
+    })[0];
+    if (!composer) throw new Error("no .setup__composer-wrap rule");
+    expect(declValue(composer, "width")).toBe("min(100%, 720px)");
+    expect(declValue(composer, "margin")).toBe("0 auto");
   });
 
   it("does not show the Provider form to a Member", () => {
@@ -185,7 +163,7 @@ describe("first run", () => {
     expect(view.container.querySelector("form.provider-connect")).toBeNull();
   });
 
-  it("keeps the language switch on the desktop head", () => {
+  it("keeps the language switch aligned on the desktop head", () => {
     const view = page();
     expect(view.container.querySelector(".setup__top .locale-switch")).toBeTruthy();
     // Nothing hides the switch at the desktop breakpoint any more.
@@ -193,11 +171,10 @@ describe("first run", () => {
       path: "pages/setup/ui/SetupPage.css",
     }).filter((declaration) => declaration.prop === "display" && declaration.value === "none");
     expect(hidden).toEqual([]);
-    // The page keeps horizontal room for the help control's 4px focus ring, so
-    // the narrow layout cannot clip it.
-    const setup = findRules(".setup", { path: "pages/setup/ui/SetupPage.css" })[0];
-    if (!setup) throw new Error("no .setup rule");
-    expect(declValue(setup, "padding")).toContain("6px");
+    // The head keeps horizontal room for the help control's focus ring.
+    const head = findRules(".setup__head", { path: "pages/setup/ui/SetupPage.css" })[0];
+    if (!head) throw new Error("no .setup__head rule");
+    expect(declValue(head, "padding")).toContain("6px");
   });
 
   it("picks a catalog vendor from its cards and previews one summary line", async () => {

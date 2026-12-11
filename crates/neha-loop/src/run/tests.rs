@@ -619,9 +619,14 @@ struct TestRecorder {
     compactions: VecDeque<Option<Compaction>>,
     /// The steps and Messages `compact` was asked about.
     compacted: Vec<(u32, Vec<Message>)>,
+    /// The tool table `compact` was asked about.
+    compacted_tools: Vec<Vec<ToolSpec>>,
     /// The instructions `instruction` returns, in order; `None` once it
     /// runs out.
     instructions: VecDeque<Option<String>>,
+    /// The sentences `one_shot_note` returns, in order; `None` once it runs
+    /// out.
+    one_shot_notes: VecDeque<Option<String>>,
     /// The answers `cancelled` returns, in order; `false` once it runs out.
     stops: VecDeque<bool>,
     /// The answers `draining` returns, in order; `false` once it runs out.
@@ -705,6 +710,10 @@ impl Recorder for TestRecorder {
 
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
         Ok(self.instructions.pop_front().flatten())
+    }
+
+    async fn one_shot_note(&mut self) -> Result<Option<String>, LoopError> {
+        Ok(self.one_shot_notes.pop_front().flatten())
     }
 
     async fn step(
@@ -878,9 +887,11 @@ impl Recorder for TestRecorder {
         &mut self,
         step: u32,
         messages: &[Message],
+        tools: &[ToolSpec],
     ) -> Result<Option<Compaction>, LoopError> {
         self.record("compact")?;
         self.compacted.push((step, messages.to_vec()));
+        self.compacted_tools.push(tools.to_vec());
 
         Ok(self.compactions.pop_front().unwrap_or(None))
     }
@@ -2857,6 +2868,100 @@ async fn a_request_keeps_its_instruction_when_the_recorder_has_none() {
 }
 
 #[tokio::test]
+async fn a_one_shot_note_rides_only_the_request_that_reads_it() {
+    let model = FakeModel::with(vec![
+        call_reply("shell", json!({"command": "true"})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        one_shot_notes: VecDeque::from([Some("the resumed step reads this".to_owned())]),
+        ..TestRecorder::default()
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("hello")], 100),
+        )
+        .await,
+    );
+    assert_eq!(text, "done");
+    assert!(succeeded);
+
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].messages[0].content.as_deref(),
+        Some("system"),
+        "the note never replaces the system Message"
+    );
+    assert_eq!(
+        requests[0]
+            .messages
+            .last()
+            .and_then(|message| message.content.as_deref()),
+        Some("the resumed step reads this"),
+        "the note is the projection's last turn"
+    );
+    assert!(
+        requests[1]
+            .messages
+            .iter()
+            .all(|message| message.content.as_deref() != Some("the resumed step reads this")),
+        "the next step does not read the one-shot note: {:?}",
+        requests[1].messages
+    );
+    assert_eq!(
+        requests[1].messages[0].content.as_deref(),
+        Some("system"),
+        "the frozen instruction survives the step that read the note"
+    );
+}
+
+#[tokio::test]
+async fn a_compaction_refreshes_the_instruction_for_the_next_step() {
+    let model = FakeModel::with(vec![
+        call_reply("shell", json!({"command": "true"})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("summary")]))]),
+        ..TestRecorder::default()
+    };
+    // The first request keeps the frozen instruction; only the request after
+    // the compaction reads the rebuilt one.
+    recorder.instructions.push_back(None);
+    recorder
+        .instructions
+        .push_back(Some("the refreshed instruction".to_owned()));
+    let request = RunRequest::new("the frozen instruction", vec![Message::user("go")], 100)
+        .with_context_window(200);
+
+    let (_, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+    assert!(succeeded);
+    assert_eq!(
+        recorder.compacted.len(),
+        1,
+        "the tiny window compacts before the first request"
+    );
+
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        requests[0].messages[0].content.as_deref(),
+        Some("the frozen instruction")
+    );
+    assert_eq!(
+        requests[1].messages[0].content.as_deref(),
+        Some("the refreshed instruction"),
+        "the request after a compaction reads the rebuilt instruction"
+    );
+}
+
+#[tokio::test]
 async fn the_projection_keeps_the_three_newest_tool_results_raw() {
     let history = vec![
         Message::user("go"),
@@ -2954,6 +3059,11 @@ async fn the_projection_prunes_at_the_input_budget_not_the_threshold() {
         recorder.compacted.len(),
         1,
         "the compaction threshold is smaller than the input budget"
+    );
+    assert_eq!(
+        recorder.compacted_tools[0],
+        tools::specs(),
+        "the compaction reuses the request's tools"
     );
 }
 

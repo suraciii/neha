@@ -110,7 +110,11 @@ A protected path is refused by the file tools and by the sandbox even inside a g
 
 A folder grant records one level: read-write or read-only. A read-write grant is a write root and is readable; a read-only grant is readable and is never a write root. A run pins the levels it started with, like the grants themselves, and a lasting answer to a read request records a read-only grant.
 
-A granted Local Computer's greeting reports its read allowlist: the Workspace root, the machine user's home, the toolchain roots, the system roots, and the paths it refuses. The Space asks before a file tool reads outside that list, and refuses a reported protected path without a card.
+A granted Local Computer's greeting reports its read allowlist: the Workspace root, the toolchain roots, the system roots, and the paths it refuses. It also names the machine user's home, which the allowlist excludes: a read there asks, and no lasting grant can cover the home.
+
+The Space asks before a file tool reads outside that list, and refuses a reported protected path without a card.
+
+It also states whether the machine's file system folds ASCII case, so the Space compares a grant or a protected store under the spelling the machine itself uses.
 
 A Computer that reports no allowlist, or a full-access Bot, asks nothing for a read.
 
@@ -148,17 +152,31 @@ On Windows, a granted Local Computer's shell runs under a read-and-write restric
 
 Windows PowerShell 5.1 cannot read its policy registry keys under the read-restricted token, so the startup probe fails closed rather than running it unfenced. The token's restricting SIDs are the logon SID, Everyone, Users, and one capability SID per folder the Bot MAY reach.
 
+Each standing read-only grant derives its own capability SID, and the token carries only the SIDs of the grants the action's current list still names. A restart or an offline revocation therefore builds a token that cannot read the revoked folder, even when an earlier run left its ACE behind.
+
+The previous Experimental build wrote a read ACE under the Workspace capability SID, which every token still carries for the Bot folder.
+
+Revoking such a grant on the upgraded Computer removes both ACEs, but only after at least one Local Action has reached that Computer on the upgraded build while the grant was still current. A grant changes only the Space record and sends no frame.
+
+With no such Action, only an `icacls` removal clears the ACE. Removal is best-effort over the grant's root and the entries the fence scanned (10,000 entries, depth 8). A folder already revoked while the old daemon was offline needs the same grant, one Local Action, and revoke sequence, or an `icacls` removal.
+
 The restricting check applies to reads as well as writes. The machine user's profile is therefore unreadable even though the daemon user owns it, while system directories and Program Files stay readable through the Users ACE they already carry.
 
 The shell's application data is redirected into a directory inside the Bot folder. A program that keeps its settings in `%APPDATA%` still works without reaching the real profile.
 
-A read-write root grants the capability read, write, and delete rights, denies ambient child deletion, and carries a Low no-write-up label. A standing read-only grant adds one inheritable read ACE for the Workspace capability and changes no label.
+A read-write root grants the capability read, write, and delete rights, denies ambient child deletion, and carries a Low no-write-up label. A standing read-only grant adds one inheritable read ACE for that grant's own capability SID and changes no label.
 
 Other request roots, including a one-off working directory, receive a command-specific SID. Command cleanup removes its ACL additions and restores the original mandatory label, and a revoked read-only grant loses its read ACE on the next authoritative snapshot.
 
-A one-off read root serves the file tools for the action that asked, and is never a shell mount or a standing capability. Only a standing read-only grant widens the shell: on Windows it is one read ACE for the Workspace capability SID, and on Linux it is a read-only bind.
+A one-off read root serves the file tools for the action that asked, and is never a shell mount or a standing capability. Only a standing read-only grant widens the shell: on Windows it is one read ACE for the grant's capability SID, and on Linux it is a read-only bind.
 
 The file tools enforce hidden, denied, and protected paths with daemon path checks. The restricted token is the shell's read boundary, and the Low read label on the Computer's own configuration roots is a second layer for them; the daemon never writes an access-control entry into a user-sensitive directory.
+
+This Windows fence is **Experimental**. It bounds what the shell reads inside `%USERPROFILE%` and what it writes, and it never recursively rewrites the access-control lists of the rest of a user directory.
+
+It does not isolate resources a program reaches through profile-public directories or through DPAPI and Credential Manager: those remain readable to the machine user's own programs.
+
+An AppContainer-based fence, under which the profile is an explicit boundary rather than a side effect of the token, belongs to the milestone that makes Windows a Tier 1 Computer; until then the Windows build states this limit.
 
 Those directories grant the capability write and delete rights, deny ambient child deletion, and carry a Low no-write-up label. The token's default DACL carries the capability so its anonymous pipes pass the restricted access check.
 
@@ -174,9 +192,11 @@ Windows machine file tools open the volume root with `FILE_FLAG_BACKUP_SEMANTICS
 
 Hidden, denied, and protected paths are compared by the opened handle's final path, and reparse points and hard links are refused.
 
-Windows comparisons ignore ASCII case and require a component boundary. Before labeling an external tree Low, the daemon checks the root and its descendants for ambient write grants to Everyone, Authenticated Users or the logon SID. ACL or token setup failure restores the changed descriptors in reverse order.
+Windows and macOS comparisons fold ASCII case and require a component boundary: NTFS and APFS name one directory under either spelling. Before labeling an external tree Low, the daemon checks the root and its descendants for ambient write grants to Everyone, Authenticated Users or the logon SID. ACL or token setup failure restores the changed descriptors in reverse order.
 
-The Space attaches the current owner grant set to Windows Local actions separately from the run's pinned access. On receipt the daemon compares successive snapshots and attempts to remove a revoked Bot's allow ACE. An absent snapshot carries no revocation.
+The Space attaches the current owner grant set to every Local action separately from the run's pinned access: the daemon tells a standing grant from a one-off answer, so only the former becomes a shell mount or a lasting capability.
+
+On Windows it also compares successive snapshots and attempts to remove a revoked Bot's allow ACE. An absent snapshot carries no revocation.
 
 The daemon starts the shell with `CreateProcessAsUserW`, `CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT`, and anonymous pipes, without `CREATE_NO_WINDOW`. An extended startup attribute list limits inheritance to the three pipe handles.
 
@@ -275,7 +295,7 @@ A Worker start checks [Billing admission](../billing/design.md#admission) first.
 
 `ComputerView` carries an optional `awake_since` and `draining_reason`, and a client reads the awake time from the first.
 
-A Docker Supervisor in Local mode with `NEHA_WORKER_PULL_MISSING` enabled (the default; it can be disabled) MUST pull a missing Worker image in the background when a create needs it. An already-running Worker is answered without resolving the image. While the image is being pulled, `POST /v1/workers` MUST answer `503` with `Retry-After: 2` and `code: image_pulling`.
+A Docker Supervisor with `NEHA_WORKER_PULL_MISSING` enabled MUST pull a missing Worker image in the background when a create needs it. An already-running Worker is answered without resolving the image. While the image is being pulled, `POST /v1/workers` MUST answer `503` with `Retry-After: 2` and `code: image_pulling`.
 
 The Space treats `image_pulling` as a wait and shows the download as a screen phase. A pull that fails MUST answer `502` with `code: image_pull_failed` and its failure.
 

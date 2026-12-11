@@ -88,4 +88,29 @@
     padding-top: var(--sp-5);
     border-top: 1px solid var(--line);
   }
+
+  /* The code a waiting phone shows: one large mono group the reader compares
+     against the phone's screen. */
+  .phone-connect__code {
+    width: fit-content;
+    max-width: 100%;
+    margin: 0 auto;
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    font-family: var(--font-mono);
+    font-size: 24px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+
+  /* The typed-code path sits under the QR or the waiting phone, in the same
+     quiet rhythm as the rest of the dialog. */
+  .phone-connect__manual {
+    display: grid;
+    gap: var(--sp-3);
+  }
 }

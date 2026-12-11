@@ -20,11 +20,11 @@ Every signed-in User can read the Members list in Settings → Space → Members
 
 ## Invite someone
 
-An Admin creates a Space invitation in Settings → Space → Invitations. The browser shows the link and its QR code once, when the Space invitation is made. Share the link or the QR code with the person you invite.
+An Admin creates a Space invitation in Settings → Space → Members. The browser shows the link and its QR code once, when the Space invitation is made. Share the link or the QR code with the person you invite.
 
 Each Space invitation defaults to one use, or an Admin can set a higher use limit (including unlimited until revoked or expired) to onboard a team with one link. Every invitation expires after seven days. Pending Space invitations stay until they reach their use limit, are revoked, or expire, so you can invite several people at once.
 
-To remember which link was for whom, give the Space invitation a label when you make it. Settings → Space → Invitations lists each Space invitation with its label, usage count, and expiry, and you can revoke one on its own. In a single-Space Deployment, the Space Owner can also switch Registration between **Invite only** and **Open registration** in Settings → Space → Invitations (or with `neha operator admission --mode open|invite-only`).
+To remember which link was for whom, give the Space invitation a label when you make it. Settings → Space → Members lists each Space invitation with its label, usage count, and expiry, and you can revoke one on its own. In a single-Space Deployment, the Space Owner can also switch Registration between **Invite only** and **Open registration** in Settings → Space → General (or with `neha operator admission --mode open|invite-only`).
 
 You can also create the Space invitation from the CLI, with a label and optional `--max-uses` (`0` means unlimited):
 

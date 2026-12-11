@@ -36,7 +36,20 @@ export default function DeleteBotDialog(props: DeleteBotDialogProps) {
 
   onSettled(() => {
     cancel?.focus();
-    const remove = openShortcutLayer({ id: "delete-bot", close });
+    let remove = () => {};
+    const layer = {
+      id: "delete-bot",
+      close: () => {
+        if (busy()) {
+          // The shortcut layer pops before it asks, so a refusal while busy
+          // must re-register the dialog on top.
+          remove = openShortcutLayer(layer);
+          return;
+        }
+        props.onClose();
+      },
+    };
+    remove = openShortcutLayer(layer);
     return () => remove();
   });
   onCleanup(holdFocusIn({ panel: () => panel, fallback: () => cancel }));

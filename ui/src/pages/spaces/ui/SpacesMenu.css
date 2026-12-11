@@ -1,31 +1,38 @@
 @layer pages {
   /* ----------------------------------------------------------- spaces menu --- */
 
-  /* The picker's page: a 320px raised panel over the Space it names. The page's
-   own ground is transparent, so the panel's soft shadow falls on the Space; the
-   height follows the content up to the shell's first-frame cap, and the list
-   scrolls inside it. The shell sizes the view; this page owns only the panel. */
+  /* The picker's page: a transparent full-window overlay holding one 320px
+   raised panel anchored under the Space chip. Clicking anywhere on the
+   backdrop outside the panel dismisses it, while keeping desktop viewports
+   above the 900px phone breakpoint. */
 
   html.spaces-page,
   html.spaces-page body,
   html.spaces-page #root {
-    height: auto;
-    min-height: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: transparent;
   }
 
-  html.spaces-page body {
-    /* The shell draws the panel over a Space's page, so the page keeps a margin
-     the panel's shadow can land in and paints nothing of its own. */
-    padding: 12px;
+  .spaces-backdrop {
+    position: fixed;
+    inset: 0;
     background: transparent;
   }
 
   .spaces {
+    position: fixed;
+    top: 12px;
+    left: 12px;
     display: flex;
     flex-direction: column;
-    width: 100%;
-    max-height: 420px;
-    padding: var(--sp-1);
+    width: 320px;
+    max-width: calc(100vw - 24px);
+    max-height: min(460px, calc(100vh - 24px));
+    padding: 6px;
     border-radius: var(--r-xl);
     background: var(--raised);
     box-shadow: var(--shadow-pop);
@@ -35,15 +42,36 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--sp-2);
+    gap: var(--sp-1);
     flex: none;
-    padding: 4px 4px 4px 10px;
+    padding: 4px 4px 6px 10px;
   }
 
   .spaces__sync {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     margin-left: auto;
-    min-height: var(--h-ctl-sm);
-    padding-block: 0;
+    min-height: var(--h-pill-bar);
+    padding: 0 8px;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .spaces__sync:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .spaces__sync:disabled {
+    cursor: progress;
+    opacity: 0.6;
   }
 
   .spaces__title {
@@ -55,8 +83,9 @@
   .spaces__close {
     display: grid;
     place-items: center;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
+    flex: none;
+    width: var(--h-pill-bar);
+    height: var(--h-pill-bar);
     border-radius: var(--r-sm);
     color: var(--ink-4);
     transition:
@@ -155,10 +184,10 @@
   .spaces__add-button {
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
     width: 100%;
-    min-height: var(--h-ctl-md);
-    padding: 6px 10px;
+    min-height: var(--h-ctl-sm);
+    padding: 4px 10px;
     border-radius: var(--r-md);
     color: var(--ink-2);
     font-size: var(--text-sm);
@@ -178,7 +207,7 @@
   .spaces__add-form {
     display: grid;
     gap: var(--sp-2);
-    padding: 10px;
+    padding: 8px 10px;
   }
 
   .spaces__add-actions {
@@ -195,19 +224,26 @@
 
   .spaces__foot {
     display: flex;
-    padding: 2px 10px 4px;
+    padding: 0 10px 2px;
   }
 
   .spaces__foot .link-btn {
-    min-height: 40px;
+    min-height: var(--h-ctl-sm);
   }
 
   .spaces .desktop-update {
-    margin-inline: 10px;
+    margin: var(--sp-2) 10px 4px;
+    padding-top: var(--sp-2);
+  }
+
+  .spaces .desktop-update__action {
+    min-height: var(--h-ctl-sm);
   }
 
   @media (max-width: 900px) {
-    .spaces__add-button {
+    .spaces__add-button,
+    .spaces__foot .link-btn,
+    .spaces .desktop-update__action {
       min-height: 40px;
     }
 

@@ -121,33 +121,43 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         .await
         .context("the deployment listener cannot bind")?;
     let addr = listener.local_addr()?;
-    let host = match &domain {
-        Some(raw) => raw.split(':').next().unwrap_or(raw).to_owned(),
-        None => match &env_public_url {
-            Some(origin) => {
-                let url = reqwest::Url::parse(origin)
-                    .context("NEHA_PUBLIC_URL must be one http or https origin")?;
-                url.host_str()
-                    .ok_or_else(|| anyhow::anyhow!("NEHA_PUBLIC_URL has no host"))?
-                    .to_owned()
-            }
-            None if deployment == neha_space::DeploymentMode::Local => {
-                neha_space::hosting::local_domain(home.root())
-            }
-            None => {
-                bail!(
-                    "a Hosted single-Space deployment needs --domain, NEHA_DOMAIN, or NEHA_PUBLIC_URL"
-                )
-            }
-        },
+    // A Local Space keeps its stable loopback origin and may gain one external
+    // HTTPS origin in front of it; a Hosted deployment's public origin is the
+    // one it serves.
+    let requested_external = match &env_public_url {
+        Some(value) => Some(value.clone()),
+        None => domain.as_ref().map(|raw| format!("https://{raw}")),
     };
-    let origin = match env_public_url {
-        Some(value) => value,
-        None => match &domain {
-            Some(raw) => format!("https://{raw}"),
-            None => format!("http://{host}:{}", addr.port()),
-        },
+    // Only a Local deployment with one Space accepts a second browser origin.
+    // A multi-Space deployment, including a Local development one, names its
+    // root domain and keeps the origin that domain publishes.
+    let dual_origin = deployment == neha_space::DeploymentMode::Local && !multi_space;
+    let host = if dual_origin {
+        // A Local Space always serves its own stable loopback host; --domain
+        // and NEHA_PUBLIC_URL add the external origin in front of it instead
+        // of replacing it.
+        neha_space::hosting::local_domain(home.root())
+    } else {
+        match &domain {
+            Some(raw) => raw.split(':').next().unwrap_or(raw).to_owned(),
+            None => match &env_public_url {
+                Some(origin) => {
+                    let url = reqwest::Url::parse(origin)
+                        .context("NEHA_PUBLIC_URL must be one http or https origin")?;
+                    url.host_str()
+                        .ok_or_else(|| anyhow::anyhow!("NEHA_PUBLIC_URL has no host"))?
+                        .to_owned()
+                }
+                None => {
+                    bail!(
+                        "a Hosted single-Space deployment needs --domain, NEHA_DOMAIN, or NEHA_PUBLIC_URL"
+                    )
+                }
+            },
+        }
     };
+    let (origin, external_origin) =
+        deployment_origins(dual_origin, requested_external, &host, addr.port());
     if deployment.is_cluster() && !multi_space {
         let url = reqwest::Url::parse(&origin)
             .context("a Cluster SingleOrigin deployment needs one public HTTPS origin")?;
@@ -168,6 +178,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             storage,
             domain: host,
             origin: origin.clone(),
+            external_origin,
             ui,
             multi_space,
             worker_config: neha_space::workers::WorkerConfig::from_env(),
@@ -204,7 +215,14 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             Role::Space => println!("Default Space: {origin}"),
             Role::Gateway => unreachable!("the Gateway role returned above"),
         }
-        println!("Open in a browser: {origin}");
+        if dual_origin {
+            println!("Local browser: {origin}");
+            if let Some(external) = running.external_origin() {
+                println!("Remote browser: {external}");
+            }
+        } else {
+            println!("Open in a browser: {origin}");
+        }
         println!("Files are stored in {}", running.storage());
         println!("Press Ctrl-C to stop.");
     }
@@ -297,11 +315,93 @@ fn mailer_from_env(host: &str) -> Option<neha_space::hosting::Mailer> {
         })
 }
 
+/// Returns the origin a `serve` start publishes and the external origin it
+/// additionally accepts.
+///
+/// A Local single-Space deployment keeps its stable loopback origin and may
+/// add one external HTTPS origin in front of it. Every other shape publishes
+/// the one origin it was given and accepts nothing else.
+fn deployment_origins(
+    dual_origin: bool,
+    public_url: Option<String>,
+    local_host: &str,
+    port: u16,
+) -> (String, Option<String>) {
+    if dual_origin {
+        (format!("http://{local_host}:{port}"), public_url)
+    } else {
+        (
+            public_url.unwrap_or_else(|| format!("http://{local_host}:{port}")),
+            None,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Role;
+    use super::{Role, deployment_origins};
     use crate::cli::{Cli, Top};
     use clap::Parser;
+
+    #[test]
+    fn a_local_start_keeps_its_loopback_origin_and_adds_the_external_one() {
+        let (origin, external) = deployment_origins(
+            true,
+            Some("https://pc.example.test".to_owned()),
+            "neha-ab.localhost",
+            7337,
+        );
+        assert_eq!(origin, "http://neha-ab.localhost:7337");
+        assert_eq!(external.as_deref(), Some("https://pc.example.test"));
+
+        let (origin, external) = deployment_origins(true, None, "neha-ab.localhost", 7337);
+        assert_eq!(origin, "http://neha-ab.localhost:7337");
+        assert!(external.is_none(), "remote access stays off by default");
+    }
+
+    #[test]
+    fn a_multi_space_start_publishes_only_its_named_origin() {
+        let (origin, external) = deployment_origins(
+            false,
+            Some("http://localhost".to_owned()),
+            "localhost",
+            8443,
+        );
+        assert_eq!(origin, "http://localhost");
+        assert!(
+            external.is_none(),
+            "a multi-Space deployment has no second origin"
+        );
+    }
+
+    #[test]
+    fn a_hosted_start_publishes_only_its_public_origin() {
+        let (origin, external) = deployment_origins(
+            false,
+            Some("https://space.example.test".to_owned()),
+            "space.example.test",
+            443,
+        );
+        assert_eq!(origin, "https://space.example.test");
+        assert!(
+            external.is_none(),
+            "a Hosted deployment has no second origin"
+        );
+    }
+
+    #[test]
+    fn connect_qr_parses_with_and_without_watch() {
+        let cli = Cli::try_parse_from(["neha", "connect-qr"]).unwrap();
+        let Top::ConnectQr(command) = cli.command else {
+            panic!("connect-qr parsed");
+        };
+        assert!(!command.watch);
+        let cli = Cli::try_parse_from(["neha", "connect-qr", "--watch"]).unwrap();
+        let Top::ConnectQr(command) = cli.command else {
+            panic!("connect-qr --watch parsed");
+        };
+        assert!(command.watch);
+    }
 
     #[test]
     fn the_role_flag_defaults_to_all_and_accepts_each_component() {

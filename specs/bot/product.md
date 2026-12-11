@@ -66,9 +66,11 @@ The read tools need no Approval. They return metadata only: they never return an
 
 Every write uses the ordinary Approval gate on Hosted and Local Computers. The card names the Bot or Group and the intended change. A Deny rejects that one action and writes no management event; the Run continues.
 
-In a Run the User started, creating a Bot or a Group, subscribing a Bot, changing a Bot's name, Model, or thinking level, and adding or removing the User's own Bots run without asking. An unattended Run asks for every write.
+In an attended private Chat, creating a Bot or a Group, subscribing a Bot, changing a Bot's name, Model, or thinking level, and adding or removing the User's own Bots run without asking.
 
-Deleting a Bot, changing its instructions, changing a Group grant, and adding another person to a Group always require one Allow. The Space refuses a lasting answer for those actions.
+In an attended Group, every management write asks unless a lasting Allow rule the User wrote already covers it. In a Run the User did not start, every management write asks, or lets a configured Auto review judge a routine one.
+
+Deleting a Bot, changing its instructions, changing a Group grant, and adding or removing another person to a Group always require one Allow. The Space refuses a lasting answer for those actions.
 
 A card an Ask rule raises MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group still cannot create a lasting Approval rule.
 
@@ -162,7 +164,9 @@ Each `(Bot, scope, scope_id)` holds at most 4 KiB of Guideline (`rule`) text and
 
 A write that passes a limit changes nothing, and the Bot says that its memory is full. A write that makes room clears or changes entries in the same request, and the request changes everything or nothing.
 
-A memory write needs no Approval, and no Ask or Allow rule covers it.
+The memory tool refuses to keep a private-key block or a high-confidence API-key prefix, and tells the Bot to save the value in the Vault. A User's own save from a client is not refused.
+
+A clean Run's memory write needs no Approval, and no Ask or Allow rule covers it.
 
 A template copy carries the Bot's instructions and `owner` Guidelines that still apply, and no `note`, `user`, or `group` entry.
 
@@ -361,13 +365,21 @@ Auto review considers an MCP write no lasting Allow covers and a Space managemen
 
 Auto review with no configured review Model MUST behave as Standard.
 
-A Run is tainted once it reads text it did not write: a server's tool answer, shell output, a file read, a skill's script, a screen or app snapshot, a Canvas read, or another person's Message in a Group.
+A Run is tainted once it reads text it did not write. That covers a server's tool answer, shell output, a file read, a skill's script, a screen or app snapshot, a Canvas read, a Subagent delivery, and another person's Message in a Group. The record rebuilds the taint, so a restart never launders a tainted Run.
 
-A tainted Run MUST review a durable write before it runs: a memory write, a Standing Work write, and an MCP call no lasting Allow covers.
+A tainted Run MUST have a Standing Work creation or update approved before it runs, in every approval mode. Under Auto review or Minimal prompts a configured review Model judges it in every Run, and an allow runs it; any other answer keeps a card.
 
-Under Minimal prompts a tainted Standing Work creation or update, and an MCP write no lasting Allow covers, still reach review. An allow runs the write, and any other answer keeps a card.
+Standard, and any mode without a usable review Model, MUST raise a Review card for the User. Standard asks the User even when a review Model is configured.
+
+A tainted Run's memory write MUST be reviewed under Auto review with a configured review Model. Under Standard and Minimal prompts it runs without a card.
+
+A tainted Run's MCP call no lasting Allow covers MUST be reviewed under Auto review. Under Minimal prompts, it reaches a configured review Model only in an attended private Chat: an allow runs it, and any other answer keeps a card.
+
+Under Minimal prompts, in a Group or an unattended Run, that tainted MCP write MUST keep its human card and MUST NOT reach a review Model. Minimal prompts never turns a mandatory first-call confirmation into an automatic allow.
 
 The review MUST read only the User's original Message, the Bot's name and role, and the call's scrubbed arguments. It MUST NOT read a tool result, a file, or another Message.
+
+Credential-like free text MUST be masked before the review reads it: an authorization header's value, a URL's embedded user and password, a private-key block, and a high-confidence API-key prefix. The request MUST wrap the User's Message in a boundary the Message cannot forge.
 
 An Automation review reads the Standing Work's User-authored prompt as the original request. A deleted Standing Work whose creator cannot be verified MUST fail closed.
 
@@ -447,7 +459,7 @@ Minimal prompts skips the first use of a Local Computer and of a skill's script 
 
 It never skips the first use of an app or app control, a folder grant, or an Ask rule the User wrote. It keeps the other boundaries and every management write in a Run no User started.
 
-A Group or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its Standing Work write and an MCP write no lasting Allow covers.
+A Group or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its Standing Work creation or update and an MCP write no lasting Allow covers.
 
 ## Credentials
 

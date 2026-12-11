@@ -677,12 +677,22 @@ pub trait Recorder {
         std::future::ready(false)
     }
 
-    /// Returns the instruction the next ordinary request reads, rebuilt from
-    /// the record, or `None` when the request keeps the one it carries.
+    /// Returns the instruction a compaction rebuilt for the next request, or
+    /// `None` when the request keeps the one it carries.
     ///
-    /// The Space sends a prompt rebuilt for every request: a plan write, a
-    /// memory write, or a per-step section changes what the next step reads.
+    /// The Space freezes the instruction at Run start: the steps of one Run
+    /// share a byte-identical prefix even when the Bot writes a plan or a
+    /// memory, and only a compaction replaces it with a rebuilt one.
     fn instruction(&mut self) -> impl Future<Output = Result<Option<String>, LoopError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Returns the one-shot sentence a resumed request reads, if it has one.
+    ///
+    /// The loop appends it to the projection it sends and to no other copy:
+    /// the system Message and the history stay untouched, so the next request
+    /// carries it neither as a Message nor as a prefix break.
+    fn one_shot_note(&mut self) -> impl Future<Output = Result<Option<String>, LoopError>> + Send {
         std::future::ready(Ok(None))
     }
 
@@ -691,13 +701,16 @@ pub trait Recorder {
     /// The record keeps every Message; the returned projection is a summary of
     /// the earlier span as a User Message, followed by the original text after
     /// the cut. It carries no system Message unless the Space rebuilt one (a
-    /// silent note turn can change the prompt). `None` means the conversation
+    /// silent note turn can change the prompt). `tools` is the request's own
+    /// tool table: a silent note turn that reuses it keeps the provider's
+    /// cached prefix warm while it writes notes. `None` means the conversation
     /// has no span a summary can replace, so the loop sends the request it
     /// would have sent.
     fn compact(
         &mut self,
         step: u32,
         messages: &[Message],
+        tools: &[ToolSpec],
     ) -> impl Future<Output = Result<Option<Compaction>, LoopError>> + Send;
 
     /// Returns whether the acting User stopped this run.

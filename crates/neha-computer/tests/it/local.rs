@@ -2005,12 +2005,15 @@ fn a_granted_sandbox_mounts_a_minimal_rootfs() {
 #[test]
 fn a_hidden_file_is_mounted_as_dev_null() {
     let directory = tempfile::tempdir().unwrap();
-    let hidden_file = directory.path().join("credential.json");
-    std::fs::write(&hidden_file, "session-secret").unwrap();
-    let hidden_directory = directory.path().join("computer");
-    std::fs::create_dir(&hidden_directory).unwrap();
     let folder = directory.path().join("bot");
     std::fs::create_dir(&folder).unwrap();
+    // A hidden path is covered inside a root the sandbox actually mounts: the
+    // Bot's own folder is always bound, so these two are reachable without the
+    // overlay.
+    let hidden_file = folder.join("credential.json");
+    std::fs::write(&hidden_file, "session-secret").unwrap();
+    let hidden_directory = folder.join("computer");
+    std::fs::create_dir(&hidden_directory).unwrap();
 
     let arguments = sandbox_args(
         folder.as_os_str(),
@@ -2043,6 +2046,95 @@ fn a_hidden_file_is_mounted_as_dev_null() {
         .position(|argument| argument == &directory)
         .expect("the hidden directory is mounted");
     assert_eq!(shown[directory_at - 1], "--tmpfs", "{shown:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_protected_store_outside_every_mount_is_not_created() {
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path().join("bot");
+    std::fs::create_dir(&folder).unwrap();
+    // The machine's home and its credential stores are real on the host but
+    // nothing under this sandbox mounts them. An overlay for each would create
+    // `/home/<user>/.ssh` (and so on) in the sandbox out of nothing, telling a
+    // command that the user and their stores exist.
+    let home = directory.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let protected = home.join(".ssh");
+    std::fs::create_dir(&protected).unwrap();
+    let missing = home.join("Library/Keychains");
+    let config = directory.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+
+    let arguments = sandbox_args(
+        folder.as_os_str(),
+        &folder,
+        &folder,
+        std::slice::from_ref(&config),
+        &[],
+        &[protected.clone(), missing.clone()],
+        &[],
+        &[],
+        &[],
+    );
+    let shown: Vec<String> = arguments
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    for path in [&protected, &missing, &config] {
+        let text = path.to_string_lossy().into_owned();
+        assert!(
+            !shown.iter().any(|argument| argument == &text),
+            "{} must not create an unmounted path: {shown:?}",
+            path.display()
+        );
+    }
+    assert!(
+        !shown
+            .iter()
+            .any(|argument| argument == &home.to_string_lossy().into_owned()),
+        "the sandbox must not create the machine's home: {shown:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_protected_store_inside_a_granted_root_is_still_covered() {
+    let directory = tempfile::tempdir().unwrap();
+    let folder = directory.path().join("bot");
+    std::fs::create_dir(&folder).unwrap();
+    let grant = directory.path().join("work");
+    std::fs::create_dir(&grant).unwrap();
+    let protected = grant.join(".ssh");
+    std::fs::create_dir(&protected).unwrap();
+
+    let arguments = sandbox_args(
+        folder.as_os_str(),
+        &folder,
+        &folder,
+        &[],
+        &[],
+        std::slice::from_ref(&protected),
+        &[],
+        &[],
+        &[(std::ffi::OsString::from("/proc/self/fd/9"), grant.clone())],
+    );
+    let shown: Vec<String> = arguments
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    let grant_text = grant.to_string_lossy().into_owned();
+    let protected_text = protected.to_string_lossy().into_owned();
+    let grant_at = shown
+        .iter()
+        .position(|argument| argument == &grant_text)
+        .unwrap();
+    let protected_at = shown
+        .iter()
+        .position(|argument| argument == &protected_text)
+        .expect("a protected store inside a mounted grant is still covered");
+    assert_eq!(shown[protected_at - 1], "--tmpfs", "{shown:?}");
+    assert!(grant_at < protected_at, "the overlay comes last: {shown:?}");
 }
 
 #[cfg(unix)]
@@ -3990,6 +4082,50 @@ mod read_isolation {
             "{}",
             toolchain.output.text
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_real_sandbox_does_not_publish_an_unmounted_home() {
+        if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
+            eprintln!("skipping the real-sandbox test: NEHA_TEST_BWRAP is not set");
+            return;
+        }
+        let directory = outside_tempdir();
+        let base = directory.path().canonicalize().unwrap();
+        // A home with a protected store and an ordinary file, but no toolchain
+        // and nothing the run granted: no mount reaches below it.
+        let home = base.join("home");
+        write(&home.join(".ssh/id_ed25519"), "private key");
+        write(&home.join("notes.txt"), "home notes");
+        let bot = base.join("Neha/bot");
+        std::fs::create_dir_all(&bot).unwrap();
+        let config = base.join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let runtime =
+            neha_computer::test_support::LocalRuntime::machine_with_hidden(&bot, vec![config])
+                .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox")
+                .with_read_isolation(ReadIsolation::for_home(&home));
+
+        // The old fence masked every protected path by host path, which made
+        // bwrap create `/…/home` and `.ssh` inside the sandbox even though
+        // nothing mounted them. That advertised the machine user and the
+        // existence of their stores to any command.
+        let result = runtime
+            .execute(Action::Shell {
+                command: format!(
+                    "test -e '{home}'; echo HOME:$?; test -e '{home}/.ssh'; echo SSH:$?",
+                    home = home.display()
+                ),
+            })
+            .await;
+        for marker in ["HOME:1", "SSH:1"] {
+            assert!(
+                result.output.text.contains(marker),
+                "{marker} absent: {}",
+                result.output.text
+            );
+        }
     }
 
     #[cfg(unix)]

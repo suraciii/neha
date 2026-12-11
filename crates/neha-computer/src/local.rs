@@ -154,13 +154,14 @@ pub struct LocalRuntime {
     /// The folders writes may reach besides `root`: the owner's grants and,
     /// without full access, the run's own directory. Each is opened as a
     /// directory descriptor so a later path swap cannot redirect a write, and
-    /// no root sits inside `root`. Unix shells mount only the roots that pass
-    /// their own scan, and an inner root stays a candidate because an outer
-    /// root the scan refuses must not take it down too.
+    /// no root sits inside `root`. Unix shells mount only the standing roots
+    /// that pass their own scan, and an inner root stays a candidate because
+    /// an outer root the scan refuses must not take it down too.
     write_roots: Vec<(PathBuf, std::fs::File)>,
-    /// Canonical request roots also present in the owner's current grants.
-    #[cfg(windows)]
-    standing_roots: Vec<PathBuf>,
+    /// Canonical request roots the owner still grants. On Windows these keep
+    /// their capability ACE after the command; a one-off answer does not. A
+    /// Unix shell mounts these plus the run's own directory.
+    standing_write_roots: Vec<PathBuf>,
     /// The directory a run works in. It is where relative paths resolve and
     /// where the shell starts; without full access it is also a file-tool write
     /// root.
@@ -310,8 +311,7 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            standing_roots: Vec::new(),
+            standing_write_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -417,8 +417,7 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: true,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            standing_roots: Vec::new(),
+            standing_write_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -458,8 +457,7 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: true,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            standing_roots: Vec::new(),
+            standing_write_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -560,8 +558,8 @@ impl LocalRuntime {
                 std::slice::from_ref(&home_text),
                 &[],
                 None,
-                std::slice::from_ref(&home_text),
-                &[],
+                Some(std::slice::from_ref(&home_text)),
+                Some(&[]),
             )
             .err()
             .is_some_and(|error| error.to_string().contains("user-sensitive"));
@@ -577,8 +575,8 @@ impl LocalRuntime {
                 std::slice::from_ref(&project),
                 &[],
                 None,
-                std::slice::from_ref(&project),
-                &[],
+                Some(std::slice::from_ref(&project)),
+                Some(&[]),
             )
             .map_err(|error| {
                 RuntimeError::NoSandbox(format!("the Windows fence refused a clean grant: {error}"))
@@ -735,8 +733,7 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            standing_roots: Vec::new(),
+            standing_write_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -811,8 +808,7 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            standing_roots: Vec::new(),
+            standing_write_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -923,7 +919,7 @@ impl LocalRuntime {
         grants: &[String],
         cwd: Option<&str>,
     ) -> Result<Self, RuntimeError> {
-        self.with_request_access(full_access, grants, &[], cwd, grants, &[])
+        self.with_request_access(full_access, grants, &[], cwd, Some(grants), Some(&[]))
     }
 
     pub(crate) fn with_request_access(
@@ -932,8 +928,8 @@ impl LocalRuntime {
         roots: &[String],
         read_roots: &[String],
         cwd: Option<&str>,
-        current_grants: &[String],
-        current_read_grants: &[String],
+        current_grants: Option<&[String]>,
+        current_read_grants: Option<&[String]>,
     ) -> Result<Self, RuntimeError> {
         let mut runtime = self.reopened()?;
         runtime.apply_machine_access(
@@ -976,8 +972,7 @@ impl LocalRuntime {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            standing_roots: Vec::new(),
+            standing_write_roots: Vec::new(),
             cwd: None,
             env: Arc::new(std::sync::Mutex::new(env)),
             cli_dir: self.cli_dir.clone(),
@@ -993,8 +988,8 @@ impl LocalRuntime {
         grants: &[String],
         read_grants: &[String],
         cwd: Option<&str>,
-        _current_grants: &[String],
-        _current_read_grants: &[String],
+        _current_grants: Option<&[String]>,
+        _current_read_grants: Option<&[String]>,
     ) -> Result<(), RuntimeError> {
         let cwd = match cwd {
             Some(directory) => Some(self.open_run_directory(directory, full_access)?),
@@ -1012,6 +1007,7 @@ impl LocalRuntime {
         #[cfg(windows)]
         let canonical_grants = std::cell::LazyCell::new(|| {
             _current_grants
+                .unwrap_or_default()
                 .iter()
                 .filter_map(|name| open_write_root(name).ok().map(|(path, _)| path))
                 .collect::<Vec<_>>()
@@ -1042,9 +1038,14 @@ impl LocalRuntime {
                     root.display()
                 )));
             }
-            let standing = _current_grants
-                .iter()
-                .any(|current| current.eq_ignore_ascii_case(grant));
+            // A request that names no current list makes no statement about
+            // persistence, so every root it carries is treated as standing;
+            // a request with a complete list marks the one-off roots apart.
+            let standing = _current_grants.is_none_or(|current| {
+                current
+                    .iter()
+                    .any(|current| current.eq_ignore_ascii_case(grant))
+            });
             // A standing grant that contains a hidden root would re-expose it
             // after the hidden tmpfs is mounted. A one-off root is not a shell
             // mount and each hidden or protected child stays refused by the
@@ -1068,14 +1069,18 @@ impl LocalRuntime {
                 )));
             }
             #[cfg(windows)]
-            if standing || canonical_grants.contains(&root) {
-                self.standing_roots.push(root.clone());
+            let standing = standing || canonical_grants.contains(&root);
+            if standing {
+                self.standing_write_roots.push(root.clone());
             }
             roots.push((root, file));
         }
         if let Some((path, file)) = cwd {
             self.cwd = Some(path.clone());
             if !path_within(&path, &self.root) {
+                // The run's directory is mounted for this run's shell, but
+                // its ACL edits stay command-scoped: it is not a lasting
+                // grant, and a one-off root is restored when the command ends.
                 roots.push((path, file));
             }
         }
@@ -1083,6 +1088,8 @@ impl LocalRuntime {
         // nothing. The rest stay as candidates because the shell decides which
         // of them it can mount after its own scan.
         roots.retain(|(root, _)| !path_within(root, &self.root));
+        self.standing_write_roots
+            .retain(|standing| roots.iter().any(|(root, _)| root == standing));
         self.write_roots = roots;
 
         // Read-only grants are opened the same way. They are never write roots;
@@ -1107,9 +1114,11 @@ impl LocalRuntime {
             // token needs one read ACE for the Workspace's SID. A one-off read
             // root (this action only) serves the file tools and is never a
             // shell mount or a standing capability.
-            let standing = _current_read_grants
-                .iter()
-                .any(|current| current.eq_ignore_ascii_case(grant));
+            let standing = _current_read_grants.is_none_or(|current| {
+                current
+                    .iter()
+                    .any(|current| current.eq_ignore_ascii_case(grant))
+            });
             if standing
                 && self
                     .system_hidden
@@ -1445,8 +1454,7 @@ pub mod test_support {
             shell_lock: tokio::sync::Mutex::new(()),
             full_access: false,
             write_roots: Vec::new(),
-            #[cfg(windows)]
-            standing_roots: Vec::new(),
+            standing_write_roots: Vec::new(),
             cwd: None,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: None,
@@ -1542,7 +1550,7 @@ pub mod test_support {
         read: &[String],
         cwd: Option<&str>,
     ) -> Result<LocalRuntime, RuntimeError> {
-        runtime.with_request_access(full_access, write, read, cwd, write, read)
+        runtime.with_request_access(full_access, write, read, cwd, Some(write), Some(read))
     }
 
     /// Applies one request's roots when none of them is a standing grant.
@@ -1555,7 +1563,7 @@ pub mod test_support {
         read: &[String],
         cwd: Option<&str>,
     ) -> Result<LocalRuntime, RuntimeError> {
-        runtime.with_request_access(false, write, read, cwd, &[], &[])
+        runtime.with_request_access(false, write, read, cwd, Some(&[]), Some(&[]))
     }
 
     /// Reconciles the read-only grants of a Bot folder, so a test can revoke

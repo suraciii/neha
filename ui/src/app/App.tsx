@@ -10,12 +10,14 @@ import {
   untrack,
 } from "solid-js";
 import { createChatShell } from "@/app/chat/shell";
+import { lastKnownDeploymentMode, rememberDeploymentMode } from "@/app/model/deploymentMode";
 import { createRecordFeed } from "@/app/model/record";
 import { createRoute } from "@/app/model/route";
 import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
 import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/shell/Boot";
+import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
 import Offline from "@/app/shell/Offline";
 import PageExpired from "@/app/shell/PageExpired";
 import ReconnectNotice from "@/app/shell/ReconnectNotice";
@@ -64,6 +66,7 @@ import {
   type ThinkingLevel,
 } from "@/shared/api";
 import {
+  ConnectView,
   fragmentToken,
   LoginView,
   ResetView,
@@ -75,6 +78,11 @@ import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";
+import {
+  browserConnectHintApplies,
+  dismissBrowserConnectHint,
+  takeBrowserConnectHint,
+} from "@/shared/lib/pwa";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { TerminalApprovalPage } from "@/shared/terminal";
 
@@ -284,6 +292,19 @@ export default function App() {
   const [pendingDeviceCode, setPendingDeviceCode] = createSignal<string | null | undefined>(
     undefined,
   );
+  // The phone's /connect entry. It is read once from the address bar on entry:
+  // the one-time pair nonce rides in the query, and a later history change is a
+  // different visit. `undefined` means the route is not the page on screen.
+  // Start it ready so the first render is the connect page, never the login
+  // form behind it.
+  const [connectPair, setConnectPair] = createSignal<string | null | undefined>(
+    location.pathname.replace(/\/+$/, "") === "/connect"
+      ? (new URLSearchParams(location.search).get("pair") ?? "").trim() || null
+      : undefined,
+  );
+  // The one home-screen hint a successful browser connect leaves behind. It is
+  // consumed on the first workspace render.
+  const [homeConnectHint, setHomeConnectHint] = createSignal(false);
   const [pendingDeleteBot, setPendingDeleteBot] = createSignal<Bot | null>(null);
   // The Hosted Space this browser serves: the directory's name and the
   // deployment root it belongs to. The roster names it and the window title
@@ -308,6 +329,17 @@ export default function App() {
     // `code` is canonical; `user_code` is the CLI's spelling and an alias.
     const code = (params.get("code") ?? params.get("user_code") ?? "").trim();
     return code === "" ? null : code;
+  }
+
+  // The connect entry is one page the server owns: the phone opens it before it
+  // has a session, so the client renders it without booting the workspace.
+  const atConnectRoute = () => location.pathname.replace(/\/+$/, "") === "/connect";
+
+  // The pair nonce is read once per visit; a missing nonce still starts a code
+  // the phone can have approved by typing it on the computer.
+  function readConnectPair(): string | null {
+    const pair = (new URLSearchParams(location.search).get("pair") ?? "").trim();
+    return pair === "" ? null : pair;
   }
 
   const readDeviceRouteIntoState = () => {
@@ -461,10 +493,12 @@ export default function App() {
     declineCredential,
     dispose,
     dropGrant,
+    dropReadGrant,
     finishChatRetire,
     focus,
     focusMessage,
     grantFolder,
+    grantReadFolder,
     groupProgress,
     groupStates,
     groupWaitingOn,
@@ -586,6 +620,13 @@ export default function App() {
       try {
         config = await api.deploymentConfig();
       } catch {
+        // The configuration is unavailable. The connect page is the phone's
+        // entry: it renders from the view's own state without opening the
+        // workspace's command socket, which would fail the same way.
+        if (atConnectRoute()) {
+          setReady(true);
+          return;
+        }
         // Not the deployment root. A device link must not mount the approval
         // form before the deployment is known: probe on a throwaway socket
         // and send a signed-in Subdomain device link to the root first.
@@ -640,6 +681,18 @@ export default function App() {
         return;
       }
       setDeployment(config);
+      rememberDeploymentMode(config.deployment_mode);
+      // The phone's connect entry is its own page: a signed-in browser leaves
+      // it for the workspace, and a signed-out one renders it without booting
+      // the workspace behind the deployment.
+      if (atConnectRoute()) {
+        if (config.account !== null) {
+          browserLocation.replace("/");
+          return;
+        }
+        setReady(true);
+        return;
+      }
       const atDeploymentRoot = config.root_origin.replace(/\/$/, "") === location.origin;
       if (
         atDeploymentRoot &&
@@ -709,6 +762,27 @@ export default function App() {
     void boot();
   }
 
+  // An approved phone connect already owns its Session cookie, and the view
+  // leaves this entry for the workspace itself; this entry has no shell to boot.
+  function afterConnect(): void {
+    // The approved view replaces the page with the workspace.
+  }
+
+  // The one home-screen hint, in whichever home surface the viewport shows: the
+  // roster on a phone, the empty Chat surface on a wider viewport.
+  function homeConnectBanner() {
+    return (
+      <Show when={homeConnectHint()}>
+        <ConnectHintBanner
+          onDismiss={() => {
+            dismissBrowserConnectHint();
+            setHomeConnectHint(false);
+          }}
+        />
+      </Show>
+    );
+  }
+
   // The device link asks the signed-out browser to sign in first. Once the
   // deployment is known and no Account is signed in, the code moves into
   // return_to so the sign-in returns to the approval page.
@@ -771,6 +845,19 @@ export default function App() {
     },
   );
 
+  // A phone that connected just now offers the home-screen hint on its first
+  // workspace render. Taking the mark consumes it, so it is shown once per
+  // connect; a dismissal is remembered on the device, and a page that is
+  // already installed or may already notify gets no banner.
+  createEffect(
+    () => [shellState.workspace, shellState.account?.id ?? null] as const,
+    ([workspace, account]) => {
+      if (workspace !== "ready" || account === null) return;
+      const pending = takeBrowserConnectHint();
+      if (pending && browserConnectHintApplies()) setHomeConnectHint(true);
+    },
+  );
+
   // The title reads the waiting Bots, so it starts after the runtime exists.
   route.start();
 
@@ -787,6 +874,7 @@ export default function App() {
   }
 
   onSettled(() => {
+    if (atConnectRoute()) setConnectPair(readConnectPair());
     setPendingDeviceCode(readDeviceRoute());
     syncEntryRoute();
     window.addEventListener("popstate", readDeviceRouteIntoState);
@@ -1135,6 +1223,19 @@ export default function App() {
     );
   }
 
+  // The phone's connect entry. It owns the whole page before a session exists:
+  // the pair nonce rides in on the query, and the one-time value is held only
+  // in this component.
+  function ConnectRoute() {
+    return (
+      <ConnectView
+        config={deployment()}
+        pair={untrack(() => connectPair() ?? null)}
+        onAuthed={afterConnect}
+      />
+    );
+  }
+
   // The Space client's signed-in frame. A deployment root renders the Host
   // pages instead, so one build serves both origins; the dispatch below keeps
   // the two trees apart.
@@ -1148,8 +1249,19 @@ export default function App() {
         when={outdated()}
         fallback={
           <Show when={ready()} fallback={<Boot />}>
-            <Show when={!offline()} fallback={<Offline onRetry={() => void boot()} />}>
-              <Show when={pendingDeviceCode() === undefined} fallback={<DeviceRoute />}>
+            <Show
+              when={!offline()}
+              fallback={
+                <Offline
+                  onRetry={() => void boot()}
+                  local={lastKnownDeploymentMode() === "local"}
+                />
+              }
+            >
+              <Show
+                when={pendingDeviceCode() === undefined && connectPair() === undefined}
+                fallback={connectPair() === undefined ? <DeviceRoute /> : <ConnectRoute />}
+              >
                 <Show
                   when={shellState.account}
                   fallback={
@@ -1191,6 +1303,7 @@ export default function App() {
                       <div class={shellClass()}>
                         <Roster
                           account={account()}
+                          homeBanner={isMobile() ? homeConnectBanner() : undefined}
                           bots={chatState.bots}
                           users={chatState.users}
                           chats={chatState.chats}
@@ -1351,6 +1464,8 @@ export default function App() {
                                 onModel={(model, thinking) => saveBotModel(model, thinking)}
                                 onGrantAdd={(path) => grantFolder(path)}
                                 onGrantRemove={(path) => dropGrant(path)}
+                                onReadGrantAdd={(path) => grantReadFolder(path)}
+                                onReadGrantRemove={(path) => dropReadGrant(path)}
                                 onFullAccess={(on) => setFullAccess(on)}
                                 onMove={(computer) => moveBotTo(computer)}
                                 onReset={() => resetWorkspace()}
@@ -1393,6 +1508,7 @@ export default function App() {
                             </Show>
                             <ChatPage
                               account={account}
+                              homeBanner={isMobile() ? undefined : homeConnectBanner()}
                               inFlightMode={settingsState.inFlightMode}
                               users={chatState.users}
                               models={shellState.models}

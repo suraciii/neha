@@ -81,6 +81,12 @@ spec:
               value: neha.example.com
             - name: NEHA_MAX_SPACES
               value: "0"
+            # Admission defaults match the Compose stack and the Cluster Host
+            # overlay.
+            - name: NEHA_REGISTRATION_MODE
+              value: "invite_only"
+            - name: NEHA_DEFAULT_SPACE_QUOTA
+              value: "1"
             - name: NEHA_MAIL_URL
               value: ""
             - name: NEHA_MAIL_TOKEN

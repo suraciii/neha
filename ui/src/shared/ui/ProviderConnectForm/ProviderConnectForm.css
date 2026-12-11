@@ -17,6 +17,26 @@
   /* A secret stays one field: the eye control sits at its end and never
      reveals the typed key until the reader asks. */
 
+  .provider-key-field__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  .provider-key-field__doc {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    color: var(--ink-3);
+    text-decoration: none;
+  }
+
+  .provider-key-field__doc:hover {
+    color: var(--ink);
+    text-decoration: underline;
+  }
+
   .provider-key-field {
     display: flex;
     align-items: center;
@@ -114,6 +134,63 @@
     gap: var(--sp-2);
   }
 
+  .provider-catalog__search {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .provider-catalog__search > .icon {
+    position: absolute;
+    inset-inline-start: 12px;
+    color: var(--ink-4);
+    pointer-events: none;
+  }
+
+  .provider-catalog__search > .input {
+    width: 100%;
+    padding-inline-start: 36px;
+  }
+
+  .provider-quick__choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .provider-quick__action {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 38px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      border-color 140ms var(--ease-soft),
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .provider-quick__action:hover {
+    border-color: var(--line-strong);
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .provider-connect--step-card {
+    padding: var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+  }
+
   .provider-catalog__label {
     margin: var(--sp-1) 0 0;
     color: var(--ink-4);
@@ -155,6 +232,24 @@
 
   .provider-catalog__card .provider-mark {
     grid-row: span 2;
+  }
+
+  /* Quick onboarding pills override the base catalog grid card geometry. */
+  .provider-catalog__card--quick {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 38px;
+    padding: 6px 14px 6px 8px;
+    border-radius: 999px;
+    background: var(--raised);
+  }
+
+  .provider-catalog__card--quick .provider-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    grid-row: auto;
   }
 
   .provider-catalog__card-name {

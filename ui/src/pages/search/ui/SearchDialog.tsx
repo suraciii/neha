@@ -251,7 +251,12 @@ export default function SearchDialog(props: SearchDialogProps) {
   }
 
   return (
-    <div class="dialog-layer">
+    <div
+      class="dialog-layer"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) props.onClose();
+      }}
+    >
       <div
         class="dialog search"
         ref={panel}

@@ -259,6 +259,7 @@ fn host_router(host: Host) -> Router {
                     "email_otp_enabled": false,
                     "registration_mode": "invite_only",
                     "default_space_quota": 1,
+                    "initial_credit_enabled": false,
                     "passkey_enabled": false,
                     "default_space_id": null,
                     "root_origin": host.origin,
@@ -285,6 +286,7 @@ fn host_router(host: Host) -> Router {
             "/api/host/admin/spaces/{id}",
             patch(host_set_space_disabled),
         )
+        .route("/api/host/admin/mail/test", post(host_mail_test))
         .route(
             "/api/host/admin/spaces/{id}/restore",
             post(host_restore_space),
@@ -595,6 +597,29 @@ async fn host_release_address(
     };
     sealed.remove(index);
     StatusCode::NO_CONTENT.into_response()
+}
+
+async fn host_mail_test(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    host.record_admin_request("POST", "/api/host/admin/mail/test")
+        .await;
+    if !host_admin_write_allowed(&host, &headers) {
+        return host_refused();
+    }
+    if !body["to"].as_str().is_some_and(|to| to.contains('@')) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "code": "invalid_email",
+                "message": "enter an email address, such as you@example.com",
+            })),
+        )
+            .into_response();
+    }
+    Json(json!({"sent": true})).into_response()
 }
 
 fn admin_account_json(account: &Account) -> Value {
@@ -1662,6 +1687,65 @@ async fn operators_create_list_revoke_and_accept_account_invitations() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn operators_send_one_mail_delivery_test() {
+    let admin_requests = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a host listener");
+    let address = listener.local_addr().expect("an address");
+    let server = format!("http://{address}");
+    tokio::spawn(
+        axum::serve(
+            listener,
+            host_router(Host {
+                spaces: Arc::new(Mutex::new(Vec::new())),
+                space_base: "http://127.0.0.1:9".to_owned(),
+                origin: server.clone(),
+                invitations: Arc::new(Mutex::new(Vec::new())),
+                accounts: Arc::new(Mutex::new(Vec::new())),
+                admin_requests: Arc::clone(&admin_requests),
+                sealed_addresses: Arc::new(Mutex::new(Vec::new())),
+            }),
+        )
+        .into_future(),
+    );
+
+    let directory = tempfile::tempdir().expect("a credential directory");
+    let credential = directory.path().join("credential.json");
+    let login = cli(
+        &credential,
+        &["login", "--url", &server, "--name", "owner@example.com"],
+        None,
+    );
+    assert!(login.status.success(), "{login:?}");
+
+    let sent = cli(
+        &credential,
+        &["operator", "mail", "test", "ops@example.test"],
+        None,
+    );
+    assert!(sent.status.success(), "{sent:?}");
+    assert!(
+        String::from_utf8_lossy(&sent.stdout).contains("Sent a test email to ops@example.test."),
+        "{sent:?}"
+    );
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec!["POST /api/host/admin/mail/test"]
+    );
+
+    let raw = cli(
+        &credential,
+        &["operator", "mail", "test", "ops@example.test", "--json"],
+        None,
+    );
+    assert!(raw.status.success(), "{raw:?}");
+    let answer: Value =
+        serde_json::from_str(String::from_utf8_lossy(&raw.stdout).trim()).expect("a JSON answer");
+    assert_eq!(answer, json!({"sent": true}));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn operator_management_is_operator_only_but_a_member_can_accept() {
     let invitations = Arc::new(Mutex::new(Vec::new()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1719,6 +1803,7 @@ async fn operator_management_is_operator_only_but_a_member_can_accept() {
         vec!["operator", "space", "resume", unknown_id.as_str()],
         vec!["operator", "space", "restore", "work"],
         vec!["operator", "address", "release", "work"],
+        vec!["operator", "mail", "test", "ops@example.test"],
     ] {
         let refused = cli(&member, &arguments, None);
         assert!(!refused.status.success(), "{refused:?}");

@@ -24,6 +24,7 @@ use ts_rs::TS;
 
 use crate::identity::SessionClient;
 
+use super::mail::{MailLocale, MailTestError};
 use super::{
     AdminCatalogVendor, AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminModelView,
     AdminPreviewModelView, AdminProviderView, AdminSpaceCreditDetail, ControlPlane,
@@ -68,6 +69,13 @@ pub(super) fn router(hosting: Arc<ControlPlane>) -> Router {
         .route(
             "/api/host/admin/accounts/{id}/reset-authenticator",
             post(reset_authenticator),
+        )
+        .route("/api/host/connect/pair", post(create_connect_pair))
+        .route("/api/host/connect/pair/{nonce}", get(connect_pair_state))
+        .route("/api/host/connect/start", post(start_browser_connect))
+        .route(
+            "/api/host/connect/{device}/poll",
+            post(poll_browser_connect),
         )
         .route("/api/host/devices/login", post(start_device_login))
         .route("/api/host/devices/login/{device}", post(poll_device_login))
@@ -118,6 +126,7 @@ pub(super) fn router(hosting: Arc<ControlPlane>) -> Router {
             "/api/host/admin/admission",
             get(admin_get_admission).patch(admin_update_admission),
         )
+        .route("/api/host/admin/mail/test", post(admin_test_mail))
         .route("/api/host/admin/invitations", get(list_invitations))
         .route("/api/host/admin/catalog", get(admin_billing_catalog))
         .route(
@@ -321,6 +330,15 @@ impl HostApiError {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "unavailable",
+            message: message.into(),
+        }
+    }
+
+    /// The configured mail gateway refused the message.
+    fn bad_gateway(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            code: "email_failed",
             message: message.into(),
         }
     }
@@ -732,6 +750,11 @@ struct AdminAdmissionPatch {
 }
 
 #[derive(Deserialize)]
+struct MailTestRequest {
+    to: String,
+}
+
+#[derive(Deserialize)]
 struct RequestPasswordReset {
     email: String,
 }
@@ -834,7 +857,12 @@ async fn verify_invitation(
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     hosting
-        .send_invitation_code(source, &request.token, &request.email)
+        .send_invitation_code(
+            source,
+            &request.token,
+            &request.email,
+            mail_locale(&headers),
+        )
         .await?;
     Ok(Json(json!({
         "verification_required": hosting.verification_required(),
@@ -856,13 +884,45 @@ pub struct DeploymentConfig {
     pub email_otp_enabled: bool,
     pub registration_mode: crate::config::RegistrationMode,
     pub default_space_quota: u32,
+    /// Whether the deployment grants a new Account an initial credit once it
+    /// verifies its email. Optional on the wire so an N-1 client still decodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub initial_credit_enabled: Option<bool>,
     pub passkey_enabled: bool,
     pub default_space_id: Option<Id>,
+    /// The default Space's readable name, when one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub space_name: Option<String>,
     pub root_origin: String,
     pub domain: String,
     pub origin: String,
+    /// The external HTTPS origin a Local Space also serves, when its operator
+    /// configured a trusted TLS proxy. Absent on every other deployment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub external_origin: Option<String>,
+    /// `local`, `standalone`, or `cluster`. A server that predates the field
+    /// sends none; the client treats that as hosted, never as Local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deployment_mode: Option<String>,
+    /// Whether this Deployment offers Browser connect. A server that predates
+    /// the field sends none, and the client offers nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub connect_enabled: Option<bool>,
     pub email_verification: bool,
     pub account: Option<HostAccount>,
+}
+
+/// The answer to an Operator's mail-delivery test.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct MailTestResponse {
+    /// Whether the gateway accepted the message.
+    pub sent: bool,
 }
 
 /// The signed-in Account plus the security facts its account page reads.
@@ -1119,12 +1179,17 @@ pub(super) fn require_admin_origin(
     headers: &HeaderMap,
     hosting: &ControlPlane,
 ) -> Result<(), HostApiError> {
+    let Some(resolved) = hosting.request_origin(headers) else {
+        return Err(HostApiError::forbidden(
+            "the request did not come from this deployment",
+        ));
+    };
     let Some(origin) = headers.get(ORIGIN).and_then(|value| value.to_str().ok()) else {
         return Err(HostApiError::forbidden(
             "the request did not come from this deployment",
         ));
     };
-    if origin.trim_end_matches('/') == hosting.public_origin().as_str() {
+    if origin.trim_end_matches('/') == resolved.origin {
         return Ok(());
     }
     Err(HostApiError::forbidden(
@@ -1139,12 +1204,29 @@ pub(super) fn require_origin(
     let Some(origin) = headers.get(ORIGIN).and_then(|value| value.to_str().ok()) else {
         return Ok(());
     };
-    if origin.trim_end_matches('/') == hosting.public_origin().as_str() {
+    // The Host decides which origin this request should have come from; a
+    // Local Space accepts its loopback origin and its external HTTPS origin,
+    // and nothing else.
+    let Some(resolved) = hosting.request_origin(headers) else {
+        return Err(HostApiError::forbidden(
+            "the request did not come from this deployment",
+        ));
+    };
+    if origin.trim_end_matches('/') == resolved.origin {
         return Ok(());
     }
     Err(HostApiError::forbidden(
         "the request did not come from this deployment",
     ))
+}
+
+/// Reads the language an Account email should be written in.
+fn mail_locale(headers: &HeaderMap) -> MailLocale {
+    MailLocale::from_accept_language(
+        headers
+            .get(axum::http::header::ACCEPT_LANGUAGE)
+            .and_then(|value| value.to_str().ok()),
+    )
 }
 
 async fn config(
@@ -1161,6 +1243,10 @@ async fn config(
         None
     };
     let default_space_id = hosting.default_space_id().await?;
+    let space_name = match default_space_id {
+        Some(id) => hosting.store().space(id).await?.map(|space| space.name),
+        None => None,
+    };
     let admission = hosting.admission_settings().await?;
     let ux_mode = match hosting.policy.ux_mode {
         crate::config::UxMode::Single => "single",
@@ -1179,6 +1265,13 @@ async fn config(
         }
     };
     let email_delivery = hosting.mailer().is_some();
+    // A remote client reads its own origin, never this machine's loopback
+    // listener. The loopback client keeps the loopback origin.
+    let request_origin = hosting
+        .request_origin(&headers)
+        .map(|origin| origin.origin)
+        .unwrap_or_else(|| hosting.public_origin());
+    let billing = hosting.store().deployment_config().await?;
     Ok(Json(DeploymentConfig {
         initialized,
         ux_mode: ux_mode.to_owned(),
@@ -1189,11 +1282,25 @@ async fn config(
         email_otp_enabled: hosting.policy.security.require_email && email_delivery,
         registration_mode: admission.registration_mode,
         default_space_quota: admission.default_space_quota,
-        passkey_enabled: passkey_enabled(&hosting.public_origin()),
+        initial_credit_enabled: Some(
+            hosting.config.multi_space && billing.default_initial_credit_micro_usd > 0,
+        ),
+        passkey_enabled: passkey_enabled(&request_origin),
         default_space_id,
-        root_origin: hosting.public_origin(),
+        space_name,
+        root_origin: request_origin.clone(),
         domain: hosting.domain().to_owned(),
-        origin: hosting.public_origin(),
+        origin: request_origin,
+        external_origin: hosting.external_origin().map(str::to_owned),
+        deployment_mode: Some(
+            match hosting.proxy.deployment() {
+                crate::config::DeploymentMode::Local => "local",
+                crate::config::DeploymentMode::Standalone => "standalone",
+                crate::config::DeploymentMode::Cluster => "cluster",
+            }
+            .to_owned(),
+        ),
+        connect_enabled: Some(hosting.connect_origin().is_some()),
         email_verification: hosting.verification_required(),
         account,
     }))
@@ -1246,7 +1353,7 @@ async fn login(
         }
     };
     let mut response = Json(account_json(&account)).into_response();
-    set_cookie(&mut response, hosting.session_cookie(&token));
+    set_cookie(&mut response, hosting.session_cookie(&headers, &token));
     Ok(response)
 }
 
@@ -1267,7 +1374,7 @@ async fn login_totp(
         return Err(HostApiError::unauthorized("the sign-in was refused"));
     };
     let mut response = Json(account_json(&account)).into_response();
-    set_cookie(&mut response, hosting.session_cookie(&token));
+    set_cookie(&mut response, hosting.session_cookie(&headers, &token));
     Ok(response)
 }
 
@@ -1288,7 +1395,7 @@ async fn start_passkey_registration(
 ) -> Result<Json<PasskeyOptions<webauthn_rs::prelude::CreationChallengeResponse>>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let (challenge, options) = hosting
-        .start_passkey_registration(&authed.account, &authed.session)
+        .start_passkey_registration(&headers, &authed.account, &authed.session)
         .await?;
     Ok(Json(PasskeyOptions { challenge, options }))
 }
@@ -1302,6 +1409,7 @@ async fn finish_passkey_registration(
     require_origin(&headers, &hosting)?;
     let passkey = hosting
         .finish_passkey_registration(
+            &headers,
             &authed.account,
             &authed.session,
             &request.challenge,
@@ -1323,7 +1431,7 @@ async fn start_passkey_login(
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     hosting
-        .start_passkey_login(source, &request.identifier)
+        .start_passkey_login(&headers, source, &request.identifier)
         .await?
         .map(|(challenge, options)| Json(PasskeyOptions { challenge, options }))
         .ok_or_else(|| HostApiError::unauthorized("the sign-in was refused"))
@@ -1340,13 +1448,13 @@ async fn finish_passkey_login(
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     let Some((account, token)) = hosting
-        .finish_passkey_login(source, &request.challenge, &request.credential)
+        .finish_passkey_login(&headers, source, &request.challenge, &request.credential)
         .await?
     else {
         return Err(HostApiError::unauthorized("the sign-in was refused"));
     };
     let mut response = Json(account_json(&account)).into_response();
-    set_cookie(&mut response, hosting.session_cookie(&token));
+    set_cookie(&mut response, hosting.session_cookie(&headers, &token));
     Ok(response)
 }
 
@@ -1564,6 +1672,245 @@ async fn deny_device_login(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The QR link a desktop hands to a phone.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ConnectPairResponse {
+    /// The one-time nonce riding in the link.
+    pub nonce: String,
+    /// The external URL the phone opens.
+    pub connect_url: String,
+    /// How long the nonce stays usable.
+    pub expires_in: u64,
+}
+
+/// The state of one desktop pairing nonce.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ConnectPairState {
+    /// `idle`, `waiting`, `approved`, `denied`, or `expired`.
+    pub state: String,
+    /// The code the phone displays, while a request waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub code: Option<String>,
+    /// The phone's derived client name, while a request waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client: Option<String>,
+    /// The request's remaining lifetime.
+    pub expires_in: u64,
+}
+
+/// One phone's request to connect.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct BrowserConnectStart {
+    /// The desktop nonce the scan carried, when it carried one.
+    #[serde(default)]
+    pub pair: Option<String>,
+}
+
+/// The answer that starts one browser connection.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct BrowserConnectStarted {
+    /// The poll identifier.
+    pub device: String,
+    /// The normalized code the phone shows.
+    pub code: String,
+    /// How long the request stays open.
+    pub expires_in: u64,
+    /// How often the phone should poll, in seconds.
+    pub interval: u64,
+}
+
+/// What one phone poll answers.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct BrowserConnectPolled {
+    /// `pending`, `approved`, or `denied`.
+    pub status: String,
+    /// The Account that approved, once it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account: Option<HostAccount>,
+}
+
+/// The cookie name a phone's binding cookie uses.
+fn connect_cookie_name(secure: bool) -> &'static str {
+    if secure {
+        "__Secure-neha_connect"
+    } else {
+        "neha_connect"
+    }
+}
+
+/// The `Set-Cookie` value that binds one phone to its pending request.
+fn connect_cookie(device: &str, secret: &str, secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!(
+        "{}={device}.{secret}; Path=/api/host/connect; HttpOnly; SameSite=Strict; \
+         Max-Age=900{secure_attr}",
+        connect_cookie_name(secure),
+    )
+}
+
+/// Opens one pairing nonce for the signed-in computer.
+async fn create_connect_pair(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+) -> Result<Json<ConnectPairResponse>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let Some(base) = hosting.connect_origin() else {
+        return Err(HostApiError::invalid(
+            "remote access is not enabled for this Space",
+        ));
+    };
+    let pair = hosting
+        .create_connect_pair(authed.account.id, &base)
+        .await?;
+    Ok(Json(ConnectPairResponse {
+        nonce: pair.nonce,
+        connect_url: pair.connect_url,
+        expires_in: pair.expires_in,
+    }))
+}
+
+/// Reports what one pairing nonce's phone is doing.
+async fn connect_pair_state(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(nonce): AxumPath<String>,
+) -> Result<Json<ConnectPairState>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let status = hosting
+        .connect_pair_status(authed.account.id, &nonce)
+        .await?;
+    Ok(Json(ConnectPairState {
+        state: status.state.to_owned(),
+        code: status.code,
+        client: status.client,
+        expires_in: status.expires_in,
+    }))
+}
+
+/// Starts one phone's browser connection.
+async fn start_browser_connect(
+    State(hosting): State<Arc<ControlPlane>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    Json(request): Json<BrowserConnectStart>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    let user_agent = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|value| value.to_str().ok());
+    let client = super::connect::client_name_from_user_agent(user_agent);
+    if !super::connect::valid_client_name(&client) {
+        return Err(HostApiError::invalid("the client name is not usable"));
+    }
+    let pair = request
+        .pair
+        .as_deref()
+        .map(str::trim)
+        .filter(|pair| !pair.is_empty());
+    let started = hosting.start_browser_connect(source, &client, pair).await?;
+    let secure = hosting
+        .request_origin(&headers)
+        .is_some_and(|origin| origin.secure);
+    let mut response = Json(BrowserConnectStarted {
+        device: started.device.clone(),
+        code: started.code,
+        expires_in: started.expires_in,
+        interval: crate::identity::PAIRING_POLL_SECS,
+    })
+    .into_response();
+    set_cookie(
+        &mut response,
+        connect_cookie(&started.device, &started.secret, secure),
+    );
+    Ok(response)
+}
+
+/// Polls one phone's pending request and delivers the approved Session.
+async fn poll_browser_connect(
+    State(hosting): State<Arc<ControlPlane>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    AxumPath(device): AxumPath<String>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    if !pairing_device(&device) {
+        return Err(HostApiError::not_found("no such connect request"));
+    }
+    let secure = hosting
+        .request_origin(&headers)
+        .is_some_and(|origin| origin.secure);
+    let Some(binding) = super::cookie_token(&headers, connect_cookie_name(secure)) else {
+        return Err(HostApiError::not_found("no such connect request"));
+    };
+    let Some((bound_device, secret)) = binding.split_once('.') else {
+        return Err(HostApiError::not_found("no such connect request"));
+    };
+    // The path and the binding must name the same request: one browser's
+    // cookie cannot poll another's device.
+    if bound_device != device || !pairing_secret(secret) {
+        return Err(HostApiError::not_found("no such connect request"));
+    }
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    let mut response = match hosting
+        .poll_browser_connect(source, &device, secret)
+        .await?
+    {
+        super::connect::ConnectPoll::Pending => Json(BrowserConnectPolled {
+            status: "pending".to_owned(),
+            account: None,
+        })
+        .into_response(),
+        super::connect::ConnectPoll::Denied => {
+            let mut response = Json(BrowserConnectPolled {
+                status: "denied".to_owned(),
+                account: None,
+            })
+            .into_response();
+            set_cookie(&mut response, connect_cookie_cleared(secure));
+            response
+        }
+        super::connect::ConnectPoll::Approved { account, token } => {
+            let mut response = Json(BrowserConnectPolled {
+                status: "approved".to_owned(),
+                account: Some(account),
+            })
+            .into_response();
+            set_cookie(&mut response, hosting.session_cookie(&headers, &token));
+            set_cookie(&mut response, connect_cookie_cleared(secure));
+            response
+        }
+    };
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
+}
+
+/// The `Set-Cookie` value that clears one phone's binding.
+fn connect_cookie_cleared(secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!(
+        "{}=; Path=/api/host/connect; HttpOnly; SameSite=Strict; Max-Age=0{secure_attr}",
+        connect_cookie_name(secure),
+    )
+}
+
 /// Decodes one base64url SHA-256 digest sent by a CLI.
 fn pairing_hash(value: &str) -> Option<Vec<u8>> {
     if !pairing_secret(value) {
@@ -1599,7 +1946,7 @@ async fn request_password_reset(
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     hosting
-        .request_password_reset(source, &request.email)
+        .request_password_reset(source, &request.email, mail_locale(&headers))
         .await?;
     Ok(Json(json!({"sent": true})))
 }
@@ -1622,7 +1969,7 @@ async fn reset_password(
             .into_response(),
         Err(error) => return Err(error.into()),
     };
-    set_cookie(&mut response, hosting.clear_session_cookie());
+    set_cookie(&mut response, hosting.clear_session_cookie(&headers));
     Ok(response)
 }
 
@@ -1655,7 +2002,7 @@ async fn request_account_email_verification(
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     hosting
-        .send_account_email_code(source, &authed.account)
+        .send_account_email_code(source, &authed.account, mail_locale(&headers))
         .await?;
     Ok(Json(json!({"sent": true})))
 }
@@ -1698,7 +2045,7 @@ async fn logout(
             .into_response(),
         Err(error) => return Err(error.into()),
     };
-    set_cookie(&mut response, hosting.clear_session_cookie());
+    set_cookie(&mut response, hosting.clear_session_cookie(&headers));
     Ok(response)
 }
 
@@ -1772,7 +2119,9 @@ async fn request_email_otp(
 ) -> Result<Json<Value>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
-    hosting.request_email_otp(source, &request.email).await?;
+    hosting
+        .request_email_otp(source, &request.email, mail_locale(&headers))
+        .await?;
     Ok(Json(json!({ "sent": true })))
 }
 
@@ -1808,7 +2157,7 @@ async fn verify_email_otp(
                 body["url"] = json!(url);
             }
             let mut response = Json(body).into_response();
-            set_cookie(&mut response, hosting.session_cookie(&token));
+            set_cookie(&mut response, hosting.session_cookie(&headers, &token));
             Ok(response)
         }
         EmailOtpOutcome::Authenticator { challenge } => Ok(Json(json!({
@@ -1845,7 +2194,10 @@ async fn register_open(
         body["url"] = json!(url);
     }
     let mut response = (StatusCode::CREATED, Json(body)).into_response();
-    set_cookie(&mut response, hosting.session_cookie(&registered.token));
+    set_cookie(
+        &mut response,
+        hosting.session_cookie(&headers, &registered.token),
+    );
     Ok(response)
 }
 
@@ -1878,6 +2230,34 @@ async fn admin_update_admission(
         )
         .await?;
     Ok(Json(settings))
+}
+
+async fn admin_test_mail(
+    State(hosting): State<Arc<ControlPlane>>,
+    ConnectInfo(source): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    authed: HostAuthed,
+    Json(request): Json<MailTestRequest>,
+) -> Result<Json<MailTestResponse>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let operator = hosting
+        .require_fresh_operator(&authed.account, "only an Operator can test email delivery")
+        .await?;
+    let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
+    let locale = mail_locale(&headers);
+    match hosting
+        .send_test_mail(&operator, source, &request.to, locale)
+        .await
+    {
+        Ok(()) => Ok(Json(MailTestResponse { sent: true })),
+        Err(MailTestError::Unconfigured) => {
+            Err(HostingError::Message(super::EMAIL_UNCONFIGURED.to_owned()).into())
+        }
+        Err(MailTestError::Gateway { detail, .. }) => Err(HostApiError::bad_gateway(detail)),
+        Err(MailTestError::Hosting(error)) => Err(error.into()),
+    }
 }
 
 async fn admin_accounts(
@@ -2248,7 +2628,7 @@ async fn redeem_invitation(
         )
         .await?;
     let mut response = Json(account_json(&account)).into_response();
-    set_cookie(&mut response, hosting.session_cookie(&token));
+    set_cookie(&mut response, hosting.session_cookie(&headers, &token));
     Ok(response)
 }
 
@@ -2291,7 +2671,12 @@ async fn verify_space_invitation(
     require_origin(&headers, &hosting)?;
     let source = hosting.client_ip(source.ip(), &method, &uri, &headers);
     let verification_required = hosting
-        .request_space_invitation_code(source, &request.token, &request.email)
+        .request_space_invitation_code(
+            source,
+            &request.token,
+            &request.email,
+            mail_locale(&headers),
+        )
         .await?;
     Ok(Json(
         json!({"verification_required": verification_required}),
@@ -2335,7 +2720,10 @@ async fn register_space_invitation(
             session_token,
         } => {
             let mut response = Json(SpaceInvitationComplete { account, url }).into_response();
-            set_cookie(&mut response, hosting.session_cookie(&session_token));
+            set_cookie(
+                &mut response,
+                hosting.session_cookie(&headers, &session_token),
+            );
             Ok(response)
         }
         SpaceInvitationRegistration::NameTaken {
@@ -2356,7 +2744,10 @@ async fn register_space_invitation(
                 })),
             )
                 .into_response();
-            set_cookie(&mut response, hosting.session_cookie(&session_token));
+            set_cookie(
+                &mut response,
+                hosting.session_cookie(&headers, &session_token),
+            );
             Ok(response)
         }
         SpaceInvitationRegistration::Pending {
@@ -2372,7 +2763,10 @@ async fn register_space_invitation(
                 })),
             )
                 .into_response();
-            set_cookie(&mut response, hosting.session_cookie(&session_token));
+            set_cookie(
+                &mut response,
+                hosting.session_cookie(&headers, &session_token),
+            );
             Ok(response)
         }
     }

@@ -59,6 +59,11 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       ipcRenderer.on(CHANNELS.spacesChanged, listener);
       return () => ipcRenderer.removeListener(CHANNELS.spacesChanged, listener);
     },
+    onLayout: (callback) => {
+      const listener = (_event, layout) => callback(layout);
+      ipcRenderer.on(CHANNELS.spacesLayout, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.spacesLayout, listener);
+    },
   });
 
   contextBridge.exposeInMainWorld("nehaUpdater", {
@@ -79,7 +84,12 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
   });
 } else if (pageKind === "space") {
   contextBridge.exposeInMainWorld("nehaDesktop", {
-    openSpaces: (rect) => ipcRenderer.invoke(CHANNELS.spaceOpenPicker, rect),
+    openSpaces: (rect, locale) =>
+      ipcRenderer.invoke(
+        CHANNELS.spaceOpenPicker,
+        rect,
+        typeof locale === "string" ? locale : undefined,
+      ),
     getSpaceLabel: () => ipcRenderer.invoke(CHANNELS.spaceLabel),
     localComputerId: (candidateId) => ipcRenderer.invoke(CHANNELS.localComputerId, candidateId),
     // One-click Local Computer pairing: the main process derives the Space from

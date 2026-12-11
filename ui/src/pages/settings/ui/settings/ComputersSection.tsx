@@ -603,6 +603,41 @@ export default function ComputersSection(
                         </For>
                       </Show>
                     </span>
+                    {/* The Bot's own page edits grants; this inventory shows
+                        every granted path with its access level so an owner can
+                        see what the machine allows without opening each Bot. */}
+                    <Show
+                      when={
+                        computer.kind === "local" &&
+                        botsOn(computer).some(
+                          (bot) => bot.grants.length + (bot.read_grants?.length ?? 0) > 0,
+                        )
+                      }
+                    >
+                      <For each={botsOn(computer)}>
+                        {(bot) => (
+                          <Show when={bot.grants.length + (bot.read_grants?.length ?? 0) > 0}>
+                            <span class="row__meta mono">
+                              {t("settings.computers.access.paths", {
+                                name: bot.name,
+                                write:
+                                  bot.grants.length > 0
+                                    ? t("settings.computers.access.readWriteList", {
+                                        paths: bot.grants.join(", "),
+                                      })
+                                    : t("settings.computers.access.noPaths"),
+                                read:
+                                  (bot.read_grants?.length ?? 0) > 0
+                                    ? t("settings.computers.access.readOnlyList", {
+                                        paths: (bot.read_grants ?? []).join(", "),
+                                      })
+                                    : t("settings.computers.access.noPaths"),
+                              })}
+                            </span>
+                          </Show>
+                        )}
+                      </For>
+                    </Show>
                   </span>
                   <Show when={renaming() === computer.id}>
                     <fieldset

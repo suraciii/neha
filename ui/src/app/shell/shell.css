@@ -151,4 +151,36 @@
       display: flex;
     }
   }
+
+  /* The one home-screen hint after a phone's first browser connect: a quiet
+     group above the empty home surface, dismissible from the device. */
+  .connect-hint {
+    display: grid;
+    gap: var(--sp-2);
+    max-width: 38ch;
+    margin: 0 auto var(--sp-6);
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    text-align: left;
+  }
+
+  .connect-hint__text {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+
+  .connect-hint__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+
+  .connect-hint .btn {
+    justify-self: start;
+  }
 }

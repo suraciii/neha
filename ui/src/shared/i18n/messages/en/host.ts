@@ -217,6 +217,10 @@ const host = {
   "host.admin.tabs.spaces": "Spaces",
   "host.admin.tabs_label": "Admin sections",
   "host.admin.title": "Admin",
+  "host.admin.verify.action": "Verify email",
+  "host.admin.verify.hint":
+    "Password reset and Account recovery start from this address. Verify it now so you are not locked out of your own Deployment.",
+  "host.admin.verify.title": "Verify your Operator email",
   "host.create.action": "Make Space",
   "host.create.address": "Address",
   "host.create.address_hint": "Leave blank to choose one",

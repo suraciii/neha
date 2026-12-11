@@ -14,6 +14,7 @@ import {
   type HostAccount,
   type RecordEvent,
 } from "@/shared/api";
+import { browserLocation } from "@/shared/lib/navigation";
 import { space } from "@/test/fakeSpace";
 import {
   button,
@@ -567,6 +568,78 @@ describe("App startup", () => {
     } finally {
       space.refuse = {};
       if (original) Element.prototype.scrollIntoView = original;
+      history.replaceState({}, "", "/");
+    }
+  });
+
+  it("renders the phone's connect entry without booting the workspace", async () => {
+    history.replaceState({}, "", "/connect?pair=nonce-1");
+    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+      ...config,
+      deployment_mode: "local",
+      external_origin: "https://phone.example.test",
+      space_name: "Ada Studio",
+    });
+    const me = vi.spyOn(api, "me");
+    const start = vi.spyOn(api, "connectStart").mockResolvedValue({
+      device: "device-1",
+      code: "abcd1234",
+      expires_in: 900,
+      interval: 30,
+    });
+    vi.spyOn(api, "connectPoll").mockResolvedValue({ status: "pending" });
+    const view = render(() => <App />);
+    try {
+      await waitFor(() =>
+        expect(
+          view.getByRole("button", { name: "Request a connection to this device" }),
+        ).toBeTruthy(),
+      );
+      expect(me).not.toHaveBeenCalled();
+      expect(space.asked).not.toContain("bot_list");
+      expect(view.getByText("Connecting to Ada Studio")).toBeTruthy();
+      fireEvent.click(view.getByRole("button", { name: "Request a connection to this device" }));
+      await waitFor(() => expect(start).toHaveBeenCalledWith("nonce-1"));
+    } finally {
+      history.replaceState({}, "", "/");
+    }
+  });
+
+  it("renders the phone's connect entry when the deployment configuration fails", async () => {
+    history.replaceState({}, "", "/connect?pair=nonce-1");
+    vi.spyOn(api, "deploymentConfig").mockRejectedValue(new TypeError("unreachable"));
+    const me = vi.spyOn(api, "me");
+    const view = render(() => <App />);
+    try {
+      await waitFor(() =>
+        expect(
+          view.getByRole("button", { name: "Request a connection to this device" }),
+        ).toBeTruthy(),
+      );
+      // With no configuration the page still names the neutral title and never
+      // opens the workspace's command socket.
+      expect(view.getByText("Connecting to Neha")).toBeTruthy();
+      expect(view.container.querySelector(".offline")).toBeNull();
+      expect(me).not.toHaveBeenCalled();
+    } finally {
+      history.replaceState({}, "", "/");
+    }
+  });
+
+  it("sends a signed-in browser from /connect to the workspace", async () => {
+    history.replaceState({}, "", "/connect?pair=nonce-1");
+    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
+      ...config,
+      account: hostAccount,
+      deployment_mode: "local",
+      external_origin: "https://phone.example.test",
+    });
+    const replace = vi.spyOn(browserLocation, "replace").mockImplementation(() => {});
+    const view = render(() => <App />);
+    try {
+      await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
+      expect(view.container.querySelector(".auth")).toBeNull();
+    } finally {
       history.replaceState({}, "", "/");
     }
   });

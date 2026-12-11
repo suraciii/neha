@@ -127,7 +127,9 @@ The bounds of a Plan and the no-change rule for a write that passes one follow [
 
 The `plan` tool's description tells the Model to update an entry when it finishes, and that not every action needs an entry.
 
-Before each ordinary run step request, the current Plan enters the system prompt, rebuilt from the record. The prompt has a stable part and a per-request part; the Plan is the first line of the per-request part. A later capability adds per-step lines after it.
+A Run's system prompt is built once when the Run starts, and every ordinary step request of that Run sends it byte for byte. The Plan the Run started with enters the prompt; a `plan` call's arguments and its recorded result stay in the history, so the Model reads every later state without the prompt changing.
+
+A compaction rebuilds the prompt from the record, and the request after it reads the newest memory and Plan.
 
 ## Waiting and resuming
 
@@ -143,7 +145,7 @@ A run that yields to a User's control records `neha.run.waiting` with reason `co
 
 The end of a wait is recorded as `neha.run.resumed` with reason `control`, `takeover_accepted`, or `takeover_declined`, and the sentence its first request reads. A run whose wait has a resume after it is not waiting: a later approval or a later wait replays as the run's own Event.
 
-A resumed run reads one sentence in its first request: the User has finished using the screen and it takes a fresh screenshot, or the User declined to take control and it continues another way. The sentence is read once, and a later request keeps only the rebuilt prompt.
+A resumed run reads one sentence in its first request: the User has finished using the screen and it takes a fresh screenshot, or the User declined to take control and it continues another way. The sentence rides that request's projection only: it never enters the system prompt, and a later request does not read it again.
 
 A `screen_act` batch with `observe` true, the default, captures a trailing screenshot after its last action. A `screen_act` call that returns that screenshot updates the Run's observed screen generation. When `observe_before_input` is set, the Space MUST refuse `screen_act` before its first step until a built-in `screenshot` succeeds.
 
@@ -251,9 +253,11 @@ A skill's script asks before its first run for the Acting User and that script o
 
 Space management writes use `ApprovalReason::SpaceManagement`. Read calls bypass the Approval gate after the same authority check. A write records its ordinary Action and Approval before any command handler runs.
 
-In an attended Run, a reversible management write runs without asking. That covers creating a Bot or a Group, subscribing a Bot, changing a Bot's name, Model, or thinking level, and adding or removing the User's own Bots.
+In an attended private Chat, a reversible management write runs without asking. That covers creating a Bot or a Group, subscribing a Bot, changing a Bot's name, Model, or thinking level, and adding or removing the User's own Bots.
 
-A destructive write, a change to instructions, a Group grant change, and adding another human User to a Group always ask. An unattended Run asks for every management write.
+An attended Group asks for every management write a lasting Allow rule does not already cover, whatever the approval mode. A destructive write, a change to instructions, a Group grant change, and adding or removing another human User to a Group always ask.
+
+An unattended Run asks for every management write, or lets a configured Auto review judge a routine one. The boundary actions above always ask.
 
 The management tools are conditional built-ins: `tools::specs()` keeps its ordinary default set, and an authorized Run extends that set once with the management schemas and the matching prompt guide. A Model call to an unoffered management tool is refused before dispatch.
 
@@ -263,7 +267,7 @@ A restart that lost `ActionFinished` records the committed result as the Action'
 
 The tools construct a `CommandContext` through the shared `CommandPlane` and call the same Bot and Group handlers as the command surface. They do not duplicate ownership checks, event validation, or lock ordering.
 
-A management Approval has no lasting scope for deletion, a Model or thinking change, an instructions change, a Group grant change, or adding another human User. The command handler and projection both refuse `lasting=true` for those cards.
+A management Approval has no lasting scope for deletion, a Model or thinking change, an instructions change, a Group grant change, or adding or removing another human User. The command handler and projection both refuse `lasting=true` for those cards.
 
 A card an Ask rule raises MAY derive a tool-only Allow rule. A User MAY add an Ask or Allow rule for a management tool, and an Allow rule never covers deletion, a Group grant change, an instructions change, a Model or thinking change, or a Run no User started.
 
@@ -373,6 +377,8 @@ An entry that a write replaces is superseded: it applies to nothing and enters n
 
 The built-in loop offers `remember`, `forget`, `list_memories`, `search_history`, and `read_history`. `remember` writes one entry from `kind` and `text`; the conversation decides its scope, and a recorded call MAY name that scope. `remember` MAY name one or more entries it replaces.
 
+`remember` refuses a private-key block or a high-confidence API-key prefix and answers with a refusal that names the Vault. `memory_save` does not refuse it: a User's own save is not a Model tool call.
+
 The memory prompt names the history tools and tells the Model that a `note` keeps only a lasting fact across conversations.
 
 `forget` removes the entries an id or a text names, and `list_memories` reads the entries that apply to the request. A call that names another scope changes no entry.
@@ -381,7 +387,9 @@ The memory prompt names the history tools and tells the Model that a `note` keep
 
 `remember` names its targets by id, and each target is an entry of the same Bot that still applies and that the Acting User can remove. A call with a target that is absent, superseded, or not removable changes no Memory entry.
 
-A memory write is a record Event and needs no approval. It records `neha.memory.added`, a removal records `neha.memory.removed`, and [Space](../space/design.md#memory-events) owns those kinds. A memory read records no entry change; its answer is still a record Event.
+A memory write is a record Event. A clean Run's write needs no approval, and a tainted Run's write MAY go to Auto review. It records `neha.memory.added`, a removal records `neha.memory.removed`, and [Space](../space/design.md#memory-events) owns those kinds.
+
+A memory read records no entry change; its answer is still a record Event.
 
 A memory tool is a Record operation and not an Action: it never reaches the Computer, no unknown-action recovery applies to it, and no approval or Ask or Allow rule covers it.
 
@@ -401,19 +409,29 @@ The byte limit of each kind, the refusal of a write that passes it, and the all-
 
 A `remember` result names the entry's id, kind, and scope, and the capacity left for that kind. A `forget` result names the entries it removed.
 
-The system prompt is rebuilt for every request from the entries that apply to the Acting User and the conversation. The same record and request give the same prompt.
+The system prompt is built when the Run starts from the entries that apply to the Acting User and the conversation, and the same record and request give the same prompt. A later Run in the same conversation reads the same prefix. The prompt stays byte-identical across the Run's steps, and a compaction rebuilds it from the record.
 
 A Group request injects the Bot's instructions, Group memory, skills, and File and Page instructions. It excludes private Chat history and `owner` and `user` Memory.
 
-The prompt states the Bot's identity, its instructions, then the skills and the File, Page, memory-tool, Group-context, token, and shared-folder instructions, then the memory entries, and then the current Plan.
+The prompt states the Bot's identity, its instructions, then the skills and the File, Page, memory-tool, Group-context, token, and shared-folder instructions, then the memory entries, and then the Plan the Run started with.
 
 The memory entries are the Guidelines (`rule`) and the Notes (`note`) under a label that marks them as data; each names its id and date. A Chat receives only entries scoped to that Chat.
 
 A Group Run replays only its Thread's Root and Replies. Its Group tools read the same Group's other Threads, and private Chat history enters no Group context.
 
-A Board Task Run with completed needs reads one pointer line per completed prerequisite: its Task id, Thread id, and the Thread root's preview. The list carries no reply text, and the Bot reads details with `group_read`.
+A Board Task Run with completed needs reads one pointer line per completed prerequisite: its Task id, Thread id, and the Thread root's preview. The list travels in the Run's triggering User Message, not its system prompt, so consecutive Runs in one conversation share one prompt prefix. It carries no reply text, and the Bot reads details with `group_read`.
 
 The prompt names `../shared/` as the shared folder when the Run's Computer is a shared Hosted Computer.
+
+### Prompt cache
+
+Every Model request keeps its stable prefix cacheable. An Anthropic Messages request carries at most two cache breakpoints: one on the system instruction, which also covers the tool table before it, and one on the last message content block that can carry a marker. A request whose messages hold no such block carries the system breakpoint alone.
+
+An OpenAI-family request carries one deterministic cache key per Bot, Conversation, and Thread. The key is a truncated SHA-256 digest of those identifiers and contains no User text.
+
+A Chat Completions request carries it only when its base address is the public OpenAI endpoint: another compatible server MAY refuse an unknown top-level field. A Responses request carries it to every base address and removes it when the endpoint rejects it.
+
+A private note-flush request reuses the Run's cache key and tool table with the Model's tool choice disabled. An endpoint that refuses the tool choice gets one retry without tools, so a cache optimization never blocks a compaction.
 
 ### History tools
 
@@ -463,7 +481,9 @@ A Chat Run is offered neither tool. A Subagent reads the parent's Group under th
 
 `canvas_read` and `canvas_edit` follow the same boundary. An edit MUST name `expected_revision`; a stale revision, an `old_text` that does not appear exactly once, or content over 64 KiB is a tool result and changes nothing. A Subagent is offered `canvas_read` only.
 
-The static Group guidance names the Group context and Canvas tools and carries no Group text or revision. A Group change therefore leaves the prompt prefix stable.
+The static Group guidance names the Group context and Canvas tools and states the one silence rule every Group Run reads: a Run MAY answer `NO_REPLY` only when the Message did not address it and it produced no visible action.
+
+The guidance carries no Group text, revision, or per-Run silence state, so a Group change and an unaddressed Run leave the prompt prefix stable.
 
 ### Pruning and compaction
 
@@ -563,7 +583,7 @@ A child Run writes under the Bot's gate but has its own lane marker; the main St
 
 Unlike a Memory answer, it names the exact answer a parent tool call returned, including a refusal or a list.
 
-The parent's `Recorder::deliveries` returns every finished child Run that no main Run has read, taken from the projection. `neha.run.reply.consumed_deliveries` records the child Run identifiers the request read.
+The parent's `Recorder::deliveries` returns every finished child Run that no main Run has read, taken from the projection. `neha.run.reply.consumed_deliveries` records the child Run identifiers the request read. Reading a delivery taints the Run; `run_tainted` rebuilds that flag from the replies' `consumed_deliveries`, so a restart cannot launder it after the child leaves Hot.
 
 When no main Run is working the Chat or Group, one `subagent_delivery` Run is queued; a second finished child joins it instead of queueing another. The delivery is a projection, not a separate event.
 
@@ -601,4 +621,3 @@ A Handoff from one Bot to another carries the authority of the User the first Bo
 - The Model does not ask for an approval on its own; only a built-in trigger or a lasting Ask rule asks.
 - Cancelling an approval is not yet available.
 - An independent reviewer of approvals is not yet specified.
-- A Group conversation does not compact yet.

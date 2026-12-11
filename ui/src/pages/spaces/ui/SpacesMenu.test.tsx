@@ -98,8 +98,9 @@ describe("the Spaces picker", () => {
         title.textContent?.trim(),
       ),
     ).toEqual(["On this computer", "Hosted Spaces"]);
-    // A saved Space's host is machine data under its name; the waits and the
-    // offline state sit on the right.
+    // A local Space shows a quiet semantic subtitle instead of an internal
+    // loopback hostname; remote Spaces show their host under the name.
+    expect(rows(view)[0]?.querySelector(".spacelist__host")?.textContent).toBe("Local");
     expect(rows(view)[1]?.querySelector(".spacelist__host")?.textContent).toBe("acme.example");
     expect(rows(view)[1]?.querySelector(".spacelist__waiting")?.textContent).toBe("2 waiting");
     expect(rows(view)[2]?.querySelector(".spacelist__offline")?.textContent).toBe("Offline");
@@ -147,6 +148,45 @@ describe("the Spaces picker", () => {
 
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
     expect(api.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes when pressing the transparent backdrop outside the panel, not inside it", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    const panel = view.container.querySelector<HTMLElement>(".spaces");
+    const backdrop = view.container.querySelector<HTMLElement>(".spaces-backdrop");
+    if (!panel || !backdrop) throw new Error("missing spaces backdrop or panel");
+
+    flush(() => fireEvent.pointerDown(panel));
+    expect(api.close).not.toHaveBeenCalled();
+
+    flush(() => fireEvent.pointerDown(backdrop));
+    expect(api.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("tracks panel position updates pushed from the desktop shell", async () => {
+    let pushLayout:
+      | ((layout: { x: number; y: number; width: number; height: number }) => void)
+      | null = null;
+    const api = {
+      ...picker(),
+      onLayout: vi.fn((cb) => {
+        pushLayout = cb;
+        return () => {};
+      }),
+    };
+    (window as Window).nehaSpaces = api;
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+
+    flush(() => pushLayout?.({ x: 48, y: 54, width: 320, height: 420 }));
+    const panel = view.container.querySelector<HTMLElement>(".spaces");
+    expect(panel?.style.left).toBe("48px");
+    expect(panel?.style.top).toBe("54px");
+    expect(panel?.style.width).toBe("320px");
+    expect(panel?.style.maxHeight).toBe("420px");
   });
 
   it("moves between rows with the arrow keys and opens the row it lands on", async () => {

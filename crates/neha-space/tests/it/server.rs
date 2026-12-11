@@ -3466,17 +3466,27 @@ fn bot_update(
 }
 
 /// Returns the one `neha.run.access` event an event names.
+///
+/// The Run starts asynchronously after the message command answers, so a
+/// loaded machine can look before the start and its access event land. Wait
+/// for the record instead of sampling it once.
 async fn run_access_event(running: &Running, run: Id) -> neha::record::Event {
-    running
-        .test_fields()
-        .store
-        .events_from(Seq::ZERO, 100_000)
-        .await
-        .unwrap()
-        .events
-        .into_iter()
-        .find(|event| event.kind == EventKind::RunAccess && event.data["run"] == json!(run))
-        .unwrap_or_else(|| panic!("run {run} recorded no access"))
+    for _ in 0..300 {
+        let found = running
+            .test_fields()
+            .store
+            .events_from(Seq::ZERO, 100_000)
+            .await
+            .unwrap()
+            .events
+            .into_iter()
+            .find(|event| event.kind == EventKind::RunAccess && event.data["run"] == json!(run));
+        if let Some(event) = found {
+            return event;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("run {run} recorded no access")
 }
 
 /// Answers the next action a fake Computer receives.
@@ -4641,6 +4651,23 @@ fn system_text(request: &Value) -> String {
                 .iter()
                 .filter(|message| message["role"] == "system")
                 .map(|message| message["content"].as_str().unwrap_or_default().to_owned())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+/// The text of every Message in one recorded Model request.
+///
+/// A one-shot sentence rides the request projection rather than the system
+/// prompt, so a test that looks for it reads the whole request.
+fn request_text(request: &Value) -> String {
+    request["messages"]
+        .as_array()
+        .map(|messages| {
+            messages
+                .iter()
+                .filter_map(|message| message["content"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n")
         })

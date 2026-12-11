@@ -115,6 +115,10 @@ interface BotPanelProps {
   onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
   onGrantAdd: (path: string) => void | Promise<void>;
   onGrantRemove: (path: string) => void | Promise<void>;
+  // Read-only grants: the folder is readable by the Bot's shell but never
+  // writable, and a lasting answer stores it in the Bot's read_grants.
+  onReadGrantAdd: (path: string) => void | Promise<void>;
+  onReadGrantRemove: (path: string) => void | Promise<void>;
   onFullAccess: (on: boolean) => void | Promise<void>;
   onMove: (computer: string) => void | Promise<void>;
   onReset: () => void | Promise<void>;
@@ -531,6 +535,13 @@ export default function BotPanel(props: BotPanelProps) {
     patch({ grant: "" });
   }
 
+  async function readGrant() {
+    const path = draft().readGrant.trim();
+    if (path === "" || props.busy) return;
+    await props.onReadGrantAdd(path);
+    patch({ readGrant: "" });
+  }
+
   // Widening access asks for the owner's answer, so the switch only shows the
   // risk; taking it away needs no answer.
   async function fullAccess(on: boolean) {
@@ -736,12 +747,15 @@ export default function BotPanel(props: BotPanelProps) {
                   armedFull={() => draft().armedFull}
                   fullWanted={() => draft().fullWanted}
                   grant={() => draft().grant}
+                  readGrant={() => draft().readGrant}
                   patch={patch}
                   move={move}
                   reset={reset}
                   fullAccess={fullAccess}
                   addGrant={grant}
+                  addReadGrant={readGrant}
                   onGrantRemove={props.onGrantRemove}
+                  onReadGrantRemove={props.onReadGrantRemove}
                 />
               </div>
 

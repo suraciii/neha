@@ -934,39 +934,11 @@
     font-weight: 600;
   }
 
-  /* One card, two ways in: the choice stays quiet and the chosen way wears the
-   selected fill. */
+  /* One card, two ways in: standard segmented control for catalog vs custom. */
 
   .provider-modes {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-1);
+    display: inline-flex;
     min-width: 0;
-    margin: 0;
-    padding: 0;
-    border: 0;
-  }
-
-  .provider-mode {
-    min-height: 32px;
-    padding: 0 10px;
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
-  }
-
-  .provider-mode:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .provider-mode[aria-pressed="true"] {
-    background: var(--accent-soft);
-    color: var(--ink);
   }
 
   /* One theme choice in the Appearance section: a row the whole label answers,

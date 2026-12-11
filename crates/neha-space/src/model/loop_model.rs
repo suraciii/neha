@@ -33,6 +33,8 @@ pub struct SpaceModel<'a> {
     reads_images: bool,
     budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
     meter: Option<Arc<dyn UsageMeter>>,
+    /// The stable cache-affinity key this Conversation sends.
+    cache_key: Option<String>,
 }
 
 impl<'a> SpaceModel<'a> {
@@ -61,6 +63,7 @@ impl<'a> SpaceModel<'a> {
             reads_images: true,
             budget: None,
             meter: None,
+            cache_key: None,
         }
     }
 
@@ -85,6 +88,17 @@ impl<'a> SpaceModel<'a> {
     #[must_use]
     pub fn with_usage_meter(mut self, meter: Arc<dyn UsageMeter>) -> Self {
         self.meter = Some(meter);
+        self
+    }
+
+    /// Sends one stable cache-affinity key across this Conversation's calls.
+    ///
+    /// The key names no User text; the Run derives it from the Bot, the Chat,
+    /// and the Thread, so every step and every later Run in the same place
+    /// keeps the Provider-side cache routed the same way.
+    #[must_use]
+    pub fn with_cache_key(mut self, cache_key: Option<String>) -> Self {
+        self.cache_key = cache_key;
         self
     }
 }
@@ -194,6 +208,8 @@ impl neha_loop::Model for SpaceModel<'_> {
                 thinking_map: self.thinking.as_ref(),
                 continuation: request.continuation,
                 allow_empty: request.allow_empty,
+                cache_key: self.cache_key.clone(),
+                disable_tools: request.disable_tools,
             };
             let meter_ref = self.meter.as_deref();
             let outcome = self
@@ -315,6 +331,7 @@ mod tests {
             thinking: None,
             continuation: None,
             allow_empty: false,
+            disable_tools: false,
         }
     }
 

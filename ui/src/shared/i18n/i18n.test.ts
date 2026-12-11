@@ -324,6 +324,7 @@ describe("i18n", () => {
       "host.admin.spaces.id",
       "runDetails.duration.hours",
       "runDetails.duration.minutes",
+      "settings.account.phone.manualPlaceholder",
       "settings.computers.add.placeholder",
       "settings.providers.addModel.placeholder",
       "spaces.add.placeholder",

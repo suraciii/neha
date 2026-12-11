@@ -17,12 +17,14 @@
 //! directory through `SpaceBackend` and never reads its Vault or File bytes.
 
 pub mod address;
+mod connect;
 mod control;
 mod control_plane;
 mod credits;
 mod delegated_models;
 mod directory;
 mod key;
+pub(crate) mod mail;
 mod membership;
 mod providers;
 mod recovery;
@@ -65,7 +67,7 @@ use crate::proxy::ProxyConfig;
 use crate::server::ServerError;
 use crate::space_backend::{SpaceBackend, SpaceBackendError, SqliteSpaceBackend};
 
-pub(crate) use control_plane::ControlPlane;
+pub(crate) use control_plane::{ControlPlane, HostOriginKind};
 pub(crate) use runtime::SpaceRuntime;
 pub use runtime::local_domain;
 pub(crate) use transport::SharedTransport;
@@ -86,10 +88,12 @@ pub use routes::{
     AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse, AdminCatalogResponse,
     AdminModelUpdatedResponse, AdminModelsResponse, AdminPreviewModelsResponse,
     AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
-    AuthenticatorSetup, BillingConfigResponse, CreatedInvitation, CreatedSpaceInvitation,
-    CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe, HostSpaceMemberView,
-    HostSpaceMembersResponse, InvitationsResponse, SessionView, SpaceInvitationComplete,
-    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
+    AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
+    BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
+    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, HostMe,
+    HostSpaceMemberView, HostSpaceMembersResponse, InvitationsResponse, MailTestResponse,
+    SessionView, SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse,
+    UrlResponse,
 };
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,
@@ -229,6 +233,10 @@ pub struct Config {
     pub domain: String,
     /// The root domain's origin, such as `https://neha.surac.cloud`.
     pub origin: String,
+    /// The external HTTPS origin a Local Space also serves, when its operator
+    /// put a trusted TLS proxy in front of it. Always `None` for Hosted
+    /// deployments, whose `origin` already is their public origin.
+    pub external_origin: Option<String>,
     /// The built browser client directory.
     pub ui: Option<PathBuf>,
     /// Whether this process serves a multi-Space deployment.

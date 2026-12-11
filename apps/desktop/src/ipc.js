@@ -227,14 +227,23 @@ function registerIpc() {
   });
 
   // A Space page's own narrow methods.
-  ipcMain.handle(CHANNELS.spaceOpenPicker, (event, rect) => {
+  ipcMain.handle(CHANNELS.spaceOpenPicker, (event, rect, locale) => {
     const key = ctx.keyOf(event.sender);
     if (key === null) return;
+    if (ctx.pickerOpen) {
+      ctx.closePicker();
+      return;
+    }
     const anchor =
       rect && Number.isFinite(rect.x) && Number.isFinite(rect.y)
-        ? { x: Math.round(rect.x), y: Math.round(rect.y), height: Math.round(rect.height ?? 0) }
+        ? {
+            x: Math.round(rect.x),
+            y: Math.round(rect.y),
+            height: Number.isFinite(rect.height) ? Math.round(rect.height) : 0,
+          }
         : null;
-    void ctx.openPicker(anchor);
+    const safeLocale = locale === "en-US" || locale === "zh-CN" ? locale : null;
+    void ctx.openPicker(anchor, safeLocale);
   });
 
   ipcMain.handle(CHANNELS.spaceLabel, (event) => {

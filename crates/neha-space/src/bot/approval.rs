@@ -1037,7 +1037,7 @@ pub(super) fn folder_holds_denied(
         isolation
             .denied
             .iter()
-            .any(|denied| path_is_within(denied, folder, style))
+            .any(|denied| within_root(denied, folder, style, isolation.case_insensitive))
     })
 }
 
@@ -1138,6 +1138,11 @@ pub(crate) fn read_grant_for(target: ReadTarget<'_>) -> ReadDecision {
     let Some(isolation) = isolation else {
         return ReadDecision::Allowed;
     };
+    // A machine whose file system folds ASCII case names one directory under
+    // either spelling. Every comparison below follows that rule, so a
+    // protected store is refused, and an allowed root covers a read, whichever
+    // spelling the Model used.
+    let case_insensitive = isolation.case_insensitive;
     // Only the two file reads ask. A write has its own grant card, and a
     // shell names no path the Space could judge.
     if call.tool != neha_loop::tools::READ_FILE && call.tool != neha_loop::tools::LIST_FILES {
@@ -1187,22 +1192,22 @@ pub(crate) fn read_grant_for(target: ReadTarget<'_>) -> ReadDecision {
     };
 
     // Everything the machine already lets this Bot read asks nothing.
-    if under_grants(&resolved, &access.grants, style)
-        || under_grants(&resolved, &access.read_grants, style)
+    if under_grants_matching(&resolved, &access.grants, style, case_insensitive)
+        || under_grants_matching(&resolved, &access.read_grants, style, case_insensitive)
         || bot_folder
             .as_ref()
-            .is_some_and(|folder| path_is_within(&resolved, folder, style))
+            .is_some_and(|folder| within_root(&resolved, folder, style, case_insensitive))
         || recorded_cwd
             .as_ref()
-            .is_some_and(|cwd| path_is_within(&resolved, cwd, style))
+            .is_some_and(|cwd| within_root(&resolved, cwd, style, case_insensitive))
         || isolation
             .toolchain
             .iter()
-            .any(|root| path_is_within(&resolved, root, style))
+            .any(|root| within_root(&resolved, root, style, case_insensitive))
         || isolation
             .system
             .iter()
-            .any(|root| path_is_within(&resolved, root, style))
+            .any(|root| within_root(&resolved, root, style, case_insensitive))
     {
         return ReadDecision::Allowed;
     }
@@ -1212,7 +1217,7 @@ pub(crate) fn read_grant_for(target: ReadTarget<'_>) -> ReadDecision {
     if isolation
         .denied
         .iter()
-        .any(|root| path_is_within(&resolved, root, style))
+        .any(|root| within_root(&resolved, root, style, case_insensitive))
     {
         // The daemon's file tools answer a hidden, denied, or protected path
         // with this sentence. Keep it here too: the Space refuses the read
@@ -1267,6 +1272,32 @@ fn under_grants(path: &str, grants: &[String], style: PathStyle) -> bool {
     grants
         .iter()
         .any(|grant| under_root_for(path, grant, style))
+}
+
+/// Returns whether a path lies in one root, folding ASCII case when the
+/// machine's file system does.
+fn within_root(path: &str, root: &str, style: PathStyle, case_insensitive: bool) -> bool {
+    if case_insensitive && style == PathStyle::Posix {
+        path_is_within(
+            &path.to_ascii_lowercase(),
+            &root.to_ascii_lowercase(),
+            style,
+        )
+    } else {
+        path_is_within(path, root, style)
+    }
+}
+
+/// The [`within_root`] rule over a list of granted folders.
+fn under_grants_matching(
+    path: &str,
+    grants: &[String],
+    style: PathStyle,
+    case_insensitive: bool,
+) -> bool {
+    grants
+        .iter()
+        .any(|grant| within_root(path, grant, style, case_insensitive))
 }
 
 /// Escapes control characters so a card cannot hide or rewrite itself.
@@ -1696,6 +1727,7 @@ mod read_tests {
                 "/home/ada/.ssh".to_owned(),
                 "/home/ada/.config/neha".to_owned(),
             ],
+            case_insensitive: false,
         }
     }
 
@@ -1893,6 +1925,63 @@ mod read_tests {
                 other => panic!("{path} must be refused, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_case_insensitive_machine_refuses_a_protected_store_under_any_spelling() {
+        // macOS APFS names `~/.SSH` and `~/.ssh` one directory, and
+        // `~/LIBRARY/Keychains` and `~/Library/Keychains` likewise. The Space
+        // must refuse both before writing a card the machine would only deny.
+        let mac = neha_computer::channel::ReadIsolationReport {
+            workspace: Some("/Users/ada/Neha".to_owned()),
+            home: Some("/Users/ada".to_owned()),
+            toolchain: vec!["/Users/ada/.rustup/toolchains".to_owned()],
+            system: vec!["/usr".to_owned(), "/etc".to_owned()],
+            denied: vec![
+                "/Users/ada/.ssh".to_owned(),
+                "/Users/ada/Library/Keychains".to_owned(),
+            ],
+            case_insensitive: true,
+        };
+        for path in [
+            "/Users/ada/.SSH/id_ed25519",
+            "/Users/ada/LIBRARY/Keychains/login.keychain-db",
+        ] {
+            match decide(&access(), None, &call("read_file", path), &mac) {
+                ReadDecision::Refused(reason) => {
+                    assert!(reason.ends_with(path), "{reason}");
+                }
+                other => panic!("{path} must be refused, got {other:?}"),
+            }
+        }
+        // A case-sensitive machine keeps the spellings apart: the same read
+        // asks for the folder instead of being refused outright.
+        let linux = neha_computer::channel::ReadIsolationReport {
+            case_insensitive: false,
+            ..mac.clone()
+        };
+        assert!(matches!(
+            decide(
+                &access(),
+                None,
+                &call("read_file", "/Users/ada/.SSH/id_ed25519"),
+                &linux
+            ),
+            ReadDecision::Ask { .. }
+        ));
+        // A grant spelled in another case still covers a read on the
+        // case-insensitive machine, so no spurious card is raised.
+        let mut granting = access();
+        granting.read_grants.push("/Users/ada/Documents".to_owned());
+        assert_eq!(
+            decide(
+                &granting,
+                None,
+                &call("read_file", "/Users/ada/DOCUMENTS/notes.txt"),
+                &mac
+            ),
+            ReadDecision::Allowed
+        );
     }
 
     #[test]

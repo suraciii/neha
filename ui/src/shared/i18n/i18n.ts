@@ -55,7 +55,8 @@ function initialLocale(): Locale {
   return language.toLowerCase().startsWith("zh") ? "zh-CN" : "en-US";
 }
 
-const [locale, setLocaleSignal] = createSignal<Locale>(initialLocale());
+let activeLocale: Locale = initialLocale();
+const [locale, setLocaleSignal] = createSignal<Locale>(activeLocale);
 // Moves when a language's chunk lands, so a view that rendered before the
 // chunk arrived re-reads the copy it shows.
 const [catalogVersion, setCatalogVersion] = createSignal(0);
@@ -90,7 +91,7 @@ async function loadDomain(language: Locale, domain: CatalogDomain): Promise<void
 // renders them. Every caller awaits this; a language chunk loads only once.
 export async function useCatalogs(...domains: CatalogDomain[]): Promise<void> {
   usedDomains = domains;
-  await Promise.all(domains.map((domain) => loadDomain(locale(), domain)));
+  await Promise.all(domains.map((domain) => loadDomain(activeLocale, domain)));
   setCatalogVersion((version) => version + 1);
 }
 
@@ -104,6 +105,7 @@ export async function loadAllCatalogs(language: Locale): Promise<void> {
 }
 
 export function setLocale(value: Locale) {
+  activeLocale = value;
   setLocaleSignal(value);
   applyLanguage(value);
   try {
@@ -119,7 +121,7 @@ export function setLocale(value: Locale) {
 }
 
 export function toggleLocale() {
-  setLocale(locale() === "en-US" ? "zh-CN" : "en-US");
+  setLocale(activeLocale === "en-US" ? "zh-CN" : "en-US");
 }
 
 function interpolate(template: string, params?: Record<string, string | number>): string {

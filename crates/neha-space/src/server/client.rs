@@ -12,7 +12,7 @@ use neha::error::ErrorCode;
 
 use crate::identity::Account;
 
-use super::{ApiError, SpaceServer, is_browser_authority, same_authority, split_authority};
+use super::{ApiError, SpaceServer, browser_origin, resolve, same_authority, split_authority};
 
 pub(super) async fn client_file(
     State(server): State<Arc<SpaceServer>>,
@@ -20,12 +20,15 @@ pub(super) async fn client_file(
     uri: Uri,
 ) -> Response {
     let host = headers.get(HOST).and_then(|value| value.to_str().ok());
-    if !host.is_some_and(|host| is_browser_authority(&server, host)) {
+    if !host.is_some_and(|host| browser_origin(&server, host).is_some()) {
         let port = host
             .and_then(split_authority)
             .and_then(|(_, port)| port)
             .map(|port| format!(":{port}"))
             .unwrap_or_default();
+        // A loopback alias redirects to this Space's stable browser origin so
+        // the page and its cookie share one host; a request for a foreign Host
+        // never reaches this branch (the guard refuses it first).
         let base = server
             .public_url
             .clone()
@@ -280,8 +283,9 @@ pub(super) fn browser_request(server: &SpaceServer, headers: &HeaderMap) -> bool
     let host = headers.get(HOST).and_then(|value| value.to_str().ok());
     origin.is_some_and(|origin| {
         host.is_some_and(|host| {
-            is_browser_authority(server, host)
-                && same_authority(origin, host, server.browser_scheme())
+            resolve(server, host).is_some_and(|resolved| {
+                resolved.is_browser() && same_authority(origin, host, resolved.scheme)
+            })
         })
     })
 }
@@ -295,15 +299,9 @@ pub(super) fn browser_request(server: &SpaceServer, headers: &HeaderMap) -> bool
 /// Host names the Space's own browser hostname, so another site cannot borrow
 /// the session.
 pub(super) async fn browser_session(server: &SpaceServer, headers: &HeaderMap) -> Option<Account> {
-    let browser_host = headers
-        .get(HOST)
-        .and_then(|value| value.to_str().ok())
-        .and_then(split_authority)
-        .is_some_and(|(host, _)| host.eq_ignore_ascii_case(&server.browser_host));
-    if !browser_host {
-        return None;
-    }
-    let token = cookie_token(headers, &server.session_cookie)?;
+    let host = headers.get(HOST).and_then(|value| value.to_str().ok());
+    let origin = host.and_then(|host| browser_origin(server, host))?;
+    let token = cookie_token(headers, &origin.cookie_name)?;
     server
         .authenticate_token(token)
         .await
@@ -330,14 +328,13 @@ impl FromRequestParts<Arc<SpaceServer>> for Authed {
         let token = match crate::credentials::request_credential(&parts.headers) {
             Ok(Some(token)) => token,
             Ok(None) => {
-                let browser_host = parts
+                let origin = parts
                     .headers
                     .get(HOST)
                     .and_then(|value| value.to_str().ok())
-                    .is_some_and(|host| is_browser_authority(server, host));
-                browser_host
-                    .then(|| cookie_token(&parts.headers, &server.session_cookie))
-                    .flatten()
+                    .and_then(|host| browser_origin(server, host));
+                origin
+                    .and_then(|origin| cookie_token(&parts.headers, &origin.cookie_name))
                     .ok_or_else(|| {
                         ApiError::new(
                             StatusCode::UNAUTHORIZED,

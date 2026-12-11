@@ -20,6 +20,7 @@ const CHANNELS = Object.freeze({
   spacesSync: "desktop:spaces-sync",
   spacesClose: "desktop:spaces-close",
   spacesChanged: "desktop:spaces-changed",
+  spacesLayout: "desktop:spaces-layout",
 
   // A Space page's narrow bridge.
   spaceOpenPicker: "desktop:space-open-picker",

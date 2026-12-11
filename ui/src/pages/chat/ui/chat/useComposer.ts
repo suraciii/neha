@@ -1,5 +1,6 @@
 import { createEffect, createSignal, createUniqueId } from "solid-js";
 import type { Message, MessageRoute } from "@/shared/api";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 
@@ -59,7 +60,7 @@ export function createComposer(
     },
   );
 
-  // Close the Group mention listbox when clicking outside the composer.
+  // Close the Group mention listbox on outside press, Escape, or iframe focus.
   createEffect(
     () => mentionOpen(),
     (open) => {
@@ -69,8 +70,20 @@ export function createComposer(
           setMentionOpen(false);
         }
       };
+      const onIframeBlur = () => {
+        if (document.activeElement?.tagName === "IFRAME") setMentionOpen(false);
+      };
+      const releaseLayer = openShortcutLayer({
+        id: "composer-mention",
+        close: () => setMentionOpen(false),
+      });
       document.addEventListener("pointerdown", onPointerDown, true);
-      return () => document.removeEventListener("pointerdown", onPointerDown, true);
+      window.addEventListener("blur", onIframeBlur);
+      return () => {
+        releaseLayer();
+        document.removeEventListener("pointerdown", onPointerDown, true);
+        window.removeEventListener("blur", onIframeBlur);
+      };
     },
   );
 
@@ -215,7 +228,7 @@ export function createComposer(
       chooseActiveMention();
       return;
     }
-    if (event.key === "Escape" && mentionOpen()) {
+    if (event.key === "Escape" && !event.defaultPrevented && mentionOpen()) {
       event.preventDefault();
       setMentionOpen(false);
       return;

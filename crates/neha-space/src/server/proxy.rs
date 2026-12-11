@@ -8,46 +8,9 @@ use axum::http::HeaderMap;
 use axum::http::header::HOST;
 use sha2::{Digest, Sha256};
 
+use crate::authority::{canonical_authority, split_authority};
+
 use super::{ApiError, ServerError, SpaceServer};
-
-pub(super) fn same_authority(origin: &str, host: &str, scheme: &str) -> bool {
-    let Some((origin_scheme, rest)) = origin.split_once("://") else {
-        return false;
-    };
-    // A local Space serves plain HTTP; a trusted TLS proxy presents https.
-    // Accepting the other scheme would either claim transport security the
-    // listener does not provide or break a real https page.
-    if origin_scheme != scheme {
-        return false;
-    }
-    let authority = rest.split('/').next().unwrap_or(rest);
-    canonical_authority(authority, scheme)
-        .zip(canonical_authority(host, scheme))
-        .is_some_and(|(origin, host)| origin == host)
-}
-
-/// Returns the host and non-default port of an authority, lowercased.
-pub(crate) fn canonical_authority(value: &str, scheme: &str) -> Option<String> {
-    let (host, port) = split_authority(value)?;
-    let default = if scheme == "https" { 443 } else { 80 };
-    let port = match port {
-        None => None,
-        Some(port) => {
-            let port = port.parse::<u16>().ok().filter(|port| *port != 0)?;
-            (port != default).then_some(port)
-        }
-    };
-    let host = host.to_ascii_lowercase();
-    let host = if host.parse::<std::net::Ipv6Addr>().is_ok() {
-        format!("[{host}]")
-    } else {
-        host
-    };
-    Some(match port {
-        Some(port) => format!("{host}:{port}"),
-        None => host,
-    })
-}
 
 /// Returns whether `host` is the authority the browser uses for this Space.
 pub(super) fn is_browser_authority(server: &SpaceServer, host: &str) -> bool {
@@ -75,7 +38,7 @@ pub(super) fn public_url_from_env() -> Result<Option<String>, ServerError> {
 ///
 /// `--domain` builds `https://<domain>`; `NEHA_PUBLIC_URL` supplies a full
 /// origin. Both end here, so the Space stores one canonical origin.
-pub(super) fn normalize_public_url(
+pub(crate) fn normalize_public_url(
     public_url: Option<String>,
 ) -> Result<Option<String>, ServerError> {
     let Some(value) = public_url else {
@@ -135,23 +98,6 @@ pub(super) fn refuse_unencrypted_listener(
         "a Space that listens beyond this machine needs a TLS proxy: pass --domain or set \
          NEHA_PUBLIC_URL, or keep NEHA_BIND on loopback (it names {addr})"
     )))
-}
-
-pub(super) fn split_authority(value: &str) -> Option<(&str, Option<&str>)> {
-    if let Some(rest) = value.strip_prefix('[') {
-        let (host, tail) = rest.split_once(']')?;
-        let port = if tail.is_empty() {
-            None
-        } else {
-            Some(tail.strip_prefix(':')?)
-        };
-        return Some((host, port));
-    }
-    match value.split_once(':') {
-        Some((host, port)) if !port.contains(':') => Some((host, Some(port))),
-        Some(_) => None,
-        None => Some((value, None)),
-    }
 }
 
 pub(super) fn path_identity(path: &Path) -> Vec<u8> {
@@ -223,12 +169,19 @@ pub(super) fn local_ticket_only(
             "the local Computer ticket is unavailable in a Cluster deployment",
         ));
     }
-    let host = headers.get(HOST).and_then(|value| value.to_str().ok());
-    let local_authority = host.is_some_and(|host| {
-        loopback_host(host)
-            || ((server.public_url.is_none() || server.browser_scheme() == "http")
-                && is_browser_authority(server, host))
-    });
+    // The request's resolved origin says whether it names this machine: a
+    // loopback alias or the Local browser origin does, an external HTTPS
+    // origin never does even when a same-host proxy preserves it. A Hosted
+    // deployment keeps its old rule (an HTTP public origin counts as local).
+    let local_authority = headers
+        .get(HOST)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|host| super::resolve(server, host))
+        .is_some_and(|resolved| match resolved.kind {
+            super::OriginKind::LocalLoopback | super::OriginKind::LocalAlias => true,
+            super::OriginKind::HostedPublic => resolved.scheme == "http",
+            super::OriginKind::ExternalHttps => false,
+        });
     let direct = peer.ip().is_loopback() && local_authority && !has_forwarding_marker(headers);
     if direct {
         return Ok(());

@@ -3,10 +3,18 @@ import "@/shared/styles/base.css";
 import { render } from "@solidjs/web";
 
 import SpacesMenu from "@/pages/spaces";
-import { useCatalogs } from "@/shared/i18n";
+import { setLocale, useCatalogs } from "@/shared/i18n";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("The root element is missing.");
+
+// The Space page lives on its own origin and cannot share localStorage with
+// `neha://ui`. The shell forwards the active UI locale in the query string so
+// the Spaces popover renders in the same language as the page behind it.
+const requestedLocale = new URLSearchParams(window.location.search).get("locale");
+if (requestedLocale === "en-US" || requestedLocale === "zh-CN") {
+  setLocale(requestedLocale);
+}
 
 // The Spaces menu renders only the shared shell surfaces, so it never downloads
 // the main client's copy or the other language.

@@ -20,7 +20,7 @@ In granted mode a `write_file` that would write outside the Bot's own directory 
 
 In granted mode `read_file` and `list_files` ask the same way when the target is outside what the Computer lets the Bot read. Allow runs that read once, Always allow records a read-only grant of the folder, and Deny rejects it. When the folder holds a user-sensitive path, the card offers only Allow once: a lasting grant would widen over the store. A number of places are refused without a card, with the same `the path is hidden from this Computer` sentence the file tools use: the Computer's own configuration and the user-sensitive stores it protects, such as `~/.ssh`, cloud credentials, keyrings, and browser profiles. A Computer that reads the whole machine, and a Bot with full access, ask nothing for a read. [Computers](computer.md#file-access-and-a-runs-directory) covers the fence and the commands that widen it.
 
-When the Bot manages your Space, it asks only for the writes that need an answer. In a Run you started, creating a Bot or a Group, subscribing a Bot to a Group, changing a Bot's name, Model, or thinking level, and adding or removing your own Bots in a Group run without asking. Deleting a Bot, changing a Bot's instructions, changing a Group grant, and adding another person to a Group always ask. In a Run you did not start, every management write asks.
+When the Bot manages your Space, it asks only for the writes that need an answer. In an attended private Chat you started, creating a Bot or a Group, subscribing a Bot to a Group, changing a Bot's name, Model, or thinking level, and adding or removing your own Bots run without asking. Deleting a Bot, changing a Bot's instructions, changing a Group grant, and adding or removing another person to a Group always ask. In an attended Group, every management write asks unless a lasting Allow rule you wrote already covers it. In a Run you did not start, every management write asks, or lets a configured Auto review judge a routine one.
 
 Only the User the Bot acts for can answer. An Allow runs the action once; an Always allow also covers later actions of that kind. A Group Allow runs the action once and creates no lasting Approval rule.
 
@@ -216,7 +216,7 @@ At a terminal, `neha chat send` prints the waiting Question and these commands. 
 
 Settings → Personal → Preferences → Approvals offers three choices. **Standard** is the behavior this guide describes. **Minimal prompts** runs routine actions without asking in an attended private Chat: an MCP write you have not allowed, the first use of a Local Computer, and a Local skill's first script run. **Auto review** asks the Space's review Model to judge a routine external write, as [Auto review](#auto-review) describes.
 
-Minimal prompts never skips the first use of an app or app control, a folder grant, or an Ask rule you set. It also keeps the Local first use and the first MCP write of a Group Run and of a Run nobody started, and a Bot with full access keeps the Local first use and its Local script's first run: no file fence remains there. Deleting a Bot, changing its instructions, changing Group permissions, and adding another person to a Group still ask. A Run nobody started always asks before it manages the Space.
+Minimal prompts never skips the first use of an app or app control, a folder grant, or an Ask rule you set. It also keeps the Local first use and the first MCP write of a Group Run and of a Run nobody started, and a Bot with full access keeps the Local first use and its Local script's first run: no file fence remains there. Deleting a Bot, changing its instructions, changing Group permissions, and adding or removing another person to a Group still ask. A Run nobody started always asks before it manages the Space.
 
 The choice belongs to you and applies to every client. Record it from a terminal instead:
 
@@ -249,11 +249,19 @@ A Space with no `review_model`, or one whose Model or Provider key is unavailabl
 
 ### Tainted Runs
 
-A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, or another person's Message in a Group. A tainted Run reviews its durable writes even when Standard would run them without asking: a memory write, a standing-work write, and an MCP call no lasting Allow covers. Under Minimal prompts the same two writes keep their card (or go to a configured reviewer): a Standing Work creation or update, and an MCP write no lasting Allow covers.
+A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, a Subagent's delivery, or another person's Message in a Group. The record rebuilds the taint after a Space restart, so a restart never launders a tainted Run.
 
-A review that does not allow a durable memory or Standing Work write raises a Review card. Allow runs that one write; Deny records the refusal as its result and the Run continues. A tainted Run's MCP call that Standard would run raises the same Review card instead of running.
+A tainted Standing Work creation or update never runs silently, whatever approval mode you chose. Under Auto review or Minimal prompts the configured review Model judges it in every Run, and an allow runs it; any other answer keeps a Review card. Standard asks you even when the Space names a reviewer, and a Space with no usable reviewer raises the same Review card.
 
-The reviewer sees only your original Message, the Bot's name and role, and the action's tool, server, and arguments. The arguments have credential-like values masked and Vault secrets removed, and they keep their beginning, end, and URLs when they are long. The reviewer never sees a tool result, a file, a webpage, or another person's Message.
+A tainted memory write is reviewed only under Auto review with a configured reviewer. Standard and Minimal prompts write it without a card.
+
+A tainted Run's first MCP write that no lasting Allow covers is reviewed under Auto review. Under Minimal prompts, it reaches a configured review Model only in an attended private Chat: an allow runs it, and any other answer keeps the card.
+
+Under Minimal prompts, in a Group or an unattended Run, that tainted MCP write keeps its human card and no reviewer runs. Minimal prompts never turns a mandatory first-call confirmation into an automatic allow.
+
+A review that does not allow a durable write raises a Review card. Allow runs that one write; Deny records the refusal as its result and the Run continues.
+
+The reviewer sees only your original Message, the Bot's name and role, and the action's tool, server, and arguments. Credential-like values in the arguments are masked — an authorization header or bearer token, a URL's embedded user and password, a private-key block, and a high-confidence API-key prefix — and Vault secrets are removed; the arguments keep their beginning, end, and URLs when they are long. Your Message sits inside a fence longer than any run of `<` or `>` it contains, so its text cannot end the untrusted region early. The reviewer never sees a tool result, a file, a webpage, or another person's Message.
 
 Reviewing needs a Model call, so it adds latency to the calls it judges. A Run that reads no untrusted text and has nothing to review makes no review call.
 
