@@ -2,6 +2,7 @@
 // picture is needed only once a viewer opens a screen. One cached load serves
 // the reader's press and the silent warm-up that makes that press instant.
 import { type Bot, type Computer, computerOffersScreen } from "@/shared/api";
+import { holdSpeculativePreload } from "@/shared/lib/pwa";
 import { localComputerCanWatch } from "../model/computer";
 
 type ScreenPanelModule = typeof import("./ScreenPanel");
@@ -11,24 +12,65 @@ type ScreenPanelModule = typeof import("./ScreenPanel");
 const PRELOAD_FALLBACK_MS = 1500;
 
 let panelLoad: Promise<ScreenPanelModule> | null = null;
+// Releases the speculative-preload hold on the shared `panelLoad`. A reader
+// opening the Screen releases it early so a user-triggered load that shares an
+// in-flight warm-up can still recover if a rollout retired its chunk hash.
+let releaseSpeculative: (() => void) | null = null;
+
+function startScreenPanelLoad(speculative: boolean): Promise<ScreenPanelModule> {
+  if (!speculative && releaseSpeculative !== null) {
+    releaseSpeculative();
+    releaseSpeculative = null;
+  }
+  if (panelLoad === null) {
+    const release = speculative ? holdSpeculativePreload() : null;
+    releaseSpeculative = release;
+    panelLoad = import("./ScreenPanel")
+      .then((module) => {
+        if (!module?.default) {
+          panelLoad = null;
+          throw new Error("The screen panel chunk did not load.");
+        }
+        return module;
+      })
+      .catch((error: unknown) => {
+        panelLoad = null;
+        throw error;
+      })
+      .finally(() => {
+        if (releaseSpeculative === release) releaseSpeculative = null;
+        release?.();
+      });
+  }
+  return panelLoad;
+}
 
 // The panel's chunk, loaded once. A failed load drops the cached promise so a
 // later open can ask the network again; the open path reports the failure it
 // receives.
 export function loadScreenPanel(): Promise<ScreenPanelModule> {
-  panelLoad ??= import("./ScreenPanel").catch((error: unknown) => {
-    panelLoad = null;
-    throw error;
-  });
-  return panelLoad;
+  return startScreenPanelLoad(false);
 }
 
 // Warms the panel's chunk without taking the reader's attention. A failed
-// warm-up is not the reader's error: opening the Screen reports the same
-// failure when it matters. The loader is a parameter so a test can check the
-// failure is swallowed without waiting on a network.
-export function preloadScreenPanel(load: () => Promise<ScreenPanelModule> = loadScreenPanel): void {
-  void load().catch(() => undefined);
+// warm-up is not the reader's error and must not trigger a preload reload:
+// opening the Screen reports or recovers from the same failure when it matters.
+// The loader is a parameter so a test can check the failure is swallowed
+// without waiting on a network.
+export function preloadScreenPanel(load?: () => Promise<ScreenPanelModule>): void {
+  if (!load) {
+    void startScreenPanelLoad(true).catch(() => undefined);
+    return;
+  }
+  const release = holdSpeculativePreload();
+  let pending: Promise<ScreenPanelModule>;
+  try {
+    pending = load();
+  } catch {
+    release();
+    return;
+  }
+  void pending.catch(() => undefined).finally(release);
 }
 
 // Schedules a warm-up once the browser is idle, so it never delays the Chat's

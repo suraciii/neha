@@ -15,7 +15,6 @@ use crate::hosting::{Config, HostStore, Hosting, Mailer};
 use neha_space::config::Storage;
 use neha_space::postgres::cluster::ClusterNode;
 use neha_space::proxy::ProxyConfig;
-use neha_space::test_support::postgres as pg_test;
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -62,9 +61,11 @@ impl Fixture {
             },
             store,
         );
-        let (pool, schema) = pg_test::test_pool(&url).await.unwrap();
-        let admin = pg_test::test_admin_pool(&url, &schema).await.unwrap();
-        let control = pg_test::control_pool_from(&pool).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let control = crate::postgres::control_pool_from(&pool).await.unwrap();
         crate::hosting::with_control_plane_mut(&mut hosting, |cp| {
             cp.cluster_pool = Some((*pool).clone());
             cp.proxy =

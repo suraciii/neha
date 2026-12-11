@@ -1091,7 +1091,7 @@ impl ControlPlane {
                 kind,
                 source_key,
                 60,
-                u32::try_from(neha_space::identity::ticket::MAX_PAIR_ATTEMPTS).unwrap_or(10),
+                u32::try_from(neha_space::ticket::MAX_PAIR_ATTEMPTS).unwrap_or(10),
                 10_000,
                 auth_state::unix_micros_now(),
             )

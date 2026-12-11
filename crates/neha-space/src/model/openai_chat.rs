@@ -77,7 +77,10 @@ pub(super) async fn chat_completions(
             include_disabled_tools,
         );
         match send(
-            client.post(&url)?.bearer_auth(request.api_key).json(&body),
+            client
+                .post_for_scope(&url, request.provider_scope)?
+                .bearer_auth(request.api_key)
+                .json(&body),
             request,
         )
         .await

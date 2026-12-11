@@ -59,6 +59,7 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
             require_email: false,
             allow_stdio_mcp: true,
             allow_private_endpoints: true,
+            ..SecurityPolicy::default()
         }
     );
 
@@ -305,17 +306,17 @@ async fn two_hostings_keep_their_own_deployment_policy() {
     // Both run in this process, and building the strict one must not change
     // the permissive one built before it.
     assert!(
-        single
-            .shared_transport
-            .model_client()
-            .post("http://127.0.0.1:1/v1/chat")
-            .is_ok()
+        neha_space::test_support::transport::model_post(
+            &single.shared_transport,
+            "http://127.0.0.1:1/v1/chat",
+        )
+        .is_ok()
     );
     assert!(matches!(
-        multi
-            .shared_transport
-            .model_client()
-            .post("http://127.0.0.1:1/v1/chat"),
+        neha_space::test_support::transport::model_post(
+            &multi.shared_transport,
+            "http://127.0.0.1:1/v1/chat",
+        ),
         Err(neha_space::model::ModelError::Transport { .. })
     ));
 }
@@ -358,8 +359,7 @@ async fn a_multi_space_pool_refuses_a_loopback_destination() {
         StatusCode::OK
     );
     assert!(
-        transport
-            .model_http_for_test()
+        neha_space::test_support::transport::model_http(&transport)
             .get(&url)
             .send()
             .await
@@ -367,8 +367,7 @@ async fn a_multi_space_pool_refuses_a_loopback_destination() {
         "the Model pool must refuse a loopback destination in a multi-Space deployment"
     );
     assert!(
-        transport
-            .catalog_http_for_test()
+        neha_space::test_support::transport::catalog_http(&transport)
             .get(&url)
             .send()
             .await
@@ -453,20 +452,6 @@ impl Fixture {
         Self::start_with_options_and_multi(None, None, Storage::Local, true).await
     }
 
-    /// A multi-Space deployment whose egress policy admits a loopback Model
-    /// listing endpoint, so discovery runs end to end against a mock server.
-    async fn start_multi_allowing_private_endpoints() -> Self {
-        Self::start_with_options_and_multi_and_private(
-            None,
-            None,
-            Storage::Local,
-            true,
-            neha_space::config::DeploymentMode::Standalone,
-            true,
-        )
-        .await
-    }
-
     async fn start_with_options_and_multi(
         worker_config: Option<neha_space::workers::WorkerConfig>,
         mailer: Option<Mailer>,
@@ -489,25 +474,6 @@ impl Fixture {
         storage: Storage,
         multi_space: bool,
         deployment: neha_space::config::DeploymentMode,
-    ) -> Self {
-        Self::start_with_options_and_multi_and_private(
-            worker_config,
-            mailer,
-            storage,
-            multi_space,
-            deployment,
-            false,
-        )
-        .await
-    }
-
-    async fn start_with_options_and_multi_and_private(
-        worker_config: Option<neha_space::workers::WorkerConfig>,
-        mailer: Option<Mailer>,
-        storage: Storage,
-        multi_space: bool,
-        deployment: neha_space::config::DeploymentMode,
-        allow_private_endpoints: bool,
     ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
@@ -535,12 +501,9 @@ impl Fixture {
             worker_config,
             mailer,
         };
-        let running = if allow_private_endpoints {
-            Hosting::start_for_test_with_private_endpoints(config, listener, deployment).await
-        } else {
-            Hosting::start_for_test(config, listener, deployment).await
-        }
-        .expect("the deployment starts");
+        let running = Hosting::start_for_test(config, listener, deployment)
+            .await
+            .expect("the deployment starts");
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -1552,7 +1515,7 @@ async fn execute_test_command(
         credential_source: None,
     };
     neha_space::commands::execute(
-        &server.command_context(),
+        &neha_space::server::test_support::command_context(server),
         account,
         &session,
         Id::new(),
@@ -1582,7 +1545,7 @@ async fn append_test_page(
         }),
     )
     .acting(owner);
-    neha_space::commands::append(
+    neha_space::commands::test_support::commit_append_for_test(
         &server.store,
         Id::new(),
         "test-page-created".to_owned(),
@@ -1604,7 +1567,7 @@ async fn append_test_page(
         }),
     )
     .acting(owner);
-    neha_space::commands::append(
+    neha_space::commands::test_support::commit_append_for_test(
         &server.store,
         Id::new(),
         "test-page-saved".to_owned(),
@@ -1789,18 +1752,14 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         )
         .expect("the local Workspace sentinel");
         let space_computer = Id::new();
-        let space_workspace =
-            fixture
-                ._running
-                .hosting
-                .cp
-                .root()
-                .join(neha_space::workers::workspace_path(
-                    Some(&space_key.to_string()),
-                    space_computer,
-                ));
+        let space_workspace = fixture._running.hosting.cp.root().join(
+            neha_space::server::test_support::workspace_path_for_test(
+                Some(&space_key.to_string()),
+                space_computer,
+            ),
+        );
         std::fs::create_dir_all(&space_workspace).expect("the Space Computer Workspace");
-        neha_space::commands::append(
+        neha_space::commands::test_support::commit_append_for_test(
             &server.store,
             Id::new(),
             "test-space-computer".to_owned(),
@@ -1951,13 +1910,11 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .expect("the Space MCP id")
             .parse()
             .expect("an MCP identifier");
-        server
-            .secrets
+        neha_space::server::test_support::secrets_for_test(server)
             .store_mcp_credential(space_mcp_id, None, "space-secret")
             .await
             .expect("the Space credential");
-        server
-            .secrets
+        neha_space::server::test_support::secrets_for_test(server)
             .store_mcp_credential(space_mcp_id, Some(member_local.id), "member-secret")
             .await
             .expect("the Member credential");
@@ -1979,24 +1936,13 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .expect("the personal MCP id")
             .parse()
             .expect("an MCP identifier");
-        server
-            .secrets
+        neha_space::server::test_support::secrets_for_test(server)
             .store_mcp_credential(personal_mcp_id, Some(member_local.id), "personal-secret")
             .await
             .expect("the personal credential");
 
-        let standing = neha_space::bot::automation::StandingOps {
-            store: &server.store,
-            state: &server.state,
-            events: &server.events,
-            runs: &server.runs,
-            links: &server.links,
-            expiry: &server.expiry,
-            control: &server.standing,
-            server: None,
-            quota: None,
-        }
-        .create(
+        let standing = neha_space::server::test_support::create_standing_work_for_test(
+            server,
             Id::new(),
             "test-standing-create".to_owned(),
             bot_id,
@@ -2071,7 +2017,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         .await
         .expect("the Group successor");
         let history = Id::new();
-        neha_space::commands::append(
+        neha_space::commands::test_support::commit_append_for_test(
             &server.store,
             Id::new(),
             "test-group-history".to_owned(),
@@ -2124,7 +2070,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .read()
                 .unwrap()
                 .standing_work
-                .contains_key(&standing.work)
+                .contains_key(&standing)
         );
         assert!(server.state.read().unwrap().bots.contains_key(&bot_id));
         assert!(
@@ -2144,32 +2090,31 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .contains_key(&shared_page)
         );
         assert_eq!(
-            server
-                .secrets
+            neha_space::server::test_support::secrets_for_test(server)
                 .mcp_credential(personal_mcp_id, Some(member_local.id))
                 .await
                 .expect("the personal credential before leaving"),
             Some("personal-secret".to_owned())
         );
-        server
-            .push
-            .subscribe(
-                member_local.id,
-                Id::new(),
-                "https://push.example.com/leaving-member".to_owned(),
-                "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY".to_owned(),
-                "_ordMnz7uTCmrpBTeUV4Bw".to_owned(),
-                None,
+        neha_space::server::test_support::subscribe_push_for_server(
+            server,
+            member_local.id,
+            Id::new(),
+            "https://push.example.com/leaving-member".to_owned(),
+            "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY".to_owned(),
+            "_ordMnz7uTCmrpBTeUV4Bw".to_owned(),
+            None,
+        )
+        .await
+        .expect("the old push subscription");
+        assert!(
+            neha_space::server::test_support::has_push_subscription_for_test(
+                server,
+                member_local.id
             )
             .await
-            .expect("the old push subscription");
-        assert!(
-            server
-                .push
-                .has_account_subscription_for_test(member_local.id)
-                .await
         );
-        server.push.fail_account_cleanup_for_test();
+        neha_space::server::test_support::fail_push_account_cleanup_for_test(server);
         let run = neha_space::server::test_support::record_active_run_for_test(
             server,
             bot_id,
@@ -2177,27 +2122,19 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             member_local.id,
         )
         .await;
-        let bot_token =
-            server
-                .runtime
-                .lock()
-                .unwrap()
-                .issue_bot_token(neha_space::state::BotToken {
-                    subagent: None,
-                    bot: bot_id,
-                    chat: chat_id,
-                    run,
-                    acting: member_local.id,
-                    expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
-                });
+        let bot_token = neha_space::server::test_support::issue_bot_token_for_server(
+            server,
+            neha_space::state::BotToken {
+                subagent: None,
+                bot: bot_id,
+                chat: chat_id,
+                run,
+                acting: member_local.id,
+                expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            },
+        );
         assert!(
-            server
-                .runtime
-                .lock()
-                .unwrap()
-                .bot_tokens
-                .values()
-                .any(|token| token.run == run),
+            neha_space::server::test_support::has_bot_token_for_run(server, run),
             "the active Run token exists before departure cleanup"
         );
         let bot_request = || {
@@ -2249,10 +2186,11 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         );
         assert_space_session_revoked(&mut socket).await;
         assert!(
-            server
-                .push
-                .has_account_subscription_for_test(member_local.id)
-                .await
+            neha_space::server::test_support::has_push_subscription_for_test(
+                server,
+                member_local.id
+            )
+            .await
         );
         assert_eq!(
             fixture
@@ -2281,7 +2219,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .status(),
             StatusCode::OK
         );
-        server.push.clear_account_cleanup_failure_for_test();
+        neha_space::server::test_support::clear_push_account_cleanup_failure_for_test(server);
         fixture
             ._running
             .hosting
@@ -2289,19 +2227,14 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             .await
             .expect("the successful background retry");
         assert!(
-            !server
-                .push
-                .has_account_subscription_for_test(member_local.id)
-                .await
+            !neha_space::server::test_support::has_push_subscription_for_test(
+                server,
+                member_local.id
+            )
+            .await
         );
         assert!(
-            !server
-                .runtime
-                .lock()
-                .unwrap()
-                .bot_tokens
-                .values()
-                .any(|token| token.run == run),
+            !neha_space::server::test_support::has_bot_token_for_run(server, run),
             "the commit observer purges the departed Run token"
         );
         let refused_bot = bot_request()
@@ -2355,7 +2288,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             assert!(!state.computers.contains_key(&local_id));
             assert!(!state.computers.contains_key(&hosted_id));
             assert!(!state.computers.contains_key(&space_computer));
-            assert!(!state.standing_work.contains_key(&standing.work));
+            assert!(!state.standing_work.contains_key(&standing));
             assert!(!state.page_acls.contains_key(&private_page));
             let shared_acl = state
                 .page_acls
@@ -2364,7 +2297,11 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             assert_eq!(shared_acl.owner, owner_local.id);
             assert!(shared_acl.read_only);
             assert_eq!(shared_acl.access, neha::record::PageAccess::Space);
-            assert!(state.page_readable(shared_bot_page, other_local.id));
+            assert!(neha_space::server::test_support::page_readable_for_test(
+                &state,
+                shared_bot_page,
+                other_local.id
+            ));
             assert_eq!(
                 state
                     .groups
@@ -2405,10 +2342,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             );
         }
         assert!(
-            server
-                .store
-                .reader()
-                .message_by_id(history)
+            neha_space::server::test_support::message_by_id_for_test(server, history)
                 .await
                 .unwrap()
                 .is_some()
@@ -2431,24 +2365,21 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .is_empty()
         );
         assert_eq!(
-            server
-                .secrets
+            neha_space::server::test_support::secrets_for_test(server)
                 .mcp_credential(personal_mcp_id, Some(member_local.id))
                 .await
                 .expect("the removed personal credential"),
             None
         );
         assert_eq!(
-            server
-                .secrets
+            neha_space::server::test_support::secrets_for_test(server)
                 .mcp_credential(space_mcp_id, Some(member_local.id))
                 .await
                 .expect("the removed Member slot"),
             None
         );
         assert_eq!(
-            server
-                .secrets
+            neha_space::server::test_support::secrets_for_test(server)
                 .mcp_credential(space_mcp_id, None)
                 .await
                 .expect("the retained Space credential"),
@@ -2556,11 +2487,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         assert!(shared_bot.read_only);
         assert_eq!(shared_bot.access, neha::record::PageAccess::Space);
         assert!(
-            runtime
-                .server
-                .store
-                .reader()
-                .message_by_id(history)
+            neha_space::server::test_support::message_by_id_for_test(&runtime.server, history)
                 .await
                 .unwrap()
                 .is_some()
@@ -2641,11 +2568,11 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         .cloned()
         .expect("the re-invited Space");
     assert!(
-        !runtime
-            .server
-            .push
-            .has_account_subscription_for_test(member_local_id)
-            .await
+        !neha_space::server::test_support::has_push_subscription_for_test(
+            &runtime.server,
+            member_local_id
+        )
+        .await
     );
     supervisor_task.abort();
 }
@@ -2803,4 +2730,117 @@ async fn a_stop_refuses_a_late_space_creation() {
     );
     assert!(hosting.spaces.lock().await.is_empty());
     assert!(hosting.opening.lock().await.is_empty());
+}
+
+/// A WebSocket command arriving after `store.drain()` during a Pod drain must
+/// NOT receive `ServerFrame::Error(Unavailable)`: the socket holds off until
+/// the drain closes with `1012` so `ws.ts` replays it transparently on the new
+/// Owner with the same `command_id`.
+#[tokio::test]
+async fn a_draining_space_closes_with_1012_without_sending_unavailable_to_a_command_after_store_drain()
+ {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
+
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let (space_host, space_cookie) = fixture.open_space(&root_cookie, "Drain Cmd").await;
+    let address = space_host
+        .strip_suffix(&format!(".{DOMAIN}"))
+        .expect("a Space host")
+        .to_owned();
+    let space = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .space_by_address(&address)
+        .await
+        .expect("the directory lookup")
+        .expect("the Space row");
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space.id)
+        .cloned()
+        .expect("the serving runtime");
+    let mut socket = authenticated_space_socket(&fixture, &space_host, &space_cookie).await;
+
+    // Enter the drain checkpoint window: pod_draining() is true and the store
+    // has closed admission, while `server.close()` has not run yet.
+    runtime.enter_draining_store_closed_for_test().await;
+
+    let command_id = Id::new();
+    let frame = serde_json::to_string(&ClientFrame::Command {
+        id: command_id,
+        command: CommandCall::SpaceUpdate {
+            welcome_bot: false,
+            standing_work_paused: false,
+            allow_personal_providers: None,
+        },
+    })
+    .expect("command frame JSON");
+    socket
+        .send(Message::Text(frame.into()))
+        .await
+        .expect("send command during drain window");
+
+    // Simulate the end of `checkpoint_for_drain`: release and close the Space.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    runtime.close();
+
+    let close = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(frame) = serde_json::from_str::<ServerFrame>(text.as_str()) {
+                        assert!(
+                            !matches!(frame, ServerFrame::Error { id: Some(_), .. }),
+                            "a draining Space must never reject an in-window command with Error: {frame:?}"
+                        );
+                    }
+                }
+                Some(Ok(Message::Close(Some(frame)))) => break frame,
+                other => panic!("expected 1012 close frame, got: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("a 1012 close frame within five seconds");
+    assert_eq!(close.code, WsCloseCode::Restart);
+}
+
+/// `RunningHosting::shutdown()` flushes `1012` to accepted WebSockets before
+/// returning, so exiting the process never drops the close frame before TCP.
+#[tokio::test]
+async fn a_shutdown_flushes_1012_to_accepted_sockets_before_returning() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
+
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let (space_host, space_cookie) = fixture.open_space(&root_cookie, "Flush 1012").await;
+    let mut socket = authenticated_space_socket(&fixture, &space_host, &space_cookie).await;
+
+    let Fixture {
+        _directory,
+        _running,
+        ..
+    } = fixture;
+    _running.shutdown().await;
+
+    let close = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => break frame,
+                Some(Ok(_)) => {}
+                other => panic!("expected flushed 1012 close frame after shutdown, got: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("1012 close frame was already flushed before shutdown returned");
+    assert_eq!(close.code, WsCloseCode::Restart);
+    drop(_directory);
 }

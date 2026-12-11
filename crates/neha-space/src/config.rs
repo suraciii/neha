@@ -10,14 +10,17 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use neha::id::Id;
+use neha::record::OAuthTokenAuthMethod;
 use serde::Deserialize;
 use thiserror::Error;
 
 use crate::home::Home;
 use crate::kek;
+use crate::net::OutboundAllowEntry;
 
 /// The file a Space reads its configuration from.
 const CONFIG_FILE: &str = "config.toml";
@@ -38,6 +41,8 @@ pub struct Config {
     pub approvals: ApprovalsConfig,
     /// Limits for work that waits without its User.
     pub limits: LimitsConfig,
+    /// Which remote MCP servers the Operator preconfigured an OAuth client for.
+    pub mcp: McpConfig,
 }
 
 /// The configuration values a running Space uses after startup.
@@ -58,6 +63,69 @@ pub struct SpaceConfig {
     pub approvals: ApprovalsConfig,
     /// Limits for work that waits without its User.
     pub limits: LimitsConfig,
+    /// Which remote MCP servers the Operator preconfigured an OAuth client for.
+    pub mcp: McpConfig,
+}
+
+/// The `[mcp]` section of a Space's configuration.
+///
+/// A preconfigured OAuth client is deployment data, not record data: it names
+/// no credential that belongs to one User, so every Space member reaches the
+/// server through the client the Operator registered. A Space Admin may still
+/// configure the Space's own client for one server; that one wins.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct McpConfig {
+    /// The OAuth clients the Operator preconfigured, matched by server URL.
+    pub oauth_clients: Vec<OAuthClientConfig>,
+}
+
+/// One OAuth client an Operator preconfigured for a remote MCP server.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OAuthClientConfig {
+    /// The exact MCP server URL the client belongs to.
+    pub url: String,
+    /// The public client identifier the authorization server issued.
+    pub client_id: String,
+    /// The confidential client's secret, read from `client_secret_env`.
+    pub client_secret: Option<String>,
+    /// How the client presents its secret at the token endpoint.
+    pub auth_method: OAuthTokenAuthMethod,
+    /// The scope the client asks for; absent asks for what discovery names.
+    pub scopes: Option<String>,
+    /// Whether the authorization request carries the RFC 8707 `resource`.
+    ///
+    /// A standard MCP authorization server requires it. The switch exists only
+    /// for a provider known to reject the parameter, and defaults to true so
+    /// security never depends on an operator remembering it.
+    pub send_resource: bool,
+}
+
+impl std::fmt::Debug for OAuthClientConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A configuration printed for a log must not print its secret: the
+        // deployment's environment variable is the only place the value lives
+        // outside the token request.
+        formatter
+            .debug_struct("OAuthClientConfig")
+            .field("url", &self.url)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("auth_method", &self.auth_method)
+            .field("scopes", &self.scopes)
+            .field("send_resource", &self.send_resource)
+            .finish()
+    }
+}
+
+impl OAuthClientConfig {
+    /// Whether this client is the one for an MCP server address.
+    #[must_use]
+    pub fn matches(&self, url: &str) -> bool {
+        self.url == url
+    }
 }
 
 /// The deployment topology an Operator selected.
@@ -142,6 +210,69 @@ pub fn private_endpoints_override_from_env() -> Result<Option<bool>, ConfigError
             "NEHA_ALLOW_PRIVATE_ENDPOINTS must be \"true\", \"false\", \"1\", or \"0\"".to_owned(),
         )),
     }
+}
+
+/// Reads the optional `NEHA_OUTBOUND_PROXY` URL for tenant outbound HTTP traffic.
+pub fn outbound_proxy_from_env() -> Result<Option<String>, ConfigError> {
+    let Some(value) = std::env::var_os("NEHA_OUTBOUND_PROXY") else {
+        return Ok(None);
+    };
+    let value = value
+        .to_str()
+        .ok_or_else(|| ConfigError::Invalid("NEHA_OUTBOUND_PROXY is not UTF-8".to_owned()))?;
+    parse_outbound_proxy(value)
+}
+
+/// Parses one `NEHA_OUTBOUND_PROXY` value.
+pub(crate) fn parse_outbound_proxy(raw: &str) -> Result<Option<String>, ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| {
+        ConfigError::Invalid(
+            "NEHA_OUTBOUND_PROXY must be a valid http:// or https:// URL".to_owned(),
+        )
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.has_host()
+        || parsed.fragment().is_some()
+    {
+        return Err(ConfigError::Invalid(
+            "NEHA_OUTBOUND_PROXY must be an http:// or https:// URL with a host and no fragment"
+                .to_owned(),
+        ));
+    }
+    reqwest::Proxy::all(trimmed).map_err(|_| {
+        ConfigError::Invalid("NEHA_OUTBOUND_PROXY is not a valid proxy URL".to_owned())
+    })?;
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Reads the optional `NEHA_OUTBOUND_ALLOWLIST` list of CIDRs, IPs, and hostnames.
+pub fn outbound_allowlist_from_env() -> Result<Vec<OutboundAllowEntry>, ConfigError> {
+    let Some(value) = std::env::var_os("NEHA_OUTBOUND_ALLOWLIST") else {
+        return Ok(Vec::new());
+    };
+    let value = value
+        .to_str()
+        .ok_or_else(|| ConfigError::Invalid("NEHA_OUTBOUND_ALLOWLIST is not UTF-8".to_owned()))?;
+    parse_outbound_allowlist(value)
+}
+
+/// Parses one comma-separated `NEHA_OUTBOUND_ALLOWLIST` value.
+pub(crate) fn parse_outbound_allowlist(raw: &str) -> Result<Vec<OutboundAllowEntry>, ConfigError> {
+    let mut entries = Vec::new();
+    for item in raw.split(',') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed = OutboundAllowEntry::parse(trimmed)
+            .map_err(|detail| ConfigError::Invalid(format!("NEHA_OUTBOUND_ALLOWLIST: {detail}")))?;
+        entries.push(parsed);
+    }
+    Ok(entries)
 }
 
 /// What a deployment's client surface offers.
@@ -239,6 +370,8 @@ impl DeploymentPolicy {
                     require_email: true,
                     allow_stdio_mcp: false,
                     allow_private_endpoints: false,
+                    outbound_proxy: None,
+                    outbound_allowlist: Arc::from([]),
                 },
                 max_spaces,
             });
@@ -254,6 +387,8 @@ impl DeploymentPolicy {
                     && !containerized
                     && (deployment == DeploymentMode::Local || !worker_backed),
                 allow_private_endpoints: true,
+                outbound_proxy: None,
+                outbound_allowlist: Arc::from([]),
             },
             max_spaces: Some(1),
         })
@@ -265,6 +400,27 @@ impl DeploymentPolicy {
         if let Some(allow) = allow {
             self.security.allow_private_endpoints = allow;
         }
+        self
+    }
+
+    /// Routes tenant outbound requests through one dedicated HTTP(S) proxy.
+    #[must_use]
+    pub fn with_outbound_proxy(mut self, proxy: Option<String>) -> Self {
+        self.security.outbound_proxy = proxy.map(Arc::from);
+        self
+    }
+
+    /// Adds Operator-allowlisted CIDRs, IPs, and hostnames to the tenant egress policy.
+    ///
+    /// A non-empty allowlist switches private-endpoint filtering on (fail-closed)
+    /// so single-Space deployments refuse every other non-public range unless
+    /// `NEHA_ALLOW_PRIVATE_ENDPOINTS` explicitly overrides it afterwards.
+    #[must_use]
+    pub fn with_outbound_allowlist(mut self, entries: Vec<OutboundAllowEntry>) -> Self {
+        if !entries.is_empty() {
+            self.security.allow_private_endpoints = false;
+        }
+        self.security.outbound_allowlist = Arc::from(entries);
         self
     }
 }
@@ -708,6 +864,7 @@ impl Config {
             plugins: document.plugins.into_plugins()?,
             approvals: document.approvals.into_approvals()?,
             limits: document.limits.into_limits()?,
+            mcp: document.mcp.into_mcp()?,
         })
     }
 
@@ -720,6 +877,7 @@ impl Config {
             plugins: self.plugins.clone(),
             approvals: self.approvals.clone(),
             limits: self.limits,
+            mcp: self.mcp.clone(),
         }
     }
 }
@@ -898,6 +1056,123 @@ struct Document {
     approvals: ApprovalsSettings,
     #[serde(default)]
     limits: LimitsSettings,
+    #[serde(default)]
+    mcp: McpSettings,
+}
+
+/// The `[mcp]` section.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpSettings {
+    #[serde(default)]
+    oauth_clients: Vec<OAuthClientSettings>,
+}
+
+/// One `[[mcp.oauth_clients]]` entry.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OAuthClientSettings {
+    url: String,
+    client_id: String,
+    client_secret_env: Option<String>,
+    auth_method: Option<OAuthTokenAuthMethod>,
+    scopes: Option<String>,
+    send_resource: Option<bool>,
+}
+
+impl McpSettings {
+    /// Resolves the deployment's OAuth clients, reading each secret from the
+    /// environment variable the entry names.
+    fn into_mcp(self) -> Result<McpConfig, ConfigError> {
+        const MAX_OAUTH_CLIENTS: usize = 32;
+        if self.oauth_clients.len() > MAX_OAUTH_CLIENTS {
+            return Err(ConfigError::Invalid(format!(
+                "mcp.oauth_clients names at most {MAX_OAUTH_CLIENTS} clients"
+            )));
+        }
+        let mut clients = Vec::with_capacity(self.oauth_clients.len());
+        let mut seen = std::collections::HashSet::with_capacity(self.oauth_clients.len());
+        for (index, entry) in self.oauth_clients.into_iter().enumerate() {
+            let url = entry.url.trim().to_owned();
+            if !neha::record::McpServerAdded::valid_url(&url) {
+                return Err(ConfigError::Invalid(format!(
+                    "mcp.oauth_clients[{index}].url is an https address, or http on a loopback address"
+                )));
+            }
+            if !seen.insert(url.clone()) {
+                return Err(ConfigError::Invalid(format!(
+                    "mcp.oauth_clients names `{url}` more than once"
+                )));
+            }
+            let client_id = entry.client_id.trim().to_owned();
+            if client_id.is_empty()
+                || client_id.len() > 512
+                || client_id.chars().any(char::is_control)
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "mcp.oauth_clients[{index}].client_id is 1 to 512 printable bytes"
+                )));
+            }
+            let scopes = match entry.scopes {
+                Some(scopes) => {
+                    let scopes = scopes.trim().to_owned();
+                    if scopes.is_empty()
+                        || scopes.len() > 2048
+                        || scopes.chars().any(char::is_control)
+                    {
+                        return Err(ConfigError::Invalid(format!(
+                            "mcp.oauth_clients[{index}].scopes is 1 to 2048 printable bytes"
+                        )));
+                    }
+                    Some(scopes)
+                }
+                None => None,
+            };
+            let client_secret = match entry.client_secret_env.as_deref() {
+                Some(name) => {
+                    let value = std::env::var(name).map_err(|_| {
+                        ConfigError::Invalid(format!(
+                            "mcp.oauth_clients[{index}].client_secret_env names `{name}`, which is not set"
+                        ))
+                    })?;
+                    if value.is_empty() || value.chars().any(char::is_control) {
+                        return Err(ConfigError::Invalid(format!(
+                            "the client secret in `{name}` is empty or carries a control character"
+                        )));
+                    }
+                    Some(value)
+                }
+                None => None,
+            };
+            let auth_method = match entry.auth_method {
+                Some(method) => method,
+                None if client_secret.is_some() => OAuthTokenAuthMethod::ClientSecretBasic,
+                None => OAuthTokenAuthMethod::None,
+            };
+            if auth_method.presents_secret() && client_secret.is_none() {
+                return Err(ConfigError::Invalid(format!(
+                    "mcp.oauth_clients[{index}].auth_method presents a secret but no client_secret_env is set"
+                )));
+            }
+            if auth_method == OAuthTokenAuthMethod::None && client_secret.is_some() {
+                return Err(ConfigError::Invalid(format!(
+                    "mcp.oauth_clients[{index}].auth_method is `none` but a client secret is configured"
+                )));
+            }
+            clients.push(OAuthClientConfig {
+                url,
+                client_id,
+                client_secret,
+                auth_method,
+                scopes,
+                send_resource: entry.send_resource.unwrap_or(true),
+            });
+        }
+
+        Ok(McpConfig {
+            oauth_clients: clients,
+        })
+    }
 }
 
 /// The optional host configuration; only deployment storage belongs here.

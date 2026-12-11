@@ -52,8 +52,7 @@ use order::RankGuard;
 /// The declaration order is the rank order. The two documented paths are both
 /// increasing in it, so a single table covers them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[doc(hidden)]
-pub enum Rank {
+pub(crate) enum Rank {
     /// Role changes and the ownership transfer.
     Roles,
     /// Space management writes.
@@ -89,8 +88,7 @@ pub enum Rank {
 /// id, so a key is unique and an acquisition of the same key again is a
 /// re-entry that would deadlock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[doc(hidden)]
-pub struct LockKey {
+pub(crate) struct LockKey {
     rank: Rank,
     id: Option<Id>,
 }
@@ -122,8 +120,7 @@ enum Domain {
 /// methods are the only acquisition surface, so the rank check cannot be
 /// skipped by taking an inner mutex directly.
 #[derive(Debug, Default)]
-#[doc(hidden)]
-pub struct Locks {
+pub(crate) struct Locks {
     roles: tokio::sync::Mutex<()>,
     management: tokio::sync::Mutex<()>,
     library: tokio::sync::Mutex<()>,
@@ -138,8 +135,7 @@ pub struct Locks {
 
 impl Locks {
     /// Serializes role changes and the transfer.
-    #[doc(hidden)]
-    pub async fn roles(&self) -> LockGuard<'_> {
+    pub(crate) async fn roles(&self) -> LockGuard<'_> {
         LockGuard::single(&self.roles, Rank::Roles).await
     }
 
@@ -208,8 +204,7 @@ impl Locks {
 }
 
 /// A held command-plane lock with its place in the global order.
-#[doc(hidden)]
-pub struct LockGuard<'a> {
+pub(crate) struct LockGuard<'a> {
     // Declared first so the lock is released before its rank leaves the stack.
     guard: tokio::sync::MutexGuard<'a, ()>,
     _order: RankGuard,
@@ -286,8 +281,7 @@ impl<T> DerefMut for OwnedLockGuard<T> {
 
 /// Per-Group locks held across a membership decision and its record append.
 #[derive(Debug, Default)]
-#[doc(hidden)]
-pub struct GroupLocks {
+pub(crate) struct GroupLocks {
     locks: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
 }
 
@@ -328,8 +322,7 @@ pub async fn command_root<F: Future>(future: F) -> F::Output {
 ///
 /// The same global order applies; entering a pump root only labels diagnostics
 /// so a pump inversion names the pump that took it.
-#[doc(hidden)]
-pub async fn pump_root<F: Future>(future: F) -> F::Output {
+pub(crate) async fn pump_root<F: Future>(future: F) -> F::Output {
     order::root(Domain::Pump, future).await
 }
 
@@ -885,7 +878,7 @@ mod tests {
         }
         let run_deps = include_str!("bot/run/queue.rs");
         let deps = run_deps
-            .split("pub struct RunDeps")
+            .split("pub(crate) struct RunDeps")
             .nth(1)
             .and_then(|rest| rest.split("impl RunDeps").next())
             .expect("RunDeps is declared in bot/run/queue.rs");

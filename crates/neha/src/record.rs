@@ -90,9 +90,12 @@ mod mcp;
 pub use mcp::{
     BotMcpDisabled, BotMcpEnabled, MAX_MCP_ARG_BYTES, MAX_MCP_ARGS, MAX_MCP_ARGS_BYTES,
     MAX_MCP_COMMAND_BYTES, MAX_MCP_CWD_BYTES, MAX_MCP_ENV, MAX_MCP_ENV_BYTES,
-    MAX_MCP_ENV_NAME_BYTES, MAX_MCP_ENV_VALUE_BYTES, MAX_MCP_NAME_BYTES, McpScope, McpServerAdded,
-    McpServerRemoved, McpServerUpdated, McpTransport, StdioServer, normalize_relative,
-    normalize_stdio_command, symbolic_working_directory_stays_inside, valid_mcp_env_name,
+    MAX_MCP_ENV_NAME_BYTES, MAX_MCP_ENV_VALUE_BYTES, MAX_MCP_NAME_BYTES, MAX_OAUTH_CLIENT_ID_BYTES,
+    MAX_OAUTH_CLIENT_SCOPES_BYTES, McpOAuthClientCleared, McpOAuthClientSet, McpScope,
+    McpServerAdded, McpServerRemoved, McpServerUpdated, McpTransport, OAuthTokenAuthMethod,
+    StdioServer, normalize_relative, normalize_stdio_command,
+    symbolic_working_directory_stays_inside, valid_mcp_env_name, valid_oauth_client_id,
+    valid_oauth_scopes,
 };
 
 #[path = "record/data/page.rs"]
@@ -155,6 +158,10 @@ impl EventKind {
             // reader that does not know it skips the report and keeps the
             // installation it already read.
             Self::RunPlanned | Self::PluginReported => EventClass::Presentation,
+            // A preconfigured sign-in client changes only how a person signs
+            // in: a reader that does not know it offers dynamic registration
+            // and reads on, and it grants no access by itself.
+            Self::McpOAuthClientSet | Self::McpOAuthClientCleared => EventClass::Presentation,
             // A Vault event decides nothing about access or work on its own:
             // a reader that does not know it shows no card and reads on.
             Self::VaultRequested
@@ -625,6 +632,12 @@ impl EventKind {
                 EventData::McpServerUpdated(data)
             }
             Self::McpServerRemoved => EventData::McpServerRemoved(decode(data)?),
+            Self::McpOAuthClientSet => {
+                let data: McpOAuthClientSet = decode(data)?;
+                data.validate()?;
+                EventData::McpOAuthClientSet(data)
+            }
+            Self::McpOAuthClientCleared => EventData::McpOAuthClientCleared(decode(data)?),
             Self::BotMcpEnabled => EventData::BotMcpEnabled(decode(data)?),
             Self::BotMcpDisabled => EventData::BotMcpDisabled(decode(data)?),
             Self::PluginInstalled => {
@@ -804,6 +817,8 @@ impl EventKind {
             | Self::McpServerAdded
             | Self::McpServerUpdated
             | Self::McpServerRemoved
+            | Self::McpOAuthClientSet
+            | Self::McpOAuthClientCleared
             | Self::BotMcpEnabled
             | Self::BotMcpDisabled
             | Self::PluginInstalled
@@ -1062,6 +1077,20 @@ impl EventDraft {
             EventKind::UserPrimaryBotSet => {
                 let data: UserPrimaryBotSet = decode(&self.data)?;
                 if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            // An OAuth client change is the configuring account's own act: no
+            // other author may write "by" on its behalf.
+            EventKind::McpOAuthClientSet => {
+                let data: McpOAuthClientSet = decode(&self.data)?;
+                if self.author != Author::User(data.by) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::McpOAuthClientCleared => {
+                let data: McpOAuthClientCleared = decode(&self.data)?;
+                if self.author != Author::User(data.by) {
                     return Err(EventDataError::Author);
                 }
             }
@@ -1927,7 +1956,6 @@ pub struct ChatCreated {
 /// The chain projection of a Bot Message that hands work to another Bot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct Handoff {
     /// The Message that started the root request.
     pub root: Id,
@@ -1949,7 +1977,6 @@ pub const MAX_HANDOFF_HOPS: u8 = 32;
 /// keeps its attribution.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct AutomationRef {
     /// The Automation identifier.
     pub id: Id,
@@ -2131,7 +2158,6 @@ pub fn validate_app_context(entries: &[AppContextEntry]) -> Result<(), EventData
 /// shows a placeholder and a reader still replays the record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct CardData {
     /// The Card's kind.
     pub kind: String,
@@ -2602,7 +2628,6 @@ pub enum SkillLibrary {
 /// A script a skill carries, stored in the File store by digest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct SkillScript {
     /// The script's file name within the skill, one path component.
     pub name: String,
@@ -2613,7 +2638,6 @@ pub struct SkillScript {
 /// A reference or asset a skill carries, stored in the File store by digest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct SkillFile {
     /// The skill-relative path of the file.
     pub name: String,

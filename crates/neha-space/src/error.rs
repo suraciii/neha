@@ -154,9 +154,7 @@ impl From<BlobsError> for ApiError {
 pub(crate) fn identity_error(error: IdentityError) -> ApiError {
     match error {
         IdentityError::Fenced => ApiError::unavailable("this Space is moving to another owner"),
-        IdentityError::InvalidName
-        | IdentityError::InvalidPasskeyName
-        | IdentityError::WeakPassword => ApiError::new(
+        IdentityError::InvalidName => ApiError::new(
             StatusCode::BAD_REQUEST,
             ErrorCode::InvalidArgument,
             error.to_string(),
@@ -164,7 +162,6 @@ pub(crate) fn identity_error(error: IdentityError) -> ApiError {
         IdentityError::NameTaken | IdentityError::AlreadyInitialized => {
             ApiError::new(StatusCode::CONFLICT, ErrorCode::Conflict, error.to_string())
         }
-        IdentityError::Forbidden => ApiError::forbidden("not allowed"),
         IdentityError::TooManyPending => ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::RateLimited,

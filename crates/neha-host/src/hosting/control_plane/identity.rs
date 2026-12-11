@@ -21,7 +21,7 @@ impl ControlPlane {
         display_name: &str,
         password: &str,
     ) -> Result<(HostAccount, String), HostingError> {
-        if password.len() < neha_space::identity::MIN_PASSWORD_BYTES {
+        if password.len() < crate::password::MIN_PASSWORD_BYTES {
             return Err(HostingError::PasswordTooShort);
         }
         let token_hash = store::hash_token(token);
@@ -485,7 +485,7 @@ impl ControlPlane {
         if admission.registration_mode != crate::RegistrationMode::Open {
             return Err(HostingError::RegistrationClosed);
         }
-        if password.len() < neha_space::identity::MIN_PASSWORD_BYTES {
+        if password.len() < crate::password::MIN_PASSWORD_BYTES {
             return Err(HostingError::PasswordTooShort);
         }
         let client = Self::normalize_login_client(client)?;
@@ -759,7 +759,7 @@ impl ControlPlane {
             )));
         }
         HostStore::validate_signup(email, display_name)?;
-        if password.len() < neha_space::identity::MIN_PASSWORD_BYTES {
+        if password.len() < crate::password::MIN_PASSWORD_BYTES {
             return Err(HostingError::PasswordTooShort);
         }
         let email = store::normalize_email(email)?;
@@ -940,7 +940,7 @@ impl ControlPlane {
             return Err(HostingError::Message(EMAIL_UNCONFIGURED.to_owned()));
         }
         let email = store::normalize_email(email)?;
-        if new_password.len() < neha_space::identity::MIN_PASSWORD_BYTES {
+        if new_password.len() < crate::password::MIN_PASSWORD_BYTES {
             return Err(HostingError::PasswordTooShort);
         }
         let account = self
@@ -1259,7 +1259,7 @@ impl ControlPlane {
         current_password: &str,
         new_password: &str,
     ) -> Result<(), HostingError> {
-        if new_password.len() < neha_space::identity::MIN_PASSWORD_BYTES {
+        if new_password.len() < crate::password::MIN_PASSWORD_BYTES {
             return Err(HostingError::PasswordTooShort);
         }
         let old_hash = self
@@ -1340,7 +1340,7 @@ impl ControlPlane {
             self.confirm_current_password(account.id, password).await?;
         }
         if self.has_authenticator(account.id).await? {
-            let totp = totp.ok_or_else(Self::invalid_email_code)?;
+            let totp = totp.ok_or(HostingError::InvalidAuthenticatorCode)?;
             self.confirm_authenticator_step(account.id, totp).await?;
         }
         // Only a caller who passed every factor learns who owns the address.

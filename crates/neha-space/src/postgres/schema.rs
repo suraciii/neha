@@ -10,15 +10,12 @@ use std::sync::LazyLock;
 use sqlx::postgres::PgPool;
 use sqlx::{Connection, PgConnection};
 
-use crate::schema::HOST_SCHEMA_VERSION;
 use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
     V40_TABLES,
 };
 
-pub(crate) const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
-pub(crate) const OLDEST_SUPPORTED_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
-pub(crate) const OLDEST_STARTUP_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
+pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 
 /// Every retired Space table that may still exist on pre-contract v37 or v38
 /// databases.
@@ -27,7 +24,7 @@ pub(crate) const OLDEST_STARTUP_HOST_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
 /// the 7 Space-local identity tables retired by schema 39. Pre-contract expand,
 /// security enforcement, and cold-Space purge cover all 8 until `--contract`
 /// drops them.
-pub(crate) const RETIRED_SPACE_TABLES: [&str; 8] = [
+pub const RETIRED_SPACE_TABLES: [&str; 8] = [
     "space_snapshots",
     RETIRED_V39_TABLES[0],
     RETIRED_V39_TABLES[1],
@@ -101,7 +98,7 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
 }
 
 /// Every Space table protected by RLS and removed by a cold-Space purge.
-pub(crate) const SPACE_TABLES: &[&str] = &all_space_tables();
+pub const SPACE_TABLES: &[&str] = &all_space_tables();
 
 const CREATE_SPACE_MASTER_KEYS: &str = "CREATE TABLE IF NOT EXISTS space_master_keys (space_id UUID PRIMARY KEY, ciphertext BYTEA NOT NULL, created_at BIGINT NOT NULL, kek_version BIGINT NOT NULL DEFAULT 1 CHECK(kek_version = 1))";
 
@@ -272,112 +269,8 @@ const V38_RUN_BASELINE_COLUMN_SCHEMA: [(&str, &str); 4] = [
 
 const V37_ENTITY_INDEX: &str = "CREATE INDEX IF NOT EXISTS space_entities_entity_c ON space_entities(space_id, kind, entity_id COLLATE \"C\")";
 
-#[doc(hidden)]
-pub const HOST_SCHEMA: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS host_schema (version BIGINT PRIMARY KEY)",
-    "CREATE TABLE IF NOT EXISTS host_accounts (id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_operator BIGINT NOT NULL, space_quota BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'active', email_verified BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, CONSTRAINT host_accounts_identifier CHECK (email IS NOT NULL OR username IS NOT NULL))",
-    "CREATE UNIQUE INDEX IF NOT EXISTS host_accounts_username ON host_accounts(lower(username COLLATE \"C\")) WHERE username IS NOT NULL",
-    "CREATE TABLE IF NOT EXISTS host_sessions (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL, passkey_id BYTEA)",
-    "CREATE TABLE IF NOT EXISTS host_spaces (id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, name TEXT NOT NULL, owner_account_id TEXT NOT NULL, status TEXT NOT NULL, created_at BIGINT NOT NULL, deleted_at BIGINT, directory_synced_seq BIGINT)",
-    "CREATE INDEX IF NOT EXISTS host_spaces_owner ON host_spaces(owner_account_id, status)",
-    "CREATE TABLE IF NOT EXISTS sealed_addresses (address TEXT PRIMARY KEY, sealed_at BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS space_sessions (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, space_id TEXT NOT NULL, account_id TEXT NOT NULL, host_session_id TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS handoffs (code_hash BYTEA PRIMARY KEY, space_id TEXT NOT NULL, account_id TEXT NOT NULL, host_session_id TEXT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, consumed_at BIGINT)",
-    "CREATE TABLE IF NOT EXISTS operator_tokens (token_hash BYTEA PRIMARY KEY, expires_at BIGINT NOT NULL, used_at BIGINT)",
-    "CREATE TABLE IF NOT EXISTS account_invitations (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, quota BIGINT NOT NULL, created_by TEXT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, used_at BIGINT, used_by TEXT)",
-    "CREATE TABLE IF NOT EXISTS email_codes (id TEXT PRIMARY KEY, purpose TEXT NOT NULL, email TEXT NOT NULL, code_hash BYTEA NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL, used_at BIGINT, attempts BIGINT NOT NULL DEFAULT 0)",
-    "CREATE INDEX IF NOT EXISTS email_codes_purpose_email ON email_codes(purpose, email)",
-    "CREATE TABLE IF NOT EXISTS space_members (space_id TEXT NOT NULL, account_id TEXT NOT NULL, role TEXT NOT NULL, created_at BIGINT, left_at BIGINT, cleanup_completed_at BIGINT, subject TEXT, PRIMARY KEY(space_id, account_id))",
-    "CREATE INDEX IF NOT EXISTS space_members_account ON space_members(account_id, space_id)",
-    "CREATE TABLE IF NOT EXISTS space_invitations (id TEXT PRIMARY KEY, token_hash BYTEA UNIQUE, space_id TEXT, created_by TEXT, created_at BIGINT, expires_at BIGINT, used_at BIGINT, used_by TEXT, revoked_at BIGINT, label TEXT, max_uses BIGINT NOT NULL DEFAULT 1, use_count BIGINT NOT NULL DEFAULT 0)",
-    "CREATE INDEX IF NOT EXISTS space_invitations_space ON space_invitations(space_id, used_at, expires_at)",
-    "CREATE TABLE IF NOT EXISTS auth_state (kind TEXT NOT NULL, key TEXT NOT NULL, value BYTEA NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(kind, key))",
-    "CREATE INDEX IF NOT EXISTS auth_state_expires ON auth_state(expires_at)",
-    "CREATE TABLE IF NOT EXISTS rate_limit_attempts (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, at BIGINT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS rate_limit_attempts_key ON rate_limit_attempts(kind, key, at)",
-    "CREATE INDEX IF NOT EXISTS rate_limit_attempts_kind ON rate_limit_attempts(kind, at)",
-    "CREATE TABLE IF NOT EXISTS host_passkeys (credential_id BYTEA PRIMARY KEY, account_id TEXT NOT NULL, passkey_json TEXT NOT NULL, name TEXT, created_at BIGINT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS host_passkeys_account ON host_passkeys(account_id)",
-    "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS host_device_logins (device_id TEXT PRIMARY KEY, code_hash BYTEA NOT NULL UNIQUE, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client_name TEXT NOT NULL, status TEXT NOT NULL, account_id TEXT, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS host_device_logins_code_hash ON host_device_logins(code_hash)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_micro_usd_per_hour BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_configured BIGINT NOT NULL DEFAULT 0, hosted_compute_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, registration_mode TEXT, default_space_quota BIGINT, updated_at BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS host_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, base_url TEXT NOT NULL, vendor TEXT, sealed_api_key BYTEA NOT NULL, enabled BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS host_models (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL, display_name TEXT, context_limit BIGINT NOT NULL, max_output BIGINT NOT NULL, reads_images BIGINT NOT NULL, tools BIGINT NOT NULL, thinking_json TEXT, pricing_json TEXT, published BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS host_models_provider_name ON host_models(provider_id, name)",
-    "CREATE TABLE IF NOT EXISTS host_space_credits (space_id TEXT PRIMARY KEY, granted_micro_usd BIGINT NOT NULL DEFAULT 0, spent_micro_usd BIGINT NOT NULL DEFAULT 0, compute_spent_micro_usd BIGINT NOT NULL DEFAULT 0, suspended BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS host_account_initial_credits (account_id TEXT PRIMARY KEY, first_space_id TEXT NOT NULL, granted_micro_usd BIGINT NOT NULL, granted_at BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS host_space_credit_grants (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micro_usd BIGINT NOT NULL, note TEXT, created_by TEXT, created_at BIGINT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS host_space_credit_grants_space ON host_space_credit_grants(space_id, created_at DESC)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS host_deployment_usage_space_created ON host_deployment_usage(space_id, created_at DESC)",
-    "CREATE INDEX IF NOT EXISTS host_deployment_usage_created ON host_deployment_usage(created_at DESC)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_compute_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, computer_id TEXT NOT NULL, session_id TEXT NOT NULL, slice_index BIGINT NOT NULL, duration_seconds BIGINT NOT NULL, rate_micro_usd_per_hour BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_space_created ON host_deployment_compute_usage(space_id, created_at DESC)",
-    "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_created ON host_deployment_compute_usage(created_at DESC)",
-];
-
-/// Additive Host schema 11 objects applied to an expanded v10 baseline.
-const HOST_V11_SCHEMA: [&str; 6] = [
-    "ALTER TABLE host_accounts ALTER COLUMN email DROP NOT NULL",
-    "ALTER TABLE host_accounts ADD COLUMN IF NOT EXISTS username TEXT",
-    "DO $$ BEGIN \
-         IF NOT EXISTS (SELECT 1 FROM pg_constraint \
-                        WHERE conrelid = 'host_accounts'::regclass \
-                        AND conname = 'host_accounts_identifier') THEN \
-           ALTER TABLE host_accounts ADD CONSTRAINT host_accounts_identifier \
-             CHECK (email IS NOT NULL OR username IS NOT NULL); \
-         END IF; \
-       END $$",
-    "CREATE UNIQUE INDEX IF NOT EXISTS host_accounts_username ON host_accounts(lower(username COLLATE \"C\")) WHERE username IS NOT NULL",
-    "ALTER TABLE host_sessions ADD COLUMN IF NOT EXISTS passkey_id BYTEA",
-    "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS label TEXT",
-];
-
-/// Partial indexes backing O(1) pairwise subject lookups on `space_members`.
-#[doc(hidden)]
-pub const HOST_V12_DIRECTORY_INDEXES: [&str; 2] = [
-    "CREATE INDEX IF NOT EXISTS space_members_space_subject ON space_members(space_id, subject) WHERE subject IS NOT NULL",
-    "CREATE INDEX IF NOT EXISTS space_members_subject ON space_members(subject) WHERE subject IS NOT NULL",
-];
-
-/// Additive Host schema 12 security and Deployment billing tables applied to an expanded v11 baseline.
-const HOST_V12_SCHEMA: [&str; 31] = [
-    "CREATE TABLE IF NOT EXISTS host_passkeys (credential_id BYTEA PRIMARY KEY, account_id TEXT NOT NULL, passkey_json TEXT NOT NULL, name TEXT, created_at BIGINT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS host_passkeys_account ON host_passkeys(account_id)",
-    "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS host_device_logins (device_id TEXT PRIMARY KEY, code_hash BYTEA NOT NULL UNIQUE, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client_name TEXT NOT NULL, status TEXT NOT NULL, account_id TEXT, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS host_device_logins_code_hash ON host_device_logins(code_hash)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, registration_mode TEXT, default_space_quota BIGINT, updated_at BIGINT NOT NULL)",
-    "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS registration_mode TEXT",
-    "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS default_space_quota BIGINT",
-    "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS hosted_compute_rate_micro_usd_per_hour BIGINT NOT NULL DEFAULT 0",
-    "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS hosted_compute_rate_configured BIGINT NOT NULL DEFAULT 0",
-    "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS hosted_compute_paused BIGINT NOT NULL DEFAULT 0",
-    "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS max_uses BIGINT NOT NULL DEFAULT 1",
-    "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS use_count BIGINT NOT NULL DEFAULT 0",
-    "ALTER TABLE host_spaces ADD COLUMN IF NOT EXISTS directory_synced_seq BIGINT",
-    "ALTER TABLE space_members ADD COLUMN IF NOT EXISTS subject TEXT",
-    HOST_V12_DIRECTORY_INDEXES[0],
-    HOST_V12_DIRECTORY_INDEXES[1],
-    "CREATE TABLE IF NOT EXISTS host_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, base_url TEXT NOT NULL, vendor TEXT, sealed_api_key BYTEA NOT NULL, enabled BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS host_models (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL, display_name TEXT, context_limit BIGINT NOT NULL, max_output BIGINT NOT NULL, reads_images BIGINT NOT NULL, tools BIGINT NOT NULL, thinking_json TEXT, pricing_json TEXT, published BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS host_models_provider_name ON host_models(provider_id, name)",
-    "CREATE TABLE IF NOT EXISTS host_space_credits (space_id TEXT PRIMARY KEY, granted_micro_usd BIGINT NOT NULL DEFAULT 0, spent_micro_usd BIGINT NOT NULL DEFAULT 0, suspended BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)",
-    "ALTER TABLE host_space_credits ADD COLUMN IF NOT EXISTS compute_spent_micro_usd BIGINT NOT NULL DEFAULT 0",
-    "CREATE TABLE IF NOT EXISTS host_account_initial_credits (account_id TEXT PRIMARY KEY, first_space_id TEXT NOT NULL, granted_micro_usd BIGINT NOT NULL, granted_at BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS host_space_credit_grants (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micro_usd BIGINT NOT NULL, note TEXT, created_by TEXT, created_at BIGINT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS host_space_credit_grants_space ON host_space_credit_grants(space_id, created_at DESC)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS host_deployment_usage_space_created ON host_deployment_usage(space_id, created_at DESC)",
-    "CREATE INDEX IF NOT EXISTS host_deployment_usage_created ON host_deployment_usage(created_at DESC)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_compute_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, computer_id TEXT NOT NULL, session_id TEXT NOT NULL, slice_index BIGINT NOT NULL, duration_seconds BIGINT NOT NULL, rate_micro_usd_per_hour BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_space_created ON host_deployment_compute_usage(space_id, created_at DESC)",
-    "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_created ON host_deployment_compute_usage(created_at DESC)",
-];
-
 static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
-    let mut sql = String::with_capacity(32 * 1024);
+    let mut sql = String::with_capacity(24 * 1024);
     let mut push = |statement: &str| {
         sql.push_str(statement);
         sql.push_str(";\n");
@@ -408,23 +301,16 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
     ] {
         push(statement);
     }
-    for statement in HOST_SCHEMA.iter().chain(HOST_V12_DIRECTORY_INDEXES.iter()) {
-        push(statement);
-    }
     for statement in [
         "ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS app_version TEXT",
         "CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version)",
         "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
-        "ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
         "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false",
     ] {
         push(statement);
     }
     push(&format!(
         "INSERT INTO neha_schema (version, min_reader_version) VALUES ({SCHEMA_VERSION}, {SCHEMA_VERSION})"
-    ));
-    push(&format!(
-        "INSERT INTO host_schema (version, min_reader_version) VALUES ({HOST_SCHEMA_VERSION}, {HOST_SCHEMA_VERSION})"
     ));
     for table in SPACE_TABLES {
         push(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"));
@@ -455,15 +341,6 @@ static SPACE_SECURITY_SQL: LazyLock<String> = LazyLock::new(|| {
     sql
 });
 
-static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
-    let mut sql = String::new();
-    for statement in HOST_V11_SCHEMA.iter().chain(HOST_V12_SCHEMA.iter()) {
-        sql.push_str(statement);
-        sql.push_str(";\n");
-    }
-    sql
-});
-
 static V37_STATIC_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::with_capacity(16 * 1024);
     for statement in V37_SCHEMA {
@@ -483,10 +360,7 @@ static V37_STATIC_SQL: LazyLock<String> = LazyLock::new(|| {
 
 /// Checks whether a table or view visible to `current_user` exists in
 /// `current_schema()`, matching `information_schema.tables` privilege rules.
-pub(crate) async fn table_exists(
-    connection: &mut PgConnection,
-    table: &str,
-) -> Result<bool, SchemaError> {
+pub async fn table_exists(connection: &mut PgConnection, table: &str) -> Result<bool, SchemaError> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 \
          FROM pg_catalog.pg_class c \
@@ -548,7 +422,7 @@ async fn existing_table_count(
 
 /// Checks whether a live column visible to `current_user` exists on a table or
 /// view in `current_schema()`, matching `information_schema.columns` rules.
-pub(super) async fn column_exists(
+pub async fn column_exists(
     connection: &mut PgConnection,
     table: &str,
     column: &str,
@@ -599,148 +473,8 @@ async fn existing_column_count(
     Ok(count.max(0) as usize)
 }
 
-/// Adds the Host schema 11 columns, constraint, and partial index in place.
-#[doc(hidden)]
-pub async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
-    let rate_marker_present = column_exists(
-        connection,
-        "host_deployment_config",
-        "hosted_compute_rate_configured",
-    )
-    .await?;
-    let rate_present_before = column_exists(
-        connection,
-        "host_deployment_config",
-        "hosted_compute_rate_micro_usd_per_hour",
-    )
-    .await?;
-    sqlx::raw_sql(sqlx::AssertSqlSafe(HOST_SCHEMA_UPGRADE_SQL.as_str()))
-        .execute(&mut *connection)
-        .await?;
-    if !rate_marker_present {
-        // A pre-#731 row had no rate column at all: the added column's
-        // default 0 is not an Operator choice. A #731 row did have the column,
-        // so every stored value (including an explicit 0) is authoritative.
-        if rate_present_before {
-            sqlx::query("UPDATE host_deployment_config SET hosted_compute_rate_configured = 1")
-                .execute(&mut *connection)
-                .await?;
-        }
-    }
-    Ok(())
-}
-
-/// Returns whether a Host baseline already has every schema 12 object.
-#[doc(hidden)]
-pub async fn host_v12_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    Ok(sqlx::query_scalar(
-        "SELECT (SELECT COUNT(*) \
-                 FROM pg_catalog.pg_class c \
-                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                 WHERE n.nspname = current_schema() \
-                   AND c.relname IN ('host_passkeys', 'host_authenticators', 'host_device_logins', \
-                                     'host_deployment_config', 'host_providers', 'host_models', \
-                                     'host_space_credits', 'host_account_initial_credits', \
-                                     'host_space_credit_grants', 'host_deployment_usage', \
-                                     'host_deployment_compute_usage') \
-                   AND c.relkind IN ('r', 'p', 'v', 'f') \
-                   AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                        OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
-                        OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))) = 11 \
-          AND (SELECT COUNT(*) \
-               FROM pg_catalog.pg_class c \
-               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-               WHERE n.nspname = current_schema() \
-                 AND c.relname IN ('host_device_logins_code_hash', \
-                                   'space_members_space_subject', \
-                                   'space_members_subject', \
-                                   'host_deployment_compute_usage_space_created', \
-                                   'host_deployment_compute_usage_created') \
-                 AND c.relkind IN ('i', 'I')) = 5 \
-          AND (SELECT COUNT(*) \
-               FROM pg_catalog.pg_attribute a \
-               JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-               WHERE n.nspname = current_schema() \
-                 AND ((c.relname = 'host_deployment_config' AND a.attname IN ('registration_mode', 'default_space_quota', \
-                                                                               'hosted_compute_rate_micro_usd_per_hour', \
-                                                                               'hosted_compute_rate_configured', \
-                                                                               'hosted_compute_paused')) \
-                      OR (c.relname = 'host_space_credits' AND a.attname = 'compute_spent_micro_usd') \
-                      OR (c.relname = 'space_invitations' AND a.attname IN ('max_uses', 'use_count')) \
-                      OR (c.relname = 'host_spaces' AND a.attname = 'directory_synced_seq') \
-                      OR (c.relname = 'space_members' AND a.attname = 'subject')) \
-                 AND a.attnum > 0 AND NOT a.attisdropped) = 10",
-    )
-    .fetch_one(&mut *connection)
-    .await?)
-}
-
-/// Returns whether a Host baseline already has every schema 11 object.
-#[doc(hidden)]
-pub async fn host_v11_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 \
-                       FROM pg_catalog.pg_attribute a \
-                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                       WHERE n.nspname = current_schema() AND c.relname = 'host_accounts' \
-                         AND c.relkind IN ('r', 'p', 'v', 'f') \
-                         AND a.attname = 'email' AND a.attnum > 0 AND NOT a.attisdropped \
-                         AND NOT a.attnotnull \
-                         AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                              OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))) \
-          AND EXISTS(SELECT 1 \
-                     FROM pg_catalog.pg_attribute a \
-                     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE n.nspname = current_schema() AND c.relname = 'host_accounts' \
-                       AND c.relkind IN ('r', 'p', 'v', 'f') \
-                       AND a.attname = 'username' AND a.attnum > 0 AND NOT a.attisdropped \
-                       AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                            OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))) \
-          AND EXISTS(SELECT 1 \
-                     FROM pg_catalog.pg_attribute a \
-                     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE n.nspname = current_schema() AND c.relname = 'host_sessions' \
-                       AND c.relkind IN ('r', 'p', 'v', 'f') \
-                       AND a.attname = 'passkey_id' AND a.attnum > 0 AND NOT a.attisdropped \
-                       AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                            OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))) \
-          AND EXISTS(SELECT 1 \
-                     FROM pg_catalog.pg_attribute a \
-                     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE n.nspname = current_schema() AND c.relname = 'space_invitations' \
-                       AND c.relkind IN ('r', 'p', 'v', 'f') \
-                       AND a.attname = 'label' AND a.attnum > 0 AND NOT a.attisdropped \
-                       AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
-                            OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))) \
-          AND EXISTS(SELECT 1 FROM pg_catalog.pg_constraint \
-                     WHERE conrelid = 'host_accounts'::regclass \
-                       AND conname = 'host_accounts_identifier') \
-          AND EXISTS(SELECT 1 \
-                     FROM pg_catalog.pg_class c \
-                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE n.nspname = current_schema() \
-                       AND c.relname = 'host_accounts_username' \
-                       AND c.relkind IN ('i', 'I'))",
-    )
-    .fetch_one(&mut *connection)
-    .await?)
-}
-
-/// Creates or verifies both baseline schemas in one transaction.
-pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
-    let mut connection = pool.acquire().await?;
-    initialize_connection(&mut connection).await
-}
-
-pub(super) async fn initialize_connection(
-    connection: &mut PgConnection,
-) -> Result<(), SchemaError> {
-    let mut transaction = connection.begin().await?;
+/// Acquires the schema-initialization advisory lock for the active transaction.
+pub async fn acquire_init_lock(connection: &mut PgConnection) -> Result<(), SchemaError> {
     // Keep the legacy 1-arg advisory lock on `public` so mixed N/N-1 processes
     // remain mutually exclusive; scope non-public schemas by name so isolated
     // test schemas initialize concurrently.
@@ -753,114 +487,103 @@ pub(super) async fn initialize_connection(
            END IF; \
          END $$",
     )
-    .execute(&mut *transaction)
+    .execute(&mut *connection)
     .await?;
-    let schema_empty: bool = sqlx::query_scalar(
+    Ok(())
+}
+
+/// Returns whether the active PostgreSQL schema has no tables or views yet.
+pub async fn schema_is_empty(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    Ok(sqlx::query_scalar(
         "SELECT NOT EXISTS(SELECT 1 \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = current_schema() \
            AND c.relkind IN ('r', 'p', 'v', 'f'))",
     )
-    .fetch_one(&mut *transaction)
-    .await?;
-    if schema_empty {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(FRESH_BASELINE_SQL.as_str()))
-            .execute(&mut *transaction)
-            .await?;
-        ensure_event_delete_guard(&mut transaction).await?;
-        ensure_migrate_reader(&mut transaction).await?;
-        grant_runtime_role(&mut transaction).await?;
-        // A fresh baseline has no N-1 Pod to keep compatible; make its event
-        // log append-only immediately.
-        finalize_event_delete_guard(&mut transaction, false).await?;
-        transaction.commit().await?;
-        return Ok(());
-    }
-    let (space_version, host_version) =
-        baseline_versions(&mut transaction, "neha_schema", "host_schema").await?;
-    match (space_version, host_version) {
-        (Some(space), Some(host)) => {
-            if space > SCHEMA_VERSION || host > HOST_SCHEMA_VERSION {
-                return Err(SchemaError::TooNew {
-                    found: space.max(host),
-                    supported: SCHEMA_VERSION.max(HOST_SCHEMA_VERSION),
-                });
-            }
-            if space < OLDEST_SUPPORTED_SPACE_VERSION || host < OLDEST_STARTUP_HOST_VERSION {
-                return Err(SchemaError::Database(sqlx::Error::Configuration(
-                    format!(
-                        "unsupported PostgreSQL baseline Space {space}/Host {host}; supported Space versions are {} through {} and Host versions are {} through {}; restore a supported backup or migrate it offline",
-                        OLDEST_SUPPORTED_SPACE_VERSION,
-                        SCHEMA_VERSION,
-                        OLDEST_STARTUP_HOST_VERSION,
-                        HOST_SCHEMA_VERSION
-                    )
-                    .into(),
-                )));
-            }
-            if space < SCHEMA_VERSION || host < HOST_SCHEMA_VERSION {
-                if !space_tables_present(&mut transaction).await? {
-                    return Err(SchemaError::Database(sqlx::Error::Configuration(
-                        format!("the PostgreSQL schema {space} baseline is incomplete").into(),
-                    )));
-                }
-                if !v37_tables_present(&mut transaction).await?
-                    || !v38_tables_present(&mut transaction).await?
-                    || !v40_tables_present(&mut transaction).await?
-                {
-                    return Err(SchemaError::Database(sqlx::Error::Configuration(
-                        "the PostgreSQL schema has no schema 37, 38, or 40 objects; run migrate-schema --expand before startup"
-                            .into(),
-                    )));
-                }
-                if host < HOST_SCHEMA_VERSION {
-                    let v11_ready = host != HOST_SCHEMA_VERSION - 2
-                        || host_v11_schema_present(&mut transaction).await?;
-                    if !v11_ready || !host_v12_schema_present(&mut transaction).await? {
-                        return Err(SchemaError::Database(sqlx::Error::Configuration(
-                            format!(
-                                "the PostgreSQL Host schema {host} baseline has no schema 11/12 objects; run migrate-schema --expand before startup"
-                            )
-                            .into(),
-                        )));
-                    }
-                }
-                sqlx::query(CREATE_SPACE_MASTER_KEYS)
-                    .execute(&mut *transaction)
-                    .await?;
-                ensure_cluster_schema(&mut transaction).await?;
-                ensure_host_schema(&mut transaction).await?;
-                // Existing baselines keep their physical version and minimum reader
-                // versions. The presence gates above prevent startup from installing
-                // missing rollout tables or columns.
-                ensure_v37_schema(&mut transaction).await?;
-                ensure_v38_schema(&mut transaction).await?;
-                ensure_v40_schema(&mut transaction).await?;
-                ensure_event_delete_guard(&mut transaction).await?;
-                ensure_migrate_reader(&mut transaction).await?;
-                enable_space_security(&mut transaction).await?;
-                grant_runtime_role(&mut transaction).await?;
-                // A shared schema 39 is not proof that contract finalized the
-                // event ACL; only the durable marker is.
-                preserve_finalized_event_delete_guard(&mut transaction).await?;
-                transaction.commit().await?;
-                return Ok(());
-            }
-        }
-        (None, None) => {}
-        _ => {
-            return Err(SchemaError::Database(sqlx::Error::Configuration(
-                "the PostgreSQL baseline is incomplete".into(),
-            )));
-        }
-    }
-    initialize_convergence(&mut transaction).await?;
-    transaction.commit().await?;
+    .fetch_one(&mut *connection)
+    .await?)
+}
+
+/// Installs the fresh Space baseline DDL, version row, and RLS policies inside
+/// an existing owner transaction.
+pub async fn install_fresh_space_tables_in_tx(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(FRESH_BASELINE_SQL.as_str()))
+        .execute(&mut *connection)
+        .await?;
     Ok(())
 }
 
-async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), SchemaError> {
+/// Installs the event-delete guard, migration reader, runtime/gateway grants,
+/// and immediate event ACL finalization for a fresh schema inside an owner
+/// transaction.
+pub async fn finalize_fresh_space_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    ensure_event_delete_guard(connection).await?;
+    ensure_migrate_reader(connection).await?;
+    grant_runtime_role(connection).await?;
+    // A fresh baseline has no N-1 Pod to keep compatible; make its event
+    // log append-only immediately.
+    finalize_event_delete_guard(connection, false).await?;
+    Ok(())
+}
+
+/// Verifies that an existing pre-current Space baseline already has its
+/// required rollout objects before owner startup converges it.
+pub async fn verify_existing_space_objects_in_tx(
+    connection: &mut PgConnection,
+    space: i64,
+) -> Result<(), SchemaError> {
+    if !space_tables_present(connection).await? {
+        return Err(SchemaError::Database(sqlx::Error::Configuration(
+            format!("the PostgreSQL schema {space} baseline is incomplete").into(),
+        )));
+    }
+    if !v37_tables_present(connection).await?
+        || !v38_tables_present(connection).await?
+        || !v40_tables_present(connection).await?
+    {
+        return Err(SchemaError::Database(sqlx::Error::Configuration(
+            "the PostgreSQL schema has no schema 37, 38, or 40 objects; run migrate-schema --expand before startup"
+                .into(),
+        )));
+    }
+    Ok(())
+}
+
+/// Applies idempotent Space-side object upgrades and security policies inside
+/// an existing owner transaction without changing `neha_schema.version`.
+pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    sqlx::query(CREATE_SPACE_MASTER_KEYS)
+        .execute(&mut *connection)
+        .await?;
+    ensure_cluster_schema(connection).await?;
+    ensure_v37_schema(connection).await?;
+    ensure_v38_schema(connection).await?;
+    ensure_v40_schema(connection).await?;
+    ensure_event_delete_guard(connection).await?;
+    ensure_migrate_reader(connection).await?;
+    enable_space_security(connection).await?;
+    Ok(())
+}
+
+/// Runs the Space-side expand steps inside an owner transaction.
+pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    ensure_cluster_schema(connection).await?;
+    ensure_v37_schema(connection).await?;
+    ensure_v38_schema(connection).await?;
+    ensure_v40_schema(connection).await?;
+    ensure_event_delete_guard(connection).await?;
+    ensure_migrate_reader(connection).await?;
+    enable_space_security(connection).await?;
+    grant_runtime_role(connection).await?;
+    Ok(())
+}
+
+/// Converges all Space-side tables, indexes, version metadata, and RLS policies
+/// inside an existing owner transaction.
+pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
     for statement in SPACE_SCHEMA.iter().chain(V37_SCHEMA) {
         sqlx::query(*statement).execute(&mut *connection).await?;
     }
@@ -869,23 +592,76 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v37_entity_index(connection).await?;
     ensure_v38_schema(connection).await?;
     ensure_v40_schema(connection).await?;
-    for statement in HOST_SCHEMA {
-        sqlx::query(*statement).execute(&mut *connection).await?;
-    }
-    ensure_host_schema(connection).await?;
     ensure_cluster_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
-    check_version(connection, "host_schema", HOST_SCHEMA_VERSION).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
+    Ok(())
+}
+
+/// Creates or verifies the Space baseline schema in one transaction.
+pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
+    let mut connection = pool.acquire().await?;
+    initialize_connection(&mut connection).await
+}
+
+pub(super) async fn initialize_connection(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let mut transaction = connection.begin().await?;
+    acquire_init_lock(&mut transaction).await?;
+    if schema_is_empty(&mut transaction).await? {
+        install_fresh_space_tables_in_tx(&mut transaction).await?;
+        finalize_fresh_space_in_tx(&mut transaction).await?;
+        transaction.commit().await?;
+        return Ok(());
+    }
+    if let Some(space) = table_version(&mut transaction, "neha_schema").await? {
+        if space > SCHEMA_VERSION {
+            return Err(SchemaError::TooNew {
+                found: space,
+                supported: SCHEMA_VERSION,
+            });
+        }
+        if space < OLDEST_SUPPORTED_SPACE_VERSION {
+            return Err(SchemaError::Database(sqlx::Error::Configuration(
+                format!(
+                    "unsupported PostgreSQL baseline Space {space}; supported Space versions are {} through {}; restore a supported backup or migrate it offline",
+                    OLDEST_SUPPORTED_SPACE_VERSION,
+                    SCHEMA_VERSION,
+                )
+                .into(),
+            )));
+        }
+        if space < SCHEMA_VERSION {
+            verify_existing_space_objects_in_tx(&mut transaction, space).await?;
+            // Existing baselines keep their physical version and minimum reader
+            // versions. The presence gates above prevent startup from installing
+            // missing rollout tables or columns.
+            upgrade_space_tables_in_tx(&mut transaction).await?;
+            grant_runtime_role(&mut transaction).await?;
+            // A shared schema 39 is not proof that contract finalized the
+            // event ACL; only the durable marker is.
+            preserve_finalized_event_delete_guard(&mut transaction).await?;
+            transaction.commit().await?;
+            return Ok(());
+        }
+    }
+    initialize_convergence(&mut transaction).await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    converge_space_tables_in_tx(connection).await?;
     grant_runtime_role(connection).await?;
     preserve_finalized_event_delete_guard(connection).await?;
     Ok(())
 }
 
 /// Creates the additive schema 37 objects without changing either baseline.
-pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+pub async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(V37_STATIC_SQL.as_str()))
         .execute(&mut *connection)
         .await?;
@@ -896,7 +672,7 @@ pub(super) async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(
 }
 
 /// Creates the additive schema 38 auxiliary tables without changing baselines.
-pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+pub async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let file_scopes_present = table_exists(connection, "proj_file_scopes").await?;
     let message_cursors_present = table_exists(connection, "proj_message_cursors").await?;
     for statement in V38_SCHEMA {
@@ -1019,7 +795,7 @@ pub(super) async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(
 /// The ledger extends the schema 38 Model billing tables, so a database that
 /// has not reached schema 38 is left for the normal expand path instead of
 /// being given a half-installed billing schema.
-pub(super) async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+pub async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     if !table_exists(connection, "usage_records").await? {
         return Ok(());
     }
@@ -1255,10 +1031,8 @@ pub(super) async fn ensure_v37_entity_index(
     Ok(())
 }
 
-/// Adds the Cluster placement tables without rewriting an existing baseline.
-pub(super) async fn ensure_cluster_schema(
-    connection: &mut PgConnection,
-) -> Result<(), SchemaError> {
+/// Adds the Space Cluster placement tables without rewriting an existing baseline.
+pub async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false, app_version TEXT);\n\
          ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS app_version TEXT;\n\
@@ -1270,13 +1044,6 @@ pub(super) async fn ensure_cluster_schema(
          ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT;\n\
          UPDATE neha_schema SET min_reader_version = version WHERE min_reader_version IS NULL;\n\
          ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false;\n\
-         ALTER TABLE host_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT;\n\
-         UPDATE host_schema SET min_reader_version = version WHERE min_reader_version IS NULL;\n\
-         CREATE TABLE IF NOT EXISTS auth_state (kind TEXT NOT NULL, key TEXT NOT NULL, value BYTEA NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(kind, key));\n\
-         CREATE INDEX IF NOT EXISTS auth_state_expires ON auth_state(expires_at);\n\
-         CREATE TABLE IF NOT EXISTS rate_limit_attempts (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, at BIGINT NOT NULL);\n\
-         CREATE INDEX IF NOT EXISTS rate_limit_attempts_key ON rate_limit_attempts(kind, key, at);\n\
-         CREATE INDEX IF NOT EXISTS rate_limit_attempts_kind ON rate_limit_attempts(kind, at);\n\
          CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version);\n",
     )
     .execute(&mut *connection)
@@ -1290,9 +1057,7 @@ pub(super) async fn ensure_cluster_schema(
 /// policy lets it enumerate ids without weakening the runtime role's forced
 /// row-level security. Standalone deployments that do not run `migrate-db` can
 /// omit the role; initialization only emits an actionable warning.
-pub(super) async fn ensure_migrate_reader(
-    connection: &mut PgConnection,
-) -> Result<(), SchemaError> {
+pub async fn ensure_migrate_reader(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let role: Option<(bool, bool, bool, bool, bool)> = sqlx::query_as(
         "SELECT rolcanlogin, rolbypassrls, rolsuper, rolcreatedb, rolcreaterole \
          FROM pg_roles WHERE rolname = $1",
@@ -1345,12 +1110,12 @@ pub(super) async fn ensure_migrate_reader(
     Ok(())
 }
 
-pub(super) fn quote_pg_identifier(identifier: &str) -> String {
+pub fn quote_pg_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
 /// The runtime role named by `NEHA_PG_RUNTIME_ROLE`, when one is configured.
-pub(super) fn configured_runtime_role() -> Result<Option<String>, SchemaError> {
+pub fn configured_runtime_role() -> Result<Option<String>, SchemaError> {
     let Some(role) = std::env::var("NEHA_PG_RUNTIME_ROLE").ok() else {
         return Ok(None);
     };
@@ -1362,7 +1127,7 @@ pub(super) fn configured_runtime_role() -> Result<Option<String>, SchemaError> {
     Ok(Some(role))
 }
 
-pub(super) async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
+pub async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
     grant_gateway_role(connection).await?;
     let Some(role) = configured_runtime_role()? else {
         return Ok(());
@@ -1402,9 +1167,7 @@ async fn ensure_event_guard_marker_column(
     Ok(())
 }
 
-pub(super) async fn event_guard_finalized(
-    connection: &mut PgConnection,
-) -> Result<bool, SchemaError> {
+pub async fn event_guard_finalized(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     ensure_event_guard_marker_column(connection).await?;
     let finalized: Option<bool> =
         sqlx::query_scalar("SELECT event_guard_finalized FROM neha_schema")
@@ -1433,7 +1196,7 @@ async fn mark_event_guard_finalized(connection: &mut PgConnection) -> Result<(),
 /// remove the runtime grants and must refuse rather than report a finalized
 /// rollout. A fresh baseline has no prior runtime grant, so it may finalize
 /// without one.
-pub(super) async fn finalize_event_delete_guard(
+pub async fn finalize_event_delete_guard(
     connection: &mut PgConnection,
     require_runtime_role: bool,
 ) -> Result<(), SchemaError> {
@@ -1465,7 +1228,7 @@ pub(super) async fn finalize_event_delete_guard(
 /// Re-applies the finalized ACL after a code path restores broad runtime
 /// grants. Nothing changes until the durable marker says finalization ran, so a
 /// shared schema 39 remains compatible with an N-1 binary.
-pub(super) async fn preserve_finalized_event_delete_guard(
+pub async fn preserve_finalized_event_delete_guard(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
     if !event_guard_finalized(connection).await? {
@@ -1513,9 +1276,7 @@ async fn revoke_runtime_event_mutation(
 /// migration). The runtime process runs trusted code and could set the migration
 /// GUC itself, so this is defense in depth against a missing or reordered
 /// application check, not an authorization boundary against the runtime binary.
-pub(super) async fn ensure_event_delete_guard(
-    connection: &mut PgConnection,
-) -> Result<(), SchemaError> {
+pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
         .await?;
@@ -1552,8 +1313,10 @@ pub(super) async fn ensure_event_delete_guard(
     Ok(())
 }
 
-/// Grants the separate Gateway role only the metadata needed for routing.
-async fn grant_gateway_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
+/// Returns the configured Gateway role name when that PostgreSQL role exists.
+pub async fn configured_gateway_role_if_exists(
+    connection: &mut PgConnection,
+) -> Result<Option<String>, SchemaError> {
     let role = std::env::var("NEHA_PG_GATEWAY_ROLE").unwrap_or_else(|_| "neha_gateway".to_owned());
     if !valid_role(&role) {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
@@ -1565,16 +1328,21 @@ async fn grant_gateway_role(connection: &mut PgConnection) -> Result<(), SchemaE
             .bind(&role)
             .fetch_one(&mut *connection)
             .await?;
-    if !exists {
+    Ok(exists.then_some(role))
+}
+
+/// Grants the separate Gateway role only the Space metadata needed for routing.
+async fn grant_gateway_role(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    let Some(role) = configured_gateway_role_if_exists(connection).await? else {
         return Ok(());
-    }
+    };
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
         .await?;
     let current_schema = quote_pg_identifier(&current_schema);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT USAGE ON SCHEMA {current_schema} TO {role};\n\
-         GRANT SELECT ON cluster_nodes, host_spaces, space_leases TO {role};\n\
+         GRANT SELECT ON cluster_nodes, space_leases TO {role};\n\
          DROP POLICY IF EXISTS neha_gateway_routing ON space_leases;\n\
          CREATE POLICY neha_gateway_routing ON space_leases FOR SELECT TO {role} USING (true);\n"
     )))
@@ -1594,35 +1362,30 @@ fn valid_role(role: &str) -> bool {
         })
 }
 
-async fn baseline_versions(
+/// Reads the version from a schema version table when it exists in `current_schema()`.
+pub async fn table_version(
     connection: &mut PgConnection,
-    space_table: &str,
-    host_table: &str,
-) -> Result<(Option<i64>, Option<i64>), SchemaError> {
-    let probe = [space_table, host_table];
-    let present: Vec<String> = sqlx::query_scalar(
-        "SELECT c.relname::text \
+    table: &str,
+) -> Result<Option<i64>, SchemaError> {
+    let present: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = current_schema() \
-           AND c.relname = ANY($1) \
-           AND c.relkind IN ('r', 'p', 'v', 'f')",
+           AND c.relname = $1 \
+           AND c.relkind IN ('r', 'p', 'v', 'f'))",
     )
-    .bind(&probe[..])
-    .fetch_all(&mut *connection)
+    .bind(table)
+    .fetch_one(&mut *connection)
     .await?;
-    let mut versions = [None, None];
-    for (slot, table) in [space_table, host_table].into_iter().enumerate() {
-        if !present.iter().any(|name| name == table) {
-            continue;
-        }
-        let version: i64 =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
-                .fetch_one(&mut *connection)
-                .await?;
-        versions[slot] = Some(version);
+    if !present {
+        return Ok(None);
     }
-    Ok((versions[0], versions[1]))
+    let version: i64 =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
+            .fetch_one(&mut *connection)
+            .await?;
+    Ok(Some(version))
 }
 
 /// Checks only the issued v36 subset so an expanded v36 database is not
@@ -1636,7 +1399,6 @@ async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, Sch
     Ok(existing_table_count(connection, &required).await? == required.len())
 }
 
-#[doc(hidden)]
 pub async fn v37_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     if existing_table_count(connection, &V37_TABLES).await? != V37_TABLES.len() {
         return Ok(false);
@@ -1646,7 +1408,6 @@ pub async fn v37_tables_present(connection: &mut PgConnection) -> Result<bool, S
     Ok(existing_column_count(connection, "proj_runs", &columns).await? == columns.len())
 }
 
-#[doc(hidden)]
 pub async fn v38_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     // The File-scope projection is a runtime read model: a Pod that starts
     // without the owner URL cannot create it, so admission must refuse an old
@@ -1666,7 +1427,6 @@ pub async fn v38_tables_present(connection: &mut PgConnection) -> Result<bool, S
     column_exists(connection, "proj_standing_firings", "seq").await
 }
 
-#[doc(hidden)]
 pub async fn v40_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     if existing_table_count(connection, &V40_TABLES).await? != V40_TABLES.len() {
         return Ok(false);
@@ -1686,7 +1446,7 @@ pub async fn v40_tables_present(connection: &mut PgConnection) -> Result<bool, S
         == 5)
 }
 
-async fn check_version(
+pub async fn check_version(
     connection: &mut PgConnection,
     table: &str,
     supported: i64,
@@ -1714,9 +1474,7 @@ async fn check_version(
     Ok(())
 }
 
-pub(super) async fn enable_space_security(
-    connection: &mut PgConnection,
-) -> Result<(), SchemaError> {
+pub async fn enable_space_security(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let existing_retired = existing_tables(connection, &RETIRED_SPACE_TABLES).await?;
     if !existing_retired.is_empty() {
         // Drop any legacy assignment triggers on retired Space tables BEFORE
@@ -2080,7 +1838,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        BASELINE_V36_TABLE_NAMES, HOST_SCHEMA, RETIRED_SPACE_TABLES, SPACE_SCHEMA, SPACE_TABLES,
+        BASELINE_V36_TABLE_NAMES, RETIRED_SPACE_TABLES, SPACE_SCHEMA, SPACE_TABLES,
         V37_ENTITY_INDEX, V37_EVENT_INDEX, V37_SCHEMA, V37_SEARCH_INDEX, V38_ACTIVE_BOT_INDEX,
         V38_ACTIVE_SUBAGENT_INDEX, V38_PENDING_DELIVERY_INDEX, V38_RUN_HISTORY_INDEX,
         V38_RUN_SEQ_INDEX, V38_SCHEMA, V38_STANDING_ACTIVE_INDEX, V38_STANDING_BASELINE_INDEX,
@@ -2162,14 +1920,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing baseline table {table}"));
             assert!(statement.contains(&format!("{table} (space_id UUID")));
         }
-        for statement in HOST_SCHEMA {
-            assert!(!statement.contains("CREATE TABLE IF NOT EXISTS accounts"));
-            assert!(!statement.contains("CREATE TABLE IF NOT EXISTS sessions"));
-            assert!(!statement.contains("CREATE TABLE IF NOT EXISTS spaces"));
-        }
     }
 
-    /// The Space and Host catalogs must stay shape-compatible across both SQL
+    /// The Space catalog must stay shape-compatible across both SQL
     /// dialects. PostgreSQL adds multi-tenant `space_id` columns, forced row
     /// level security, and a few server-local bookkeeping tables; SQLite adds
     /// the FTS5 search index. Everything else is one portable schema.
@@ -2865,9 +2618,7 @@ mod tests {
 
         // The explicit owner-side expand remains the repair path. It must not
         // consult the startup presence gate that just refused this database.
-        crate::postgres::migrate_schema::expand(&mut connection)
-            .await
-            .unwrap();
+        super::expand_space_in_tx(&mut connection).await.unwrap();
         drop(connection);
         super::initialize(&admin).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();
@@ -3170,54 +2921,6 @@ mod tests {
             .unwrap_err();
         assert!(
             error.to_string().contains("migrate-schema --expand"),
-            "{error}"
-        );
-        pool.close().await;
-    }
-
-    #[tokio::test]
-    async fn postgres_host_v10_without_v11_objects_is_refused() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        for statement in [
-            "DROP TABLE IF EXISTS host_deployment_usage",
-            "DROP TABLE IF EXISTS host_space_credit_grants",
-            "DROP TABLE IF EXISTS host_account_initial_credits",
-            "DROP TABLE IF EXISTS host_space_credits",
-            "DROP TABLE IF EXISTS host_models",
-            "DROP TABLE IF EXISTS host_providers",
-            "DROP TABLE IF EXISTS host_deployment_config",
-            "DROP TABLE IF EXISTS host_device_logins",
-            "DROP TABLE IF EXISTS host_authenticators",
-            "DROP TABLE IF EXISTS host_passkeys",
-            "DROP INDEX IF EXISTS host_accounts_username",
-            "ALTER TABLE host_accounts DROP CONSTRAINT IF EXISTS host_accounts_identifier",
-            "ALTER TABLE host_accounts DROP COLUMN IF EXISTS username",
-            "ALTER TABLE host_accounts ALTER COLUMN email SET NOT NULL",
-            "ALTER TABLE host_sessions DROP COLUMN IF EXISTS passkey_id",
-            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS label",
-            "UPDATE host_schema SET version = 10, min_reader_version = 10",
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(statement))
-                .execute(&admin)
-                .await
-                .unwrap();
-        }
-        let error = super::initialize(&admin).await.unwrap_err();
-        assert!(
-            error.to_string().contains("run migrate-schema --expand"),
-            "{error}"
-        );
-        let error = crate::postgres::verify_schema_versions(&pool)
-            .await
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("run migrate-schema --expand"),
             "{error}"
         );
         pool.close().await;
@@ -3666,7 +3369,6 @@ mod tests {
             indexes: Vec<(String, String)>,
             rls: Vec<(String, String, String, bool, bool, String, String)>,
             space_version: (i64, i64),
-            host_version: (i64, i64),
         }
 
         async fn snapshot_catalog(pool: &sqlx::PgPool, schema: &str) -> CatalogSnapshot {
@@ -3731,18 +3433,12 @@ mod tests {
                     .fetch_one(pool)
                     .await
                     .unwrap();
-            let host_version: (i64, i64) =
-                sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-                    .fetch_one(pool)
-                    .await
-                    .unwrap();
             CatalogSnapshot {
                 columns,
                 constraints,
                 indexes,
                 rls,
                 space_version,
-                host_version,
             }
         }
 
@@ -3785,166 +3481,6 @@ mod tests {
         .await
         .unwrap();
         cleanup.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn postgres_v12_probe_requires_the_explicit_compute_rate_marker() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        crate::postgres::initialize(&admin).await.unwrap();
-        // A Host upgraded from #731 without running `migrate-schema --expand`
-        // lacks this additive #740 column; admitting it would make startup and
-        // the migration commands write a configuration they cannot read back.
-        sqlx::query(
-            "ALTER TABLE host_deployment_config DROP COLUMN hosted_compute_rate_configured",
-        )
-        .execute(&admin)
-        .await
-        .unwrap();
-        let mut connection = admin.acquire().await.unwrap();
-        assert!(
-            !super::host_v12_schema_present(&mut connection)
-                .await
-                .unwrap(),
-            "a Host without the explicit rate marker must fail the fast-path probe"
-        );
-        drop(connection);
-
-        let mut connection = admin.acquire().await.unwrap();
-        super::ensure_host_schema(&mut connection).await.unwrap();
-        assert!(
-            super::host_v12_schema_present(&mut connection)
-                .await
-                .unwrap(),
-            "the in-place upgrade restores the marker the probe requires"
-        );
-        drop(connection);
-        admin.close().await;
-    }
-
-    #[tokio::test]
-    async fn a_legacy_pg_rate_marker_keeps_every_persisted_rate_authoritative() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        crate::postgres::initialize(&admin).await.unwrap();
-        sqlx::query(
-            "INSERT INTO host_deployment_config \
-             (config_key, managed_models_paused, hosted_compute_rate_micro_usd_per_hour, \
-              hosted_compute_paused, default_initial_credit_micro_usd, updated_at) \
-             VALUES ('default', 0, 0, 0, 0, 1), ('legacy-priced', 0, 60000, 0, 0, 1)",
-        )
-        .execute(&admin)
-        .await
-        .unwrap();
-        // Return the table to the build before the explicit-setting marker.
-        sqlx::query(
-            "ALTER TABLE host_deployment_config DROP COLUMN hosted_compute_rate_configured",
-        )
-        .execute(&admin)
-        .await
-        .unwrap();
-
-        let mut connection = admin.acquire().await.unwrap();
-        super::ensure_host_schema(&mut connection).await.unwrap();
-        let rows: Vec<(String, i64, i64)> = sqlx::query_as(
-            "SELECT config_key, hosted_compute_rate_micro_usd_per_hour, \
-                    hosted_compute_rate_configured \
-             FROM host_deployment_config ORDER BY config_key",
-        )
-        .fetch_all(&mut *connection)
-        .await
-        .unwrap();
-        assert_eq!(
-            rows,
-            vec![
-                ("default".to_owned(), 0, 1),
-                ("legacy-priced".to_owned(), 60_000, 1),
-            ],
-            "every legacy rate, including an explicit $0, is marked as configured"
-        );
-
-        // A row written after the migration stays unconfigured and follows the
-        // environment default; re-running the upgrade must not rewrite it.
-        sqlx::query(
-            "INSERT INTO host_deployment_config \
-             (config_key, managed_models_paused, hosted_compute_rate_micro_usd_per_hour, \
-              hosted_compute_paused, default_initial_credit_micro_usd, updated_at) \
-             VALUES ('fresh', 0, 0, 0, 0, 2)",
-        )
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-        super::ensure_host_schema(&mut connection).await.unwrap();
-        let fresh: i64 = sqlx::query_scalar(
-            "SELECT hosted_compute_rate_configured FROM host_deployment_config \
-             WHERE config_key = 'fresh'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert_eq!(
-            fresh, 0,
-            "a fresh row keeps following the deployment default"
-        );
-
-        drop(connection);
-        admin.close().await;
-    }
-
-    #[tokio::test]
-    async fn a_pre_hosted_compute_pg_config_keeps_the_environment_default() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        crate::postgres::initialize(&admin).await.unwrap();
-        sqlx::query(
-            "INSERT INTO host_deployment_config \
-             (config_key, managed_models_paused, hosted_compute_rate_micro_usd_per_hour, \
-              hosted_compute_paused, default_initial_credit_micro_usd, updated_at) \
-             VALUES ('default', 0, 0, 0, 0, 1)",
-        )
-        .execute(&admin)
-        .await
-        .unwrap();
-        // A pre-#731 configuration had neither the rate nor its marker. The
-        // added columns must not turn their defaults into an explicit Free
-        // choice that overrides the deployment default.
-        sqlx::query(
-            "ALTER TABLE host_deployment_config \
-             DROP COLUMN hosted_compute_rate_configured, \
-             DROP COLUMN hosted_compute_rate_micro_usd_per_hour",
-        )
-        .execute(&admin)
-        .await
-        .unwrap();
-        let mut connection = admin.acquire().await.unwrap();
-        super::ensure_host_schema(&mut connection).await.unwrap();
-        let (rate, configured): (i64, i64) = sqlx::query_as(
-            "SELECT hosted_compute_rate_micro_usd_per_hour, \
-                    hosted_compute_rate_configured \
-             FROM host_deployment_config WHERE config_key = 'default'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert_eq!(rate, 0);
-        assert_eq!(configured, 0);
-        drop(connection);
-        admin.close().await;
     }
 
     #[tokio::test]

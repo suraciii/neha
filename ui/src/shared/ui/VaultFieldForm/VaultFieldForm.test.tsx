@@ -102,7 +102,7 @@ describe("VaultFieldForm", () => {
     expect(screen.container.querySelector("form")).toBeNull();
   });
 
-  it("renders an enum as a select, a number as a number, and a boolean as a switch", () => {
+  it("renders an enum as a select, a number as a number, and a boolean as a checkbox", () => {
     const schema: VaultSchema = {
       type: "object",
       fields: [
@@ -125,7 +125,8 @@ describe("VaultFieldForm", () => {
     expect(screen.values()["port"]).toBe(6379);
 
     const tls = control<HTMLInputElement>(screen.container, "vault-field-tls");
-    expect(tls.getAttribute("role")).toBe("switch");
+    expect(tls.type).toBe("checkbox");
+    expect(tls.getAttribute("role")).toBeNull();
     flush(() => fireEvent.click(tls));
     expect(screen.values()["tls"]).toBe(true);
   });
@@ -149,7 +150,7 @@ describe("VaultFieldForm", () => {
     expect(grid?.children).toHaveLength(4);
     // The schema's order is the form's order.
     expect(
-      Array.from(grid?.querySelectorAll(".vault-field__title") ?? []).map((label) =>
+      Array.from(grid?.querySelectorAll(".field__label > .vault-field__title") ?? []).map((label) =>
         label.textContent?.trim(),
       ),
     ).toEqual(["Site", "Username", "Password"]);

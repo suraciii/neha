@@ -50,8 +50,7 @@ const START_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 /// them. A pump therefore does not keep the command surface or sockets alive;
 /// only the record, Model execution, and home-lock capabilities it uses remain.
 #[derive(Clone)]
-#[doc(hidden)]
-pub struct RunDeps {
+pub(crate) struct RunDeps {
     /// Every shared handle a Run pump uses: the record, projection, locks,
     /// queue, and the command surface it wakes.
     pub(crate) plane: Arc<crate::commands::plane::CommandPlane>,
@@ -276,8 +275,7 @@ impl RunQueue {
     /// it works: the current Model attempt or Action finishes, and the Run
     /// stays `Running` in the record for its new owner to resume. A pump that
     /// was waiting for the next queued Run stops at its next check.
-    #[doc(hidden)]
-    pub fn begin_drain(&self) {
+    pub(crate) fn begin_drain(&self) {
         let _gate = self.drain_gate.lock().expect("drain gate");
         self.draining.store(true, Ordering::SeqCst);
         let _ = self.drain.send_replace(true);
@@ -322,8 +320,7 @@ impl RunQueue {
     /// Returns `false` when `budget` elapsed; the caller then falls back to
     /// [`Self::shutdown`], which aborts what is left. Call
     /// [`Self::begin_drain`] first, or a pump may still take new work.
-    #[doc(hidden)]
-    pub async fn wait_for_drain(&self, budget: Duration) -> bool {
+    pub(crate) async fn wait_for_drain(&self, budget: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + budget;
         loop {
             if *self.active_work.lock().expect("drain accounting") == 0 {
@@ -652,8 +649,7 @@ impl RunQueue {
     }
 
     /// Marks a Run's lane active, choosing the lane from its Subagent.
-    #[doc(hidden)]
-    pub fn set_active_run(&self, bot: Id, run: Id, subagent: Option<Id>) {
+    pub(crate) fn set_active_run(&self, bot: Id, run: Id, subagent: Option<Id>) {
         self.set_active(bot, subagent.map_or(Lane::Main, Lane::Subagent), run);
     }
 
@@ -727,8 +723,7 @@ impl RunQueue {
 
     /// Returns whether a Bot's admit lock is held, for lock-order tests.
     #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn admit_held_for_test(&self, bot: Id) -> bool {
+    pub(crate) fn admit_held_for_test(&self, bot: Id) -> bool {
         self.bots
             .lock()
             .expect("run queue lock")
@@ -740,8 +735,7 @@ impl RunQueue {
     ///
     /// The record already holds the run, so a lost wake-up, or a pump that
     /// ended after a store failure, is healed by the next wake or start.
-    #[doc(hidden)]
-    pub fn enqueue_deps(&self, deps: &RunDeps, bot: Id) {
+    pub(crate) fn enqueue_deps(&self, deps: &RunDeps, bot: Id) {
         deps.notify_worker_demand();
         self.wake_main(deps, bot);
         self.wake_subagents_from_projection(deps, bot, None, false);
@@ -897,13 +891,12 @@ impl RunQueue {
     /// A start after a stop and a Computer connecting or leaving need it: the
     /// pumps then work the record in its own order, so no wake-up has to be
     /// remembered.
-    #[doc(hidden)]
-    pub fn wake_all_deps(&self, deps: &RunDeps) {
+    pub(crate) fn wake_all_deps(&self, deps: &RunDeps) {
         deps.notify_worker_demand();
         if *self.stop.borrow() || deps.is_closed() || self.draining() {
             return;
         }
-        let bots: Vec<Id> = {
+        let (bots, check_bots): (Vec<Id>, Vec<Id>) = {
             let Ok(state) = deps.plane.state.read() else {
                 return;
             };
@@ -917,16 +910,75 @@ impl RunQueue {
                         // crash-recovery case: the main pump reconciles it.
                         || (run.subagent.is_some()
                             && run.status.is_terminal()
+                            && run.status != RunStatus::Cancelled
                             && !run.delivered)
                 })
                 .map(|run| run.bot)
                 .collect();
             bots.sort_unstable();
             bots.dedup();
-            bots
+            // Evicted terminal Subagent Runs live in `proj_runs`, not Hot
+            // `state.runs`; check the remaining Bots asynchronously through
+            // `wake_tasks` so a cold open or handoff still reconciles them.
+            let check_bots: Vec<Id> = state
+                .bots
+                .keys()
+                .copied()
+                .filter(|bot| bots.binary_search(bot).is_err())
+                .collect();
+            (bots, check_bots)
         };
         for bot in bots {
             self.enqueue_deps(deps, bot);
+        }
+        if !check_bots.is_empty()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let mut tasks = self.wake_tasks.lock().expect("wake tasks lock");
+            tasks.retain(|task| !task.is_finished());
+            if *self.stop.borrow() || deps.is_closed() || self.draining() {
+                return;
+            }
+            let deps = deps.clone();
+            tasks.push(handle.spawn(async move {
+                if *deps.plane.runs.stop.borrow() || deps.is_closed() || deps.plane.runs.draining()
+                {
+                    return;
+                }
+                for bot in check_bots {
+                    if *deps.plane.runs.stop.borrow()
+                        || deps.is_closed()
+                        || deps.plane.runs.draining()
+                    {
+                        return;
+                    }
+                    let pending = match deps
+                        .plane
+                        .store
+                        .reader()
+                        .pending_deliveries(PendingDeliveryQuery {
+                            bot,
+                            chat: None,
+                            acting: None,
+                            cancelled: false,
+                        })
+                        .await
+                    {
+                        Ok(rows) => rows,
+                        Err(_) => continue,
+                    };
+                    let has_pending = deps.plane.state.read().is_ok_and(|state| {
+                        pending.iter().any(|child| {
+                            state.bots.contains_key(&child.bot)
+                                && (state.chats.contains_key(&child.chat)
+                                    || state.groups.contains_key(&child.chat))
+                        })
+                    });
+                    if has_pending {
+                        deps.plane.runs.enqueue_deps(&deps, bot);
+                    }
+                }
+            }));
         }
     }
 
@@ -1140,8 +1192,7 @@ static WORK_PAUSES: Mutex<Option<HashMap<Id, WorkPause>>> = Mutex::new(None);
 /// Installs a pause for one Bot's pump before it takes the Bot's admit lock;
 /// returns (reached, release).
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub fn pause_work_for_test(bot: Id) -> WorkPause {
+pub(crate) fn pause_work_for_test(bot: Id) -> WorkPause {
     let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let mut pauses = WORK_PAUSES.lock().expect("work pause lock");
     pauses

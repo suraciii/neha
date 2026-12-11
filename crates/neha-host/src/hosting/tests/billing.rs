@@ -243,14 +243,18 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
     assert_eq!(pro_entry["scope"], json!(ProviderScope::Deployment));
     assert_eq!(pro_entry["is_default"], json!(true));
     assert!(
-        server.secrets.provider_key(provider_id).await.is_err(),
+        neha_space::server::test_support::secrets_for_test(&server)
+            .provider_key(provider_id)
+            .await
+            .is_err(),
         "Deployment Provider key must NEVER be stored in Space secrets"
     );
 
     // Primary Bot auto-provisions out of the box when the Space is funded!
-    let primary = neha_space::commands::ensure_primary_bot(&server.command_context(), &owner_local)
-        .await
-        .expect("ensure_primary_bot");
+    let primary =
+        neha_space::server::test_support::ensure_primary_bot_for_test(&server, &owner_local)
+            .await
+            .expect("ensure_primary_bot");
     assert!(
         primary.is_some(),
         "funded Space with Deployment default model should create Neha primary Bot"
@@ -606,24 +610,23 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
     let bot_id: Id = serde_json::from_value(bot_res["bot"]["id"].clone()).unwrap();
     let chat_id: Id = serde_json::from_value(bot_res["chat"]["id"].clone()).unwrap();
 
-    let work = server
-        .standing_ops()
-        .create(
-            Id::new(),
-            format!("standing-create:{}", Id::new()),
-            bot_id,
-            chat_id,
-            owner_local.id,
-            "Deleted model schedule".to_owned(),
-            neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
-                every_seconds: Some(300),
-                ..neha::record::StandingSchedule::default()
-            }),
-            "do work".to_owned(),
-            "UTC".to_owned(),
-        )
-        .await
-        .expect("create Automation");
+    let work = neha_space::server::test_support::create_standing_work_for_test(
+        &server,
+        Id::new(),
+        format!("standing-create:{}", Id::new()),
+        bot_id,
+        chat_id,
+        owner_local.id,
+        "Deleted model schedule".to_owned(),
+        neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            every_seconds: Some(300),
+            ..neha::record::StandingSchedule::default()
+        }),
+        "do work".to_owned(),
+        "UTC".to_owned(),
+    )
+    .await
+    .expect("create Automation");
 
     // Delete the Space Provider so `space_model_id` no longer exists.
     execute_test_command(
@@ -638,25 +641,16 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
 
     // Firing the Automation must NOT falsely skip as `QuotaExceeded` (which used to
     // happen when any unknown bot model ID defaulted to ProviderScope::Deployment).
-    let fired = server
-        .standing_ops()
-        .fire(
-            work.work,
-            neha::time::Timestamp::now(),
-            true,
-            Id::new(),
-            None,
-            None,
-        )
-        .await
-        .expect("fire Automation");
+    let fired = neha_space::server::test_support::fire_standing_work_for_test(
+        &server,
+        work,
+        neha::time::Timestamp::now(),
+        true,
+    )
+    .await
+    .expect("fire Automation");
     assert!(
-        matches!(
-            fired,
-            neha_space::bot::automation::FireResult::Fired(
-                neha::record::StandingOutcome::Started { .. }
-            )
-        ),
+        matches!(fired, Some(neha::record::StandingOutcome::Started { .. })),
         "deleted Space Model must queue and fail with missing-model semantics, not QuotaExceeded: {fired:?}"
     );
 }
@@ -1100,7 +1094,7 @@ async fn listing_server(listing: Value) -> (String, tokio::task::JoinHandle<()>)
 
 #[tokio::test]
 async fn deployment_provider_preview_lists_models_without_persisting() {
-    let fixture = Fixture::start_multi_allowing_private_endpoints().await;
+    let fixture = Fixture::start_multi().await;
     let root_cookie = fixture.set_up().await;
     let (_member, member_cookie) = fixture.account_cookie("previewer@example.com", 1).await;
     let (base_url, listing_task) = listing_server(json!({
@@ -1234,9 +1228,7 @@ async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
             .open_runtime(address)
             .await
             .expect("the Space opens");
-        let meter = runtime
-            .server
-            .compute_meter()
+        let meter = neha_space::server::test_support::compute_meter(&runtime.server)
             .expect("a worker-backed Space meters Compute");
         let _ = meter
             .on_connected(computer, owner, "Default Computer".to_owned(), true, || {
@@ -1279,7 +1271,7 @@ async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
 
 #[tokio::test]
 async fn deployment_provider_add_keeps_only_selected_discovered_models() {
-    let fixture = Fixture::start_multi_allowing_private_endpoints().await;
+    let fixture = Fixture::start_multi().await;
     let root_cookie = fixture.set_up().await;
     let (base_url, listing_task) = listing_server(json!({
         "data": [

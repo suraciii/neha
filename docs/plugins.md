@@ -11,7 +11,7 @@ and removing it leaves the record's history as it was.
 
 Neha embeds a read-only official index with the identifier `builtin://official`.
 It needs no configuration and is enabled by default. Its initial entries are
-Context7, Excalidraw, Linear, Notion, and Sentry.
+Context7, Excalidraw, Fastmail, Gmail, Linear, Notion, and Sentry.
 
 Each entry is an official first-party remote Streamable HTTP MCP server.
 Built-in entries use the same validation, digest, preview, and installation path
@@ -292,6 +292,14 @@ Plugin details.
 
 Adding a Plugin continues to connection when needed, then to Bot enablement. A
 public server skips sign-in.
+
+An OAuth server opens the browser once and then refreshes its credential in the
+background. If the provider refuses the refresh, the row shows Sign-in required
+and the Bot asks the user to reconnect it.
+
+An Admin opens the server's OAuth client settings when the provider refuses
+dynamic registration. [MCP servers](mcp.md#oauth-clients) covers the client
+configuration and the Redirect URI.
 
 ## Manage
 

@@ -5,7 +5,7 @@
 //! an at-most-once prompt marker for this process. The record remains the
 //! authority for everything that must survive a restart.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -21,16 +21,18 @@ use super::{BOT_TOKEN_TTL, BotToken, State};
 /// The runtime state shared by commands, Run pumps, and background workers.
 pub(crate) type SharedRuntime = Arc<Mutex<RuntimeEphemeralState>>;
 
+/// Maximum number of recent local definite-failure reset command ids kept per
+/// Space so an immediate same-id retry skips remote takeover grace without
+/// unbounded memory growth.
+const MAX_FAILED_RESET_COMMANDS: usize = 256;
+
 /// The Space values that are deliberately absent from `State` and snapshots.
 #[derive(Default)]
-#[doc(hidden)]
-pub struct RuntimeEphemeralState {
+pub(crate) struct RuntimeEphemeralState {
     /// The address this Space answers at, once it is bound.
-    #[doc(hidden)]
-    pub url: Option<String>,
+    pub(crate) url: Option<String>,
     /// Short-lived credentials a Bot's shell uses to reach this Space.
-    #[doc(hidden)]
-    pub bot_tokens: HashMap<String, BotToken>,
+    pub(crate) bot_tokens: HashMap<String, BotToken>,
     /// Hosted Computers whose Workspaces are being reset.
     pub(crate) resetting_computers: HashSet<Id>,
     /// Hosted Computers whose reset outcome is still unknown to this process.
@@ -42,6 +44,16 @@ pub struct RuntimeEphemeralState {
     /// over. It is process-local with the mark it qualifies and is cleared
     /// when the worker manager resolves the outcome.
     pub(crate) unknown_resets: HashSet<Id>,
+    /// Process-local owners of unsettled reset command ids for this Space.
+    ///
+    /// Scoped per Space so one tenant's in-flight reset can never block or
+    /// observe another Space that happens to use the same command id.
+    pub(crate) reset_claims: HashMap<Id, Arc<tokio::sync::Notify>>,
+    /// Reset command ids that failed definitively in this Space process.
+    ///
+    /// A same-id retry of one of these commands knows no remote replica owns
+    /// the unsettled row and skips the remote takeover grace sleep.
+    pub(crate) failed_reset_commands: VecDeque<Id>,
     /// Runs whose Hot resume note this process already put in a Model prompt.
     pub(crate) consumed_resume_notes: HashSet<Id>,
     /// The authoritative Hosted Workspace roots for this process.
@@ -76,11 +88,42 @@ impl RuntimeEphemeralState {
 
     /// Marks a Hosted Computer's reset as started with an unknown outcome.
     ///
+    /// Only records the doubt while this Computer still holds its reset mark:
+    /// a late cancellation cleanup cannot poison `unknown_resets` after
+    /// recovery already cleared the mark.
+    ///
     /// The mark stays until the worker manager learns whether the Supervisor
     /// finished, so a retry cannot take the unconfirmed command row over and
     /// clear the Workspace a second time.
     pub(crate) fn mark_unknown_reset(&mut self, computer: Id) {
-        self.unknown_resets.insert(computer);
+        if self.resetting_computers.contains(&computer) {
+            self.unknown_resets.insert(computer);
+        }
+    }
+
+    /// Records that a claimed reset command failed definitively in this Space
+    /// process so a same-id retry skips waiting for a remote owner.
+    pub(crate) fn mark_reset_failed(&mut self, command: Id) {
+        if self.failed_reset_commands.contains(&command) {
+            return;
+        }
+        if self.failed_reset_commands.len() >= MAX_FAILED_RESET_COMMANDS {
+            self.failed_reset_commands.pop_front();
+        }
+        self.failed_reset_commands.push_back(command);
+    }
+
+    /// Consumes the local definite-failure marker for one reset command id.
+    pub(crate) fn take_reset_failed(&mut self, command: Id) -> bool {
+        let Some(pos) = self
+            .failed_reset_commands
+            .iter()
+            .position(|&existing| existing == command)
+        else {
+            return false;
+        };
+        self.failed_reset_commands.remove(pos);
+        true
     }
 
     /// Marks a Hosted Computer's Workspace as being reset.
@@ -102,8 +145,7 @@ impl RuntimeEphemeralState {
     }
 
     /// Issues a token bound to one Run and its Chat.
-    #[doc(hidden)]
-    pub fn issue_bot_token(&mut self, binding: BotToken) -> String {
+    pub(crate) fn issue_bot_token(&mut self, binding: BotToken) -> String {
         let mut bytes = [0_u8; 32];
         rand::rng().fill(&mut bytes);
         let token = URL_SAFE_NO_PAD.encode(bytes);
@@ -414,6 +456,11 @@ mod tests {
     fn reset_marks_are_process_local_and_idempotent() {
         let computer = Id::new();
         let mut runtime = RuntimeEphemeralState::default();
+        // Marking unknown without an active reset mark must be a no-op so a
+        // late cancellation cannot permanently poison `unknown_resets`.
+        runtime.mark_unknown_reset(computer);
+        assert!(!runtime.is_unknown_reset(computer));
+
         runtime.begin_reset(computer);
         runtime.begin_reset(computer);
         assert!(runtime.is_resetting(computer));
@@ -428,5 +475,17 @@ mod tests {
         runtime.end_reset(computer);
         assert!(!runtime.is_resetting(computer));
         assert!(!runtime.is_unknown_reset(computer));
+
+        runtime.mark_unknown_reset(computer);
+        assert!(
+            !runtime.is_unknown_reset(computer),
+            "marking unknown after end_reset must not poison the Computer"
+        );
+
+        let command = Id::new();
+        assert!(!runtime.take_reset_failed(command));
+        runtime.mark_reset_failed(command);
+        assert!(runtime.take_reset_failed(command));
+        assert!(!runtime.take_reset_failed(command));
     }
 }

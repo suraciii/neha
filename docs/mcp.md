@@ -36,6 +36,12 @@ browser, or — for a stdio attach — the terminal prompt; it never comes from 
 command line. The Space seals it on the machine that runs the Space and never
 puts it in the record or a Computer.
 
+When the server advertises an OAuth authorization server, `mcp add` opens the
+browser and Neha keeps the issued credential in the Vault. Neha refreshes that
+credential before it expires, so the connection survives restarts and scheduled
+Runs. A revoked authorization shows the server as sign-in required until a new
+sign-in replaces the credential.
+
 A User-scope server is offered to a Bot only while the Bot acts for that User.
 `neha mcp list` prints each server, its scope, who connected it, how the Space
 reaches it, and whether it can: an HTTP server's address, or a stdio server's
@@ -44,6 +50,51 @@ handshake, with or without a credential. Otherwise the list shows it as not
 connected. A stdio server is connected when the Space could launch it, whether
 or not its process is running.
 `neha mcp remove <server>` disconnects one.
+
+## OAuth clients
+
+Most remote MCP servers register Neha's client dynamically, so sign-in needs no
+configuration. A provider that refuses dynamic registration needs an OAuth
+client instead.
+
+An Admin configures the Space's client for one server:
+
+```bash
+NEHA_MCP_OAUTH_SECRET=… target/debug/neha mcp oauth set <server> --client-id <id> --scopes "<scope>"
+target/debug/neha mcp oauth show <server>
+target/debug/neha mcp oauth clear <server>
+```
+
+`mcp oauth show` prints the client's public metadata and the exact Redirect URI
+to register at the provider. The client secret comes from
+`NEHA_MCP_OAUTH_SECRET` or a hidden prompt, never from the command line, and the
+Space never shows it again.
+
+A Deployment Operator configures a client for every Space in
+`<home>/config.toml`:
+
+```toml
+[[mcp.oauth_clients]]
+url = "https://gmailmcp.googleapis.com/mcp/v1self"
+client_id = "…apps.googleusercontent.com"
+client_secret_env = "NEHA_OAUTH_GMAIL_CLIENT_SECRET"
+scopes = "https://www.googleapis.com/auth/gmail.readonly"
+```
+
+Neha uses a Space's client first, then the Operator's client for the same
+server URL, then dynamic registration. A public client needs no
+`client_secret_env`; a confidential one presents its secret with
+`client_secret_basic` unless `auth_method = "client_secret_post"` says
+otherwise. A provider that rejects the RFC 8707 `resource` parameter can turn
+it off with `send_resource = false` on its entry.
+
+Changing or clearing the client drops every stored OAuth credential for the
+server, so each person signs in again.
+
+Some providers accept dynamic registration only for loopback redirect URIs.
+A Local Space serves the browser callback on a loopback address, so its sign-in
+works without configuration. A Space served from a public HTTPS address needs a
+preconfigured client whose Redirect URI the provider accepts.
 
 ## Plugin servers
 
@@ -105,6 +156,11 @@ server that needs authentication shows Sign-in required until the User signs in
 or supplies an access token. A network or protocol failure shows Connection
 failed. The row offers Retry when the reason is `unreachable` or `failed`.
 
+An OAuth connection stays connected while its refresh succeeds. When the
+authorization server refuses a refresh, the row shows Sign-in required and
+offers Sign in again; the Bot reports the same state instead of claiming the
+server is absent.
+
 An Admin adds an HTTP server for the Space. A User adds one for themselves or
 connects a Space server with their own credential from Manual add, Added, or the
 Plugin details.
@@ -113,6 +169,11 @@ The token goes to the Space in that one command: the page clears the field,
 never shows the token again, and says whether the Space can reach the server. A
 stdio server has no address to sign in to; a token attached to it reaches the
 process as `NEHA_MCP_TOKEN`.
+
+An Admin opens a server's OAuth client settings to set or clear the Space's
+client, to read the Redirect URI, and to copy it. A personal server's owner can
+do the same for that server. A submitted secret is cleared from the field and
+never shown again.
 
 Each server row carries a switch for each Bot the reader owns. Plugin details
 use the same personal credential and Bot controls.
@@ -150,6 +211,10 @@ Text enters the answer as text, an image as a File in the Chat, and anything
 else as JSON text. A server that fails to answer leaves its tools out of the
 run and the other servers and Skills usable. A public HTTP server can be called
 without a credential, while a stdio server launches with or without one.
+
+A Bot reads an enabled server that discovery could not reach as its name and
+one fixed reason. The Bot asks the user to reconnect it in Plugins and does not
+claim it has no such tool.
 
 A tool may declare an MCP App: a `ui://` resource that the Space reads when
 the tool runs, stores as a File in the Chat, and records as an `app` card on

@@ -25,6 +25,7 @@ pub struct SpaceModel<'a> {
     api_key: &'a str,
     model: &'a str,
     provider: &'a str,
+    provider_scope: ProviderScope,
     protocol: ProviderProtocol,
     thinking: Option<Thinking>,
     /// Whether this Model accepts image input. The adapter is the last boundary
@@ -55,6 +56,7 @@ impl<'a> SpaceModel<'a> {
             api_key,
             model,
             provider,
+            provider_scope: ProviderScope::Space,
             protocol,
             thinking,
             // Preserve the adapter's original pass-through behavior for callers
@@ -71,6 +73,13 @@ impl<'a> SpaceModel<'a> {
     #[must_use]
     pub fn with_reads_images(mut self, reads_images: bool) -> Self {
         self.reads_images = reads_images;
+        self
+    }
+
+    /// States whether this Provider is Deployment-, Space-, or Personal-scoped.
+    #[must_use]
+    pub fn with_provider_scope(mut self, scope: ProviderScope) -> Self {
+        self.provider_scope = scope;
         self
     }
 
@@ -200,6 +209,7 @@ impl neha_loop::Model for SpaceModel<'_> {
                 api_key: self.api_key,
                 model: self.model,
                 provider: self.provider,
+                provider_scope: self.provider_scope,
                 messages,
                 tools,
                 max_output: request.max_output,
@@ -234,10 +244,11 @@ impl neha_loop::Model for SpaceModel<'_> {
                             scrubbed
                         }
                     };
-                    let is_deployment = self
-                        .meter
-                        .as_ref()
-                        .is_some_and(|meter| meter.scope() == ProviderScope::Deployment);
+                    let is_deployment = self.provider_scope == ProviderScope::Deployment
+                        || self
+                            .meter
+                            .as_ref()
+                            .is_some_and(|meter| meter.scope() == ProviderScope::Deployment);
                     let (code, detail) = if is_deployment && !is_safe_deployment_model_error(&error)
                     {
                         let safe_log = neha::diagnostics::scrub_error(&scrubbed_detail);

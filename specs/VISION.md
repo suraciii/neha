@@ -2,35 +2,40 @@
 
 ## Why
 
-Neha exists to be the one place where a user meets their agents and their computers.
-It serves anyone who has work to hand off, and it gives each User control over the tools and Skills their Bots use.
+Neha is the intimate AI partner and helper for everyone who uses a computer. It serves a teacher preparing a course, a traveler planning a trip, a photographer organizing a shoot, and a builder creating a product.
+
+A Bot stays close to the human—their goals, habits, and decisions—while commanding the computer, software, network, and specialist tools on their behalf.
 
 ## What
 
-A Bot is a teammate.
+A Bot is an intimate teammate. You talk to it in plain language, and it carries the work to a verified result you can read, see, or try.
 
-You give a teammate work the way you give work to a colleague, and it returns with a result.
+A Bot has its own Computer—Hosted or Local—and can use granted Local Computers you control. It signs into your tools, uses the browser and installed software, and delegates heavy engineering or coding work to specialist tools on those machines, such as `pi` or Codex.
 
-A teammate has its own computer. It signs into your tools and uses them as you do.
+A Bot remembers how you work. What it learns in one conversation carries forward to the next.
 
-A teammate remembers how you work; what it learns in one conversation it carries to the next.
+A Bot is always on. It keeps working while you are away and returns when the result is verified or when it needs information, judgment, or authorization.
 
-A teammate is always on. It keeps working while you are away, and returns when the work is done or when it needs information, judgment, or authorization.
+Everyday work begins and finishes in a Chat. A Group lets people and Bots talk and hand work off in the open.
 
-Teammates work together. They take work in parallel, hand it off, and share what they learn.
+When an undertaking grows into parallel tracks, long-horizon context, or shared deliverables, a User or Bot opens a Board. A Board starts solo, shares when needed, and archives when the work is done.
+
+A Primary Bot sees across its owner's Boards, routes stray notes to the right one, and handles the surrounding work while specialist tools run underneath.
 
 ## Principles
 
-- **Several users, one product.** Neha serves one user or many with the same model; using it alone simplifies what is shown, and the model is the same either way.
-- **You own it.** The complete product runs on infrastructure the user running it controls, and every provider is that user's choice.
-- **It lives where you choose.** A teammate's actions run on a Hosted Computer or on a Local Computer a User controls; on the Local one, its state is the machine's own. The machine's owner gives permission.
-- **Bots grow with their tools.** A Plugin adds MCP tools and Skills to a Bot; Neha's built-in parts stay fixed.
-- **The CLI does everything the GUI does.** Neha is agent-native: whatever a user can do in the GUI, a user or an agent can do from the CLI.
-- **Anyone can use it.** The default experience stands on its own; plugins, configuration, and protocols stay out of sight until wanted.
-- **Work surfaces.** Whatever a teammate produces appears in the Chat or Group where the work was given, as a property of the conversation itself.
-- **Calm on the surface.** A Chat or a Group shows results, useful progress, and genuine requests; a Bot's internal tool activity stays collapsed until the user asks for it.
-- **What builders make reaches everyone.** Plugins and templates flow from the people who build them to the people who use them.
-- **Teammates work in the open.** They say everything to each other in the Group they share with people.
-- **A Group coordinates Neha's Bots.** Users give those Bots work in the open, and Group Grants decide who takes part.
-- **Authority comes from the machine's owner.** A teammate's authority on a machine is the owner's alone to grant: explicit, visible, revocable.
-- **Approval stays with the work.** A Chat's Acting User answers its Approvals; in a Group, any User with Post or Manage can answer.
+- **Close to the human, commanding the machine.** A Bot stays close to the User's intent and language while delegating heavy machine or coding work to the specialist tools and coding agents on its Computer.
+- **Chat by default, Board when needed.** Everyday and linear work stays in a Chat or Group; a Board opens only when parallel tracks, shared context, or long-horizon deliverables earn one.
+- **Several users, one product.** Neha serves one User or many with the same model; Chats, Groups, and Boards work solo or shared without changing mental models.
+- **A Space is a circle of trust.** Members of one Space trust one another, so collaboration and cross-Board routing stay low-friction while private Chats stay private and machine and external boundaries hold firm.
+- **You own it.** The complete product runs on infrastructure the Operator controls, and every Provider is that Operator's choice.
+- **It lives where you choose.** A Bot's actions run on a Hosted Computer or on a Local Computer a User controls; on the Local one, its files, logins, and tools are the machine's own.
+- **Bots grow with Skills and tools.** Skills teach flexible workflows and how to drive specialist tools; Plugins add MCP tools and Skills while Neha's built-in Kernel stays fixed.
+- **The CLI does everything the GUI does.** Neha is agent-native: whatever a User can do in the GUI, a User or an agent can do from the CLI.
+- **Anyone can use it.** The default experience stands on its own; Boards, Plugins, configuration, and protocols stay out of sight until wanted.
+- **Work surfaces and gets verified.** Whatever a Bot produces appears in its Chat, Group, or Board as a verified outcome the User can inspect or try.
+- **Calm on the surface.** A Chat, Group, or Board shows results, useful progress, and genuine requests; tool noise and background execution stay collapsed until asked for.
+- **What builders make reaches everyone.** Plugins, Skills, and templates flow from the people who build them to the people who use them.
+- **Teammates work in the open.** Bots coordinate visibly in Groups and Boards, and each Task keeps its full work log in its Thread.
+- **Authority comes from the machine's owner.** A Bot's authority on a machine is the owner's alone to grant: explicit, visible, and revocable.
+- **Approval stays with the work.** A Chat's Acting User answers its Approvals; in a Group or Board, any User with `Post` or `Manage` can answer.

@@ -111,4 +111,23 @@ describe("the reconnect notice", () => {
     expect(shown(container)).toBe(true);
     expect(document.activeElement).toBe(button);
   });
+
+  it("waits three seconds when mounted while already disconnected and hides on reconnect", () => {
+    vi.useFakeTimers();
+    const commands = connection(false);
+    const { container } = notice(commands);
+
+    vi.advanceTimersByTime(2_999);
+    flush();
+    expect(shown(container)).toBe(false);
+
+    vi.advanceTimersByTime(1);
+    flush();
+    expect(shown(container)).toBe(true);
+    expect(container.querySelector('[role="status"][aria-live="polite"]')).not.toBeNull();
+
+    commands.set(true);
+    flush();
+    expect(shown(container)).toBe(false);
+  });
 });

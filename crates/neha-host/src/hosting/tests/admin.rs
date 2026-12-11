@@ -266,7 +266,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
             .expect("the Owner identity")
             .expect("the local Owner");
         let computer = Id::new();
-        neha_space::commands::append(
+        neha_space::commands::test_support::commit_append_for_test(
             &server.store,
             Id::new(),
             "freeze-computer".to_owned(),
@@ -306,7 +306,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
         let chat: Id = created["chat"]["id"].as_str().unwrap().parse().unwrap();
         let run = Id::new();
-        neha_space::commands::append(
+        neha_space::commands::test_support::commit_append_for_test(
             &server.store,
             Id::new(),
             "freeze-queued-run".to_owned(),
@@ -346,25 +346,23 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
             .expect("the Group id")
             .parse::<Id>()
             .expect("a Group identifier");
-        let work = server
-            .standing_ops()
-            .create(
-                Id::new(),
-                "freeze-standing".to_owned(),
-                bot,
-                group,
-                owner.id,
-                "Frozen schedule".to_owned(),
-                neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
-                    every_seconds: Some(300),
-                    ..Default::default()
-                }),
-                "Do not run".to_owned(),
-                "UTC".to_owned(),
-            )
-            .await
-            .expect("the Standing Work")
-            .work;
+        let work = neha_space::server::test_support::create_standing_work_for_test(
+            &server,
+            Id::new(),
+            "freeze-standing".to_owned(),
+            bot,
+            group,
+            owner.id,
+            "Frozen schedule".to_owned(),
+            neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+                every_seconds: Some(300),
+                ..Default::default()
+            }),
+            "Do not run".to_owned(),
+            "UTC".to_owned(),
+        )
+        .await
+        .expect("the Standing Work");
         (local, run, work)
     };
 
@@ -410,21 +408,17 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
         );
         assert!(!server.state.read().unwrap().runs.contains_key(&run));
     }
-    let fired = server
-        .standing_ops()
-        .fire(
-            work,
-            neha::time::Timestamp::now(),
-            true,
-            Id::new(),
-            None,
-            None,
-        )
-        .await
-        .expect("the frozen Firing");
+    let fired = neha_space::server::test_support::fire_standing_work_for_test(
+        &server,
+        work,
+        neha::time::Timestamp::now(),
+        true,
+    )
+    .await
+    .expect("the frozen Firing");
     assert!(matches!(
         fired,
-        neha_space::bot::automation::FireResult::Fired(neha::record::StandingOutcome::Skipped {
+        Some(neha::record::StandingOutcome::Skipped {
             reason: neha::record::StandingSkipReason::AccountDisabled,
             ..
         })

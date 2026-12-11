@@ -339,6 +339,7 @@ const core = {
   "level.medium": "Medium",
   "level.minimal": "Minimal",
   "level.off": "Off",
+  "locale.label": "Language",
   "locale.name.en": "English",
   "locale.name.zh": "Chinese",
   "locale.switch.to.en": "Switch to English",
@@ -374,6 +375,10 @@ const core = {
   "settings.account.authenticator.title": "Authenticator",
   "settings.account.email.action": "Change email",
   "settings.account.email.authenticator": "Authenticator code",
+  "settings.account.email.authenticator_invalid":
+    "The Authenticator code is not correct. Enter the current 6-digit code.",
+  "settings.account.email.authenticator_resend_hint":
+    "Enter a new Authenticator code before resending.",
   "settings.account.email.code": "Verification code",
   "settings.account.email.code_hint": "Enter the 6-digit code sent to the new address.",
   "settings.account.email.confirm": "Confirm change",
@@ -583,6 +588,7 @@ const core = {
   "setup.baseUrl": "Base URL",
   "setup.baseUrl.hint": "The address this Provider serves.",
   "setup.contextLimit": "Context limit",
+  "setup.inheritDefault": "Leave blank to inherit",
   "setup.maxOutput": "Max output",
   "setup.model": "Model name",
   "setup.provider.back": "Back",

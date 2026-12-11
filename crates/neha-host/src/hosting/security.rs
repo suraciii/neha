@@ -18,9 +18,10 @@ use super::{
     HostAccount, HostError, HostSession, HostingError,
 };
 use crate::authenticator;
+use crate::passkey::normalize_passkey_name;
 use crate::passkey::{PasskeyError, PasskeyView, Passkeys, Principal};
 use neha_space::auth_state::{self, AuthStateBackend, RateLimitPermit};
-use neha_space::identity::{SessionClient, normalize_passkey_name};
+use neha_space::identity::SessionClient;
 
 /// The result of checking a password at the Control Plane.
 #[derive(Clone, Debug)]
@@ -420,14 +421,7 @@ impl ControlPlane {
                 &client.kind,
                 &client.name,
                 &token_hash,
-                Box::new(|stored| {
-                    crate::passkey::settle_passkey(stored, &result).map_err(|error| match error {
-                        neha_space::identity::IdentityError::Corrupt => {
-                            HostError::Invalid("a stored passkey cannot be read".to_owned())
-                        }
-                        _ => HostError::PasskeyReplayed,
-                    })
-                }),
+                Box::new(|stored| crate::passkey::settle_passkey(stored, &result)),
             )
             .await;
         match session {
@@ -663,10 +657,10 @@ impl ControlPlane {
 
     /// Confirms one current RFC 6238 step for an Account change.
     ///
-    /// The refusal is the same uniform invalid-code answer an Email code uses,
-    /// so a caller cannot learn which factor failed. The step is spent under the
-    /// same monotonic rule as sign-in, so the same code never authorizes a
-    /// second change.
+    /// A missing, wrong, or already-used code answers `invalid_authenticator_code`
+    /// without touching the Account or revealing whether another Account owns the
+    /// requested address. The step is spent under the same monotonic rule as
+    /// sign-in, so the same code never authorizes a second change.
     pub(super) async fn confirm_authenticator_step(
         &self,
         account: Id,
@@ -680,18 +674,18 @@ impl ControlPlane {
             .authenticator(account)
             .await?
             .filter(|stored| stored.confirmed)
-            .ok_or_else(ControlPlane::invalid_email_code)?;
+            .ok_or(HostingError::InvalidAuthenticatorCode)?;
         let seed = self.open_authenticator(account, &stored.sealed_seed)?;
         let Some(step) = authenticator::matches(&seed, code, authenticator::unix_now()) else {
             authenticator::log_refusal("email_change", account);
-            return Err(ControlPlane::invalid_email_code());
+            return Err(HostingError::InvalidAuthenticatorCode);
         };
         if !self
             .store
             .consume_authenticator_step(account, &stored.sealed_seed, step)
             .await?
         {
-            return Err(ControlPlane::invalid_email_code());
+            return Err(HostingError::InvalidAuthenticatorCode);
         }
         self.authenticators.clear_confirmation(account).await;
         Ok(())
@@ -712,7 +706,7 @@ impl ControlPlane {
                 "hosting-device-start",
                 &source_key,
                 60,
-                neha_space::identity::ticket::MAX_PAIR_ATTEMPTS as u32,
+                neha_space::ticket::MAX_PAIR_ATTEMPTS as u32,
                 10_000,
                 auth_state::unix_micros_now(),
             )
@@ -806,7 +800,7 @@ impl ControlPlane {
                 "hosting-device-code",
                 &format!("account:{account}"),
                 60,
-                neha_space::identity::ticket::MAX_PAIR_ATTEMPTS as u32,
+                neha_space::ticket::MAX_PAIR_ATTEMPTS as u32,
                 10_000,
                 auth_state::unix_micros_now(),
             )

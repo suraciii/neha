@@ -15,6 +15,7 @@ use neha::record::{
     SkillLibrary, TakeoverAnswer,
 };
 use neha::seq::Seq;
+pub use neha::surface::{McpOAuthClientSource, McpOAuthClientView};
 use neha::time::Timestamp;
 use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use neha_loop::tools;
@@ -63,10 +64,8 @@ mod plugins;
 mod providers;
 mod questions;
 mod runs;
-#[doc(hidden)]
-pub mod runtime;
-#[doc(hidden)]
-pub mod schedule;
+pub(crate) mod runtime;
+pub(crate) mod schedule;
 mod skills;
 mod standing;
 pub(crate) use standing::update_standing_work;
@@ -80,8 +79,7 @@ pub(crate) use questions::QuestionRefusal;
 pub(crate) use runtime::SharedRuntime;
 pub(crate) use vault::CredentialRefusal;
 pub(crate) use waits::TakeoverRefusal;
-#[doc(hidden)]
-pub use wakeup::WakeupState;
+pub(crate) use wakeup::WakeupState;
 
 /// An MCP server a Space or a User connected.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -123,6 +121,13 @@ pub struct McpServerView {
     /// The fixed headers the package configures.
     #[serde(default)]
     pub headers: std::collections::BTreeMap<String, String>,
+    /// The OAuth client an Admin preconfigured for this server, when one is.
+    ///
+    /// Only the Space's own configuration is projected here; a Deployment
+    /// Operator's client lives in configuration, not in the record, and a
+    /// command merges it for display. Neither ever carries the secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client: Option<McpOAuthClientView>,
     /// The cursor of `mcp.server.added`.
     pub seq: Seq,
 }
@@ -749,8 +754,7 @@ pub struct State {
     /// The highest record sequence that added, updated, removed, or transferred
     /// a Space User.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[doc(hidden)]
-    pub roster_seq: Option<Seq>,
+    pub(crate) roster_seq: Option<Seq>,
     /// The Providers, by identifier.
     pub providers: HashMap<Id, ProviderView>,
     /// The Models, by identifier.
@@ -1181,8 +1185,7 @@ impl State {
     }
 
     /// Whether one Page's access lets the account read it.
-    #[doc(hidden)]
-    pub fn page_readable(&self, page: Id, account: Id) -> bool {
+    pub(crate) fn page_readable(&self, page: Id, account: Id) -> bool {
         self.page_acls.get(&page).is_some_and(|acl| {
             self.page_audience_readable(&acl.access, acl.owner, acl.source_chat, account)
         })
@@ -1583,6 +1586,8 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::McpServerAdded(data) => mcp::apply_added(state, event, data)?,
             EventData::McpServerUpdated(data) => mcp::apply_updated(state, event, data)?,
             EventData::McpServerRemoved(data) => mcp::apply_removed(state, data)?,
+            EventData::McpOAuthClientSet(data) => mcp::apply_oauth_client_set(state, event, data)?,
+            EventData::McpOAuthClientCleared(data) => mcp::apply_oauth_client_cleared(state, data)?,
             EventData::BotMcpEnabled(data) => mcp::apply_bot_enabled(state, data)?,
             EventData::BotMcpDisabled(data) => mcp::apply_bot_disabled(state, data)?,
             EventData::PluginInstalled(data) => plugins::apply_installed(state, event, data)?,

@@ -16,6 +16,7 @@ import {
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { DesktopCapability, SettingsReadStatus } from "../../model/store";
 import CommandSnippet from "../CommandSnippet";
 import type { SectionProps } from "./SectionProps";
@@ -1096,20 +1097,19 @@ export default function ComputersSection(
                   onInput={(event) => setComputerName(event.currentTarget.value)}
                 />
               </label>
-              <label class="field">
+              <div class="field">
                 <span class="field__label">{t("settings.computers.create.sharing")}</span>
-                <select
-                  class="input"
-                  name="computer_sharing"
+                <input type="hidden" name="computer_sharing" value={computerSharing()} />
+                <SegmentedControl<Computer["sharing"]>
+                  label={t("settings.computers.create.sharing")}
                   value={computerSharing()}
-                  onChange={(event) =>
-                    setComputerSharing(event.currentTarget.value as Computer["sharing"])
-                  }
-                >
-                  <option value="shared">{t("computer.sharing.shared")}</option>
-                  <option value="exclusive">{t("computer.sharing.exclusive")}</option>
-                </select>
-              </label>
+                  items={[
+                    { value: "shared", label: t("computer.sharing.shared") },
+                    { value: "exclusive", label: t("computer.sharing.exclusive") },
+                  ]}
+                  onChange={setComputerSharing}
+                />
+              </div>
             </div>
             <div class="panel__foot panel__foot--end">
               <button

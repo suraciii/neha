@@ -2,17 +2,698 @@
 
 pub(crate) mod authority;
 
+#[cfg(any(test, feature = "test-support"))]
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use neha::id::Id;
+use neha::seq::Seq;
 use tokio::net::TcpListener;
 
 use crate::config::Storage;
-use crate::server::{ServerError, SpaceServer};
+use crate::seam::DelegatedModels;
+use crate::server::{ServerError, SpaceOptions, SpaceServer};
 use crate::space_tasks::SpaceTasks;
+use crate::store::StoreError;
+
+/// Returns whether this Space's cluster node has self-fenced.
+fn server_is_fenced(server: &SpaceServer) -> bool {
+    #[cfg(feature = "postgres")]
+    {
+        server.cluster_node().is_some_and(|node| node.is_fenced())
+    }
+    #[cfg(not(feature = "postgres"))]
+    {
+        let _ = server;
+        false
+    }
+}
+
+/// Stops billing admissions, closes the server, drains runs and background
+/// tasks, waits for accepted sockets, and flushes open compute billing slices
+/// when `should_flush()` holds.
+async fn stop_and_flush_billing(
+    server: &SpaceServer,
+    tasks: &SpaceTasks,
+    should_flush: impl Fn() -> bool,
+) {
+    // Stop billing admissions first: a handshake that resumes after the
+    // bounded socket wait must not open a session the final flush cannot
+    // see.
+    if let Some(meter) = server.compute_meter() {
+        meter.stop_accepting();
+    }
+    server.close();
+    server.runs.shutdown().await;
+    tasks.shutdown().await;
+    server.wait_for_accepted_sockets().await;
+    // Settle every session that survived the drain while the store is
+    // still open (skipped when fenced so a fenced Pod never appends).
+    if should_flush()
+        && let Some(meter) = server.compute_meter()
+    {
+        meter.flush_all().await;
+    }
+}
+
+/// Stops every Hosted Computer worker for this Space without closing the server.
+async fn stop_hosted_workers(server: &SpaceServer) -> Result<(), String> {
+    let computers: Vec<Id> = server
+        .state
+        .read()
+        .map(|state| {
+            state
+                .computers
+                .values()
+                .filter(|computer| computer.kind == "hosted")
+                .map(|computer| computer.id)
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(workers) = server.worker_runtime.clone() else {
+        return Ok(());
+    };
+    let mut first_error = None;
+    for computer in computers {
+        // A reconcile task may still be finishing a Supervisor call for
+        // this Computer. Continue stopping the remaining Workers on error
+        // so one failed stop cannot orphan the rest.
+        let _lifecycle = workers.lock_lifecycle(computer).await;
+        if let Err(error) = workers.stop(computer).await {
+            tracing::warn!(
+                target: "neha::hosting",
+                computer = %computer,
+                error = %error,
+                "a Hosted Computer worker did not stop for a stopping Space"
+            );
+            first_error.get_or_insert_with(|| "a Hosted Computer worker could not stop".to_owned());
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Stops every Hosted Computer worker before a Space stops serving.
+async fn park_workers(server: &SpaceServer) -> Result<(), String> {
+    server.close();
+    stop_hosted_workers(server).await
+}
+
+/// Closes a partially activated Space and releases its lease unless fenced.
+async fn abort_server(server: &SpaceServer, tasks: &SpaceTasks) {
+    server.close();
+    server.runs.shutdown().await;
+    tasks.shutdown().await;
+    if !server_is_fenced(server) {
+        let _ = server.store.checkpoint().await;
+    }
+}
+
+/// Closes a Space whose open a Pod drain refused, checkpointing for a handoff.
+///
+/// Returns whether the caller should fire an eager handoff wake.
+async fn abort_drained_server(
+    server: &SpaceServer,
+    tasks: &SpaceTasks,
+    is_fenced: &(dyn Fn() -> bool + Sync),
+) -> bool {
+    let fenced = || is_fenced() || server_is_fenced(server);
+    if fenced() {
+        server.close();
+        server.runs.shutdown().await;
+        tasks.shutdown().await;
+        return false;
+    }
+    server.begin_pod_drain();
+    server.close();
+    server.runs.shutdown().await;
+    tasks.shutdown().await;
+    if fenced() {
+        return false;
+    }
+    match server.store.checkpoint_for_drain().await {
+        Ok(unfinished) => unfinished && !fenced(),
+        Err(StoreError::AlreadyOwned) => false,
+        Err(error) => {
+            tracing::error!(
+                target: "neha::cluster",
+                event = "cluster.drain_checkpoint_failed",
+                space = %server.space_id,
+                error = %error,
+                "the refused open could not checkpoint; settling its wakeup and lease release"
+            );
+            if fenced() {
+                return false;
+            }
+            match server.store.settle_handoff().await {
+                Ok(()) => !fenced(),
+                Err(StoreError::AlreadyOwned) => false,
+                Err(_) => !fenced(),
+            }
+        }
+    }
+}
+
+/// How a host unloads a live [`HostedSpace`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnloadMode {
+    /// Stop immediately without releasing the lease (e.g. Pod fenced).
+    Fenced,
+    /// Stop, park hosted workers, checkpoint (or passivate), and release lease.
+    Stop {
+        /// Persist passivation state instead of a plain checkpoint.
+        passivate: bool,
+    },
+    /// Graceful Pod drain: reach a safe point for active Runs up to `budget`,
+    /// optionally park hosted workers when `!handoff`, flush billing, drain the
+    /// store, and commit the handoff checkpoint.
+    ///
+    /// After [`HostedSpace::unload`] returns without fencing, the caller must
+    /// remove the Space from its serving table and then call
+    /// [`HostedSpace::close`] so accepted sockets answer `1012` only after the
+    /// handoff checkpoint and removal.
+    Drain {
+        /// Maximum time to wait for active Runs to reach a safe point.
+        budget: Duration,
+        /// Whether a successor Owner will serve the Space (Cluster handoff).
+        handoff: bool,
+    },
+}
+
+/// Result of unloading a [`HostedSpace`].
+#[derive(Debug)]
+pub struct UnloadOutcome {
+    /// Whether the Pod was fenced before or during the unload, so checkpoint,
+    /// handoff settle, and wake steps were skipped and the Space is already closed.
+    pub fenced: bool,
+    /// Outcome of the final checkpoint or passivation commit.
+    pub checkpoint_result: Result<(), StoreError>,
+    /// Whether the caller should trigger an eager handoff wake for the next Owner.
+    pub wake_after_handoff: bool,
+    /// Whether this unload stopped background tasks and parked hosted workers
+    /// as part of a non-handoff drain.
+    pub parked_workers: bool,
+}
+
+/// A delegated Space being activated by a Control Plane host before it is
+/// published to the serving table.
+pub struct OpeningSpace {
+    server: Arc<SpaceServer>,
+    tasks: SpaceTasks,
+    /// Disarmed when transferred to [`HostedSpace`] or explicitly aborted;
+    /// dropping an armed `OpeningSpace` closes the server and aborts tracked
+    /// background tasks so async cancellation cannot leak them.
+    armed: bool,
+}
+
+impl OpeningSpace {
+    /// Opens a delegated Space and wires fatal projection cancellation to its
+    /// background task set.
+    pub async fn open(options: SpaceOptions) -> Result<Self, ServerError> {
+        let server = Arc::new(SpaceServer::open_delegated(options).await?);
+        let tasks = SpaceTasks::new();
+        server.store.add_fatal_handler({
+            let tasks = tasks.clone();
+            Arc::new(move || tasks.abort_all())
+        });
+        Ok(Self {
+            server,
+            tasks,
+            armed: true,
+        })
+    }
+
+    /// Returns the underlying Space server for directory/provisioning steps
+    /// performed before background tasks start.
+    #[must_use]
+    pub fn server(&self) -> &Arc<SpaceServer> {
+        &self.server
+    }
+
+    /// Configures the local browser host advertised to paired Computers.
+    pub fn set_local_host(&self, public_host: String) {
+        self.server.links.set_public_host(Some(public_host));
+    }
+
+    /// Configures the callback origin Bot runs use to reach this Space.
+    pub fn set_bot_url(&self, url: String) -> Result<(), &'static str> {
+        self.server
+            .runtime
+            .lock()
+            .map_err(|_| "the Space runtime state is unavailable")?
+            .url = Some(url);
+        Ok(())
+    }
+
+    /// Starts asynchronous billing reconciliation tasks tracked under this Space.
+    pub fn start_billing_reconciliation(&self, delegated_models: Option<Arc<dyn DelegatedModels>>) {
+        if let Some(delegated) = delegated_models
+            && let Ok(parsed_space_id) = self.server.space_id.parse::<Id>()
+        {
+            let store = self.server.store.record().clone();
+            self.tasks.spawn(async move {
+                crate::billing::reconcile_unsynced_deployment_usage(
+                    &store,
+                    &delegated,
+                    parsed_space_id,
+                )
+                .await;
+            });
+        }
+        if let Some(meter) = self.server.compute_meter() {
+            let meter = Arc::clone(meter);
+            self.tasks.spawn(async move {
+                meter.reconcile_unsynced().await;
+            });
+        }
+    }
+
+    /// Returns the Record cursor prior to Run recovery, so the push follower
+    /// observes Runs that recovery fails.
+    pub async fn last_seq(&self) -> Result<Seq, StoreError> {
+        self.server.store.last_seq().await
+    }
+
+    /// Starts catalog refresh and recovers Runs interrupted before this open.
+    pub async fn recover_runs(&self) -> Result<(), StoreError> {
+        self.tasks
+            .track(self.server.catalog.clone().spawn_background());
+        self.server.recover_interrupted_runs().await
+    }
+
+    /// Starts push, expiry, automation, and worker background tasks, gating
+    /// startup enqueues with `halt`.
+    pub async fn start_background_tasks(
+        &self,
+        cursor: Seq,
+        halt: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<(), String> {
+        self.tasks
+            .track(crate::push::spawn(Arc::clone(&self.server), cursor));
+        self.tasks.track(
+            crate::bot::expiry::spawn_with_halt(
+                Arc::clone(&self.server.plane),
+                self.server.run_deps(),
+                self.server.subscribe_stopping(),
+                Some(Arc::clone(&halt)),
+            )
+            .await?,
+        );
+        self.tasks.track(
+            crate::bot::automation::spawn_with_halt(Arc::clone(&self.server), Some(halt)).await?,
+        );
+        if let Some(runtime) = self.server.worker_runtime.clone() {
+            self.tasks
+                .track(crate::workers::spawn(Arc::clone(&self.server), runtime));
+        }
+        Ok(())
+    }
+
+    /// Wakes pending Run queues and finishes activation into a live [`HostedSpace`].
+    pub fn finish(mut self) -> HostedSpace {
+        self.armed = false;
+        self.server.runs.wake_all_deps(&self.server.run_deps());
+        let router = self.server.router();
+        HostedSpace {
+            server: Arc::clone(&self.server),
+            router,
+            tasks: self.tasks.clone(),
+        }
+    }
+
+    /// Aborts an incomplete activation and releases its lease.
+    pub async fn abort(mut self) {
+        abort_server(&self.server, &self.tasks).await;
+        self.armed = false;
+    }
+
+    /// Aborts an activation interrupted by a Pod drain, committing the handoff
+    /// checkpoint unless the Pod is fenced. Returns whether the caller should
+    /// fire a handoff wake.
+    pub async fn abort_for_drain(self) -> bool {
+        self.abort_for_drain_with_fence(|| false).await
+    }
+
+    /// Aborts an activation interrupted by a Pod drain, checking `is_fenced`
+    /// before handoff checkpoint/settle writes.
+    pub async fn abort_for_drain_with_fence(
+        mut self,
+        is_fenced: impl Fn() -> bool + Send + Sync,
+    ) -> bool {
+        let wake = abort_drained_server(&self.server, &self.tasks, &is_fenced).await;
+        self.armed = false;
+        wake
+    }
+}
+
+impl Drop for OpeningSpace {
+    fn drop(&mut self) {
+        if self.armed {
+            self.server.close();
+            self.tasks.abort_all();
+        }
+    }
+}
+
+/// A live Space managed by a multi-Space Control Plane host.
+pub struct HostedSpace {
+    /// The underlying Space server.
+    pub server: Arc<SpaceServer>,
+    router: Router,
+    tasks: SpaceTasks,
+}
+
+impl HostedSpace {
+    /// Returns a clone of the HTTP/WebSocket router serving this Space.
+    pub fn router(&self) -> Router {
+        self.router.clone()
+    }
+
+    /// Closes this Space so it stops accepting new work and disconnects sockets.
+    pub fn close(&self) {
+        self.server.close();
+    }
+
+    /// Starts due background work after activation or an external wake.
+    pub fn wake(&self) {
+        self.server.wake();
+    }
+
+    /// Returns the Space identifier served by this runtime.
+    #[must_use]
+    pub fn space_id(&self) -> &str {
+        &self.server.space_id
+    }
+
+    /// Returns whether this Space is closed.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.server.is_closed()
+    }
+
+    /// Returns whether this Space is draining and has closed either its server
+    /// or its projected store for the final handoff checkpoint.
+    #[must_use]
+    pub fn is_draining_store_closed(&self) -> bool {
+        self.server.pod_draining() && (self.server.is_closed() || self.server.store.is_closed())
+    }
+
+    /// Waits until this Space closes, bounded by `grace`.
+    pub async fn wait_for_close(&self, grace: Duration) {
+        let mut stopping = self.server.subscribe_stopping();
+        if !self.server.is_closed() {
+            let _ = tokio::time::timeout(grace, stopping.recv()).await;
+        }
+    }
+
+    /// Waits up to `grace` for accepted WebSocket handlers to finish flushing
+    /// their close frames. Returns `true` if all handlers finished in time.
+    pub async fn wait_for_accepted_sockets_bounded(&self, grace: Duration) -> bool {
+        tokio::time::timeout(grace, self.server.wait_for_accepted_sockets())
+            .await
+            .is_ok()
+    }
+
+    /// Returns whether this Space is closed or has lost its writer lease.
+    #[must_use]
+    pub fn is_closed_or_lost_ownership(&self) -> bool {
+        self.server.is_closed() || !self.server.is_live_owner()
+    }
+
+    /// Returns whether all four passivity conditions held for `idle_window`.
+    #[cfg(feature = "postgres")]
+    #[must_use]
+    pub fn passivation_due(&self, idle_window: Duration) -> bool {
+        self.server.passivation_due(idle_window)
+    }
+
+    /// Closes a fully constructed Space that failed a late publication check.
+    pub async fn abort(&self) {
+        abort_server(&self.server, &self.tasks).await;
+    }
+
+    /// Closes a fully constructed Space refused by a Pod drain, committing the
+    /// handoff checkpoint. Returns whether the caller should fire a handoff wake.
+    pub async fn abort_for_drain(&self) -> bool {
+        self.abort_for_drain_with_fence(|| false).await
+    }
+
+    /// Closes a fully constructed Space refused by a Pod drain, checking
+    /// `is_fenced` before handoff checkpoint/settle writes.
+    pub async fn abort_for_drain_with_fence(
+        &self,
+        is_fenced: impl Fn() -> bool + Send + Sync,
+    ) -> bool {
+        abort_drained_server(&self.server, &self.tasks, &is_fenced).await
+    }
+
+    /// Unloads this Space according to `mode`.
+    pub async fn unload(&self, mode: UnloadMode) -> UnloadOutcome {
+        self.unload_with_fence(mode, || false).await
+    }
+
+    /// Unloads this Space according to `mode`, re-checking `is_fenced` across
+    /// drain waits so a mid-drain Pod fence skips Worker stops, billing flush,
+    /// checkpoint, handoff settle, and wake.
+    pub async fn unload_with_fence(
+        &self,
+        mode: UnloadMode,
+        is_fenced: impl Fn() -> bool + Send + Sync,
+    ) -> UnloadOutcome {
+        let fenced = || is_fenced() || server_is_fenced(&self.server);
+        match mode {
+            UnloadMode::Fenced => {
+                stop_and_flush_billing(&self.server, &self.tasks, || false).await;
+                UnloadOutcome {
+                    fenced: true,
+                    checkpoint_result: Ok(()),
+                    wake_after_handoff: false,
+                    parked_workers: false,
+                }
+            }
+            UnloadMode::Stop { passivate } => {
+                if fenced() {
+                    stop_and_flush_billing(&self.server, &self.tasks, || false).await;
+                    return UnloadOutcome {
+                        fenced: true,
+                        checkpoint_result: Ok(()),
+                        wake_after_handoff: false,
+                        parked_workers: false,
+                    };
+                }
+                stop_and_flush_billing(&self.server, &self.tasks, || !fenced()).await;
+                if fenced() {
+                    return UnloadOutcome {
+                        fenced: true,
+                        checkpoint_result: Ok(()),
+                        wake_after_handoff: false,
+                        parked_workers: false,
+                    };
+                }
+                let _ = park_workers(&self.server).await;
+                let checkpoint_result = if passivate {
+                    self.server.store.prepare_passivation().await
+                } else {
+                    self.server.store.checkpoint().await
+                };
+                UnloadOutcome {
+                    fenced: false,
+                    checkpoint_result,
+                    wake_after_handoff: false,
+                    parked_workers: false,
+                }
+            }
+            UnloadMode::Drain { budget, handoff } => {
+                if fenced() {
+                    stop_and_flush_billing(&self.server, &self.tasks, || false).await;
+                    return UnloadOutcome {
+                        fenced: true,
+                        checkpoint_result: Ok(()),
+                        wake_after_handoff: false,
+                        parked_workers: false,
+                    };
+                }
+                // A drain never closes the runtime first: `close()` stops the
+                // Run queue and would abort the attempts the drain is waiting
+                // for. Mark the Space draining and wait for active pumps to
+                // reach their next safe point.
+                self.server.begin_pod_drain();
+                if !self.server.runs.wait_for_drain(budget).await {
+                    tracing::warn!(
+                        target: "neha::cluster",
+                        event = "cluster.drain_safe_point_timeout",
+                        space = %self.server.space_id,
+                        "the Space did not reach a safe point; aborting its active work"
+                    );
+                }
+                // Re-check fencing after the safe-point wait: if the watchdog
+                // fenced this Pod during the wait, another Owner may already
+                // hold the Space, so skip Worker stops, billing flush,
+                // checkpoint, settle, and wake.
+                let mut is_now_fenced = fenced();
+                if let Some(meter) = self.server.compute_meter() {
+                    // No session may open after the flush below; a handler still
+                    // in `on_connected` is refused instead of opening an unbilled one.
+                    meter.stop_accepting();
+                }
+                if is_now_fenced {
+                    self.server.close();
+                }
+                self.server.runs.shutdown().await;
+                // Stop the background Workers manager before their Workers: a
+                // live reconciler can restart an always_on Worker between stops.
+                self.tasks.shutdown().await;
+                is_now_fenced = is_now_fenced || fenced();
+                if is_now_fenced {
+                    self.server.close();
+                    return UnloadOutcome {
+                        fenced: true,
+                        checkpoint_result: Ok(()),
+                        wake_after_handoff: false,
+                        parked_workers: false,
+                    };
+                }
+                let parked_workers = if !handoff {
+                    let _ = stop_hosted_workers(&self.server).await;
+                    true
+                } else {
+                    false
+                };
+                // Billing appends ride the store, so they settle before its gate
+                // closes for the checkpoint.
+                if !fenced()
+                    && let Some(meter) = self.server.compute_meter()
+                {
+                    meter.flush_all().await;
+                }
+                // Refuse writes that could otherwise land between the safe point
+                // and the checkpoint; the checkpoint drains again.
+                self.server.store.drain().await;
+                if fenced() {
+                    self.server.close();
+                    return UnloadOutcome {
+                        fenced: true,
+                        checkpoint_result: Ok(()),
+                        wake_after_handoff: false,
+                        parked_workers,
+                    };
+                }
+                let (checkpoint_result, wake_after_handoff) = match self
+                    .server
+                    .store
+                    .checkpoint_for_drain()
+                    .await
+                {
+                    Ok(unfinished) => (Ok(()), unfinished && !fenced()),
+                    Err(StoreError::AlreadyOwned) => {
+                        // Ownership was already lost or fenced: do not settle
+                        // over the new Owner or fire a wake on its behalf.
+                        tracing::warn!(
+                            target: "neha::cluster",
+                            event = "cluster.drain_lease_lost",
+                            space = %self.server.space_id,
+                            "the Space lease was lost before its drain checkpoint"
+                        );
+                        (Err(StoreError::AlreadyOwned), false)
+                    }
+                    Err(error) => {
+                        tracing::error!(
+                            target: "neha::cluster",
+                            event = "cluster.drain_checkpoint_failed",
+                            space = %self.server.space_id,
+                            error = %error,
+                            "the drain checkpoint failed; settling its wakeup and lease release"
+                        );
+                        let wake = if fenced() {
+                            false
+                        } else {
+                            match self.server.store.settle_handoff().await {
+                                Ok(()) => !fenced(),
+                                Err(StoreError::AlreadyOwned) => {
+                                    tracing::warn!(
+                                        target: "neha::cluster",
+                                        event = "cluster.drain_settle_fenced",
+                                        space = %self.server.space_id,
+                                        "the Space lease was already taken by another Owner; skipping handoff settle"
+                                    );
+                                    false
+                                }
+                                Err(settle_error) => {
+                                    tracing::error!(
+                                        target: "neha::cluster",
+                                        event = "cluster.drain_settle_failed",
+                                        space = %self.server.space_id,
+                                        error = %settle_error,
+                                        "the handoff wakeup and lease release did not commit; the new owner may wait for the lease expiry"
+                                    );
+                                    !fenced()
+                                }
+                            }
+                        };
+                        (Err(error), wake)
+                    }
+                };
+                UnloadOutcome {
+                    fenced: false,
+                    checkpoint_result,
+                    wake_after_handoff,
+                    parked_workers,
+                }
+            }
+        }
+    }
+
+    /// Marks this Space draining and closes write admission on its projected
+    /// store without closing the server, exercising the drain checkpoint window
+    /// in hosting tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn enter_draining_store_closed_for_test(&self) {
+        self.server.begin_pod_drain();
+        self.server.store.drain().await;
+    }
+
+    /// Wraps an already opened [`SpaceServer`] for Hosting lifecycle tests and
+    /// wires fatal projection cancellation to its background tasks.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_server_for_test(server: Arc<SpaceServer>) -> Self {
+        let tasks = SpaceTasks::new();
+        server.store.add_fatal_handler({
+            let tasks = tasks.clone();
+            Arc::new(move || tasks.abort_all())
+        });
+        Self {
+            server,
+            router: Router::new(),
+            tasks,
+        }
+    }
+
+    /// Spawns a tracked background task in a test [`HostedSpace`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn spawn_background_for_test(&self, future: impl Future<Output = ()> + Send + 'static) {
+        self.tasks.spawn(future);
+    }
+
+    /// Returns how many tracked background tasks are still running.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn background_tasks_running_for_test(&self) -> usize {
+        self.tasks.running_for_test()
+    }
+}
+
+impl Drop for HostedSpace {
+    fn drop(&mut self) {
+        self.server.close();
+        self.tasks.abort_all();
+    }
+}
 
 /// A server listening on a bound address.
 pub struct Running {
@@ -170,15 +851,7 @@ impl Running {
             meter.stop_accepting();
         }
         self.server.begin_drain().await;
-        self.server.close();
-        self.server.runs.shutdown().await;
-        self.tasks.shutdown().await;
-        self.server.wait_for_accepted_sockets().await;
-        // Settle every session that survived the drain while the store is
-        // still open.
-        if let Some(meter) = self.server.compute_meter() {
-            meter.flush_all().await;
-        }
+        stop_and_flush_billing(&self.server, &self.tasks, || true).await;
         // Other request handlers (a streaming response, an HTTP call in flight)
         // hold a server handle without being counted above: give them the old
         // budget once the sockets are gone.
@@ -234,5 +907,169 @@ impl Running {
         request: crate::store::AppendRequest,
     ) -> Result<crate::store::AppendResult, crate::store::StoreError> {
         self.server.plane.store.append(request).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{DeploymentMode, DeploymentPolicy};
+    use crate::home::Home;
+    use crate::proxy::ProxyConfig;
+    use crate::server::DelegatedSpaceOptions;
+    use crate::server::test_support::{TestSessionAuthority, TestSpaceDirectory};
+
+    async fn open_test_hosted_space(dir: &std::path::Path) -> HostedSpace {
+        let home = Home::open(dir.to_path_buf()).expect("open test home");
+        let proxy = ProxyConfig::local_for_test();
+        let policy = DeploymentPolicy::resolve(
+            DeploymentMode::Standalone,
+            false,
+            None,
+            false,
+            false,
+            Some(1),
+        )
+        .expect("single-origin policy");
+        let mut options = SpaceOptions::from_env(home).expect("default space options");
+        options.public_url = None;
+        options.worker_config = None;
+        options.proxy = proxy;
+        options.delegated = Some(DelegatedSpaceOptions {
+            authority: Arc::new(TestSessionAuthority),
+            directory: Arc::new(TestSpaceDirectory),
+            space_id: Some(Id::new().to_string()),
+            policy,
+            cluster_node: None,
+            database: None,
+            space_id_override: None,
+            storage: None,
+            shared: None,
+            models: None,
+            hosted_compute: None,
+        });
+        let opening = OpeningSpace::open(options).await.expect("open space");
+        let cursor = opening.last_seq().await.expect("last seq");
+        opening.recover_runs().await.expect("recover runs");
+        opening
+            .start_background_tasks(cursor, Arc::new(|| false))
+            .await
+            .expect("start space tasks");
+        opening.finish()
+    }
+
+    #[tokio::test]
+    async fn hosted_space_unload_modes_close_and_drain_cleanly() {
+        for mode in [
+            UnloadMode::Stop { passivate: false },
+            UnloadMode::Fenced,
+            UnloadMode::Drain {
+                budget: Duration::from_millis(50),
+                handoff: false,
+            },
+            UnloadMode::Drain {
+                budget: Duration::from_millis(50),
+                handoff: true,
+            },
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let hosted = open_test_hosted_space(dir.path()).await;
+            assert!(!hosted.server.is_closed());
+            assert!(!hosted.server.pod_draining());
+            assert!(hosted.background_tasks_running_for_test() > 0);
+
+            let outcome = hosted.unload(mode).await;
+            assert!(outcome.checkpoint_result.is_ok(), "mode={mode:?}");
+            let is_drain = matches!(mode, UnloadMode::Drain { .. });
+            assert_eq!(hosted.server.pod_draining(), is_drain, "mode={mode:?}");
+            // Drain deliberately leaves the server open until the host removes
+            // the Space from its routing table, then calls `close()`.
+            assert_eq!(hosted.server.is_closed(), !is_drain, "mode={mode:?}");
+            if is_drain {
+                hosted.close();
+                assert!(hosted.server.is_closed(), "mode={mode:?}");
+                assert!(hosted.server.pod_draining(), "mode={mode:?}");
+            }
+            assert_eq!(
+                hosted.background_tasks_running_for_test(),
+                0,
+                "mode={mode:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn hosted_space_drain_checkpoint_failure_still_requests_wake() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hosted = open_test_hosted_space(dir.path()).await;
+        hosted.server.store.fail_next_checkpoint_for_test();
+
+        let outcome = hosted
+            .unload(UnloadMode::Drain {
+                budget: Duration::from_millis(50),
+                handoff: true,
+            })
+            .await;
+        assert!(outcome.checkpoint_result.is_err());
+        assert!(outcome.wake_after_handoff);
+        assert!(hosted.server.pod_draining());
+        assert!(!hosted.server.is_closed());
+        hosted.close();
+        assert!(hosted.server.is_closed());
+        assert_eq!(hosted.background_tasks_running_for_test(), 0);
+    }
+
+    #[tokio::test]
+    async fn dropping_opening_space_closes_server_and_aborts_tasks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::open(dir.path().to_path_buf()).expect("open test home");
+        let proxy = ProxyConfig::local_for_test();
+        let policy = DeploymentPolicy::resolve(
+            DeploymentMode::Standalone,
+            false,
+            None,
+            false,
+            false,
+            Some(1),
+        )
+        .expect("single-origin policy");
+        let mut options = SpaceOptions::from_env(home).expect("default space options");
+        options.public_url = None;
+        options.worker_config = None;
+        options.proxy = proxy;
+        options.delegated = Some(DelegatedSpaceOptions {
+            authority: Arc::new(TestSessionAuthority),
+            directory: Arc::new(TestSpaceDirectory),
+            space_id: Some(Id::new().to_string()),
+            policy,
+            cluster_node: None,
+            database: None,
+            space_id_override: None,
+            storage: None,
+            shared: None,
+            models: None,
+            hosted_compute: None,
+        });
+        let opening = OpeningSpace::open(options).await.expect("open space");
+        let cursor = opening.last_seq().await.expect("last seq");
+        opening.recover_runs().await.expect("recover runs");
+        opening
+            .start_background_tasks(cursor, Arc::new(|| false))
+            .await
+            .expect("start space tasks");
+        let server = Arc::clone(opening.server());
+        let tasks = opening.tasks.clone();
+        assert!(!server.is_closed());
+        assert!(tasks.running_for_test() > 0);
+
+        drop(opening);
+        assert!(server.is_closed());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while tasks.running_for_test() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("dropping OpeningSpace aborts its tracked background tasks");
     }
 }

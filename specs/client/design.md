@@ -70,7 +70,7 @@ A subscription the push service reports as gone is removed. The Space sends Web 
 
 The service worker shows the Notification, localizing only the body. The payload names what happened and who caused it: Bot work names the Bot, and `@` addressing names the sender. It carries no token or work content.
 
-The payload carries a same-origin URL with the Chat or Group, the reply Message or request Card, and the Thread for a Group. A Question Notification names its Question Card.
+The payload carries a same-origin URL with the Chat, Group, or Board, the reply Message or request Card, and the Thread for a Group or Board. A Question Notification names its Question Card.
 
 A Notification click focuses an existing client and navigates it to that URL; with no client it opens one.
 
@@ -78,13 +78,13 @@ Turning notifications off removes this device's subscription.
 
 The Electron desktop shell uses native notifications instead of Web Push. Its page reports the completion, failure, and waiting events it receives, while the window is not focused, and the shell's main process draws one native notification.
 
-The payload carries the Bot name and what happened, never work content; the page applies the User's Bot, Group, and Space mutes first. Choosing the notification focuses the shell and opens the named Chat. This path sends no `@` address notice and keeps no lease, and the shell asks for no browser push permission.
+The payload carries the Bot name and what happened, never work content; the page applies the User's Bot, Group, Board, and Space mutes first. Choosing the notification focuses the shell and opens the named Chat. This path sends no `@` address notice and keeps no lease, and the shell asks for no browser push permission.
 
 ### Active lease
 
 The desktop client renews an Active lease at a bounded interval while its window is visible and focused and the User has interacted recently. The renewal interval MUST be shorter than the lease lifetime.
 
-The client reports only the open Chat or Group, never Message, Card, or work content.
+The client reports only the open Chat, Group, or Board, never Message, Card, or work content.
 
 The Space keeps accepted leases until their deadlines. A lease expires after a bounded period without renewal. The client stops renewal when the User stops interacting, the window is hidden or loses focus, or the client disconnects.
 
@@ -433,7 +433,7 @@ The client does not insert Page HTML with `innerHTML` or `srcdoc`. A failed or u
 
 ## Library
 
-The Library tab reads one Bot's Pages and delivered Files through `page_library`. The Space applies Page access and source Chat or Group access before it answers, so the client never filters an unreadable item out of a response.
+The Library tab reads one Bot's Pages and delivered Files through `page_library`, and a Board's Outputs view reads that Board's Pages and delivered Files. The Space applies Page access and source Chat, Group, or Board access before it answers, so the client never filters an unreadable item out of a response.
 
 A Page row opens the Page viewer at the current version. A File row links to the File's authorized download route and keeps no bytes in the client's state.
 
@@ -441,7 +441,7 @@ The Library holds no new record. Its pins are a client preference keyed by accou
 
 ## Group view preference
 
-The client stores each Group's selected `Stream`, `Threads`, `Board`, or `Canvas` view in localStorage, keyed by Space and Group. The default is `Stream`. The preference sends no command and creates no Record.
+The client stores each Group's selected `Stream`, `Threads`, or `Canvas` view in localStorage, keyed by Space and Group. The default is `Stream`. The preference sends no command and creates no Record.
 
 ## Stylesheets and icon assets
 

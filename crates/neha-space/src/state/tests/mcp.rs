@@ -2,6 +2,9 @@
 
 use super::*;
 
+use crate::state::McpOAuthClientSource;
+use neha::record::OAuthTokenAuthMethod;
+
 #[test]
 fn a_stdio_server_projects_its_launch_configuration() {
     let owner = Id::new();
@@ -383,4 +386,146 @@ fn a_stdio_update_replaces_the_complete_launch_configuration() {
             ))
             .is_err()
     );
+}
+
+#[test]
+fn an_oauth_client_projects_onto_its_server_and_clears_idempotently() {
+    let owner = Id::new();
+    let server = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::McpServerAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "server": server,
+                "name": "gmail",
+                "url": "https://gmail.example.com/mcp",
+                "scope": "space",
+                "by": owner,
+            }),
+            1,
+        ))
+        .unwrap();
+    assert_eq!(state.mcp(server).unwrap().oauth_client, None);
+
+    state
+        .apply(&event(
+            EventKind::McpOAuthClientSet,
+            Author::User(owner),
+            serde_json::json!({
+                "server": server,
+                "client_id": "client-1",
+                "has_secret": true,
+                "auth_method": "client_secret_basic",
+                "scopes": "mail.read mail.send",
+                "by": owner,
+                "scope": "space",
+            }),
+            2,
+        ))
+        .unwrap();
+    let client = state
+        .mcp(server)
+        .unwrap()
+        .oauth_client
+        .clone()
+        .expect("the client is projected");
+    assert_eq!(client.client_id, "client-1");
+    assert!(client.has_secret);
+    assert_eq!(client.auth_method, OAuthTokenAuthMethod::ClientSecretBasic);
+    assert_eq!(client.scopes.as_deref(), Some("mail.read mail.send"));
+    assert_eq!(client.source, McpOAuthClientSource::Space);
+
+    // A clear removes the client; a second clear changes nothing.
+    state
+        .apply(&event(
+            EventKind::McpOAuthClientCleared,
+            Author::User(owner),
+            serde_json::json!({"server": server, "by": owner, "scope": "space"}),
+            3,
+        ))
+        .unwrap();
+    assert_eq!(state.mcp(server).unwrap().oauth_client, None);
+    state
+        .apply(&event(
+            EventKind::McpOAuthClientCleared,
+            Author::User(owner),
+            serde_json::json!({"server": server, "by": owner, "scope": "space"}),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(state.mcp(server).unwrap().oauth_client, None);
+
+    // Clearing a server the projection never held is a no-op, not an error.
+    state
+        .apply(&event(
+            EventKind::McpOAuthClientCleared,
+            Author::User(owner),
+            serde_json::json!({"server": Id::new(), "by": owner, "scope": "space"}),
+            5,
+        ))
+        .unwrap();
+}
+
+#[test]
+fn an_oauth_client_for_an_unknown_server_is_refused() {
+    let owner = Id::new();
+    let mut state = State::default();
+    let refused = state.apply(&event(
+        EventKind::McpOAuthClientSet,
+        Author::User(owner),
+        serde_json::json!({
+            "server": Id::new(),
+            "client_id": "client-1",
+            "has_secret": false,
+            "auth_method": "none",
+            "by": owner,
+            "scope": "space",
+        }),
+        1,
+    ));
+    assert!(refused.is_err(), "the client needs a server to attach to");
+    assert!(state.mcps.is_empty());
+}
+
+#[test]
+fn an_oauth_client_event_does_not_move_the_servers_scope() {
+    let owner = Id::new();
+    let server = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::McpServerAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "server": server,
+                "name": "mine",
+                "url": "https://gmail.example.com/mcp",
+                "scope": "user",
+                "user": owner,
+                "by": owner,
+            }),
+            1,
+        ))
+        .unwrap();
+    // The event's scope is broadcast metadata; the server keeps its own.
+    state
+        .apply(&event(
+            EventKind::McpOAuthClientSet,
+            Author::User(owner),
+            serde_json::json!({
+                "server": server,
+                "client_id": "client-1",
+                "has_secret": false,
+                "auth_method": "none",
+                "by": owner,
+                "scope": "space",
+            }),
+            2,
+        ))
+        .unwrap();
+    let view = state.mcp(server).unwrap();
+    assert_eq!(view.scope, McpScope::User);
+    assert_eq!(view.user, Some(owner));
 }

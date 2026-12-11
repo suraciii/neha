@@ -117,6 +117,95 @@ describe("the Screen panel's chunk", () => {
       Reflect.deleteProperty(window, "requestIdleCallback");
     }
   });
+
+  it("suppresses preload reload during a speculative warm-up, upgrades when opened, and resets on missing default", async () => {
+    vi.resetModules();
+    let rejectWarm!: (error: Error) => void;
+    let importCount = 0;
+    vi.doMock("./ScreenPanel", () => {
+      importCount += 1;
+      if (importCount === 1) {
+        return new Promise<{ default: () => null }>((_, reject) => {
+          rejectWarm = reject;
+        });
+      }
+      if (importCount === 2) {
+        return {};
+      }
+      return { default: () => null };
+    });
+    const { installPreloadReload } = await import("@/shared/lib/pwa/shellReload");
+    const fresh = await import("./preloadScreenPanel");
+    const reload = vi.fn();
+    let listener: ((event: Event) => void) | undefined;
+    const store = new Map<string, string>();
+    const target = {
+      addEventListener: (_type: string, handler: (event: Event) => void) => {
+        listener = handler;
+      },
+      location: { reload },
+      navigator: { onLine: true },
+      document: { documentElement: { classList: { contains: () => false } } },
+      sessionStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          store.set(key, value);
+        },
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+      },
+    } as unknown as Window;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response('<!doctype html><div id="root"></div><script src="/assets/index.js"></script>', {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      }),
+    );
+    installPreloadReload(target);
+    try {
+      const fire = () => {
+        const event = { preventDefault: vi.fn() } as unknown as Event;
+        listener?.(event);
+        return event;
+      };
+
+      // Speculative warm-up holds suppression on the shared load promise.
+      fresh.preloadScreenPanel();
+      const suppressed = fire();
+      await Promise.resolve();
+      expect(suppressed.preventDefault).not.toHaveBeenCalled();
+      expect(reload).not.toHaveBeenCalled();
+
+      // Explicit user open upgrades the in-flight shared load to non-speculative.
+      const userOpen = fresh.loadScreenPanel();
+      const recovered = fire();
+      expect(recovered.preventDefault).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      rejectWarm(new Error("chunk gone"));
+      await expect(userOpen).rejects.toThrow();
+
+      // A chunk resolving without a default export clears the cached promise so
+      // a retry on the SAME module instance runs again and succeeds.
+      vi.resetModules();
+      let defaultReads = 0;
+      vi.doMock("./ScreenPanel", () => ({
+        get default() {
+          defaultReads += 1;
+          return defaultReads === 1 ? undefined : () => null;
+        },
+      }));
+      const freshAfterFail = await import("./preloadScreenPanel");
+      await expect(freshAfterFail.loadScreenPanel()).rejects.toThrow(
+        "The screen panel chunk did not load.",
+      );
+      await expect(freshAfterFail.loadScreenPanel()).resolves.toHaveProperty("default");
+      expect(defaultReads).toBeGreaterThanOrEqual(2);
+    } finally {
+      fetchSpy.mockRestore();
+      vi.doUnmock("./ScreenPanel");
+    }
+  });
 });
 
 describe("when this client may open a screen", () => {

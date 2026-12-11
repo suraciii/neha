@@ -7,8 +7,8 @@
 //! and clears every Bot's enabled reference.
 
 use neha::record::{
-    Author, BotMcpDisabled, BotMcpEnabled, Event, McpScope, McpServerAdded, McpServerRemoved,
-    McpServerUpdated,
+    Author, BotMcpDisabled, BotMcpEnabled, Event, McpOAuthClientCleared, McpOAuthClientSet,
+    McpScope, McpServerAdded, McpServerRemoved, McpServerUpdated,
 };
 
 use super::*;
@@ -59,6 +59,7 @@ where
         scope: data.scope,
         user: data.user,
         by,
+        oauth_client: None,
         seq: event.seq,
     });
     Ok(())
@@ -129,6 +130,54 @@ pub(super) fn apply_removed<S: StateAccess>(
             |_, bot| bot.mcps.contains(&data.server),
             |_, bot| bot.mcps.retain(|server| *server != data.server),
         );
+    }
+    Ok(())
+}
+
+/// Records the public half of the OAuth client an Admin preconfigured for a
+/// server.
+///
+/// The secret stays in the Vault; the projection keeps only what every member
+/// may read. A configuration that names a server the projection does not hold
+/// is refused: an event cannot attach itself to a server the record never
+/// registered.
+pub(super) fn apply_oauth_client_set<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: McpOAuthClientSet,
+) -> Result<(), String> {
+    let Author::User(by) = event.author else {
+        return Err("an OAuth client is configured by a User".to_owned());
+    };
+    if by != data.by {
+        return Err("an OAuth client is configured by its account".to_owned());
+    }
+    // The event's `scope` decides the broadcast audience, not the server's
+    // ownership: the server keeps the scope its addition recorded.
+    let server = state
+        .mcp_mut(&data.server)
+        .ok_or("a configured OAuth client belongs to an existing server")?;
+    server.oauth_client = Some(McpOAuthClientView {
+        client_id: data.client_id,
+        has_secret: data.has_secret,
+        auth_method: data.auth_method,
+        scopes: data.scopes,
+        source: McpOAuthClientSource::Space,
+        generation: data.generation,
+    });
+    Ok(())
+}
+
+/// Clears the OAuth client a server was configured with.
+///
+/// A clear is idempotent: clearing a server that already holds no client, or
+/// one the projection no longer holds, changes nothing.
+pub(super) fn apply_oauth_client_cleared<S: StateAccess>(
+    state: &mut S,
+    data: McpOAuthClientCleared,
+) -> Result<(), String> {
+    if let Some(server) = state.mcp_mut(&data.server) {
+        server.oauth_client = None;
     }
     Ok(())
 }

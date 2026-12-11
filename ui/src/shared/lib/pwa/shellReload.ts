@@ -10,9 +10,10 @@
 // on the request line.
 
 const RECOVERY_PATH = "/api/shell";
-// The worker's shell cache. Its "/" entry is the navigation fallback, so a
-// stale copy would reopen the build the page just left.
-const SHELL_CACHE = "neha-shell-v8";
+const HOST_PROBE_PATH = "/api/host/config";
+// The worker's shell cache prefix. Any matching cache's "/" entry is the
+// navigation fallback, so a stale copy would reopen the build the page left.
+const SHELL_CACHE_PREFIX = "neha-shell-";
 // The handoff between the page leaving and the recovered page taking over. It
 // lives in the tab, so another tab's recovery cannot overwrite this one.
 const HANDOFF_KEY = "neha.shell-handoff";
@@ -23,6 +24,25 @@ const PRELOAD_RELOAD_WINDOW_MS = 10_000;
 // The entry script a built shell carries; the worker uses the same shape, and a
 // maintenance page with a root element is not a client.
 const ENTRY_SCRIPT = /<script[^>]+src="[^"]*\/assets\/[^"]+\.(?:js|mjs)"/i;
+
+// Active speculative chunk warm-ups (such as idle or hover ScreenPanel loads).
+// A failure during a speculative warm-up must never reload the page.
+let speculativePreloads = 0;
+
+/**
+ * Marks an in-flight speculative chunk warm-up so its failed dynamic import
+ * does not trigger an automatic page reload. Returns an idempotent release
+ * callback.
+ */
+export function holdSpeculativePreload(): () => void {
+  speculativePreloads += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    speculativePreloads = Math.max(0, speculativePreloads - 1);
+  };
+}
 
 interface Handoff {
   state: unknown;
@@ -77,11 +97,69 @@ function readHandoff(): Handoff {
  */
 async function forgetCachedShell(): Promise<void> {
   try {
-    const cache = await caches.open(SHELL_CACHE);
-    await cache.delete("/");
+    const names = (await caches.keys()).filter((name) => name.startsWith(SHELL_CACHE_PREFIX));
+    await Promise.allSettled(
+      names.map(async (name) => {
+        const cache = await caches.open(name);
+        await cache.delete("/");
+      }),
+    );
   } catch {
     // Without the Cache API (or a failed delete) the next ordinary visit may
     // reopen the old shell; the recovery itself still runs.
+  }
+}
+
+async function isShellReachable(): Promise<boolean> {
+  try {
+    const response = await fetch(RECOVERY_PATH, { cache: "no-store", credentials: "same-origin" });
+    if (!response.ok) return false;
+    const type = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (!type.includes("text/html")) return false;
+    return isShell(await response.text());
+  } catch {
+    return false;
+  }
+}
+
+async function isHostReachable(): Promise<boolean> {
+  try {
+    const response = await fetch(HOST_PROBE_PATH, {
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+function isOnline(target: Window): boolean {
+  const nav = target.navigator ?? (typeof navigator !== "undefined" ? navigator : undefined);
+  return nav?.onLine !== false;
+}
+
+function isHostPage(target: Window): boolean {
+  const doc = target.document ?? (typeof document !== "undefined" ? document : undefined);
+  return doc?.documentElement?.classList?.contains("host-page") === true;
+}
+
+function canRecordPreloadReload(target: Window, now: number): boolean {
+  try {
+    const raw = target.sessionStorage.getItem(PRELOAD_RELOAD_KEY);
+    const last = raw === null ? null : Number(raw);
+    return last === null || !Number.isFinite(last) || now - last >= PRELOAD_RELOAD_WINDOW_MS;
+  } catch {
+    return false;
+  }
+}
+
+function recordPreloadReload(target: Window, now: number): boolean {
+  try {
+    target.sessionStorage.setItem(PRELOAD_RELOAD_KEY, String(now));
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -96,45 +174,41 @@ async function forgetCachedShell(): Promise<void> {
 export async function reloadToCurrentShell(
   navigate: (url: string) => void = (url) => location.replace(url),
 ): Promise<boolean> {
-  try {
-    const response = await fetch(RECOVERY_PATH, { cache: "no-store", credentials: "same-origin" });
-    if (!response.ok) return false;
-    const type = (response.headers.get("content-type") ?? "").toLowerCase();
-    if (!type.includes("text/html")) return false;
-    if (!isShell(await response.text())) return false;
-    saveHandoff(location.hash);
-    await forgetCachedShell();
-    navigate(`${RECOVERY_PATH}?to=${encodeURIComponent(returnPath())}`);
-    return true;
-  } catch {
-    return false;
-  }
+  if (!(await isShellReachable())) return false;
+  saveHandoff(location.hash);
+  await forgetCachedShell();
+  navigate(`${RECOVERY_PATH}?to=${encodeURIComponent(returnPath())}`);
+  return true;
 }
 
 /**
- * Reloads the page once after a dynamic import failed.
+ * Reloads the page once after a user-triggered dynamic import failed and the
+ * Space or Host is confirmed reachable.
  *
- * A deployment can retire an asset name while a page still asks for it. The
- * worker's shell entry must go first, or the reload reopens the same stale
- * build and asks for the same missing chunk. The latch in the tab stops a
- * chunk that stays broken from reloading the page in a loop.
+ * A deployment can retire an asset name while a page still asks for it.
+ * Speculative warm-ups are ignored so background preloads never disturb the
+ * reader; offline failures never drop the worker's cached shell or reload.
+ * The worker's shell entry goes only after reachability is verified, and the
+ * latch in the tab stops a chunk that stays broken from reloading in a loop.
  */
 export function installPreloadReload(target: Window = window): void {
+  let recovering = false;
   target.addEventListener("vite:preloadError", (event) => {
-    const now = Date.now();
-    try {
-      const raw = target.sessionStorage.getItem(PRELOAD_RELOAD_KEY);
-      const last = raw === null ? null : Number(raw);
-      if (last !== null && Number.isFinite(last) && now - last < PRELOAD_RELOAD_WINDOW_MS) return;
-      target.sessionStorage.setItem(PRELOAD_RELOAD_KEY, String(now));
-    } catch {
-      // Without the latch one broken chunk could reload the page forever, so
-      // a tab that cannot record it keeps the page it has.
-      return;
-    }
+    if (speculativePreloads > 0 || recovering || !isOnline(target)) return;
+    if (!canRecordPreloadReload(target, Date.now())) return;
     event.preventDefault();
-    // The purge is guarded and never rejects; the reload runs either way.
-    void forgetCachedShell().then(() => target.location.reload());
+    recovering = true;
+    const probe = isHostPage(target) ? isHostReachable : isShellReachable;
+    void probe()
+      .then(async (reachable) => {
+        if (!reachable) return;
+        if (!recordPreloadReload(target, Date.now())) return;
+        await forgetCachedShell();
+        target.location.reload();
+      })
+      .finally(() => {
+        recovering = false;
+      });
   });
 }
 

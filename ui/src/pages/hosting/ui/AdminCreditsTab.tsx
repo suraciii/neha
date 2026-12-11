@@ -15,6 +15,7 @@ import {
 } from "@/shared/lib/usage";
 import FilterChip from "@/shared/ui/FilterChip";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import { invitationTime, statusLabel } from "../model/hostFormat";
 
@@ -306,19 +307,16 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
                     )}
                   </For>
                 </fieldset>
-                <fieldset class="host__filters" aria-label={t("host.admin.usage.kindFilter")}>
-                  <For each={USAGE_KINDS}>
-                    {(kind) => (
-                      <FilterChip
-                        active={props.billing.usageKind() === kind}
-                        disabled={props.billing.loadingUsage()}
-                        onClick={() => void props.billing.loadAdminUsage(undefined, kind)}
-                      >
-                        {t(usageKindLabel(kind))}
-                      </FilterChip>
-                    )}
-                  </For>
-                </fieldset>
+                <SegmentedControl<UsageKind>
+                  label={t("host.admin.usage.kindFilter")}
+                  value={props.billing.usageKind()}
+                  disabled={props.billing.loadingUsage()}
+                  items={USAGE_KINDS.map((kind) => ({
+                    value: kind,
+                    label: t(usageKindLabel(kind)),
+                  }))}
+                  onChange={(kind) => void props.billing.loadAdminUsage(undefined, kind)}
+                />
 
                 <Show when={props.billing.loadingUsage() && usage() === null}>
                   <p class="host__muted" role="status">

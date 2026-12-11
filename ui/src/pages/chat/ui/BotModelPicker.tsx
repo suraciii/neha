@@ -16,6 +16,7 @@ import {
 import Icon from "@/shared/ui/Icon";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import Popover from "@/shared/ui/Popover";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 
 const SCOPE_ORDER: ProviderScope[] = ["deployment", "space", "personal"];
 
@@ -462,33 +463,20 @@ export default function BotModelPicker(props: BotModelPickerProps) {
           <Show when={chosen() && modelThinks(chosen() as Model)}>
             <div class="bot-model__effort">
               <span class="bot-model__effort-label">{t("bot.model.thinking.levels")}</span>
-              <fieldset
-                class="segmented bot-model__segmented"
-                aria-label={t("bot.model.thinking.levels")}
-              >
-                <button
-                  class="segmented__item"
-                  type="button"
-                  aria-pressed={props.thinking === "" ? "true" : "false"}
-                  disabled={props.busy}
-                  onClick={() => chooseThinking("")}
-                >
-                  {t("bot.model.thinking.follow")}
-                </button>
-                <For each={props.levels}>
-                  {(level) => (
-                    <button
-                      class="segmented__item"
-                      type="button"
-                      aria-pressed={props.thinking === level ? "true" : "false"}
-                      disabled={props.busy}
-                      onClick={() => chooseThinking(level)}
-                    >
-                      {levelName(level)}
-                    </button>
-                  )}
-                </For>
-              </fieldset>
+              <SegmentedControl<string>
+                class="bot-model__segmented"
+                label={t("bot.model.thinking.levels")}
+                value={props.thinking}
+                disabled={props.busy}
+                items={[
+                  { value: "", label: t("bot.model.thinking.follow") },
+                  ...props.levels.map((level) => ({
+                    value: level,
+                    label: levelName(level),
+                  })),
+                ]}
+                onChange={(next) => chooseThinking(next as ThinkingLevel | "")}
+              />
               <Show when={props.thinking === "" && props.defaultThinking}>
                 <span class="bot-model__effort-note">
                   {t("bot.model.thinking.runsAt", {

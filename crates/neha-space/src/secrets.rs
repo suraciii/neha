@@ -18,7 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
+use neha::record::OAuthTokenAuthMethod;
 use rand::Rng as _;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -46,7 +48,17 @@ pub struct Secrets {
     /// Legacy paths consulted before generating a replacement secret.
     legacy_vapid_path: PathBuf,
     legacy_workers_root: PathBuf,
+    /// One single-flight gate per MCP credential slot a refresh may rewrite.
+    ///
+    /// A gate is process-local: two callers in one process coalesce into one
+    /// token request, and a second process (or Pod) simply performs its own
+    /// refresh from the same Vault state.
+    mcp_refresh_gates: McpRefreshGates,
 }
+
+/// The process-local single-flight gates one credential slot may hold.
+type McpRefreshGates =
+    std::sync::Mutex<std::collections::BTreeMap<(Id, Option<Id>), Arc<tokio::sync::Mutex<()>>>>;
 
 impl Secrets {
     /// Loads the master key and binds this handle to one Space database.
@@ -109,6 +121,7 @@ impl Secrets {
             legacy_import_pending: AtomicBool::new(false),
             legacy_vapid_path: home.root().join("secrets").join("vapid.key"),
             legacy_workers_root: home.root().join("state").join("workers"),
+            mcp_refresh_gates: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         })
     }
 
@@ -198,29 +211,82 @@ impl Secrets {
         })
     }
 
-    /// Seals one MCP server's credential into an atomic [`SecretWrite`].
-    pub fn seal_mcp_credential_write(
+    /// Seals one static MCP bearer token, and removes any OAuth credential.
+    ///
+    /// A static token and an OAuth envelope never share a live slot: the two
+    /// occupy different rows so a reader that predates the OAuth envelope
+    /// cannot mistake it for a bearer token. Writing one therefore removes the
+    /// other in the same append.
+    pub fn seal_static_mcp_credential_writes(
         &self,
         server: Id,
         user: Option<Id>,
         credential: &str,
-    ) -> Result<SecretWrite, SecretsError> {
+    ) -> Result<Vec<SecretWrite>, SecretsError> {
         self.ensure_secrets_ready()?;
         let name = mcp_name(server, user);
         let ciphertext = self.seal_named(&name, credential.as_bytes())?;
-        Ok(SecretWrite::Upsert { name, ciphertext })
+        Ok(vec![
+            SecretWrite::Upsert { name, ciphertext },
+            SecretWrite::Delete {
+                name: mcp_oauth_token_name(server, user),
+            },
+        ])
     }
 
-    /// Builds an atomic [`SecretWrite`] that deletes one MCP server's credential slot.
-    pub fn delete_mcp_credential_write(
+    /// Seals one OAuth envelope, and removes any static bearer token.
+    ///
+    /// The envelope lives in its own row, so a reader of the previous release
+    /// finds no static credential for the server and sends no request instead
+    /// of forwarding the JSON (and its refresh token) as a bearer.
+    pub fn seal_oauth_mcp_credential_writes(
         &self,
         server: Id,
         user: Option<Id>,
+        credential: &StoredMcpCredential,
+    ) -> Result<Vec<SecretWrite>, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_oauth_token_name(server, user);
+        let ciphertext = self.seal_named(&name, credential.encode().as_bytes())?;
+        Ok(vec![
+            SecretWrite::Upsert { name, ciphertext },
+            SecretWrite::Delete {
+                name: mcp_name(server, user),
+            },
+        ])
+    }
+
+    /// Builds the write that drops every OAuth credential of one server.
+    ///
+    /// Changing or removing the server's preconfigured client changes the
+    /// identity its tokens were issued to, so every stored envelope for the
+    /// server must require a fresh sign-in. The prefix names only OAuth token
+    /// rows; the client secret row and the static bearer rows stay.
+    pub fn delete_mcp_oauth_credentials_write(
+        &self,
+        server: Id,
     ) -> Result<SecretWrite, SecretsError> {
         self.ensure_secrets_ready()?;
-        Ok(SecretWrite::Delete {
-            name: mcp_name(server, user),
+        Ok(SecretWrite::DeletePrefix {
+            prefix: format!("mcp:{server}:oauth-token-"),
         })
+    }
+
+    /// Builds the writes that remove both credential kinds for one slot.
+    pub fn delete_mcp_credential_writes(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Result<Vec<SecretWrite>, SecretsError> {
+        self.ensure_secrets_ready()?;
+        Ok(vec![
+            SecretWrite::Delete {
+                name: mcp_name(server, user),
+            },
+            SecretWrite::Delete {
+                name: mcp_oauth_token_name(server, user),
+            },
+        ])
     }
 
     /// Builds an atomic [`SecretWrite`] that deletes every credential slot of one MCP server.
@@ -228,6 +294,38 @@ impl Secrets {
         self.ensure_secrets_ready()?;
         Ok(SecretWrite::DeletePrefix {
             prefix: format!("mcp:{server}:"),
+        })
+    }
+
+    /// Seals one preconfigured OAuth client secret into an atomic [`SecretWrite`].
+    ///
+    /// The slot is `mcp:{server}:oauth-client`, so removing the server (or the
+    /// package that brought it) deletes this secret with every user token in the
+    /// same `delete_mcp_server_write` prefix deletion.
+    pub fn seal_mcp_oauth_client_write(
+        &self,
+        server: Id,
+        client_id: &str,
+        auth_method: OAuthTokenAuthMethod,
+        client_secret: &str,
+    ) -> Result<SecretWrite, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_oauth_client_name(server);
+        let value = OAuthClientSecret {
+            v: 1,
+            client_id: client_id.to_owned(),
+            auth_method,
+            secret: client_secret.to_owned(),
+        };
+        let ciphertext = self.seal_named(&name, value.encode().as_bytes())?;
+        Ok(SecretWrite::Upsert { name, ciphertext })
+    }
+
+    /// Builds an atomic [`SecretWrite`] that deletes one server's OAuth client secret.
+    pub fn delete_mcp_oauth_client_write(&self, server: Id) -> Result<SecretWrite, SecretsError> {
+        self.ensure_secrets_ready()?;
+        Ok(SecretWrite::Delete {
+            name: mcp_oauth_client_name(server),
         })
     }
 
@@ -298,6 +396,9 @@ impl Secrets {
         let name = mcp_name(server, user);
         let sealed = self.seal_named(&name, credential.as_bytes())?;
         self.store.put_secret(name, sealed).await?;
+        self.store
+            .delete_secret(mcp_oauth_token_name(server, user))
+            .await?;
         Ok(())
     }
 
@@ -339,6 +440,9 @@ impl Secrets {
     ) -> Result<(), SecretsError> {
         self.ensure_secrets_ready()?;
         self.store.delete_secret(mcp_name(server, user)).await?;
+        self.store
+            .delete_secret(mcp_oauth_token_name(server, user))
+            .await?;
         Ok(())
     }
 
@@ -357,6 +461,239 @@ impl Secrets {
         String::from_utf8(plain)
             .map(Some)
             .map_err(|_| SecretsError::Corrupt)
+    }
+
+    /// Returns whether either credential kind holds a value for one slot.
+    pub async fn has_mcp_credential(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Result<bool, SecretsError> {
+        self.ensure_secrets_ready()?;
+        if self.store.secret(&mcp_name(server, user)).await?.is_some() {
+            return Ok(true);
+        }
+        Ok(self
+            .store
+            .secret(&mcp_oauth_token_name(server, user))
+            .await?
+            .is_some())
+    }
+
+    /// Opens one MCP credential slot in its versioned form.
+    ///
+    /// A slot that begins with `{` is the OAuth JSON envelope; every other
+    /// value is the static bearer token older records stored. A slot that
+    /// begins with `{` but does not decode is corrupt: it is refused rather
+    /// than silently treated as a token.
+    pub async fn stored_mcp_credential(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Result<Option<StoredMcpCredential>, SecretsError> {
+        Ok(self
+            .stored_mcp_credential_slot(server, user)
+            .await?
+            .map(|(credential, _)| credential))
+    }
+
+    /// Opens one MCP credential together with the ciphertext it was read from.
+    ///
+    /// A conditional write compares that ciphertext, so a rotation cannot
+    /// overwrite a concurrent sign-in, replacement, or removal.
+    pub(crate) async fn stored_mcp_credential_slot(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Result<Option<(StoredMcpCredential, Vec<u8>)>, SecretsError> {
+        self.ensure_secrets_ready()?;
+        // A static token wins when both rows somehow exist: the manual attach
+        // that wrote it also removed the OAuth row, and a stale OAuth row must
+        // not override the credential a person most recently supplied.
+        for name in [mcp_name(server, user), mcp_oauth_token_name(server, user)] {
+            let Some(sealed) = self.store.secret(&name).await? else {
+                continue;
+            };
+            let plain = self.open_named(&name, &sealed)?;
+            let stored = String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)?;
+            let credential = StoredMcpCredential::decode(&stored)?;
+            // Only an OAuth envelope is ever written to that row, so a static
+            // value there is a torn or planted value, not a token to send.
+            if name == mcp_oauth_token_name(server, user)
+                && matches!(credential, StoredMcpCredential::Static(_))
+            {
+                return Err(SecretsError::Corrupt);
+            }
+            return Ok(Some((credential, sealed)));
+        }
+        Ok(None)
+    }
+
+    /// Replaces one MCP credential only while its row still holds `expected`.
+    ///
+    /// Returns `false` when another writer won: the caller then reads the
+    /// current slot and uses that credential instead of reviving a stale one.
+    pub(crate) async fn replace_stored_mcp_credential(
+        &self,
+        server: Id,
+        user: Option<Id>,
+        expected: &[u8],
+        credential: &StoredMcpCredential,
+    ) -> Result<bool, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_credential_name(credential, server, user);
+        let sealed = self.seal_named(&name, credential.encode().as_bytes())?;
+        Ok(self.store.replace_secret(&name, expected, sealed).await?)
+    }
+
+    /// Writes one arbitrary value into a server's OAuth client slot.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn store_raw_mcp_oauth_client_secret(
+        &self,
+        server: Id,
+        value: &str,
+    ) -> Result<(), SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_oauth_client_name(server);
+        let sealed = self.seal_named(&name, value.as_bytes())?;
+        self.store.put_secret(name, sealed).await?;
+        Ok(())
+    }
+
+    /// Writes one arbitrary value into a server's OAuth token row.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn store_raw_mcp_oauth_credential(
+        &self,
+        server: Id,
+        user: Option<Id>,
+        value: &str,
+    ) -> Result<(), SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_oauth_token_name(server, user);
+        let sealed = self.seal_named(&name, value.as_bytes())?;
+        self.store.put_secret(name, sealed).await?;
+        Ok(())
+    }
+
+    /// Writes one decoded MCP credential into its slot.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn store_stored_mcp_credential(
+        &self,
+        server: Id,
+        user: Option<Id>,
+        credential: &StoredMcpCredential,
+    ) -> Result<(), SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_credential_name(credential, server, user);
+        let sealed = self.seal_named(&name, credential.encode().as_bytes())?;
+        self.store.put_secret(name, sealed).await?;
+        self.store
+            .delete_secret(other_credential_name(credential, server, user))
+            .await?;
+        Ok(())
+    }
+
+    /// Opens one server's preconfigured OAuth client secret, when one is stored.
+    pub async fn mcp_oauth_client_secret(
+        &self,
+        server: Id,
+    ) -> Result<Option<OAuthClientSecret>, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_oauth_client_name(server);
+        let Some(sealed) = self.store.secret(&name).await? else {
+            return Ok(None);
+        };
+        let plain = self.open_named(&name, &sealed)?;
+        let stored = String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)?;
+        OAuthClientSecret::decode(&stored).map(Some)
+    }
+
+    /// Stores one server's preconfigured OAuth client secret in a test fixture.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn store_mcp_oauth_client_secret(
+        &self,
+        server: Id,
+        client_id: &str,
+        auth_method: OAuthTokenAuthMethod,
+        client_secret: &str,
+    ) -> Result<(), SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = mcp_oauth_client_name(server);
+        let value = OAuthClientSecret {
+            v: 1,
+            client_id: client_id.to_owned(),
+            auth_method,
+            secret: client_secret.to_owned(),
+        };
+        let sealed = self.seal_named(&name, value.encode().as_bytes())?;
+        self.store.put_secret(name, sealed).await?;
+        Ok(())
+    }
+
+    /// Returns every secret value one server's credential slots hold.
+    ///
+    /// A caller compiles one secret set per scope; this reads the access token,
+    /// a refresh token, and the preconfigured client secret so a rotation
+    /// cannot leave one of them scrubbable.
+    pub async fn mcp_credential_secrets(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Result<Vec<String>, SecretsError> {
+        let mut values = Vec::new();
+        for name in [mcp_name(server, user), mcp_oauth_token_name(server, user)] {
+            let Some(sealed) = self.store.secret(&name).await? else {
+                continue;
+            };
+            let plain = self.open_named(&name, &sealed)?;
+            let stored = String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)?;
+            match StoredMcpCredential::decode(&stored) {
+                Ok(credential) => values.extend(credential.secret_values()),
+                // A corrupt row is still a secret-shaped value; include the
+                // raw text so an answer cannot echo it.
+                Err(_) => values.push(stored),
+            }
+        }
+        if let Some(client) = self.mcp_oauth_client_secret(server).await? {
+            values.push(client.secret);
+        }
+        Ok(values)
+    }
+
+    /// Returns the one single-flight gate for a credential slot's refresh.
+    ///
+    /// Every caller that may rewrite the slot takes this gate. The map holds
+    /// one `Arc` per live slot and is trimmed when a refresh finishes, so a
+    /// long-lived Space does not accumulate one lock per credential ever seen.
+    pub(crate) fn mcp_refresh_gate(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self
+            .mcp_refresh_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        gates
+            .entry((server, user))
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    /// Forgets one credential slot's refresh gate once no caller holds it.
+    pub(crate) fn forget_mcp_refresh_gate(&self, server: Id, user: Option<Id>) {
+        let mut gates = self
+            .mcp_refresh_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A gate another caller still holds is kept: its `Arc` is stronger than
+        // the map's, and dropping the map entry now would let the next caller
+        // start a second flight beside that one.
+        if let Some(gate) = gates.get(&(server, user))
+            && Arc::strong_count(gate) == 1
+        {
+            gates.remove(&(server, user));
+        }
     }
 
     /// Opens a batch of named auxiliary secrets in one database query.
@@ -518,8 +855,7 @@ async fn load_enveloped_master_key(
     Ok(kek::open_master_key(&kek, space_scope, &sealed)?)
 }
 
-#[doc(hidden)]
-pub fn existing_master_key(home: &Home) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
+pub(crate) fn existing_master_key(home: &Home) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
     let path = home.root().join("secrets").join("master.key");
     if !path.exists() {
         return Ok(None);
@@ -560,6 +896,318 @@ pub(crate) fn mcp_name(server: Id, user: Option<Id>) -> String {
         Some(user) => format!("mcp:{server}:{user}"),
         None => format!("mcp:{server}:space"),
     }
+}
+
+pub(crate) fn mcp_oauth_client_name(server: Id) -> String {
+    format!("mcp:{server}:oauth-client")
+}
+
+/// The row one OAuth envelope occupies for a server and credential scope.
+///
+/// The envelope never shares the static bearer row: a reader of the previous
+/// release looks only at that row, so it finds no credential to forward instead
+/// of sending the envelope (and its refresh token) as a bearer.
+pub(crate) fn mcp_oauth_token_name(server: Id, user: Option<Id>) -> String {
+    match user {
+        Some(user) => format!("mcp:{server}:oauth-token-{user}"),
+        None => format!("mcp:{server}:oauth-token-space"),
+    }
+}
+
+/// The row one credential kind occupies.
+fn mcp_credential_name(credential: &StoredMcpCredential, server: Id, user: Option<Id>) -> String {
+    match credential {
+        StoredMcpCredential::Static(_) => mcp_name(server, user),
+        StoredMcpCredential::OAuth(_) => mcp_oauth_token_name(server, user),
+    }
+}
+
+/// The row the other credential kind occupies, so a write can remove it.
+fn other_credential_name(credential: &StoredMcpCredential, server: Id, user: Option<Id>) -> String {
+    match credential {
+        StoredMcpCredential::Static(_) => mcp_oauth_token_name(server, user),
+        StoredMcpCredential::OAuth(_) => mcp_name(server, user),
+    }
+}
+
+/// The decoded form of one MCP credential.
+///
+/// A static bearer token a person pasted lives in the row every record wrote
+/// before OAuth; the versioned JSON envelope an OAuth sign-in wrote lives in
+/// its own `oauth-token-` row so an older reader never forwards it.
+/// [`Secrets::stored_mcp_credential`] selects whichever kind this Space holds.
+#[derive(Clone, PartialEq, Eq)]
+pub enum StoredMcpCredential {
+    /// A manually supplied bearer token, sent unchanged.
+    Static(String),
+    /// A token pair an authorization server issued, refreshed as needed.
+    OAuth(OAuthCredential),
+}
+
+impl StoredMcpCredential {
+    /// Decodes one stored slot value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecretsError::Corrupt`] when the value begins with `{` but is
+    /// not a supported OAuth envelope. Such a value is never treated as a
+    /// static token: a corrupted envelope must fail loudly instead of sending
+    /// JSON as a bearer credential.
+    pub fn decode(stored: &str) -> Result<Self, SecretsError> {
+        if stored.starts_with('{') {
+            let credential: OAuthCredential =
+                serde_json::from_str(stored).map_err(|_| SecretsError::Corrupt)?;
+            credential.validate()?;
+            return Ok(Self::OAuth(credential));
+        }
+        Ok(Self::Static(stored.to_owned()))
+    }
+
+    /// Encodes one credential for its slot.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        match self {
+            Self::Static(token) => token.clone(),
+            // The envelope is one compact JSON object; a serialization failure
+            // is impossible for this structure.
+            Self::OAuth(credential) => {
+                serde_json::to_string(credential).expect("an OAuth credential serializes")
+            }
+        }
+    }
+
+    /// Returns the bearer token an MCP request carries.
+    #[must_use]
+    pub fn bearer(&self) -> &str {
+        match self {
+            Self::Static(token) => token,
+            Self::OAuth(credential) => &credential.access_token,
+        }
+    }
+
+    /// Returns the OAuth envelope, when this is one.
+    #[must_use]
+    pub fn oauth(&self) -> Option<&OAuthCredential> {
+        match self {
+            Self::Static(_) => None,
+            Self::OAuth(credential) => Some(credential),
+        }
+    }
+
+    /// Returns every secret string the slot holds, for scrubbing.
+    #[must_use]
+    pub fn secret_values(&self) -> Vec<String> {
+        match self {
+            Self::Static(token) => vec![token.clone()],
+            Self::OAuth(credential) => credential.secret_values(),
+        }
+    }
+}
+
+impl std::fmt::Debug for StoredMcpCredential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Static(_) => formatter.write_str("StoredMcpCredential::Static(<redacted>)"),
+            Self::OAuth(credential) => formatter
+                .debug_tuple("StoredMcpCredential::OAuth")
+                .field(credential)
+                .finish(),
+        }
+    }
+}
+
+/// Where one envelope's OAuth client came from.
+pub use neha_mcp::oauth::OAuthClientSource;
+
+/// The preconfigured OAuth client secret and the identity it belongs to.
+///
+/// The identity travel with the secret so a refresh can prove the secret was
+/// issued for the client its envelope names. Changing the client without
+/// changing this row would otherwise send the new secret under the old id.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthClientSecret {
+    /// The envelope version. Only `1` is written or read.
+    pub v: u8,
+    /// The client identifier this secret authenticates.
+    pub client_id: String,
+    /// How the client presents the secret.
+    pub auth_method: OAuthTokenAuthMethod,
+    /// The secret itself.
+    pub secret: String,
+}
+
+impl OAuthClientSecret {
+    /// Encodes one client secret for its slot.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        serde_json::to_string(self).expect("an OAuth client secret serializes")
+    }
+
+    /// Decodes one slot value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SecretsError::Corrupt`] for a value this build cannot read.
+    pub fn decode(stored: &str) -> Result<Self, SecretsError> {
+        let value: Self = serde_json::from_str(stored).map_err(|_| SecretsError::Corrupt)?;
+        if value.v != 1
+            || value.client_id.is_empty()
+            || value.secret.is_empty()
+            || !value.auth_method.presents_secret()
+        {
+            return Err(SecretsError::Corrupt);
+        }
+        Ok(value)
+    }
+}
+
+impl std::fmt::Debug for OAuthClientSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OAuthClientSecret")
+            .field("v", &self.v)
+            .field("client_id", &self.client_id)
+            .field("auth_method", &self.auth_method)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The versioned OAuth credential one sign-in stores.
+///
+/// The envelope carries everything a refresh needs, so a later call does not
+/// have to rediscover the authorization server: the token endpoint, the client
+/// identifier and authentication method, and the RFC 8707 resource the token is
+/// bound to. The supporting secret (`client_secret`) stays in its own
+/// `mcp:{server}:oauth-client` slot and is never copied here.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthCredential {
+    /// The envelope version. Only `1` is written or read.
+    pub v: u8,
+    /// The sign-in this credential descends from.
+    ///
+    /// A refresh rotation keeps it. A new sign-in, a static replacement, or a
+    /// credential for another mailbox gets a new value, so a late 401 can tell
+    /// an automatic rotation from a different authorization.
+    #[serde(default = "default_authorization")]
+    pub authorization: Id,
+    /// Where the client this envelope was issued to came from.
+    #[serde(default = "default_client_source")]
+    pub client_source: OAuthClientSource,
+    /// The bearer token a request carries.
+    pub access_token: String,
+    /// The refresh token, when the authorization server issued one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    /// Unix seconds after which the access token is considered expired.
+    ///
+    /// Absent means the authorization server named no lifetime; the token is
+    /// then refreshed only after it is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// The token endpoint a refresh posts to.
+    pub token_endpoint: String,
+    /// The OAuth client identifier this credential was issued to.
+    pub client_id: String,
+    /// The RFC 8707 resource the token is bound to: the canonical MCP URL.
+    pub resource: String,
+    /// Whether a request to the authorization server carries `resource`.
+    ///
+    /// A standard MCP authorization server requires it. A provider known to
+    /// reject the parameter keeps the flag false across refreshes, so a token
+    /// request repeats the exchange its sign-in used.
+    #[serde(default = "default_send_resource")]
+    pub send_resource: bool,
+    /// The scope the authorization server granted, when it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// How the client authenticates at the token endpoint.
+    pub auth_method: OAuthTokenAuthMethod,
+    /// Whether the authorization server definitively refused a refresh.
+    ///
+    /// `invalid_grant` and `unauthorized_client` are terminal: retrying the same
+    /// refresh token cannot succeed until a person signs in again, so a later
+    /// call reports `auth_required` without contacting the token endpoint.
+    #[serde(default)]
+    pub refresh_failed: bool,
+}
+
+impl OAuthCredential {
+    /// Checks the envelope is one this build reads.
+    fn validate(&self) -> Result<(), SecretsError> {
+        if self.v != 1
+            || self.access_token.is_empty()
+            || self.token_endpoint.is_empty()
+            || self.client_id.is_empty()
+            || self.resource.is_empty()
+        {
+            return Err(SecretsError::Corrupt);
+        }
+
+        Ok(())
+    }
+
+    /// Returns whether the access token has reached its refresh window.
+    ///
+    /// A token is refreshed proactively within `skew_seconds` of `expires_at`,
+    /// so a request never carries a token that expires while it travels.
+    #[must_use]
+    pub fn needs_refresh(&self, now: i64, skew_seconds: i64) -> bool {
+        self.refresh_token.is_some()
+            && self
+                .expires_at
+                .is_some_and(|expires_at| now >= expires_at.saturating_sub(skew_seconds))
+    }
+
+    /// Returns every secret string this credential holds, for scrubbing.
+    #[must_use]
+    pub fn secret_values(&self) -> Vec<String> {
+        let mut values = vec![self.access_token.clone()];
+        if let Some(refresh_token) = &self.refresh_token {
+            values.push(refresh_token.clone());
+        }
+        values
+    }
+}
+
+impl std::fmt::Debug for OAuthCredential {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OAuthCredential")
+            .field("v", &self.v)
+            .field("access_token", &"<redacted>")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("expires_at", &self.expires_at)
+            .field("token_endpoint", &self.token_endpoint)
+            .field("client_id", &self.client_id)
+            .field("resource", &self.resource)
+            .field("send_resource", &self.send_resource)
+            .field("scope", &self.scope)
+            .field("auth_method", &self.auth_method)
+            .field("refresh_failed", &self.refresh_failed)
+            .finish()
+    }
+}
+
+/// A fresh authorization identifier for an envelope written without one.
+fn default_authorization() -> Id {
+    Id::new()
+}
+
+/// An envelope written without a client source was dynamically registered.
+fn default_client_source() -> OAuthClientSource {
+    OAuthClientSource::Dynamic
+}
+
+/// The default of [`OAuthCredential::send_resource`]: the RFC 8707 parameter
+/// travels unless a preconfigured client turns it off.
+const fn default_send_resource() -> bool {
+    true
 }
 
 fn worker_name(computer: Id) -> String {
@@ -640,7 +1288,9 @@ mod tests {
 
     use neha::id::Id;
 
-    use super::{Secrets, SecretsError};
+    use neha::record::OAuthTokenAuthMethod;
+
+    use super::{OAuthCredential, Secrets, SecretsError, StoredMcpCredential};
     use crate::home::Home;
     use crate::kek::{EnvKek, open_master_key};
     use crate::store::Store;
@@ -975,6 +1625,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_static_and_an_oauth_credential_share_one_slot_without_conflation() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let server = Id::new();
+        secrets
+            .store_mcp_credential(server, None, "static-bearer-token")
+            .await
+            .unwrap();
+        assert_eq!(
+            secrets
+                .stored_mcp_credential(server, None)
+                .await
+                .unwrap()
+                .unwrap(),
+            StoredMcpCredential::Static("static-bearer-token".to_owned())
+        );
+
+        let oauth = OAuthCredential {
+            v: 1,
+            authorization: Id::new(),
+            client_source: super::OAuthClientSource::Dynamic,
+            access_token: "access-token".to_owned(),
+            refresh_token: Some("refresh-token".to_owned()),
+            expires_at: Some(1_900_000_000),
+            token_endpoint: "https://auth.example/token".to_owned(),
+            client_id: "client".to_owned(),
+            resource: "https://mcp.example/mcp".to_owned(),
+            send_resource: true,
+            scope: Some("mail".to_owned()),
+            auth_method: OAuthTokenAuthMethod::ClientSecretBasic,
+            refresh_failed: false,
+        };
+        secrets
+            .store_stored_mcp_credential(server, None, &StoredMcpCredential::OAuth(oauth.clone()))
+            .await
+            .unwrap();
+        let stored = secrets
+            .stored_mcp_credential(server, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored, StoredMcpCredential::OAuth(oauth));
+        assert_eq!(stored.bearer(), "access-token");
+        assert_eq!(
+            stored.secret_values(),
+            vec!["access-token".to_owned(), "refresh-token".to_owned()]
+        );
+        // The Debug form must never print a token.
+        let printed = format!("{stored:?}");
+        assert!(!printed.contains("access-token"));
+        assert!(!printed.contains("refresh-token"));
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_or_future_oauth_envelope_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let server = Id::new();
+        for stored in [
+            "{\"v\":1",
+            "{\"v\":2,\"access_token\":\"a\",\"token_endpoint\":\"https://a\",\"client_id\":\"c\",\"resource\":\"https://r\",\"auth_method\":\"none\"}",
+            "{\"v\":1,\"access_token\":\"\",\"token_endpoint\":\"https://a\",\"client_id\":\"c\",\"resource\":\"https://r\",\"auth_method\":\"none\"}",
+        ] {
+            secrets
+                .store_mcp_credential(server, None, stored)
+                .await
+                .unwrap();
+            assert!(matches!(
+                secrets.stored_mcp_credential(server, None).await,
+                Err(SecretsError::Corrupt)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn removing_a_server_clears_its_oauth_client_secret_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let server = Id::new();
+        secrets
+            .store_mcp_credential(server, None, "token")
+            .await
+            .unwrap();
+        secrets
+            .store_mcp_oauth_client_secret(
+                server,
+                "client",
+                OAuthTokenAuthMethod::ClientSecretBasic,
+                "client-secret",
+            )
+            .await
+            .unwrap();
+        let stored = secrets
+            .mcp_oauth_client_secret(server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.client_id, "client");
+        assert_eq!(stored.secret, "client-secret");
+
+        secrets.discard_mcp_server(server).await.unwrap();
+        assert_eq!(secrets.mcp_credential(server, None).await.unwrap(), None);
+        assert_eq!(secrets.mcp_oauth_client_secret(server).await.unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn a_vault_value_is_bound_to_its_entry_owner_and_generation() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
@@ -1008,6 +1767,119 @@ mod tests {
                 Err(SecretsError::Decrypt)
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn an_oauth_envelope_never_lands_in_the_static_bearer_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let server = Id::new();
+        let oauth = OAuthCredential {
+            v: 1,
+            authorization: Id::new(),
+            client_source: super::OAuthClientSource::Dynamic,
+            access_token: "access".to_owned(),
+            refresh_token: Some("refresh".to_owned()),
+            expires_at: None,
+            token_endpoint: "https://auth.example/token".to_owned(),
+            client_id: "client".to_owned(),
+            resource: "https://mcp.example/mcp".to_owned(),
+            send_resource: true,
+            scope: None,
+            auth_method: OAuthTokenAuthMethod::None,
+            refresh_failed: false,
+        };
+        secrets
+            .store_stored_mcp_credential(server, None, &StoredMcpCredential::OAuth(oauth))
+            .await
+            .unwrap();
+        // A reader of the previous release reads only the static row. It must
+        // find no value rather than the JSON envelope.
+        assert_eq!(secrets.mcp_credential(server, None).await.unwrap(), None);
+        assert!(matches!(
+            secrets.stored_mcp_credential(server, None).await.unwrap(),
+            Some(StoredMcpCredential::OAuth(_))
+        ));
+
+        // A manual token replaces the envelope and clears its row.
+        secrets
+            .store_mcp_credential(server, None, "static")
+            .await
+            .unwrap();
+        assert_eq!(
+            secrets.mcp_credential(server, None).await.unwrap(),
+            Some("static".to_owned())
+        );
+        assert!(matches!(
+            secrets.stored_mcp_credential(server, None).await.unwrap(),
+            Some(StoredMcpCredential::Static(_))
+        ));
+        assert!(
+            secrets
+                .store
+                .secret(&super::mcp_oauth_token_name(server, None))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_conditional_credential_write_refuses_a_changed_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let server = Id::new();
+        let first = OAuthCredential {
+            v: 1,
+            authorization: Id::new(),
+            client_source: super::OAuthClientSource::Dynamic,
+            access_token: "access-1".to_owned(),
+            refresh_token: Some("refresh-1".to_owned()),
+            expires_at: None,
+            token_endpoint: "https://auth.example/token".to_owned(),
+            client_id: "client".to_owned(),
+            resource: "https://mcp.example/mcp".to_owned(),
+            send_resource: true,
+            scope: None,
+            auth_method: OAuthTokenAuthMethod::None,
+            refresh_failed: false,
+        };
+        secrets
+            .store_stored_mcp_credential(server, None, &StoredMcpCredential::OAuth(first.clone()))
+            .await
+            .unwrap();
+        let (_, sealed) = secrets
+            .stored_mcp_credential_slot(server, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut rotated = first;
+        rotated.access_token = "access-2".to_owned();
+        assert!(
+            secrets
+                .replace_stored_mcp_credential(
+                    server,
+                    None,
+                    &sealed,
+                    &StoredMcpCredential::OAuth(rotated.clone()),
+                )
+                .await
+                .unwrap()
+        );
+        // The same expectation no longer matches: a concurrent writer wins.
+        assert!(
+            !secrets
+                .replace_stored_mcp_credential(
+                    server,
+                    None,
+                    &sealed,
+                    &StoredMcpCredential::OAuth(rotated),
+                )
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]

@@ -17,10 +17,13 @@ use serde_json::{Value, json};
 use crate::blobs::Blobs;
 use crate::identity::Account;
 use crate::local::LocalPluginRoot;
+use crate::mcp::{
+    McpCredentialError, ResolvedMcpCredential, refresh_after_rejection, resolve_mcp_bearer,
+};
 use crate::plugins::{PackageExtraction, materialize_package, package_executable_paths};
 use crate::secrets::Secrets;
 use crate::server::ApiError;
-use crate::state::McpServerView;
+use crate::state::{McpOAuthClientSource, McpOAuthClientView, McpServerView};
 
 use super::{
     CommandContext, Outcome, append, append_with_secrets, recorded_outcome, replay_owned,
@@ -196,23 +199,41 @@ pub(super) fn recorded_working_directory(
 
 /// The credential a call by `acting` would find for one server.
 ///
-/// The acting User's personal credential wins over the Space's. Only a
-/// successfully read `None` means no credential: a Vault read that fails is not
-/// an absent one, so it is refused rather than launching or calling as another
-/// account. The fixed answer names the failure and never a credential.
+/// The acting User's personal credential wins over the Space's. A static token
+/// passes through unchanged, and an OAuth credential is refreshed first when
+/// it reached its refresh window. Only a successfully read `None` means no
+/// credential: a Vault read that fails is not an absent one, so it is refused
+/// rather than calling as another account.
 pub(crate) async fn selected_mcp_credential(
+    secrets: &Secrets,
+    oauth: &crate::oauth::OAuthClient,
+    deployment: &[crate::config::OAuthClientConfig],
+    security: crate::config::SecurityPolicy,
+    server: Id,
+    acting: Id,
+) -> Result<ResolvedMcpCredential, McpCredentialError> {
+    resolve_mcp_bearer(secrets, oauth, server, acting, security, deployment).await
+}
+
+/// The bearer a stdio server receives as `NEHA_MCP_TOKEN`.
+///
+/// A stdio launch does not run an authorization flow, so it sends the stored
+/// token as it is. An OAuth envelope still contributes its access token, and a
+/// corrupt slot is refused before the process starts.
+async fn selected_stdio_credential(
     secrets: &Secrets,
     server: Id,
     acting: Id,
-) -> Result<Option<String>, &'static str> {
-    match secrets.mcp_credential(server, Some(acting)).await {
-        Ok(Some(credential)) => Ok(Some(credential)),
+) -> Result<Option<String>, String> {
+    let stored = match secrets.stored_mcp_credential(server, Some(acting)).await {
+        Ok(Some(stored)) => Some(stored),
         Ok(None) => secrets
-            .mcp_credential(server, None)
+            .stored_mcp_credential(server, None)
             .await
-            .map_err(|_| "the MCP server's credential cannot be read"),
-        Err(_) => Err("the MCP server's credential cannot be read"),
-    }
+            .map_err(|_| "the MCP server's credential cannot be read")?,
+        Err(_) => return Err("the MCP server's credential cannot be read".to_owned()),
+    };
+    Ok(stored.map(|stored| stored.bearer().to_owned()))
 }
 
 /// Resolves one stdio server's launch specification against the local package root.
@@ -240,9 +261,7 @@ pub(crate) async fn stdio_spec(
     acting: Id,
     server: &McpServerView,
 ) -> Result<crate::stdio::StdioSpec, String> {
-    let credential = selected_mcp_credential(secrets, server.server, acting)
-        .await
-        .map_err(str::to_owned)?;
+    let credential = selected_stdio_credential(secrets, server.server, acting).await?;
     stdio_spec_with_credential(state, local_plugins, blobs, allow_stdio, credential, server).await
 }
 
@@ -372,7 +391,7 @@ async fn mcp_view_reachable(
                 url,
                 Some(credential),
                 &server.headers,
-                context.config.policy.security,
+                context.config.policy.security.clone(),
             )
             .await
             .is_ok(),
@@ -644,10 +663,20 @@ pub(super) async fn mcp_add(
             &url,
             arguments.credential.as_deref(),
             &std::collections::BTreeMap::new(),
-            context.config.policy.security,
+            context.config.policy.security.clone(),
         )
         .await;
-        let mut result = json!({"connected": connection.is_ok()});
+        let connected = connection.is_ok();
+        // A public handshake is not enough when the server publishes
+        // authorization metadata: its tools still need a bearer, so the caller
+        // should sign in instead of registering an unusable anonymous server.
+        let oauth = connected
+            && arguments.credential.is_none()
+            && advertises_authorization(context, &url, &std::collections::BTreeMap::new()).await;
+        let mut result = json!({"connected": connected});
+        if oauth {
+            result["oauth"] = json!(true);
+        }
         if let Err(error) = connection {
             result["reason"] = json!(mcp_http_failure_reason(error));
         }
@@ -709,9 +738,9 @@ pub(super) async fn mcp_add(
                 "an MCP credential holds only the characters a bearer token takes",
             ));
         }
-        let secret_write = context
+        let secret_writes = context
             .secrets
-            .seal_mcp_credential_write(existing.server, user, &credential)
+            .seal_static_mcp_credential_writes(existing.server, user, &credential)
             .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
         let connected = mcp_view_reachable(context, &existing, &credential).await;
         let draft = EventDraft::new(
@@ -751,7 +780,7 @@ pub(super) async fn mcp_add(
             fingerprint,
             vec![draft],
             Some(result.clone()),
-            vec![secret_write],
+            secret_writes,
         )
         .await?;
         if appended.existing {
@@ -789,19 +818,17 @@ pub(super) async fn mcp_add(
         neha::record::McpScope::User => Some(account.id),
     };
     let secret_writes = match &arguments.credential {
-        Some(credential) => vec![
-            context
-                .secrets
-                .seal_mcp_credential_write(server, user, credential)
-                .map_err(|_| ApiError::internal("cannot store the MCP credential"))?,
-        ],
+        Some(credential) => context
+            .secrets
+            .seal_static_mcp_credential_writes(server, user, credential)
+            .map_err(|_| ApiError::internal("cannot store the MCP credential"))?,
         None => Vec::new(),
     };
     let connection = mcp_reachable(
         &url,
         arguments.credential.as_deref(),
         &std::collections::BTreeMap::new(),
-        context.config.policy.security,
+        context.config.policy.security.clone(),
     )
     .await;
     let connected = connection.is_ok();
@@ -927,9 +954,9 @@ async fn mcp_attach_space_credential(
     // The Space's slot: a package's server belongs to the Space, and this
     // command writes only the credential the Admin gives it.
     let user = None;
-    let secret_write = context
+    let secret_writes = context
         .secrets
-        .seal_mcp_credential_write(existing.server, user, &credential)
+        .seal_static_mcp_credential_writes(existing.server, user, &credential)
         .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
     let connected = mcp_view_reachable(context, &existing, &credential).await;
     let draft = EventDraft::new(
@@ -962,7 +989,7 @@ async fn mcp_attach_space_credential(
         fingerprint,
         vec![draft],
         Some(result.clone()),
-        vec![secret_write],
+        secret_writes,
     )
     .await?;
     if appended.existing {
@@ -978,33 +1005,37 @@ async fn mcp_attach_space_credential(
     })
 }
 
-/// The credential a call by `reader` would find for one server, and which
-/// slots hold one.
+/// Which credential slots a call by `reader` would find for one server.
 ///
 /// The personal slot wins over the Space's, the order a call takes. The kind
 /// names both slots whatever the server's scope: a list row shows what the
 /// Vault holds, not what the scope promises.
-async fn mcp_reader_credential(
+async fn mcp_reader_credential_kind(
     secrets: &Secrets,
     server: Id,
     reader: Id,
-) -> Result<(Option<String>, &'static str), ApiError> {
+) -> Result<&'static str, ApiError> {
     let personal = secrets
-        .mcp_credential(server, Some(reader))
+        .has_mcp_credential(server, Some(reader))
         .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
     let space = secrets
-        .mcp_credential(server, None)
+        .has_mcp_credential(server, None)
         .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
-    let kind = match (personal.is_some(), space.is_some()) {
+    let kind = match (personal, space) {
         (true, true) => "space-and-user",
         (true, false) => "user",
         (false, true) => "space",
         (false, false) => "none",
     };
 
-    Ok((personal.or(space), kind))
+    Ok(kind)
+}
+
+/// The fixed reason one credential failure shows in a row.
+fn credential_reason(error: McpCredentialError) -> &'static str {
+    error.reason()
 }
 
 /// The credential a call by `reader` would find for one server, which slots
@@ -1019,24 +1050,88 @@ async fn mcp_reader_connection(
     server: &McpServerView,
     reader: Id,
 ) -> Result<(Option<String>, &'static str, bool, Option<String>), ApiError> {
-    let (found, kind) = mcp_reader_credential(context.secrets, server.server, reader).await?;
-    let found = match (server.scope, server.user) {
-        (neha::record::McpScope::User, Some(user)) if user != reader => None,
-        _ => found,
+    let kind = mcp_reader_credential_kind(context.secrets, server.server, reader).await?;
+    let restricted = matches!(
+        (server.scope, server.user),
+        (neha::record::McpScope::User, Some(user)) if user != reader
+    );
+    let resolved = if restricted {
+        ResolvedMcpCredential::anonymous()
+    } else {
+        match selected_mcp_credential(
+            context.secrets,
+            context.oauth,
+            &context.config.mcp.oauth_clients,
+            context.config.policy.security.clone(),
+            server.server,
+            reader,
+        )
+        .await
+        {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                let reason = credential_reason(error).to_owned();
+                return Ok((None, kind, false, Some(reason)));
+            }
+        }
     };
     let connection = match server.transport() {
         // An HTTP server may accept an anonymous handshake. Probe with the
         // credential a call would find, or with none, and reduce every failure
         // to a fixed phrase that cannot echo an address, header, or credential.
         McpTransport::StreamableHttp => match server.url.as_deref() {
-            Some(url) => mcp_reachable(
-                url,
-                found.as_deref(),
-                &server.headers,
-                context.config.policy.security,
-            )
-            .await
-            .map_err(mcp_http_failure_reason),
+            Some(url) => {
+                let first = mcp_reachable(
+                    url,
+                    resolved.token(),
+                    &server.headers,
+                    context.config.policy.security.clone(),
+                )
+                .await;
+                match first {
+                    Ok(()) => {
+                        // An anonymous handshake that succeeds is not the whole
+                        // story when the server publishes authorization
+                        // metadata: its tools still need a bearer, so the row
+                        // asks the person to sign in.
+                        if resolved.token().is_none()
+                            && advertises_authorization(context, url, &server.headers).await
+                        {
+                            Err("auth_required".to_owned())
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    // A live token the server refused may be revoked before
+                    // its recorded expiry: refresh once and retry once.
+                    Err(crate::mcp::McpError::NotConnected { status: 401 })
+                        if resolved.is_oauth() =>
+                    {
+                        match refresh_after_rejection(
+                            context.secrets,
+                            context.oauth,
+                            server.server,
+                            reader,
+                            context.config.policy.security.clone(),
+                            &context.config.mcp.oauth_clients,
+                            &resolved,
+                        )
+                        .await
+                        {
+                            Ok(refreshed) => mcp_reachable(
+                                url,
+                                refreshed.token(),
+                                &server.headers,
+                                context.config.policy.security.clone(),
+                            )
+                            .await
+                            .map_err(mcp_http_failure_reason),
+                            Err(error) => Err(credential_reason(error).to_owned()),
+                        }
+                    }
+                    Err(error) => Err(mcp_http_failure_reason(error)),
+                }
+            }
             None => Err("failed".to_owned()),
         },
         // A stdio server needs no credential to run: the process decides
@@ -1044,6 +1139,7 @@ async fn mcp_reader_connection(
         McpTransport::Stdio => stdio_launchable(context, server).await,
     };
     let reason = connection.as_ref().err().cloned();
+    let found = resolved.token().map(str::to_owned);
 
     Ok((found, kind, connection.is_ok(), reason))
 }
@@ -1068,6 +1164,21 @@ pub(super) async fn mcp_reader_reachable(
     Ok(mcp_reader_connection(context, &view, reader).await?.2)
 }
 
+/// Whether one HTTP server publishes authorization metadata.
+///
+/// A server may answer an anonymous handshake and still require a bearer for
+/// its tools (Google's Gmail MCP does). Its published protected resource
+/// metadata is then the sign that a person must sign in, even though the
+/// handshake succeeded. The check sends no credential and reduces every failure
+/// to `false`.
+async fn advertises_authorization(
+    context: &CommandContext<'_>,
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    context.oauth.advertises_authorization(url, headers).await
+}
+
 /// One MCP server as a reader sees it.
 pub(super) async fn mcp_view(
     context: &CommandContext<'_>,
@@ -1084,6 +1195,7 @@ pub(super) async fn mcp_view(
         .map(|user| user.display_name.clone())
         .unwrap_or_default();
 
+    let oauth_client = effective_oauth_client(&server, &context.config.mcp);
     let mut row = json!({
         "server": server.server,
         "name": server.name,
@@ -1102,6 +1214,7 @@ pub(super) async fn mcp_view(
         "by": server.by,
         "by_name": by_name,
         "plugin": server.plugin,
+        "oauth_client": oauth_client,
         "credential": kind,
         "connected": connected,
     });
@@ -1113,6 +1226,35 @@ pub(super) async fn mcp_view(
     }
 
     Ok(row)
+}
+
+/// The OAuth client a sign-in would use for one server, without its secret.
+///
+/// A Space's own client wins over the Deployment's, the order
+/// [`crate::mcp::oauth::OAuthClient`] resolves a sign-in in. The returned view
+/// carries public metadata only: `has_secret` says whether the Vault or the
+/// configuration holds one.
+#[must_use]
+pub(crate) fn effective_oauth_client(
+    server: &McpServerView,
+    deployment: &crate::config::McpConfig,
+) -> Option<McpOAuthClientView> {
+    if server.oauth_client.is_some() {
+        return server.oauth_client.clone();
+    }
+    let url = server.url.as_deref()?;
+    deployment
+        .oauth_clients
+        .iter()
+        .find(|client| client.matches(url))
+        .map(|client| McpOAuthClientView {
+            client_id: client.client_id.clone(),
+            has_secret: client.client_secret.is_some(),
+            auth_method: client.auth_method,
+            scopes: client.scopes.clone(),
+            source: McpOAuthClientSource::Deployment,
+            generation: None,
+        })
 }
 
 /// Attaches the signed-in User's own credential to an existing MCP server.
@@ -1169,9 +1311,9 @@ pub(super) async fn mcp_connect(
         ));
     }
     let user = Some(account.id);
-    let secret_write = context
+    let secret_writes = context
         .secrets
-        .seal_mcp_credential_write(server, user, &credential)
+        .seal_static_mcp_credential_writes(server, user, &credential)
         .map_err(|_| ApiError::internal("cannot store the MCP credential"))?;
     // A credential that is present but refused is not connected; the answer
     // says what a call would find, the same way `mcp_list` does.
@@ -1208,7 +1350,7 @@ pub(super) async fn mcp_connect(
         fingerprint,
         vec![draft],
         Some(result.clone()),
-        vec![secret_write],
+        secret_writes,
     )
     .await?;
     if appended.existing {

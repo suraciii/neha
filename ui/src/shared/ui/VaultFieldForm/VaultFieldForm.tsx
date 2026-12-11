@@ -3,7 +3,6 @@ import type { VaultFieldSpec, VaultSchema } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isMultilineField, isSecretField } from "@/shared/lib/vault";
 import Button from "@/shared/ui/Button";
-import CheckRow from "@/shared/ui/CheckRow";
 import { Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import "./VaultFieldForm.css";
@@ -54,8 +53,7 @@ function VaultField(props: VaultFieldProps) {
     ].filter((id): id is string => id !== null);
     return ids.length > 0 ? ids.join(" ") : undefined;
   };
-  const description = () =>
-    props.spec.description && props.spec.type !== "boolean" ? props.spec.description : null;
+  const description = () => props.spec.description ?? null;
   // The field title is the control's accessible name: it has no label element
   // of its own, so a generated value input would otherwise be announced as an
   // unnamed text box.
@@ -174,15 +172,28 @@ function VaultField(props: VaultFieldProps) {
           </Show>
         }
       >
-        <CheckRow
-          label={props.spec.title}
-          note={props.spec.description ?? undefined}
-          name={props.id}
-          checked={props.value === true}
-          status=""
-          disabled={props.disabled}
-          onChange={(checked) => props.onChange(checked)}
-        />
+        <label class="check">
+          <input
+            id={props.id}
+            name={props.id}
+            type="checkbox"
+            checked={props.value === true}
+            disabled={props.disabled}
+            aria-label={props.spec.title}
+            aria-required={props.required ? "true" : undefined}
+            aria-invalid={props.error !== null ? "true" : undefined}
+            aria-describedby={describedBy()}
+            onChange={(event) => props.onChange(event.currentTarget.checked)}
+          />
+          <span class="vault-field__title">
+            {props.spec.title}
+            <Show when={props.required}>
+              <span class="vault-field__required" aria-hidden="true">
+                *
+              </span>
+            </Show>
+          </span>
+        </label>
       </Show>
       <Show when={description()}>
         {(hint) => (

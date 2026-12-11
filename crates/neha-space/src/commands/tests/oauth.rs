@@ -2,19 +2,53 @@ use super::super::*;
 use super::test_support::*;
 use neha::surface::McpSignInStart;
 
+/// The OAuth envelope one sign-in committed into a credential slot.
+async fn stored_oauth(
+    space: &TestSpace,
+    server: Id,
+    user: Option<Id>,
+) -> crate::secrets::OAuthCredential {
+    space
+        .plane
+        .secrets
+        .stored_mcp_credential(server, user)
+        .await
+        .unwrap()
+        .expect("the slot holds a credential")
+        .oauth()
+        .expect("a finished sign-in stores the OAuth envelope")
+        .clone()
+}
+
 /// A plan the OAuth client would have made; a status test never finishes
 /// its flow.
 fn sign_in_plan() -> crate::oauth::SignInPlan {
     crate::oauth::SignInPlan {
+        space_client: None,
+        client_source: crate::secrets::OAuthClientSource::Dynamic,
         authorize_url: reqwest::Url::parse("https://auth.example.com/authorize").unwrap(),
         state: "state-token".to_owned(),
         code_verifier: "verifier".to_owned(),
         token_endpoint: reqwest::Url::parse("https://auth.example.com/token").unwrap(),
         client_id: "client".to_owned(),
+        client_secret: None,
+        auth_method: neha::record::OAuthTokenAuthMethod::None,
+        scope: None,
+        send_resource: true,
         redirect_uri: "http://neha-test.localhost:8080/api/mcp/signin/callback".to_owned(),
         resource: "https://example.com/mcp".to_owned(),
         issuer: "https://auth.example.com".to_owned(),
         iss_required: false,
+    }
+}
+
+/// The token answer a finished sign-in commits.
+fn token_response(access_token: &str) -> crate::oauth::OAuthTokenResponse {
+    crate::oauth::OAuthTokenResponse {
+        access_token: access_token.to_owned(),
+        refresh_token: None,
+        expires_in: None,
+        scope: None,
     }
 }
 
@@ -262,9 +296,10 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         locks: context.locks,
         mcp_tools: context.mcp_tools,
     };
-    let (finished, events) = super::super::complete_sign_in(writes, &pending, "user-token")
-        .await
-        .unwrap();
+    let (finished, events) =
+        super::super::complete_sign_in(writes, &pending, &token_response("user-token"))
+            .await
+            .unwrap();
     assert_eq!(finished, server);
     let updated = events
         .iter()
@@ -275,16 +310,9 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         json!("user"),
         "a personal credential's change is not the Space's"
     );
-    assert_eq!(
-        space
-            .plane
-            .secrets
-            .mcp_credential(server, Some(user.id))
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("user-token")
-    );
+    let stored = stored_oauth(&space, server, Some(user.id)).await;
+    assert_eq!(stored.access_token, "user-token");
+    assert!(!stored.refresh_failed);
     assert_eq!(
         space
             .plane
@@ -322,9 +350,10 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         locks: context.locks,
         mcp_tools: context.mcp_tools,
     };
-    let (finished, events) = super::super::complete_sign_in(writes, &pending, "space-token")
-        .await
-        .unwrap();
+    let (finished, events) =
+        super::super::complete_sign_in(writes, &pending, &token_response("space-token"))
+            .await
+            .unwrap();
     assert_eq!(finished, server);
     let updated = events
         .iter()
@@ -504,7 +533,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
         mcp_tools: context.mcp_tools,
     };
     assert!(
-        super::super::complete_sign_in(writes, &pending, "sign-in-rollback")
+        super::super::complete_sign_in(writes, &pending, &token_response("sign-in-rollback"))
             .await
             .is_err()
     );
@@ -913,15 +942,9 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
         1,
         "the matching path exchanges the code once"
     );
+    let stored = stored_oauth(&space, server, None).await;
     assert_eq!(
-        space
-            .plane
-            .secrets
-            .mcp_credential(server, None)
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("cli-token"),
+        stored.access_token, "cli-token",
         "the matching path stores the credential"
     );
     assert_eq!(
@@ -1105,4 +1128,654 @@ async fn a_sign_in_start_replayed_by_another_process_conflicts() {
         space.plane.signins.lock().await.is_empty(),
         "a refused replay plans no flow"
     );
+}
+
+/// One Deployment Operator client for a server address.
+fn deployment_client(url: &str) -> crate::config::OAuthClientConfig {
+    crate::config::OAuthClientConfig {
+        url: url.to_owned(),
+        client_id: "deploy-client".to_owned(),
+        client_secret: Some("deploy-secret".to_owned()),
+        auth_method: neha::record::OAuthTokenAuthMethod::ClientSecretPost,
+        scopes: Some("mail".to_owned()),
+        send_resource: false,
+    }
+}
+
+/// One Space-configured client as the projection holds it.
+fn space_client_view(
+    client_id: &str,
+    has_secret: bool,
+    auth_method: neha::record::OAuthTokenAuthMethod,
+) -> crate::state::McpOAuthClientView {
+    crate::state::McpOAuthClientView {
+        client_id: client_id.to_owned(),
+        has_secret,
+        auth_method,
+        scopes: Some("mail.readonly".to_owned()),
+        source: crate::state::McpOAuthClientSource::Space,
+        generation: None,
+    }
+}
+
+#[tokio::test]
+async fn a_space_client_wins_over_a_deployment_client() {
+    let mut space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    space.update_config(|config| config.mcp.oauth_clients = vec![deployment_client(&url)]);
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    space
+        .plane
+        .secrets
+        .store_mcp_oauth_client_secret(
+            server,
+            "space-client",
+            neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+            "space-secret",
+        )
+        .await
+        .unwrap();
+    let context = space.context();
+    let view = space_client_view(
+        "space-client",
+        true,
+        neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+    );
+
+    let choice =
+        super::super::oauth_sign_in::sign_in_client(&context, Some(server), &url, Some(&view))
+            .await
+            .unwrap();
+
+    assert_eq!(choice.client_id.as_deref(), Some("space-client"));
+    assert_eq!(
+        choice.client_source,
+        crate::secrets::OAuthClientSource::Space
+    );
+    assert_eq!(
+        choice.client_secret.as_deref(),
+        Some("space-secret"),
+        "the Space client's secret comes from its Vault slot"
+    );
+    assert_eq!(
+        choice.auth_method,
+        neha::record::OAuthTokenAuthMethod::ClientSecretBasic
+    );
+    assert_eq!(choice.scopes.as_deref(), Some("mail.readonly"));
+    assert!(
+        choice.send_resource,
+        "a Space client follows the MCP standard"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_space_client_whose_secret_is_missing_is_refused() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let context = space.context();
+    let view = space_client_view(
+        "space-client",
+        true,
+        neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+    );
+
+    let error = refused(
+        super::super::oauth_sign_in::sign_in_client(&context, Some(server), &url, Some(&view))
+            .await,
+    );
+
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("not stored"),
+        "the refusal names the missing secret: {}",
+        error.message()
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_deployment_client_is_matched_by_the_exact_address() {
+    let mut space = TestSpace::open().await;
+    space.update_config(|config| {
+        config.mcp.oauth_clients = vec![deployment_client("https://gmail.example/mcp")];
+    });
+    let context = space.context();
+
+    let choice = super::super::oauth_sign_in::sign_in_client(
+        &context,
+        None,
+        "https://gmail.example/mcp",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(choice.client_id.as_deref(), Some("deploy-client"));
+    assert_eq!(
+        choice.client_source,
+        crate::secrets::OAuthClientSource::Deployment
+    );
+    assert_eq!(choice.client_secret.as_deref(), Some("deploy-secret"));
+    assert_eq!(
+        choice.auth_method,
+        neha::record::OAuthTokenAuthMethod::ClientSecretPost
+    );
+    assert_eq!(choice.scopes.as_deref(), Some("mail"));
+    assert!(!choice.send_resource);
+
+    // A new server's address must match exactly: another path is another
+    // server, and it falls back to dynamic registration.
+    let choice = super::super::oauth_sign_in::sign_in_client(
+        &context,
+        None,
+        "https://gmail.example/mcp/v1",
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(choice.client_id.is_none());
+    assert_eq!(choice.auth_method, neha::record::OAuthTokenAuthMethod::None);
+    assert!(choice.send_resource);
+}
+
+#[tokio::test]
+async fn a_new_server_without_a_configured_client_registers_dynamically() {
+    let space = TestSpace::open().await;
+    let context = space.context();
+
+    let choice = super::super::oauth_sign_in::sign_in_client(
+        &context,
+        None,
+        "https://mail.example/mcp",
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert!(choice.client_id.is_none());
+    assert!(choice.client_secret.is_none());
+    assert_eq!(choice.auth_method, neha::record::OAuthTokenAuthMethod::None);
+    assert!(choice.scopes.is_none());
+    assert!(choice.send_resource);
+}
+
+/// Runs a fake token endpoint that answers one rotation-shaped token.
+async fn fake_rotation_token_endpoint() -> (String, tokio::task::JoinHandle<()>) {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let app = Router::new().route(
+        "/token",
+        post(|| async {
+            Response::builder()
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "access_token": "rotated-access",
+                        "refresh_token": "rotated-refresh",
+                        "expires_in": 3600,
+                        "scope": "granted-scope",
+                        "token_type": "Bearer",
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (format!("http://{address}"), task)
+}
+
+#[tokio::test]
+async fn a_finished_sign_in_stores_the_versioned_oauth_envelope() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, mcp_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let (token_base, token_task) = fake_rotation_token_endpoint().await;
+    let now = crate::auth_state::unix_micros_now() / 1_000_000;
+    let mut plan = sign_in_plan();
+    plan.token_endpoint = reqwest::Url::parse(&format!("{token_base}/token")).unwrap();
+    plan.client_id = "client-1".to_owned();
+    plan.client_secret = Some("client-secret".to_owned());
+    plan.auth_method = neha::record::OAuthTokenAuthMethod::ClientSecretPost;
+    plan.scope = Some("plan-scope".to_owned());
+    plan.send_resource = false;
+    let sign_in = Id::new();
+    {
+        let mut signins = space.plane.signins.lock().await;
+        let mut pending = pending_sign_in(admin.id, Some(server), &url);
+        pending.cli = true;
+        pending.plan = plan.clone();
+        signins.insert(sign_in, pending);
+    }
+    let context = space.context();
+
+    let finished = super::super::mcp_sign_in_finish(
+        &context,
+        &admin,
+        sign_in,
+        "the-code".to_owned(),
+        "state-token".to_owned(),
+        Some("/api/mcp/signin/callback".to_owned()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(finished.result["state"], json!("finished"));
+
+    // The OAuth row holds the envelope, and the old static row holds nothing:
+    // a reader of the previous release finds no token to forward.
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, None)
+            .await
+            .unwrap()
+            .is_some_and(|stored| stored.oauth().is_some()),
+        "the sign-in stored the OAuth envelope"
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
+        None,
+        "the old bearer row stays empty"
+    );
+
+    let stored = stored_oauth(&space, server, None).await;
+    assert_eq!(stored.v, 1);
+    assert_eq!(stored.access_token, "rotated-access");
+    assert_eq!(stored.refresh_token.as_deref(), Some("rotated-refresh"));
+    assert_eq!(stored.token_endpoint, format!("{token_base}/token"));
+    assert_eq!(stored.client_id, "client-1");
+    assert_eq!(stored.resource, plan.resource);
+    assert_eq!(
+        stored.scope.as_deref(),
+        Some("granted-scope"),
+        "the granted scope wins over the planned one"
+    );
+    assert_eq!(
+        stored.auth_method,
+        neha::record::OAuthTokenAuthMethod::ClientSecretPost
+    );
+    assert!(!stored.send_resource, "the plan's switch is kept");
+    assert!(!stored.refresh_failed);
+    let expires_at = stored.expires_at.expect("the lifetime was recorded");
+    assert!(
+        (expires_at - (now + 3600)).abs() <= 5,
+        "{expires_at} is not about one hour after {now}"
+    );
+
+    token_task.abort();
+    mcp_task.abort();
+}
+
+#[tokio::test]
+async fn a_client_change_refuses_a_pending_sign_in() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+
+    // The browser flow was planned for client A; the Admin replaces it with B
+    // before the callback arrives.
+    space
+        .record(
+            Id::new(),
+            "client-b",
+            vec![EventDraft::new(
+                EventKind::McpOAuthClientSet,
+                Author::User(admin.id),
+                json!({
+                    "server": server,
+                    "client_id": "client-b",
+                    "has_secret": false,
+                    "auth_method": "none",
+                    "by": admin.id,
+                    "scope": "space",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let mut plan = sign_in_plan();
+    plan.space_client = Some(crate::oauth::SignInSpaceClient {
+        client_id: "client-a".to_owned(),
+        auth_method: neha::record::OAuthTokenAuthMethod::None,
+        scopes: Some("mail.readonly".to_owned()),
+        has_secret: false,
+        generation: None,
+    });
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: admin.id,
+        server: Some(server),
+        name: None,
+        url,
+        scope: neha::record::McpScope::Space,
+        plan,
+    };
+    let context = space.context();
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        locks: context.locks,
+        mcp_tools: context.mcp_tools,
+    };
+    let error = super::super::complete_sign_in(writes, &pending, &token_response("old-client"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("changed while signing in"), "{error}");
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, None)
+            .await
+            .unwrap()
+            .is_none(),
+        "the old client's callback writes no credential"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_cleared_and_rebuilt_client_refuses_the_old_callback() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let old_generation = Id::new();
+    let new_generation = Id::new();
+    let set = |generation: Id| {
+        EventDraft::new(
+            EventKind::McpOAuthClientSet,
+            Author::User(admin.id),
+            json!({
+                "server": server,
+                "client_id": "client-a",
+                "has_secret": false,
+                "auth_method": "none",
+                "scopes": "mail.readonly",
+                "generation": generation,
+                "by": admin.id,
+                "scope": "space",
+            }),
+        )
+    };
+    space
+        .record(
+            Id::new(),
+            "client-a-old",
+            vec![set(old_generation)],
+            json!({}),
+        )
+        .await;
+    space
+        .record(
+            Id::new(),
+            "client-a-clear",
+            vec![EventDraft::new(
+                EventKind::McpOAuthClientCleared,
+                Author::User(admin.id),
+                json!({"server": server, "by": admin.id, "scope": "space"}),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .record(
+            Id::new(),
+            "client-a-new",
+            vec![set(new_generation)],
+            json!({}),
+        )
+        .await;
+
+    let mut plan = sign_in_plan();
+    plan.space_client = Some(crate::oauth::SignInSpaceClient {
+        client_id: "client-a".to_owned(),
+        auth_method: neha::record::OAuthTokenAuthMethod::None,
+        scopes: Some("mail.readonly".to_owned()),
+        has_secret: false,
+        generation: Some(old_generation),
+    });
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: admin.id,
+        server: Some(server),
+        name: None,
+        url,
+        scope: neha::record::McpScope::Space,
+        plan,
+    };
+    let context = space.context();
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        locks: context.locks,
+        mcp_tools: context.mcp_tools,
+    };
+    let error = super::super::complete_sign_in(writes, &pending, &token_response("old-callback"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("changed while signing in"), "{error}");
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, None)
+            .await
+            .unwrap()
+            .is_none(),
+        "the old callback writes no credential"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_finished_sign_in_records_the_planned_client_source() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let mut plan = sign_in_plan();
+    plan.client_source = crate::secrets::OAuthClientSource::Space;
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: admin.id,
+        server: Some(server),
+        name: None,
+        url,
+        scope: neha::record::McpScope::Space,
+        plan,
+    };
+    let context = space.context();
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        locks: context.locks,
+        mcp_tools: context.mcp_tools,
+    };
+    super::super::complete_sign_in(writes, &pending, &token_response("space-token"))
+        .await
+        .unwrap();
+
+    let stored = space
+        .plane
+        .secrets
+        .stored_mcp_credential(server, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.oauth().unwrap().client_source,
+        crate::secrets::OAuthClientSource::Space,
+        "the envelope keeps the client the plan signed in with"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_signed_in_confidential_client_refreshes_with_its_own_secret() {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{HeaderMap, header::AUTHORIZATION};
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let app = Router::new().route(
+        "/token",
+        post(move |headers: HeaderMap| {
+            let log = log.clone();
+            async move {
+                log.lock().unwrap().push(
+                    headers
+                        .get(AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+                Response::builder()
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "access_token": "refreshed",
+                            "refresh_token": "refresh-2",
+                            "expires_in": 3600,
+                            "token_type": "Bearer",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    space
+        .plane
+        .secrets
+        .store_mcp_oauth_client_secret(
+            server,
+            "space-client",
+            neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+            "space-secret",
+        )
+        .await
+        .unwrap();
+    let mut plan = sign_in_plan();
+    plan.token_endpoint = reqwest::Url::parse(&format!("{base}/token")).unwrap();
+    plan.client_id = "space-client".to_owned();
+    plan.client_secret = Some("space-secret".to_owned());
+    plan.auth_method = neha::record::OAuthTokenAuthMethod::ClientSecretBasic;
+    plan.client_source = crate::secrets::OAuthClientSource::Space;
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: admin.id,
+        server: Some(server),
+        name: None,
+        url,
+        scope: neha::record::McpScope::Space,
+        plan,
+    };
+    let context = space.context();
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        locks: context.locks,
+        mcp_tools: context.mcp_tools,
+    };
+    super::super::complete_sign_in(
+        writes,
+        &pending,
+        &crate::oauth::OAuthTokenResponse {
+            access_token: "first".to_owned(),
+            refresh_token: Some("refresh-1".to_owned()),
+            expires_in: Some(3600),
+            scope: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .oauth()
+            .unwrap()
+            .client_source,
+        crate::secrets::OAuthClientSource::Space
+    );
+
+    let resolved = super::super::selected_mcp_credential(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
+        space.plane.config.policy.security.clone(),
+        server,
+        admin.id,
+    )
+    .await
+    .unwrap();
+    let refreshed = crate::mcp::refresh_after_rejection(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        server,
+        admin.id,
+        space.plane.config.policy.security.clone(),
+        &space.plane.config.mcp.oauth_clients,
+        &resolved,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(refreshed.token(), Some("refreshed"));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    use base64::Engine as _;
+    let expected = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("space-client:space-secret")
+    );
+    assert_eq!(
+        seen[0], expected,
+        "the real sign-in envelope refreshes with the Space client's secret"
+    );
+    task.abort();
+    server_task.abort();
 }

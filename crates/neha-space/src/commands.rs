@@ -63,8 +63,7 @@ use crate::state::{
 use crate::store::{CommandRecord, ProjectedStore, Store};
 use crate::workers::WorkerRuntime;
 
-#[doc(hidden)]
-pub use crate::commit::append;
+pub(crate) use crate::commit::append;
 pub(crate) use crate::commit::{
     append_confirming, append_request, append_with_secrets, append_with_vault, apply, store_error,
 };
@@ -84,19 +83,21 @@ pub(crate) mod computers;
 mod mcp;
 mod mcp_app;
 mod mcp_tools;
-#[doc(hidden)]
-pub mod member_leave;
+pub(crate) mod member_leave;
 mod notifications;
+mod oauth_client;
 mod oauth_sign_in;
 pub mod plane;
 pub mod responses;
 #[cfg(test)]
 use crate::bot::commands::runs::offered_tools;
+pub(crate) use crate::locks::Locks;
 pub use crate::locks::OwnedLockGuard;
+#[doc(hidden)]
+pub use crate::locks::command_root;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub(crate) use crate::locks::in_lock_order_root;
-#[doc(hidden)]
-pub use crate::locks::{GroupLocks, LockKey, Locks, Rank, command_root, pump_root};
+pub(crate) use crate::locks::{GroupLocks, LockKey, Rank, pump_root};
 pub(crate) use admission::{admit_write_gate, spec};
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
@@ -134,8 +135,7 @@ use crate::bot::automation::commands::{
 use crate::bot::commands::approvals::{
     RuleInput, approval_cards_in, approval_decide, rule_add, rule_remove,
 };
-#[doc(hidden)]
-pub use crate::bot::commands::bots::ensure_primary_bot;
+pub(crate) use crate::bot::commands::bots::ensure_primary_bot;
 use crate::bot::commands::bots::{
     bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update,
     user_primary_bot_set,
@@ -156,8 +156,7 @@ pub(crate) use crate::bot::commands::runs::prepare_recovery;
 use crate::bot::commands::runs::prepare_resume;
 #[cfg(test)]
 pub(crate) use crate::bot::commands::runs::reasoning_row;
-#[doc(hidden)]
-pub use crate::bot::commands::runs::resume_run;
+pub(crate) use crate::bot::commands::runs::resume_run;
 pub(crate) use crate::bot::commands::runs::stop_end_events;
 #[cfg(test)]
 use crate::bot::commands::runs::{
@@ -201,7 +200,7 @@ use crate::bot::commands::runs::{load_resume_continuation, verify_recovered_acti
 use crate::bot::commands::runs::{record_recovered_action, run_access, unrecoverable_action_reply};
 #[cfg(test)]
 use crate::bot::run::ExposedMcpTool;
-pub use crate::bot::run::Finished;
+pub(crate) use crate::bot::run::Finished;
 pub(crate) use crate::bot::run::McpCatalog;
 #[cfg(test)]
 use crate::bot::run::RunLog;
@@ -212,9 +211,8 @@ pub(crate) use crate::bot::run::allows_silent;
 pub(crate) use crate::bot::run::maybe_settle_legacy_command;
 #[cfg(test)]
 use crate::bot::run::{Compactor, PromptParts};
-pub use crate::bot::run::{
-    ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run,
-};
+#[cfg(test)]
+use crate::bot::run::{PendingRun, RecoveryPlan};
 #[cfg(test)]
 use crate::bot::run::{
     REPLAYED_MEMORY_RESULT, a_write_can_be_verified, append_replay, is_memory_call, is_plan_call,
@@ -387,8 +385,7 @@ pub struct CommandContext<'a> {
     /// The Space's pairing attempts.
     pub pairings: &'a tokio::sync::Mutex<PairingAttempts>,
     /// The command-plane locks, in the one global order.
-    #[doc(hidden)]
-    pub locks: &'a Locks,
+    pub(crate) locks: &'a Locks,
     /// Whether the caller already holds the management lock.
     pub(crate) management_held: bool,
     /// Where this Space runs Hosted Computers. It changes how a Hosted
@@ -405,14 +402,14 @@ pub struct CommandContext<'a> {
     /// admit lock, so its read and its event cannot interleave with a run
     /// start's read and event: the record's order then decides which access a
     /// run pins.
-    pub runs: &'a crate::bot::run::RunQueue,
+    pub(crate) runs: &'a crate::bot::run::RunQueue,
     /// The pump handles a reset wakes once its mark is gone.
     ///
     /// Only the HTTP server's context carries them: a reset command always
     /// enters there, and the handles are a cheap clone of the pump's own.
     pub(crate) run_wake: Option<Arc<crate::bot::run::RunDeps>>,
     /// The clock and limit for unattended waiting requests.
-    pub expiry: crate::bot::expiry::Expiry,
+    pub(crate) expiry: crate::bot::expiry::Expiry,
     /// Standing Work limits and serialized firing decisions.
     pub(crate) standing: &'a crate::bot::automation::StandingControl,
     /// The live event stream a command may broadcast on.
@@ -1158,6 +1155,41 @@ async fn execute_inner(
             path,
             iss,
         } => mcp_sign_in_finish(context, account, sign_in, code, state, path, iss).await,
+        CommandCall::McpOAuthClientSet {
+            server,
+            client_id,
+            client_secret,
+            scopes,
+        } => {
+            oauth_client::mcp_oauth_client_set(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                server,
+                client_id,
+                client_secret,
+                scopes,
+            )
+            .await
+        }
+        CommandCall::McpOAuthClientClear { server } => {
+            oauth_client::mcp_oauth_client_clear(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                server,
+            )
+            .await
+        }
+        CommandCall::McpOAuthInfo { server } => {
+            oauth_client::mcp_oauth_info(context, account, server).await
+        }
         CommandCall::BotMcpEnable { bot, server } | CommandCall::BotMcpDisable { bot, server } => {
             let enabled = matches!(command, CommandCall::BotMcpEnable { .. });
             bot_mcp(
@@ -2914,6 +2946,18 @@ pub mod test_support {
             super::apply(state, &appended.events)?;
         }
         Ok(())
+    }
+
+    /// Commits one test command directly through the Space's projected store.
+    pub async fn commit_append_for_test(
+        store: &crate::store::ProjectedStore,
+        command: Id,
+        fingerprint: String,
+        drafts: Vec<neha::record::EventDraft>,
+        result: Option<serde_json::Value>,
+        confirmation: Option<(Id, serde_json::Value)>,
+    ) -> Result<crate::store::AppendResult, ApiError> {
+        crate::commit::append(store, command, fingerprint, drafts, result, confirmation).await
     }
 
     /// A test seam: pauses the next User send with one command id after its

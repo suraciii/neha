@@ -1324,7 +1324,7 @@ async fn a_decided_browser_code_spends_its_approval_budget() {
     assert_eq!(denied.status(), StatusCode::NO_CONTENT);
     // A settled code is a wrong guess: each approval attempt spends its slot
     // instead of earning a refund.
-    for attempt in 0..neha_space::identity::ticket::MAX_PAIR_ATTEMPTS {
+    for attempt in 0..neha_space::ticket::MAX_PAIR_ATTEMPTS {
         let refused = fixture
             .local(
                 reqwest::Method::POST,

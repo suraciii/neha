@@ -37,6 +37,8 @@ spec:
           lifecycle:
             preStop:
               exec:
+                # Wait for Kubernetes to remove the Terminating Pod from
+                # Service EndpointSlices before SIGTERM begins Space drain.
                 command: ["/bin/sleep", "5"]
           env:
             - name: NEHA_DEPLOYMENT_MODE

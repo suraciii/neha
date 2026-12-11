@@ -15,7 +15,7 @@ Owned by messaging. A Group shares the Message and Approval contracts with [Chat
 
 ## Conversation boundary
 
-Chat and Group are distinct Conversation kinds. A Conversation reference names one of them; it owns no behavior beyond the stream and access boundary the two kinds share.
+Chat, Group, and Board Thread are distinct Conversation kinds. A Conversation reference names one of them; it owns no behavior beyond the stream and access boundary those kinds share.
 
 Chat keeps its one User, one Bot, and Bot Access rules. Group keeps its Group Owner, Roster, per-Bot adder, and Group Grants.
 

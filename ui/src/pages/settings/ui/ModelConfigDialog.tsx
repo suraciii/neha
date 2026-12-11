@@ -25,6 +25,7 @@ import { microUsdToInput, parseUsdInputToMicroUsd, pricingIsFree } from "@/share
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import "./ModelConfigDialog.css";
 
 export interface ModelConfigDialogProps {
@@ -417,32 +418,18 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
       <Show when={hasThinkingField()}>
         <section class="model-config__section" aria-label={t("settings.models.config.thinking")}>
           <h3 class="model-config__heading">{t("settings.models.config.thinking")}</h3>
-          <fieldset
-            class="segmented model-config__mode"
-            aria-label={t("settings.models.config.thinking")}
-          >
-            <For
-              each={
-                [
-                  { value: "inherit", label: t("settings.models.config.thinking.inherit") },
-                  { value: "disabled", label: t("level.off") },
-                  { value: "mapping", label: t("settings.models.config.thinking.mapping") },
-                ] as { value: ThinkingMode; label: string }[]
-              }
-            >
-              {(item) => (
-                <button
-                  class="segmented__item"
-                  type="button"
-                  aria-pressed={thinkingMode() === item.value ? "true" : "false"}
-                  disabled={props.busy || reset("thinking")}
-                  onClick={() => setThinkingMode(item.value)}
-                >
-                  {item.label}
-                </button>
-              )}
-            </For>
-          </fieldset>
+          <SegmentedControl<ThinkingMode>
+            class="model-config__mode"
+            label={t("settings.models.config.thinking")}
+            value={thinkingMode()}
+            disabled={props.busy || reset("thinking")}
+            items={[
+              { value: "inherit", label: t("settings.models.config.thinking.inherit") },
+              { value: "disabled", label: t("level.off") },
+              { value: "mapping", label: t("settings.models.config.thinking.mapping") },
+            ]}
+            onChange={setThinkingMode}
+          />
           <Show when={thinkingMode() === "inherit" && !reset("thinking")}>
             <p class="field__hint">{t("settings.models.config.thinking.inheritHint")}</p>
           </Show>

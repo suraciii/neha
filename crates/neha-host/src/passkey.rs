@@ -24,7 +24,7 @@ use webauthn_rs::prelude::{
 };
 
 use neha_space::auth_state::{self, AuthStateBackend, unix_micros_now};
-use neha_space::identity::{Account, SessionClient};
+use neha_space::identity::SessionClient;
 
 /// The origin a browser performs a ceremony on: the Space's public HTTPS
 /// origin, scheme, host, and port.
@@ -96,29 +96,69 @@ pub(crate) fn counter_moved(stored: u64, seen: u64) -> bool {
     stored == 0 && seen == 0 || seen > stored
 }
 
+use crate::hosting::HostError;
+
+/// How many passkeys one Account may hold.
+pub const MAX_PASSKEYS: usize = 10;
+
+/// The longest passkey name, in Unicode scalar values.
+pub const MAX_PASSKEY_NAME_CHARS: usize = 64;
+
+/// A passkey name cannot be shown unambiguously.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InvalidPasskeyName;
+
+/// Trims an optional passkey name and rejects text a credential list cannot show.
+pub(crate) fn normalize_passkey_name(
+    name: Option<&str>,
+) -> Result<Option<String>, InvalidPasskeyName> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_PASSKEY_NAME_CHARS
+        || trimmed.chars().any(|character| {
+            character.is_control()
+                || matches!(
+                    character,
+                    '\u{061C}'
+                        | '\u{200E}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+        })
+    {
+        return Err(InvalidPasskeyName);
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 /// Applies one verified assertion to the stored credential, answering the
 /// state to keep, or `None` when the record already holds it.
 pub(crate) fn settle_passkey(
     stored: &str,
     result: &webauthn_rs::prelude::AuthenticationResult,
-) -> Result<Option<String>, neha_space::identity::IdentityError> {
-    let mut passkey: webauthn_rs::prelude::Passkey =
-        serde_json::from_str(stored).map_err(|_| neha_space::identity::IdentityError::Corrupt)?;
+) -> Result<Option<String>, HostError> {
+    let mut passkey: webauthn_rs::prelude::Passkey = serde_json::from_str(stored)
+        .map_err(|_| HostError::Invalid("a stored passkey cannot be read".to_owned()))?;
     let seen = u64::from(result.counter());
     let stored_counter = serde_json::from_str::<serde_json::Value>(stored)
         .ok()
         .and_then(|state| state["cred"]["counter"].as_u64())
-        .ok_or(neha_space::identity::IdentityError::Corrupt)?;
+        .ok_or_else(|| HostError::Invalid("a stored passkey cannot be read".to_owned()))?;
     let changed = passkey.update_credential(result);
     if !counter_moved(stored_counter, seen) {
-        return Err(neha_space::identity::IdentityError::PasskeyReplayed);
+        return Err(HostError::PasskeyReplayed);
     }
     match changed {
-        None => Err(neha_space::identity::IdentityError::PasskeyMissing),
+        None => Err(HostError::PasskeyMissing),
         Some(false) => Ok(None),
         Some(true) => serde_json::to_string(&passkey)
             .map(Some)
-            .map_err(|_| neha_space::identity::IdentityError::Corrupt),
+            .map_err(|_| HostError::Invalid("a stored passkey cannot be read".to_owned())),
     }
 }
 
@@ -138,24 +178,6 @@ pub struct Principal {
     pub id: Id,
     /// The name the authenticator shows for the Account.
     pub display_name: String,
-}
-
-impl From<&neha_space::identity::Account> for Principal {
-    fn from(account: &neha_space::identity::Account) -> Self {
-        Self {
-            id: account.id,
-            display_name: account.display_name.clone(),
-        }
-    }
-}
-
-impl From<Account> for Principal {
-    fn from(account: Account) -> Self {
-        Self {
-            id: account.id,
-            display_name: account.display_name,
-        }
-    }
 }
 
 /// The state one ceremony answers with.
@@ -564,7 +586,7 @@ mod tests {
 
     #[test]
     fn a_counter_that_moved_is_kept_and_a_replay_is_refused() {
-        use neha_space::identity::IdentityError;
+        use crate::hosting::HostError;
 
         let passkey = registered();
         let stored = serde_json::to_string(&passkey).unwrap();
@@ -577,12 +599,12 @@ mod tests {
         );
         assert!(matches!(
             super::settle_passkey(&advanced, &assertion(&passkey, 3, false)),
-            Err(IdentityError::PasskeyReplayed)
+            Err(HostError::PasskeyReplayed)
         ));
         let other = registered();
         assert!(matches!(
             super::settle_passkey(&stored, &assertion(&other, 4, false)),
-            Err(IdentityError::PasskeyMissing)
+            Err(HostError::PasskeyMissing)
         ));
     }
 }

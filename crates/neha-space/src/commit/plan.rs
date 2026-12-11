@@ -84,8 +84,7 @@ impl CommitRoutingMeta {
 
 /// A validated event batch, its touched StateDelta, and post-commit wakeup cache.
 #[derive(Debug, PartialEq)]
-#[doc(hidden)]
-pub struct CommitPlan {
+pub(crate) struct CommitPlan {
     expected_seq: Seq,
     events: Arc<[Event]>,
     state_delta: StateDelta,
@@ -153,8 +152,7 @@ impl CommitPlan {
     /// skipped. Authority sequences only need to be strictly increasing. The
     /// caller must separately prove physical record continuity so every gap is
     /// a skipped presentation row, not a missing authority event.
-    #[doc(hidden)]
-    pub fn build_replay(
+    pub(crate) fn build_replay(
         base: &State,
         expected_seq: Seq,
         events: Vec<Event>,
@@ -348,14 +346,12 @@ impl CommitPlan {
     }
 
     /// Returns the coalesced entity cache writes for this batch.
-    #[doc(hidden)]
-    pub fn entity_mutations(&self) -> &[EntityMutation] {
+    pub(crate) fn entity_mutations(&self) -> &[EntityMutation] {
         &self.entity_mutations
     }
 
     /// Returns the coalesced fifteen-table projection writes for this batch.
-    #[doc(hidden)]
-    pub fn projection_mutations(&self) -> &[ProjectionMutation] {
+    pub(crate) fn projection_mutations(&self) -> &[ProjectionMutation] {
         &self.projection_mutations
     }
 
@@ -379,8 +375,7 @@ impl CommitPlan {
     ///
     /// Only the precomputed touched delta is applied. The base sequence check
     /// is the remaining guard against applying a plan to a different State.
-    #[doc(hidden)]
-    pub fn apply(
+    pub(crate) fn apply(
         self,
         current_seq: Seq,
         state: &mut State,
@@ -568,8 +563,7 @@ fn capture_routing_meta(
 
 /// A pre-commit validation or post-commit apply failure.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[doc(hidden)]
-pub enum CommitPlanError {
+pub(crate) enum CommitPlanError {
     /// A commit plan must contain at least one event.
     #[error("a commit plan needs at least one event")]
     EmptyBatch,

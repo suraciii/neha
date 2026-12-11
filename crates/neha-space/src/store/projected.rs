@@ -240,14 +240,12 @@ impl ProjectedStore {
 
     /// Injects a post-COMMIT projection failure after the State was applied.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn fail_after_apply_for_test(&self) {
+    pub(crate) fn fail_after_apply_for_test(&self) {
         self.inner.fail_after_apply.store(true, Ordering::SeqCst);
     }
 
     /// Adds a synchronous fatal-close hook without replacing the server signal.
-    #[doc(hidden)]
-    pub fn add_fatal_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+    pub(crate) fn add_fatal_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
         self.inner.fatal.add(handler);
     }
 
@@ -311,9 +309,14 @@ impl ProjectedStore {
             .clone()
     }
 
+    /// Reports whether write admission on this projected store has closed.
+    #[must_use]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::SeqCst)
+    }
+
     /// Stops admission and waits for every owned commit task to finish.
-    #[doc(hidden)]
-    pub async fn drain(&self) {
+    pub(crate) async fn drain(&self) {
         let tasks = {
             let mut in_flight = self.inner.in_flight.lock().expect("in-flight commits");
             self.inner.closed.store(true, Ordering::SeqCst);
@@ -356,15 +359,13 @@ impl ProjectedStore {
     /// ordinary [`Self::checkpoint`] reads the record's own schedule and never
     /// forces one. The drain checkpoint writes the wakeup and releases the
     /// writer lease in one transaction, so a crash leaves both or neither.
-    #[doc(hidden)]
-    pub async fn checkpoint_for_drain(&self) -> Result<bool, StoreError> {
+    pub(crate) async fn checkpoint_for_drain(&self) -> Result<bool, StoreError> {
         self.checkpoint_with(true).await
     }
 
     /// Makes the next checkpoint fail before it writes, for drain tests.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn fail_next_checkpoint_for_test(&self) {
+    pub(crate) fn fail_next_checkpoint_for_test(&self) {
         self.inner
             .fail_next_checkpoint
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -378,8 +379,7 @@ impl ProjectedStore {
     /// owner without a due-now wake and a released lease; a new owner rebuilds
     /// the projection. Returns an error only when this transaction could not
     /// commit, which the caller must treat as a lease-expiry fallback.
-    #[doc(hidden)]
-    pub async fn settle_handoff(&self) -> Result<(), StoreError> {
+    pub(crate) async fn settle_handoff(&self) -> Result<(), StoreError> {
         self.drain().await;
         self.inner.record.settle_handoff(Timestamp::now()).await
     }
@@ -396,6 +396,7 @@ impl ProjectedStore {
                 "the checkpoint was refused for a test".to_owned(),
             ));
         }
+        let now = Timestamp::now();
         let checkpoint = (|| {
             let state =
                 self.inner.state.read().map_err(|_| {
@@ -418,16 +419,19 @@ impl ProjectedStore {
                 cache.wakeup_dirty = false;
             }
             let next = if drain {
-                cache
-                    .wakeup
-                    .next_wakeup_at_for_drain(&*state, Timestamp::now())
+                cache.wakeup.next_wakeup_at_for_drain(&state, now)
             } else {
-                cache.wakeup.next_wakeup_at(&*state, Timestamp::now())
+                cache.wakeup.next_wakeup_at(&*state, now)
             };
-            let unfinished = drain && crate::state::wakeup::has_unfinished_work(&*state);
-            Ok::<_, StoreError>((cache.seq, next, unfinished))
+            let unfinished = drain && crate::state::wakeup::has_unfinished_work(&state);
+            let bots_to_check = if drain && !unfinished {
+                state.bots.keys().copied().collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            Ok::<_, StoreError>((cache.seq, next, unfinished, bots_to_check))
         })();
-        let (seq, next_wakeup_at, unfinished) = match checkpoint {
+        let (seq, mut next_wakeup_at, mut unfinished, bots_to_check) = match checkpoint {
             Ok(checkpoint) => checkpoint,
             Err(error) => {
                 // A drain checkpoint's release belongs to `settle_handoff`,
@@ -441,6 +445,40 @@ impl ProjectedStore {
                 return Err(error);
             }
         };
+        // Terminal Subagent Runs are evicted from Hot `state.runs` on commit;
+        // check `proj_runs` through its partial pending-delivery index so an
+        // undelivered finished Subagent still publishes a due-now wakeup and
+        // wakes the next Owner.
+        if drain && !unfinished && !bots_to_check.is_empty() {
+            for bot in bots_to_check {
+                let pending = self
+                    .inner
+                    .record
+                    .reader()
+                    .pending_deliveries(crate::store::read::PendingDeliveryQuery {
+                        bot,
+                        chat: None,
+                        acting: None,
+                        cancelled: false,
+                    })
+                    .await?;
+                let has_pending = {
+                    let state = self.inner.state.read().map_err(|_| {
+                        StoreError::FatalProjection("the Space state is locked".to_owned())
+                    })?;
+                    pending.iter().any(|child| {
+                        state.bots.contains_key(&child.bot)
+                            && (state.chats.contains_key(&child.chat)
+                                || state.groups.contains_key(&child.chat))
+                    })
+                };
+                if has_pending {
+                    unfinished = true;
+                    next_wakeup_at = Some(next_wakeup_at.map_or(now, |at| at.min(now)));
+                    break;
+                }
+            }
+        }
         if drain {
             self.inner
                 .record
@@ -456,8 +494,7 @@ impl ProjectedStore {
     }
 
     /// Passivation uses the same single final checkpoint as ordinary shutdown.
-    #[doc(hidden)]
-    pub async fn prepare_passivation(&self) -> Result<(), StoreError> {
+    pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
         self.checkpoint().await
     }
 
@@ -2410,7 +2447,7 @@ mod tests {
             .find("pub(crate) async fn checkpoint(")
             .expect("checkpoint function");
         let checkpoint_end = projected[checkpoint_start..]
-            .find("pub async fn prepare_passivation(")
+            .find("pub(crate) async fn prepare_passivation(")
             .map(|offset| checkpoint_start + offset)
             .expect("end of checkpoint");
         let checkpoint = &projected[checkpoint_start..checkpoint_end];
@@ -3209,6 +3246,121 @@ mod tests {
         assert!(
             !projected.checkpoint_for_drain().await.unwrap(),
             "nothing is unfinished, so no due-now wakeup is written"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_drain_checkpoint_detects_an_evicted_undelivered_subagent_in_proj_runs() {
+        let (_directory, _record, projected) = sqlite_store().await;
+        let (owner, computer, bot, chat, message, child_run, subagent) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        let t0 = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "subagent:undelivered".to_owned(),
+                    vec![
+                        joined(owner, "Ada"),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            json!({
+                                "computer": computer,
+                                "owner": owner,
+                                "kind": "hosted",
+                                "workspace": "/tmp/subagent"
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            json!({
+                                "bot": bot,
+                                "owner": owner,
+                                "name": "Scout",
+                                "computer": computer,
+                                "chat": chat
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(owner),
+                            json!({"chat": chat, "owner": owner, "bot": bot}),
+                        ),
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(owner),
+                            json!({
+                                "message": message,
+                                "chat": chat,
+                                "text": "delegate"
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            json!({
+                                "run": child_run,
+                                "chat": chat,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": message,
+                                "subagent": subagent,
+                                "subagent_title": "Worker",
+                                "input": "investigate"
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunStarted,
+                            Author::Bot(bot),
+                            json!({
+                                "run": child_run,
+                                "chat": chat,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": message
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunFinished,
+                            Author::Bot(bot),
+                            json!({
+                                "run": child_run,
+                                "status": "succeeded",
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(t0),
+            )
+            .await
+            .unwrap();
+
+        // Commit evicted the terminal Subagent Run from Hot `state.runs`, so
+        // Hot State alone does not hold it anymore.
+        assert!(
+            !projected
+                .shared_state()
+                .read()
+                .unwrap()
+                .runs
+                .contains_key(&child_run),
+            "evict_cold_history removes terminal Subagent Runs from Hot state"
+        );
+        assert!(
+            projected.checkpoint_for_drain().await.unwrap(),
+            "checkpoint_for_drain must still detect the undelivered Subagent via proj_runs"
         );
     }
 }

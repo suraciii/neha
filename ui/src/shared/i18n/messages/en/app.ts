@@ -411,6 +411,7 @@ const app = {
   "bots.new.roll": "Roll again",
   "bots.new.rolled": "Rolled {value}",
   "bots.new.title": "Create new Bot",
+  "browse.category.communication": "Communication",
   "browse.category.design": "Design",
   "browse.category.documentation": "Documentation",
   "browse.category.knowledge": "Knowledge",
@@ -1065,6 +1066,10 @@ const app = {
   "package.contents": "What it brings",
   "package.description.context7": "Look up current library documentation and code examples.",
   "package.description.excalidraw": "Draw diagrams and whiteboards from your conversations.",
+  "package.description.fastmail":
+    "Triage your Fastmail inbox, draft replies, and review them before sending.",
+  "package.description.gmail":
+    "Triage your Gmail inbox, summarize, and draft replies for you to send in Gmail.",
   "package.description.linear": "Plan and track Linear issues and projects from Neha.",
   "package.description.notion": "Search and work with Notion pages and databases from Neha.",
   "package.description.sentry": "Inspect Sentry issues and events from Neha.",
@@ -1149,6 +1154,37 @@ const app = {
     "The server could not be reached. Check the address and try again.",
   "plugins.connection.notConnected": "Not connected",
   "plugins.connection.notConnectedHint": "This server is not connected yet.",
+  "plugins.connection.oauth.clear": "Clear client",
+  "plugins.connection.oauth.clearHint":
+    "Clear this OAuth client? Sign-in falls back to the deployment's client or to automatic registration.",
+  "plugins.connection.oauth.clearNamed": "Clear the OAuth client for {name}",
+  "plugins.connection.oauth.clientId": "Client ID",
+  "plugins.connection.oauth.clientRequired": "Signing in needs an OAuth client. Add one here.",
+  "plugins.connection.oauth.clientSecret": "Client secret",
+  "plugins.connection.oauth.clientSecretHint":
+    "Kept in the Vault. Leave it empty for a public client.",
+  "plugins.connection.oauth.copied": "Redirect URI copied",
+  "plugins.connection.oauth.copy": "Copy redirect URI",
+  "plugins.connection.oauth.copyFailed":
+    "The redirect URI could not be copied. Select it and copy it yourself.",
+  "plugins.connection.oauth.deploymentNote":
+    "The deployment provides this client. Saving one here overrides it in this Space.",
+  "plugins.connection.oauth.infoFailed": "The OAuth settings for this server could not be read.",
+  "plugins.connection.oauth.loading": "Reading the OAuth settings…",
+  "plugins.connection.oauth.noClient": "No OAuth client is configured yet.",
+  "plugins.connection.oauth.redirectUri": "Redirect URI",
+  "plugins.connection.oauth.save": "Save client",
+  "plugins.connection.oauth.scopes": "Scopes",
+  "plugins.connection.oauth.scopesDiscovery": "From discovery",
+  "plugins.connection.oauth.scopesHint":
+    "Optional. Empty asks for what the server's discovery names.",
+  "plugins.connection.oauth.secretNone": "Not set",
+  "plugins.connection.oauth.secretSet": "Saved",
+  "plugins.connection.oauth.source": "Configured by",
+  "plugins.connection.oauth.source.deployment": "The deployment",
+  "plugins.connection.oauth.source.space": "This Space",
+  "plugins.connection.oauth.title": "OAuth client settings",
+  "plugins.connection.oauth.titleNamed": "OAuth client settings for {name}",
   "plugins.connection.scope": "Connection access",
   "plugins.connection.scope.space": "Everyone in this Space",
   "plugins.connection.scope.user": "Only me",
@@ -1709,6 +1745,7 @@ const app = {
   "settings.personalModels.hint":
     "Personal Providers are visible only to you, work only on your private Bots, and do not count toward Space limits.",
   "settings.preferences.language": "Language",
+  "settings.preferences.synced": "Synced across devices",
   "settings.preferences.language.note":
     "Only affects this browser; it does not sync to your other devices.",
   "settings.preferences.note":

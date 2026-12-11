@@ -2,15 +2,22 @@
 
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher as _, PasswordVerifier as _, phc::PasswordHash};
+use thiserror::Error;
 
-use neha_space::identity::IdentityError;
+/// The shortest password the Control Plane accepts.
+pub const MIN_PASSWORD_BYTES: usize = 8;
+
+/// Password hashing failed.
+#[derive(Debug, Error)]
+#[error("password hash error: {0}")]
+pub struct PasswordHashError(pub(crate) String);
 
 /// Hashes a password with Argon2id.
-pub(crate) fn hash_password(password: &str) -> Result<String, IdentityError> {
+pub(crate) fn hash_password(password: &str) -> Result<String, PasswordHashError> {
     Argon2::default()
         .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())
-        .map_err(|error| IdentityError::Hash(error.to_string()))
+        .map_err(|error| PasswordHashError(error.to_string()))
 }
 
 /// Checks a password against a stored hash without revealing a bad hash.

@@ -3784,6 +3784,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             run,
             acting: owner,
             skills: String::new(),
+            unavailable_mcps: Vec::new(),
             prerequisite_previews: HashMap::new(),
             runtime: space.plane.runtime.clone(),
         },
@@ -3807,6 +3808,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             api_key: String::new(),
             model: "test-model".to_owned(),
             provider: "test-provider".to_owned(),
+            provider_scope: neha::usage::ProviderScope::Space,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
             thinking: None,
             reads_images: true,
@@ -6731,6 +6733,7 @@ mod read_details {
                 by: details.owner.id,
                 plugin: None,
                 headers: Default::default(),
+                oauth_client: None,
                 seq: Seq::ZERO,
             });
         details.replace_run(&run);

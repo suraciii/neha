@@ -471,10 +471,6 @@ impl IdentityBackend for SqliteIdentity {
         Box::pin(self.create_delegated_account(issuer, subject, display_name, role))
     }
 
-    fn delegated_account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>> {
-        Box::pin(self.delegated_account_ids())
-    }
-
     fn delegated_subject(
         &self,
         account: Id,

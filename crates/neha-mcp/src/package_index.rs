@@ -18,7 +18,7 @@
 //! reported per index, and the other indexes still answer.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
@@ -28,7 +28,7 @@ use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::net::{EgressResolver, destination_is_allowed};
+use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error};
 
 /// The most indexes an Admin may configure.
 pub const MAX_INDEXES: usize = 8;
@@ -495,12 +495,10 @@ async fn fetch_bytes(
     security: crate::SecurityPolicy,
 ) -> Result<Vec<u8>, String> {
     // reqwest connects IP literals without calling the DNS resolver.
-    if !security.allow_private_endpoints
-        && !destination_is_allowed(address.host_str().unwrap_or_default(), false)
-    {
+    if !endpoint_is_allowed(&security, address.host_str().unwrap_or_default(), false) {
         return Err(format!("{what} names an address the Space will not reach"));
     }
-    let mut builder = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         // One index or archive is one answer; a slow server cannot hold the
         // request open past this.
@@ -508,20 +506,16 @@ async fn fetch_bytes(
         // An index names exact addresses, and a redirect would move the request
         // outside the base the caller checked.
         .redirect(reqwest::redirect::Policy::none());
-    if !security.allow_private_endpoints {
-        // A proxy would resolve the destination outside the policy below.
-        builder = builder.no_proxy().dns_resolver(Arc::new(EgressResolver {
-            allow_loopback: false,
-        }));
-    }
-    let client = builder
-        .build()
+    let client = apply_outbound_policy(builder, &security, false)
+        .and_then(reqwest::ClientBuilder::build)
         .map_err(|_| format!("{what} fetch client could not be built"))?;
-    let response = client
-        .get(address.clone())
-        .send()
-        .await
-        .map_err(|error| format!("{what} could not be fetched: {}", fetch_reason(&error)))?;
+    let response = client.get(address.clone()).send().await.map_err(|error| {
+        if find_policy_error(&error).is_some() {
+            format!("{what} names an address the Space will not reach")
+        } else {
+            format!("{what} could not be fetched: {}", fetch_reason(&error))
+        }
+    })?;
     if !response.status().is_success() {
         return Err(format!("{what} answered {}", response.status()));
     }
@@ -692,10 +686,13 @@ pub async fn browse(
     refresh: bool,
     security: crate::SecurityPolicy,
 ) -> PackageBrowseView {
-    let answers = join_all(indexes.iter().map(|base| async move {
-        let answer = cache.document(base, refresh, security).await;
+    let answers = join_all(indexes.iter().map(|base| {
+        let security = security.clone();
+        async move {
+            let answer = cache.document(base, refresh, security).await;
 
-        (base.clone(), answer)
+            (base.clone(), answer)
+        }
     }))
     .await;
     let mut views = Vec::with_capacity(answers.len() + usize::from(builtin));

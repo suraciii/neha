@@ -389,6 +389,7 @@ copy_dto!(McpServerDto, McpServerView {
     by: Id = "Default::default",
     plugin: Option<Id> = "Default::default",
     headers: BTreeMap<String, String> = "Default::default",
+    oauth_client: Option<crate::state::McpOAuthClientView> = "Default::default",
     seq: Seq = "seq_zero",
 } + ordinal: u32);
 
@@ -1095,8 +1096,7 @@ copy_dto!(StandingWorkDto, StandingWorkView {
 
 /// The stable database name of an entity kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[doc(hidden)]
-pub enum EntityKindName {
+pub(crate) enum EntityKindName {
     SpaceSettings,
     User,
     Bot,
@@ -1776,8 +1776,7 @@ fn validate_mcp_scope(
 
 /// A DTO could not be encoded or decoded as trustworthy cache data.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
-#[doc(hidden)]
-pub enum EntityDtoError {
+pub(crate) enum EntityDtoError {
     #[error("entity {kind:?} {entity_id} has invalid JSON: {message}")]
     Json {
         kind: EntityKindName,

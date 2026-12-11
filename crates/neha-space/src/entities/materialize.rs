@@ -18,8 +18,7 @@ use super::{EntityChange, EntityKindName, EntityMutation};
 
 /// A materializer invariant or DTO failure. These reject the batch before SQL.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
-#[doc(hidden)]
-pub enum EntityMaterializeError {
+pub(crate) enum EntityMaterializeError {
     #[error("duplicate entity id {entity_id} for kind {kind:?}: {message}")]
     Duplicate {
         kind: EntityKindName,
@@ -35,15 +34,15 @@ pub enum EntityMaterializeError {
 }
 
 /// The backend-independent entity planner.
-#[doc(hidden)]
-pub struct EntityMaterializer;
+pub(crate) struct EntityMaterializer;
 
 impl EntityMaterializer {
     /// The required singleton row for a Space whose first event does not
     /// otherwise touch settings. Normal first appends and empty rebuilds use
     /// the same DTO encoder as every other entity mutation.
-    #[doc(hidden)]
-    pub fn initial_settings(state: &State) -> Result<EntityMutation, EntityMaterializeError> {
+    pub(crate) fn initial_settings(
+        state: &State,
+    ) -> Result<EntityMutation, EntityMaterializeError> {
         let payload = EntityPayload::SpaceSettings(SpaceSettingsDto {
             singleton: (),
             default_thinking: state.default_thinking,

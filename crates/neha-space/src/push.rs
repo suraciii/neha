@@ -67,8 +67,7 @@ struct Store {
 }
 
 /// The public answer to `GET /api/push`.
-#[doc(hidden)]
-pub struct Status {
+pub(crate) struct Status {
     pub key: String,
 }
 
@@ -245,8 +244,7 @@ impl reqwest::dns::Resolve for PublicResolver {
 }
 
 /// The Space's push devices and signing key.
-#[doc(hidden)]
-pub struct Push {
+pub(crate) struct Push {
     database: Arc<DatabaseStore>,
     store: tokio::sync::Mutex<Store>,
     /// A database read or decode failure. Notifications stay disabled until a
@@ -398,14 +396,12 @@ impl Push {
 
     /// Returns the shared pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn http_for_test(&self) -> &Arc<reqwest::Client> {
+    pub(crate) fn http_for_test(&self) -> &Arc<reqwest::Client> {
         &self.client
     }
 
     /// Returns the public key when push is configured.
-    #[doc(hidden)]
-    pub fn status(&self) -> Option<Status> {
+    pub(crate) fn status(&self) -> Option<Status> {
         if self.storage_error.is_some() {
             return None;
         }
@@ -418,8 +414,7 @@ impl Push {
     /// A live-check prunes endpoints this account can no longer reach, and a
     /// legacy row without a session, so abandoned devices do not hold the ten
     /// slots forever.
-    #[doc(hidden)]
-    pub async fn subscribe(
+    pub(crate) async fn subscribe(
         &self,
         account: Id,
         session: Id,
@@ -531,24 +526,21 @@ impl Push {
     /// Makes a later account cleanup fail for the leave-path regression test.
     #[cfg(feature = "test-support")]
     #[allow(dead_code)]
-    #[doc(hidden)]
-    pub fn fail_account_cleanup_for_test(&self) {
+    pub(crate) fn fail_account_cleanup_for_test(&self) {
         self.fail_account_cleanup.store(true, Ordering::Relaxed);
     }
 
     /// Allows a pending account cleanup to finish after a forced failure.
     #[cfg(feature = "test-support")]
     #[allow(dead_code)]
-    #[doc(hidden)]
-    pub fn clear_account_cleanup_failure_for_test(&self) {
+    pub(crate) fn clear_account_cleanup_failure_for_test(&self) {
         self.fail_account_cleanup.store(false, Ordering::Relaxed);
     }
 
     /// Returns whether the test can still see a stored device for one Account.
     #[cfg(feature = "test-support")]
     #[allow(dead_code)]
-    #[doc(hidden)]
-    pub async fn has_account_subscription_for_test(&self, account: Id) -> bool {
+    pub(crate) async fn has_account_subscription_for_test(&self, account: Id) -> bool {
         self.store
             .lock()
             .await
@@ -1003,8 +995,7 @@ fn check_public_addresses(
 /// task must see. The task subscribes first, then catches up through the store,
 /// because an event recorded between the capture and the subscription is in
 /// neither the channel nor before the cursor.
-#[doc(hidden)]
-pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
+pub(crate) fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut receiver = server.events.subscribe();
         catch_up(&server, &mut cursor).await;
@@ -1753,8 +1744,7 @@ fn log_failure(host: &str, kind: FailureKind) {
 
 /// A subscription, mute, or state request was refused.
 #[derive(Debug)]
-#[doc(hidden)]
-pub enum SubscribeError {
+pub(crate) enum SubscribeError {
     /// The request names something the Space will not store.
     Invalid(&'static str),
     /// The Space already holds its limit of devices.

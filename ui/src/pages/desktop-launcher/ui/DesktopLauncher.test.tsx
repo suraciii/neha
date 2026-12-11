@@ -394,7 +394,7 @@ describe("DesktopLauncher", () => {
     );
     expect(
       (
-        view.getByRole("switch", {
+        view.getByRole("checkbox", {
           name: "Keep this computer awake while Remote Access is on",
         }) as HTMLInputElement
       ).checked,
@@ -516,7 +516,7 @@ describe("DesktopLauncher", () => {
         target: { value: "https://pc.example" },
       }),
     );
-    const preventSleep = view.getByRole("switch", {
+    const preventSleep = view.getByRole("checkbox", {
       name: "Keep this computer awake while Remote Access is on",
     }) as HTMLInputElement;
     flush(() => fireEvent.click(preventSleep));
@@ -571,7 +571,7 @@ describe("DesktopLauncher", () => {
 
     flush(() =>
       fireEvent.click(
-        reopened.getByRole("switch", {
+        reopened.getByRole("checkbox", {
           name: "Keep this computer awake while Remote Access is on",
         }),
       ),
@@ -909,7 +909,7 @@ describe("DesktopLauncher", () => {
 
     flush(() =>
       fireEvent.click(
-        view.getByRole("switch", {
+        view.getByRole("checkbox", {
           name: "Keep this computer awake while Remote Access is on",
         }),
       ),

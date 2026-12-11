@@ -278,7 +278,7 @@ fn read_new_password(password_stdin: bool) -> Result<String> {
         );
     };
     ensure!(
-        password.len() >= neha_space::identity::MIN_PASSWORD_BYTES,
+        password.len() >= neha_host::MIN_PASSWORD_BYTES,
         "a password is at least 8 characters"
     );
     Ok(password)

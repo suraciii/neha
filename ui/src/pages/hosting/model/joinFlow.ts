@@ -90,10 +90,10 @@ export function createJoinFlow(deps: JoinFlowDeps) {
     deps.setNotice(null);
   }
 
-  function sendInviteCode() {
+  async function sendInviteCode(): Promise<boolean> {
     const value = deps.joinToken();
-    if (!value || deps.busy()) return;
-    void deps.withBusy(async () => {
+    if (!value || deps.busy()) return false;
+    const sent = await deps.withBusy(async () => {
       deps.setSendingCode("invite");
       try {
         const address = email().trim();
@@ -105,10 +105,12 @@ export function createJoinFlow(deps: JoinFlowDeps) {
         setInviteCodeSent(true);
         deps.setNotice(t("host.join.code_sent", { email: address }));
         queueMicrotask(() => deps.refs.code?.focus());
+        return true;
       } finally {
         deps.setSendingCode(null);
       }
     });
+    return sent === true;
   }
 
   function acceptInvitation(event: SubmitEvent) {

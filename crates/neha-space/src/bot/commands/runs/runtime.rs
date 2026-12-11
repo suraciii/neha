@@ -98,8 +98,11 @@ impl RedactingRuntime<'_> {
     pub(crate) fn security(&self) -> crate::config::SecurityPolicy {
         self.plane
             .as_ref()
-            .map(|plane| plane.config.policy.security)
-            .or_else(|| self.deps.map(|deps| deps.plane.config.policy.security))
+            .map(|plane| plane.config.policy.security.clone())
+            .or_else(|| {
+                self.deps
+                    .map(|deps| deps.plane.config.policy.security.clone())
+            })
             .unwrap_or_default()
     }
 
@@ -2179,6 +2182,7 @@ mod tests {
                 run,
                 acting: owner,
                 skills: String::new(),
+                unavailable_mcps: Vec::new(),
                 prerequisite_previews: HashMap::new(),
                 runtime: space.plane.runtime.clone(),
             },

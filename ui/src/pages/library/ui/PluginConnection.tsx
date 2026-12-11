@@ -1,6 +1,9 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { McpServer } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
+import type { ServerOAuthInfo } from "../model/library";
 import { serverConnection } from "../model/selectors";
 import ConnectionMark from "./ConnectionMark";
 
@@ -15,17 +18,39 @@ export interface PluginConnectionProps {
   onSignIn: (server: string, scope: "space" | "user") => Promise<void>;
   onConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
   onRetry: (server: string) => Promise<void>;
+  onOAuthInfo: (server: string, refresh?: boolean) => Promise<ServerOAuthInfo | null>;
+  onOAuthClientSet: (
+    server: string,
+    clientId: string,
+    clientSecret: string | null,
+    scopes: string | null,
+  ) => Promise<boolean>;
+  onOAuthClientClear: (server: string) => Promise<boolean>;
 }
+
+type CopyState = "idle" | "working" | "copied" | "failed";
 
 function run(action: () => Promise<void>) {
   void action().catch(() => undefined);
 }
 
 // A package's MCP connections. Every signed-in member may attach their own
-// credential; only an Admin in a multi-member Space chooses Space access.
+// credential; only an Admin in a multi-member Space chooses Space access. The
+// OAuth client an HTTP server signs in with is Admin-only, and it stays folded
+// so the one-button sign-in remains the surface everyone reads.
 export default function PluginConnection(props: PluginConnectionProps) {
   const [connecting, setConnecting] = createSignal<string | null>(null);
   const [token, setToken] = createSignal("");
+  const [oauthOpen, setOAuthOpen] = createSignal<string | null>(null);
+  const [oauthInfo, setOAuthInfo] = createSignal<ServerOAuthInfo | null>(null);
+  const [oauthLoading, setOAuthLoading] = createSignal(false);
+  const [oauthClientId, setOAuthClientId] = createSignal("");
+  const [oauthSecret, setOAuthSecret] = createSignal("");
+  const [oauthScopes, setOAuthScopes] = createSignal("");
+  const [copyState, setCopyState] = createSignal<CopyState>("idle");
+  const [clearArmed, setClearArmed] = createSignal(false);
+  let copyRequest = 0;
+  let redirectCode: HTMLElement | undefined;
   const canChooseScope = () =>
     props.isAdmin && props.members > 1 && props.servers.some((server) => server.scope === "space");
   const connectionScope = (server: McpServer): "space" | "user" =>
@@ -35,6 +60,22 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const connectable = (server: McpServer) =>
     server.scope === "space" || server.by === props.accountId;
   const http = (server: McpServer) => server.transport !== "stdio" && server.url !== null;
+  // The Admin configures Space servers; a personal server's owner configures
+  // its client, matching the command's authority.
+  const oauthSettings = (server: McpServer) =>
+    (props.isAdmin || (server.scope === "user" && server.by === props.accountId)) && http(server);
+  // A sign-in can only start when discovery registers the client or an Admin
+  // configured one. Until the settings are read the hint stays away.
+  const needsClient = (server: string) => {
+    const info = oauthInfo();
+    return (
+      oauthOpen() === server &&
+      !oauthLoading() &&
+      info !== null &&
+      !info.sign_in_ready &&
+      info.reason === "client_required"
+    );
+  };
 
   createEffect(
     () => props.servers,
@@ -62,138 +103,435 @@ export default function PluginConnection(props: PluginConnectionProps) {
     }
   }
 
+  function toggleOAuth(server: McpServer) {
+    if (props.busy) return;
+    copyRequest += 1;
+    const open = oauthOpen() === server.server;
+    setOAuthOpen(open ? null : server.server);
+    setClearArmed(false);
+    setCopyState("idle");
+    setOAuthSecret("");
+    setOAuthInfo(null);
+    if (open) {
+      setOAuthLoading(false);
+      return;
+    }
+    setOAuthLoading(true);
+    setOAuthClientId(server.oauth_client?.client_id ?? "");
+    setOAuthScopes(server.oauth_client?.scopes ?? "");
+    void loadOAuthInfo(server.server);
+  }
+
+  async function loadOAuthInfo(server: string, refresh = false): Promise<void> {
+    setOAuthLoading(true);
+    try {
+      const info = await props.onOAuthInfo(server, refresh);
+      if (oauthOpen() === server) setOAuthInfo(info);
+    } catch {
+      // The model reports the reason and this panel shows its fixed fallback.
+      if (oauthOpen() === server) setOAuthInfo(null);
+    } finally {
+      if (oauthOpen() === server) setOAuthLoading(false);
+    }
+  }
+
+  async function saveOAuth(event: SubmitEvent, server: McpServer) {
+    event.preventDefault();
+    if (props.busy) return;
+    const clientId = oauthClientId().trim();
+    if (clientId === "") return;
+    const secret = oauthSecret();
+    const scopes = oauthScopes().trim();
+    // The secret never outlives the submit: no signal keeps it, so no retry,
+    // re-render, or later read can show it again.
+    setOAuthSecret("");
+    const saved = await props.onOAuthClientSet(
+      server.server,
+      clientId,
+      secret === "" ? null : secret,
+      scopes === "" ? null : scopes,
+    );
+    if (!saved) return;
+    setOAuthClientId("");
+    setOAuthScopes("");
+    void loadOAuthInfo(server.server, true);
+  }
+
+  async function clearOAuth(server: McpServer): Promise<void> {
+    if (props.busy) return;
+    const cleared = await props.onOAuthClientClear(server.server);
+    if (!cleared) return;
+    setClearArmed(false);
+    setOAuthSecret("");
+    setOAuthClientId("");
+    setOAuthScopes("");
+    void loadOAuthInfo(server.server, true);
+  }
+
+  function selectRedirect() {
+    if (!redirectCode) return;
+    const selection = window.getSelection();
+    if (!selection) return;
+    const range = document.createRange();
+    range.selectNodeContents(redirectCode);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  async function copyRedirect(uri: string) {
+    const request = ++copyRequest;
+    setCopyState("working");
+    try {
+      await navigator.clipboard.writeText(uri);
+      if (request !== copyRequest) return;
+      setCopyState("copied");
+    } catch {
+      if (request !== copyRequest) return;
+      // Clipboard access can be refused. Select the address so the keyboard's
+      // normal copy action remains a complete fallback.
+      setCopyState("failed");
+      redirectCode?.focus();
+      selectRedirect();
+    }
+  }
+
   return (
     <div class="plugin-connections">
       <Show when={canChooseScope()}>
-        <label class="field plugin-connections__scope">
+        <div class="field plugin-connections__scope">
           <span class="field__label">{t("plugins.connection.scope")}</span>
-          <select
-            class="input"
-            name="connection_scope"
+          <SegmentedControl<"space" | "user">
+            label={t("plugins.connection.scope")}
             value={props.scope}
             disabled={props.busy}
-            onChange={(event) => {
+            items={[
+              { value: "space", label: t("plugins.connection.scope.space") },
+              { value: "user", label: t("plugins.connection.scope.user") },
+            ]}
+            onChange={(next) => {
               setToken("");
               setConnecting(null);
-              props.onScopeChange(event.currentTarget.value as "space" | "user");
+              props.onScopeChange(next);
             }}
-          >
-            <option value="space">{t("plugins.connection.scope.space")}</option>
-            <option value="user">{t("plugins.connection.scope.user")}</option>
-          </select>
-        </label>
+          />
+        </div>
       </Show>
       <For each={props.servers}>
         {(server) => (
-          <div class="library__row" data-connection-server={server.server}>
-            <div class="library__server">
-              <div class="library__name">
-                <h3>{server.name}</h3>
-                <ConnectionMark
-                  state={() => (server.connected ? "connected" : serverConnection(server))}
-                />
-              </div>
-              <Show when={!server.connected}>
-                <p class="library__description">
-                  {server.reason === "auth_required"
-                    ? t("plugins.connection.authHint")
-                    : server.reason === "unreachable" || server.reason === "failed"
-                      ? t("plugins.connection.failedHint")
-                      : t("plugins.connection.notConnectedHint")}
-                </p>
-              </Show>
-              <Show when={props.members > 1}>
-                <div class="fact">
-                  <span class="fact__label">{t("integrations.connectedBy")}</span>
-                  <span class="fact__value">
-                    {server.by === props.accountId
-                      ? t("integrations.you")
-                      : (server.by_name ?? server.by)}
-                  </span>
+          <>
+            <div class="library__row" data-connection-server={server.server}>
+              <div class="library__server">
+                <div class="library__name">
+                  <h3>{server.name}</h3>
+                  <ConnectionMark
+                    state={() => (server.connected ? "connected" : serverConnection(server))}
+                  />
                 </div>
-              </Show>
-              <Show when={connecting() === server.server}>
-                <form
-                  class="plugin-connections__token"
-                  onSubmit={(event) => void connect(event, server)}
+                <Show when={!server.connected}>
+                  <p class="library__description">
+                    {server.reason === "auth_required"
+                      ? t("plugins.connection.authHint")
+                      : server.reason === "unreachable" || server.reason === "failed"
+                        ? t("plugins.connection.failedHint")
+                        : t("plugins.connection.notConnectedHint")}
+                  </p>
+                </Show>
+                <Show when={props.members > 1}>
+                  <div class="fact">
+                    <span class="fact__label">{t("integrations.connectedBy")}</span>
+                    <span class="fact__value">
+                      {server.by === props.accountId
+                        ? t("integrations.you")
+                        : (server.by_name ?? server.by)}
+                    </span>
+                  </div>
+                </Show>
+                <Show when={connecting() === server.server}>
+                  <form
+                    class="plugin-connections__token"
+                    onSubmit={(event) => void connect(event, server)}
+                  >
+                    <label class="field">
+                      <span class="field__label">{t("integrations.token")}</span>
+                      <input
+                        ref={(input) => queueMicrotask(() => input.focus())}
+                        class="input"
+                        name={`connection_token_${server.server}`}
+                        type="password"
+                        autocomplete="off"
+                        value={token()}
+                        onInput={(event) => setToken(event.currentTarget.value)}
+                      />
+                    </label>
+                    <button
+                      class="btn btn--quiet"
+                      type="submit"
+                      disabled={props.busy || token() === ""}
+                    >
+                      {personal(server)
+                        ? t("integrations.replaceCredential")
+                        : t("integrations.connect")}
+                    </button>
+                  </form>
+                </Show>
+              </div>
+              <div class="library__actions">
+                <Show
+                  when={
+                    connectable(server) &&
+                    http(server) &&
+                    (!server.connected ||
+                      (server.scope === "space" && !personal(server) && !props.isAdmin))
+                  }
                 >
-                  <label class="field">
-                    <span class="field__label">{t("integrations.token")}</span>
-                    <input
-                      ref={(input) => queueMicrotask(() => input.focus())}
-                      class="input"
-                      name={`connection_token_${server.server}`}
-                      type="password"
-                      autocomplete="off"
-                      value={token()}
-                      onInput={(event) => setToken(event.currentTarget.value)}
-                    />
-                  </label>
                   <button
-                    class="btn btn--quiet"
-                    type="submit"
-                    disabled={props.busy || token() === ""}
+                    class="btn btn--quiet btn--sm"
+                    type="button"
+                    disabled={props.busy}
+                    onClick={() =>
+                      run(() => props.onSignIn(server.server, connectionScope(server)))
+                    }
+                  >
+                    {server.connected && !personal(server)
+                      ? t("plugins.connection.useMyAccount")
+                      : personal(server)
+                        ? t("plugins.connection.signInAgain")
+                        : t("integrations.signIn")}
+                  </button>
+                </Show>
+                <Show
+                  when={
+                    connectable(server) &&
+                    !server.connected &&
+                    (server.reason === "unreachable" || server.reason === "failed")
+                  }
+                >
+                  <button
+                    class="btn btn--quiet btn--sm"
+                    type="button"
+                    disabled={props.busy}
+                    onClick={() => run(() => props.onRetry(server.server))}
+                  >
+                    {t("common.retry")}
+                  </button>
+                </Show>
+                <Show when={connectable(server)}>
+                  <button
+                    class="btn btn--quiet btn--sm"
+                    type="button"
+                    aria-expanded={connecting() === server.server ? "true" : "false"}
+                    disabled={props.busy}
+                    onClick={() => toggle(server.server)}
                   >
                     {personal(server)
                       ? t("integrations.replaceCredential")
-                      : t("integrations.connect")}
+                      : t("plugins.connection.useToken")}
                   </button>
+                </Show>
+                <Show when={oauthSettings(server)}>
+                  <button
+                    class="btn btn--quiet btn--sm"
+                    type="button"
+                    aria-expanded={oauthOpen() === server.server ? "true" : "false"}
+                    aria-controls={`oauth-client-settings-${server.server}`}
+                    data-oauth-toggle={server.server}
+                    disabled={props.busy}
+                    onClick={() => toggleOAuth(server)}
+                  >
+                    {t("plugins.connection.oauth.title")}
+                  </button>
+                </Show>
+              </div>
+            </div>
+            <Show when={oauthSettings(server) && oauthOpen() === server.server}>
+              <section
+                class="plugin-connections__oauth"
+                id={`oauth-client-settings-${server.server}`}
+                data-oauth-settings={server.server}
+                aria-label={t("plugins.connection.oauth.titleNamed", { name: server.name })}
+              >
+                <Show when={needsClient(server.server)}>
+                  <p class="field__hint field__hint--warn" role="status">
+                    {t("plugins.connection.oauth.clientRequired")}
+                  </p>
+                </Show>
+                <Show
+                  when={server.oauth_client}
+                  fallback={<p class="field__hint">{t("plugins.connection.oauth.noClient")}</p>}
+                >
+                  {(client) => (
+                    <div class="facts plugin-connections__oauth-facts">
+                      <div class="fact">
+                        <span class="fact__label">{t("plugins.connection.oauth.clientId")}</span>
+                        <span class="fact__value mono">{client().client_id}</span>
+                      </div>
+                      <div class="fact">
+                        <span class="fact__label">
+                          {t("plugins.connection.oauth.clientSecret")}
+                        </span>
+                        <span class="fact__value">
+                          {client().has_secret
+                            ? t("plugins.connection.oauth.secretSet")
+                            : t("plugins.connection.oauth.secretNone")}
+                        </span>
+                      </div>
+                      <div class="fact">
+                        <span class="fact__label">{t("plugins.connection.oauth.scopes")}</span>
+                        <span class="fact__value mono">
+                          {client().scopes ?? t("plugins.connection.oauth.scopesDiscovery")}
+                        </span>
+                      </div>
+                      <div class="fact">
+                        <span class="fact__label">{t("plugins.connection.oauth.source")}</span>
+                        <span class="fact__value">
+                          {client().source === "deployment"
+                            ? t("plugins.connection.oauth.source.deployment")
+                            : t("plugins.connection.oauth.source.space")}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </Show>
+                <Show when={server.oauth_client?.source === "deployment"}>
+                  <p class="field__hint">{t("plugins.connection.oauth.deploymentNote")}</p>
+                </Show>
+                <div class="plugin-connections__oauth-redirect">
+                  <span class="field__label">{t("plugins.connection.oauth.redirectUri")}</span>
+                  <Show
+                    when={!oauthLoading()}
+                    fallback={
+                      <p class="field__hint" role="status">
+                        {t("plugins.connection.oauth.loading")}
+                      </p>
+                    }
+                  >
+                    <Show
+                      when={oauthInfo()}
+                      fallback={
+                        <p class="field__hint" role="status">
+                          {t("plugins.connection.oauth.infoFailed")}
+                        </p>
+                      }
+                    >
+                      {(info) => (
+                        <>
+                          <div class="plugin-connections__oauth-copy">
+                            <code
+                              ref={(element) => {
+                                redirectCode = element;
+                              }}
+                              class="plugin-connections__oauth-uri mono"
+                              tabindex="0"
+                              onClick={selectRedirect}
+                              onKeyDown={(event) => {
+                                if (event.key !== "Enter" && event.key !== " ") return;
+                                event.preventDefault();
+                                selectRedirect();
+                              }}
+                            >
+                              {info().redirect_uri}
+                            </code>
+                            <button
+                              class="btn btn--quiet btn--sm"
+                              type="button"
+                              disabled={copyState() === "working"}
+                              onClick={() => void copyRedirect(info().redirect_uri)}
+                            >
+                              {copyState() === "working"
+                                ? t("common.working")
+                                : t("plugins.connection.oauth.copy")}
+                            </button>
+                          </div>
+                          <Show when={copyState() === "copied" || copyState() === "failed"}>
+                            <span
+                              class="field__hint"
+                              role="status"
+                              aria-live="polite"
+                              data-copy-state={copyState()}
+                            >
+                              {copyState() === "copied"
+                                ? t("plugins.connection.oauth.copied")
+                                : t("plugins.connection.oauth.copyFailed")}
+                            </span>
+                          </Show>
+                        </>
+                      )}
+                    </Show>
+                  </Show>
+                </div>
+                <form
+                  class="plugin-connections__oauth-form"
+                  data-form={`oauth-client-${server.server}`}
+                  onSubmit={(event) => void saveOAuth(event, server)}
+                >
+                  <div class="field-row">
+                    <label class="field">
+                      <span class="field__label">{t("plugins.connection.oauth.clientId")}</span>
+                      <input
+                        class="input"
+                        name={`oauth_client_id_${server.server}`}
+                        autocomplete="off"
+                        value={oauthClientId()}
+                        onInput={(event) => setOAuthClientId(event.currentTarget.value)}
+                      />
+                    </label>
+                    <label class="field">
+                      <span class="field__label">{t("plugins.connection.oauth.clientSecret")}</span>
+                      <input
+                        class="input"
+                        name={`oauth_client_secret_${server.server}`}
+                        type="password"
+                        autocomplete="off"
+                        value={oauthSecret()}
+                        onInput={(event) => setOAuthSecret(event.currentTarget.value)}
+                      />
+                      <span class="field__hint">
+                        {t("plugins.connection.oauth.clientSecretHint")}
+                      </span>
+                    </label>
+                  </div>
+                  <label class="field">
+                    <span class="field__label">{t("plugins.connection.oauth.scopes")}</span>
+                    <input
+                      class="input"
+                      name={`oauth_client_scopes_${server.server}`}
+                      autocomplete="off"
+                      value={oauthScopes()}
+                      onInput={(event) => setOAuthScopes(event.currentTarget.value)}
+                    />
+                    <span class="field__hint">{t("plugins.connection.oauth.scopesHint")}</span>
+                  </label>
+                  <div class="plugin-connections__oauth-actions">
+                    <button
+                      class="btn btn--quiet"
+                      type="submit"
+                      disabled={props.busy || oauthClientId().trim() === ""}
+                    >
+                      {t("plugins.connection.oauth.save")}
+                    </button>
+                    <Show when={server.oauth_client?.source === "space"}>
+                      <InlineConfirm
+                        armed={clearArmed()}
+                        label={t("plugins.connection.oauth.clear")}
+                        ariaLabel={t("plugins.connection.oauth.clearNamed", {
+                          name: server.name,
+                        })}
+                        confirmLabel={t("plugins.connection.oauth.clear")}
+                        hint={t("plugins.connection.oauth.clearHint")}
+                        disabled={props.busy}
+                        actionClass="btn btn--quiet btn--sm"
+                        onArm={() => setClearArmed(true)}
+                        onCancel={() => setClearArmed(false)}
+                        onConfirm={async () => {
+                          await clearOAuth(server);
+                        }}
+                      />
+                    </Show>
+                  </div>
                 </form>
-              </Show>
-            </div>
-            <div class="library__actions">
-              <Show
-                when={
-                  connectable(server) &&
-                  http(server) &&
-                  (!server.connected ||
-                    (server.scope === "space" && !personal(server) && !props.isAdmin))
-                }
-              >
-                <button
-                  class="btn btn--quiet btn--sm"
-                  type="button"
-                  disabled={props.busy}
-                  onClick={() => run(() => props.onSignIn(server.server, connectionScope(server)))}
-                >
-                  {server.connected && !personal(server)
-                    ? t("plugins.connection.useMyAccount")
-                    : personal(server)
-                      ? t("plugins.connection.signInAgain")
-                      : t("integrations.signIn")}
-                </button>
-              </Show>
-              <Show
-                when={
-                  connectable(server) &&
-                  !server.connected &&
-                  (server.reason === "unreachable" || server.reason === "failed")
-                }
-              >
-                <button
-                  class="btn btn--quiet btn--sm"
-                  type="button"
-                  disabled={props.busy}
-                  onClick={() => run(() => props.onRetry(server.server))}
-                >
-                  {t("common.retry")}
-                </button>
-              </Show>
-              <Show when={connectable(server)}>
-                <button
-                  class="btn btn--quiet btn--sm"
-                  type="button"
-                  aria-expanded={connecting() === server.server ? "true" : "false"}
-                  disabled={props.busy}
-                  onClick={() => toggle(server.server)}
-                >
-                  {personal(server)
-                    ? t("integrations.replaceCredential")
-                    : t("plugins.connection.useToken")}
-                </button>
-              </Show>
-            </div>
-          </div>
+              </section>
+            </Show>
+          </>
         )}
       </For>
     </div>

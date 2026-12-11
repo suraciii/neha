@@ -1447,10 +1447,23 @@ fn a_card_keeps_the_bounds_a_space_accepts() {
     edge.csp = Some("a".repeat(MAX_CARD_CSP_BYTES));
     assert!(edge.validate().is_ok());
 
-    // An unknown field on the card itself is refused.
+    // CardData is embedded in server-to-client MessageView payloads, so it
+    // ignores additive fields from a newer release; the enclosing MessageAdded
+    // event still rejects unknown top-level fields.
     let mut extra = app_card(file);
     extra["text"] = serde_json::json!("no");
-    assert!(decoded(extra).is_err());
+    assert!(decoded(extra).is_ok());
+    assert!(
+        EventKind::MessageAdded
+            .decode(&serde_json::json!({
+                "message": Id::new(),
+                "chat": Id::new(),
+                "text": "",
+                "card": app_card(file),
+                "unexpected": true,
+            }))
+            .is_err()
+    );
 }
 
 #[test]
@@ -1944,6 +1957,54 @@ fn a_skill_takes_a_user_author_who_acts_for_nobody() {
         assert!(kind.validate_author(user, None).is_ok());
         assert!(kind.validate_author(user, Some(Id::new())).is_err());
         assert!(kind.validate_author(bot, None).is_err());
+    }
+}
+
+#[test]
+fn an_oauth_client_change_is_the_configuring_users_own_authority_event() {
+    let user = Id::new();
+    let stranger = Id::new();
+    let server = Id::new();
+    let bot = Author::Bot(Id::new());
+    for (kind, value) in [
+        (
+            EventKind::McpOAuthClientSet,
+            serde_json::json!({
+                "server": server,
+                "client_id": "client",
+                "has_secret": false,
+                "auth_method": "none",
+                "by": user,
+                "scope": "space",
+            }),
+        ),
+        (
+            EventKind::McpOAuthClientCleared,
+            serde_json::json!({"server": server, "by": user, "scope": "space"}),
+        ),
+    ] {
+        // A User writes its own configuration; no other User or Bot may put
+        // another account's identifier in the payload.
+        let own = EventDraft::new(kind, Author::User(user), value.clone());
+        own.validate().unwrap();
+        // A preconfigured sign-in client grants no access: an older reader
+        // skips the kind and reads on.
+        assert_eq!(own.kind.class(), EventClass::Presentation);
+        for author in [Author::User(stranger), bot] {
+            assert!(
+                EventDraft::new(kind, author, value.clone())
+                    .validate()
+                    .is_err(),
+                "{kind:?} takes the configuring User as its author"
+            );
+        }
+        // The command is the person's own act, not one performed for someone.
+        assert!(
+            EventDraft::new(kind, Author::User(user), value.clone())
+                .acting(user)
+                .validate()
+                .is_err()
+        );
     }
 }
 
@@ -2562,7 +2623,9 @@ fn a_plan_write_rejects_what_its_schema_forbids() {
             "entries": entries,
         })
     };
-    // An unknown state, an unknown field, or no title is refused.
+    // An unknown state or missing title is refused; PlanEntry is embedded in
+    // server-to-client RunView/RunShowResult payloads so additive entry fields
+    // are ignored, while unknown top-level RunPlanned fields stay refused.
     assert!(
         EventKind::RunPlanned
             .decode(&value(
@@ -2573,10 +2636,13 @@ fn a_plan_write_rejects_what_its_schema_forbids() {
     assert!(
         EventKind::RunPlanned
             .decode(&value(
-                serde_json::json!([{"title": "x", "state": "done", "id": "y"}])
+                serde_json::json!([{"title": "x", "state": "done", "future": "y"}])
             ))
-            .is_err()
+            .is_ok()
     );
+    let mut extra_top = value(serde_json::json!([{"title": "x", "state": "done"}]));
+    extra_top["unexpected"] = serde_json::json!(true);
+    assert!(EventKind::RunPlanned.decode(&extra_top).is_err());
     assert!(
         EventKind::RunPlanned
             .decode(&value(serde_json::json!([{"state": "done"}])))

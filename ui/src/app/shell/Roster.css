@@ -729,6 +729,7 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
+    width: 100%;
     min-height: 44px;
     padding: 6px 0;
     border-radius: var(--r-sm);
@@ -737,11 +738,6 @@
 
   .group-sheet__choice:hover {
     background: var(--ink-hover-soft);
-  }
-
-  .group-sheet__choice input {
-    flex: none;
-    accent-color: var(--accent);
   }
 
   .group-action__body {

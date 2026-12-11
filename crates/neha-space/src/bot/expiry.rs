@@ -47,8 +47,7 @@ static STARTUP_GATE_PAUSES: std::sync::Mutex<
 
 /// Forces the next startup scan to carry one due Bot into the enqueue gate.
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub fn force_startup_expiry_for_test(space: Id, bot: Id) {
+pub(crate) fn force_startup_expiry_for_test(space: Id, bot: Id) {
     FORCED_STARTUP_EXPIRIES
         .lock()
         .expect("forced expiry lock")
@@ -60,8 +59,7 @@ pub fn force_startup_expiry_for_test(space: Id, bot: Id) {
 
 /// Pauses the next startup scan at the enqueue gate for one Space.
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub fn pause_startup_enqueue_for_test(space: Id) -> StartupGatePause {
+pub(crate) fn pause_startup_enqueue_for_test(space: Id) -> StartupGatePause {
     let pause = (
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
@@ -91,8 +89,7 @@ static WATCHER_GATE_PAUSES: std::sync::Mutex<
 
 /// Forces the running watcher to carry one Bot into the enqueue gate.
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub fn force_watcher_enqueue_for_test(space: Id, bot: Id) {
+pub(crate) fn force_watcher_enqueue_for_test(space: Id, bot: Id) {
     FORCED_WATCHER_ENQUEUES
         .lock()
         .expect("forced watcher enqueue lock")
@@ -104,8 +101,7 @@ pub fn force_watcher_enqueue_for_test(space: Id, bot: Id) {
 
 /// Pauses the running watcher at its enqueue gate for one Space.
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub fn pause_watcher_enqueue_for_test(space: Id) -> StartupGatePause {
+pub(crate) fn pause_watcher_enqueue_for_test(space: Id) -> StartupGatePause {
     let pause = (
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
@@ -120,8 +116,7 @@ pub fn pause_watcher_enqueue_for_test(space: Id) -> StartupGatePause {
 
 /// Returns the Bots the watcher enqueued for one Space, and clears them.
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub fn watcher_enqueues_for_test(space: Id) -> Vec<Id> {
+pub(crate) fn watcher_enqueues_for_test(space: Id) -> Vec<Id> {
     let mut records = WATCHER_ENQUEUES.lock().expect("watcher enqueue record");
     let taken = records
         .iter()
@@ -172,8 +167,7 @@ fn record_watcher_enqueue(space: Option<Id>, bot: Id) {
 
 /// Returns the Bots the startup scan enqueued for one Space, and clears them.
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub fn startup_enqueues_for_test(space: Id) -> Vec<Id> {
+pub(crate) fn startup_enqueues_for_test(space: Id) -> Vec<Id> {
     let mut records = STARTUP_ENQUEUES.lock().expect("startup enqueue record");
     let taken = records
         .iter()
@@ -228,9 +222,9 @@ fn startup_space(server: &CommandPlane) -> Option<Id> {
     server.space_id.parse().ok()
 }
 
-/// Returns whether a startup scan must stop before enqueueing or waking.
+/// Returns whether a startup scan or watcher must stop before acting.
 fn startup_stopped(server: &CommandPlane, halt: Option<&StartupHalt>) -> bool {
-    server.is_closed() || halt.is_some_and(|halt| halt())
+    server.is_closed() || server.runs.draining() || halt.is_some_and(|halt| halt())
 }
 
 /// How often the expiry cycle checks for a Run whose pump disappeared.
@@ -383,8 +377,7 @@ fn next_backoff(current: Duration) -> Duration {
 ///
 /// The returned future resolves only after the first scan has committed its
 /// events, so the listener never serves a Space with an unscanned backlog.
-#[doc(hidden)]
-pub async fn spawn(
+pub(crate) async fn spawn(
     server: Arc<CommandPlane>,
     deps: RunDeps,
     stopping: tokio::sync::broadcast::Receiver<()>,
@@ -396,8 +389,7 @@ pub async fn spawn(
 ///
 /// The scan re-checks the gate before enqueueing a Bot: an open that a
 /// shutdown refuses must not start a Run pump on an unpublished runtime.
-#[doc(hidden)]
-pub async fn spawn_with_halt(
+pub(crate) async fn spawn_with_halt(
     server: Arc<CommandPlane>,
     deps: RunDeps,
     mut stopping: tokio::sync::broadcast::Receiver<()>,
@@ -503,7 +495,7 @@ pub async fn spawn_with_halt(
             if !due.is_empty() {
                 let _answers = server.locks.approvals().await;
                 for wait in due {
-                    if server.is_closed() {
+                    if startup_stopped(&server, halt.as_ref()) {
                         return;
                     }
                     let request = {
@@ -516,7 +508,7 @@ pub async fn spawn_with_halt(
                         continue;
                     };
                     let _gate = server.runs.gate(bot).await;
-                    if server.is_closed() {
+                    if startup_stopped(&server, halt.as_ref()) {
                         return;
                     }
                     let first_use = approval_first_use(&server.state, wait);
@@ -559,8 +551,8 @@ pub async fn spawn_with_halt(
                     backoff = Duration::ZERO;
                 }
             }
-            if !server.is_closed() && now >= next_stale_scan {
-                fail_stale_runs(&server, &deps).await;
+            if !startup_stopped(&server, halt.as_ref()) && now >= next_stale_scan {
+                fail_stale_runs(&server, &deps, halt.as_ref()).await;
                 next_stale_scan = timestamp_after(now, STALE_SCAN_INTERVAL);
             }
             if failed {
@@ -579,7 +571,7 @@ pub async fn spawn_with_halt(
                 _ = stopping.recv() => return,
                 result = events.recv() => match result {
                     Ok(event) => {
-                        if server.is_closed() {
+                        if startup_stopped(&server, halt.as_ref()) {
                             return;
                         }
                         if let Some(wait) = ExpirableWait::from_request_event(&event) {
@@ -614,7 +606,10 @@ pub async fn spawn_with_halt(
 /// Run, so a newly live pump cannot be failed by this sweep. A remaining
 /// recovery marker protects only the restart-to-pump handoff; the pump clears
 /// it when taking over.
-async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps) {
+async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&StartupHalt>) {
+    if startup_stopped(server, halt) {
+        return;
+    }
     let now = server.expiry.clock().now();
     let candidates: Vec<RunView> = {
         let Ok(state) = server.state.read() else {
@@ -637,7 +632,7 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps) {
     };
     for run in candidates {
         let _gate = server.runs.gate(run.bot).await;
-        if server.is_closed() {
+        if startup_stopped(server, halt) {
             return;
         }
         let current = {
@@ -1176,6 +1171,137 @@ mod tests {
             None
         );
 
+        running.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fail_stale_runs_skips_a_draining_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let home =
+            crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
+                .unwrap();
+        let clock = Arc::new(ManualClock::default());
+        let running = crate::server::start_with_clock(home, 0, clock.clone())
+            .await
+            .unwrap();
+
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let message = Id::new();
+        let run = Id::new();
+        let run_command = Id::new();
+        let started_at = clock.now();
+        running
+            .server
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("test.stale.drain:{run}"),
+                    vec![
+                        EventDraft::new(
+                            EventKind::UserJoined,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "display_name": "Owner",
+                                "is_admin": true,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "computer": computer,
+                                "owner": owner,
+                                "kind": "managed",
+                                "workspace": "/tmp/workspace",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "bot": bot,
+                                "owner": owner,
+                                "name": "Worker",
+                                "computer": computer,
+                                "chat": chat,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "chat": chat,
+                                "owner": owner,
+                                "bot": bot,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "message": message,
+                                "chat": chat,
+                                "text": "drained run",
+                                "mentions": [],
+                                "all_bots": false,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": run,
+                                "chat": chat,
+                                "bot": bot,
+                                "message": message,
+                                "command": run_command,
+                                "settles_command": true,
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunStarted,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": run,
+                                "chat": chat,
+                                "bot": bot,
+                                "command": run_command,
+                                "message": message,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(started_at),
+            )
+            .await
+            .unwrap();
+
+        // Mark the Space draining (simulating a cleanly parked Run awaiting
+        // handoff) and advance past RUN_STALE_AFTER.
+        running.server.begin_pod_drain();
+        clock.advance(Duration::from_secs(11 * 60));
+
+        fail_stale_runs(&running.server.plane, &running.server.run_deps(), None).await;
+
+        let status = running
+            .server
+            .state
+            .read()
+            .unwrap()
+            .runs
+            .get(&run)
+            .map(|view| view.status);
+        assert_eq!(
+            status,
+            Some(RunStatus::Running),
+            "fail_stale_runs must never fail a cleanly drained Run"
+        );
         running.shutdown().await;
     }
 }

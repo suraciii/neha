@@ -78,8 +78,7 @@ pub(crate) async fn reset_postgres_projections(
     Ok(())
 }
 
-#[doc(hidden)]
-pub async fn write_projections(
+pub(crate) async fn write_projections(
     transaction: &mut PgConnection,
     space_id: Id,
     mutations: &[ProjectionMutation],

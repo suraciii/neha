@@ -153,8 +153,7 @@ impl CatalogStore {
 
     /// Returns the injected pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn http_for_test(&self) -> Option<&Arc<reqwest::Client>> {
+    pub(crate) fn http_for_test(&self) -> Option<&Arc<reqwest::Client>> {
         self.http.as_ref()
     }
 
@@ -197,7 +196,7 @@ impl CatalogStore {
 
         let client = match &self.http {
             Some(client) => Arc::clone(client),
-            None => Arc::new(build_http_client(self.security).map_err(|source| {
+            None => Arc::new(build_http_client(&self.security).map_err(|source| {
                 CatalogError::Fetch {
                     url: self.config.url.clone(),
                     source,
@@ -457,18 +456,10 @@ impl CatalogStore {
 
 /// Builds the catalog pool with the standalone refresh policy.
 pub(crate) fn build_http_client(
-    security: crate::config::SecurityPolicy,
+    security: &crate::config::SecurityPolicy,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    let mut builder = reqwest::Client::builder().timeout(FETCH_TIMEOUT);
-    if !security.allow_private_endpoints {
-        builder = builder
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(crate::net::EgressResolver {
-                allow_loopback: false,
-            }));
-    }
-    builder.build()
+    let builder = reqwest::Client::builder().timeout(FETCH_TIMEOUT);
+    crate::net::apply_outbound_policy(builder, security, false)?.build()
 }
 
 /// The typed form of the cache file.

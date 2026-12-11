@@ -331,9 +331,11 @@ pub(crate) fn of(kind: EventKind) -> Kind {
             Kind::BotRestricted
         }
         EventKind::SkillAdded | EventKind::SkillUpdated | EventKind::SkillRemoved => Kind::Skill,
-        EventKind::McpServerAdded | EventKind::McpServerUpdated | EventKind::McpServerRemoved => {
-            Kind::McpScope
-        }
+        EventKind::McpServerAdded
+        | EventKind::McpServerUpdated
+        | EventKind::McpServerRemoved
+        | EventKind::McpOAuthClientSet
+        | EventKind::McpOAuthClientCleared => Kind::McpScope,
         // Everything else belongs to its author and the User a Bot acts for,
         // after the shared Conversation and Run gates.
         EventKind::BotCreated

@@ -16,17 +16,13 @@ mod execute;
 pub(crate) mod journal;
 mod lifecycle;
 mod prompt;
-#[doc(hidden)]
-pub mod queue;
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub use queue::pause_work_for_test;
+pub(crate) mod queue;
 pub(crate) use queue::*;
 mod recovery;
 
-pub(crate) use execute::{McpDiscoveryFailure, ScreenOffer, discover_server_tools};
+pub(crate) use execute::{McpDiscoveryFailure, ScreenOffer, UnavailableMcp, discover_server_tools};
 
-pub use execute::Finished;
+pub(crate) use execute::Finished;
 pub(crate) use execute::{
     ActionScrubber, McpCredentialFuture, OfferedTools, RunActionRuntime, RunExecution,
     RunMcpCapabilities, RunRecoveryPlanner, RunRuntime, StdioSpecFuture, bot_environment,
@@ -61,7 +57,9 @@ pub(crate) use journal::{
 pub(crate) use journal::{
     MAX_TOOL_NAME_BYTES, deliveries_in_thread, mcp_call_identity_matches, plan_credential_request,
 };
-pub use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run};
+#[cfg(test)]
+pub(crate) use lifecycle::fail_queued_run;
+pub(crate) use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan};
 pub(crate) use lifecycle::{
     compute_refusal_text, fail_resume, fail_run, fail_run_locked, known_usage, quota_refusal_text,
     resume_pending_with_billing, run_is_active,

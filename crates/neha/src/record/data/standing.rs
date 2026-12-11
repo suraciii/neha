@@ -373,7 +373,7 @@ pub enum StandingSkipReason {
 /// What became of one due Standing Work.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StandingOutcome {
     /// The Bot went to work: a Schedule was due, or a Watcher saw a change.
     Started {

@@ -87,7 +87,7 @@ async fn setup(
     Json(request): Json<SetupRequest>,
 ) -> Result<Response, HostApiError> {
     require_origin(&headers, &hosting.cp)?;
-    if request.password.len() < neha_space::identity::MIN_PASSWORD_BYTES {
+    if request.password.len() < crate::password::MIN_PASSWORD_BYTES {
         return Err(HostApiError::password_too_short());
     }
     if hosting.cp.single_origin() && hosting.cp.store().has_accounts().await? {

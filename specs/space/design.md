@@ -92,7 +92,9 @@ One resolved `DeploymentPolicy` supplies each Deployment's `UxMode`, `AddressMod
 | `address_mode` | `AddressMode::SingleOrigin { default_address }` or `AddressMode::Subdomain { domain }` |
 | `security.require_email` | True for every Hosted Deployment and false for Local |
 | `security.allow_stdio_mcp` | Controls whether a Space starts a `stdio` MCP server |
-| `security.allow_private_endpoints` | Controls whether endpoint requests MAY reach private addresses; defaults to true for Local and single-Space, false for multi-Space, and MAY be overridden by `NEHA_ALLOW_PRIVATE_ENDPOINTS` |
+| `security.allow_private_endpoints` | Controls whether tenant endpoint requests MAY reach private addresses; defaults to true for Local and single-Space, false for multi-Space, and MAY be overridden by `NEHA_ALLOW_PRIVATE_ENDPOINTS` |
+| `security.outbound_proxy` | Optional HTTP(S) proxy (`NEHA_OUTBOUND_PROXY`) dedicated to tenant outbound requests; when set, tenant requests route through this proxy and delegate egress filtering to it while Operator Deployment Providers and system-internal pools stay direct |
+| `security.outbound_allowlist` | Optional CIDRs, IPs, and hostnames (`NEHA_OUTBOUND_ALLOWLIST`) admitted when `security.outbound_proxy` is unset; setting a non-empty allowlist narrows `security.allow_private_endpoints` to false unless `NEHA_ALLOW_PRIVATE_ENDPOINTS` explicitly overrides it |
 | `security.allow_process_master_key` | Always false; every Space owns one master key |
 | `max_spaces` | The Deployment's Space limit; single mode permits only its default Space |
 
@@ -139,7 +141,7 @@ Version 28 added closed-enum values a 27 reader cannot decode: `ApprovalMode::Au
 
 A Space MUST answer `hello` in the caller's version: `ServerFrame::Hello.version` echoes the version the caller sent. A caller inside the window that asserts its own version therefore still reads the connection. Server-to-client payloads MAY gain fields, and a reader MUST ignore a field it does not know.
 
-A new variant of a closed enum the Space sends (`ServerFrame`, `ErrorCode`, `EventKind`, `DispatchTarget`, `HostFrame`) MUST be gated by a capability the caller declared, because a reader without that capability cannot decode an unknown variant.
+A new variant of a closed enum the Space sends MUST be gated by a new capability the caller declared. This covers envelope enums (`ServerFrame`, `ErrorCode`, `EventKind`, `DispatchTarget`, `HostFrame`) and response enums (`ApprovalMode`, `ApprovalReason`, `RunStatus`, `UsageCallKind`), because an older reader cannot decode an unknown variant.
 
 Removing a field or changing its meaning MUST keep the old form for one release before its removal advances `MIN_PROTOCOL_VERSION`.
 
@@ -336,7 +338,7 @@ One `neha` binary supports role selection (`all`, `host`, `space`, `gateway`) in
 5. The Gateway refreshes node membership every 1 to 2 seconds (or via `LISTEN/NOTIFY`) and enforces a 500ms to 1s backend connect timeout so dead nodes fail fast.
 6. A Pod that no longer owns the requested Space answers `421 Misdirected Request`. The answer carries `X-Neha-Owner-Addr` when a new owner is known, and is a bare `421` when the Space was just released or is still cold.
 7. The Gateway MUST validate `X-Neha-Owner-Addr` against active `cluster_nodes` before caching it. A validated owner needs no directory read: the Gateway caches it and replays a replayable request once.
-8. A headerless or unknown-owner `421` MUST clear the cached owner and trigger one directory refresh, shared by concurrent `421` answers and limited to one per cooldown. The Gateway then routes to the refreshed owner, or falls back to HRW on a non-draining Pod and wakes it.
+8. A headerless or unknown-owner `421` MUST clear the cached owner and trigger a directory refresh, single-flight across concurrent callers and cooldown-limited per `(space_id, pod)` (with failed directory reads sharing a global cooldown). The Gateway then routes to the refreshed owner, or falls back to HRW on a non-draining Pod and wakes it.
 9. On `421`, the Gateway retries once only for replayable requests (WebSocket upgrades, bodyless requests, or requests using `Expect: 100-continue` before body transmission). Once body streaming has started, the Gateway returns `421` to the caller.
 10. On upstream connection failure before request writes, the Gateway refreshes once and retries replayable requests once: same Owner returns `502`, changed Owner receives it, cold Space uses HRW/single-wake; HTTP responses alone trigger neither. A later valid `421` MAY still retry once, for at most three sends total.
 11. The connection-failure refresh and the `421` refresh are each bounded to one and never repeat. One request that first fails to connect and then receives a `421` MAY therefore perform two refreshes, one per cause.
@@ -382,7 +384,20 @@ A Cluster deployment MUST NOT run implicit destructive migrations on Pod boot. A
 
 A contract-ready upgrade MUST then run contract and raise `min_reader_version` after the rollout completes.
 
-On `SIGTERM`, a Cluster Space Pod MUST set `cluster_nodes.draining = true`, then checkpoint, close, and release its owned Spaces at a bounded rate to avoid thundering herds.
+On `SIGTERM`, a Cluster Space Pod MUST set `cluster_nodes.draining = true` and drain its owned Spaces concurrently up to bounded concurrency (16 at a time).
+
+Each draining Space waits up to 120 seconds for active Runs to finish the current single Model attempt or single Action without starting a new step or attempt. While held, the Space keeps serving requests. For each Space, the Pod MUST execute in strict order:
+
+1. Flush pending work and commit the drain checkpoint, due-now wakeup (when unfinished work remains), and `lease.release` in one fenced transaction (settling the due-now wakeup and lease release if the checkpoint fails).
+2. Remove the Space from the Pod's owned-Space map so subsequent requests for that Space answer bare `421 Misdirected Request`.
+3. Close client, Computer, and Viewer WebSockets for that Space with standard close code `1012` (`Service Restart`).
+4. Send a fire-and-forget internal wake through the Gateway when unfinished work remains so a new Owner resumes unattended Runs without waiting for a client or wakeup scan.
+
+After every owned Space is released, the Space Pod stops accepting new HTTP connections and lets short in-flight HTTP requests finish before exiting.
+
+On `SIGTERM`, Gateway and Host Pods mark themselves draining so `/readyz` answers `503` while `/healthz` stays `200`, stop accepting new HTTP connections, and let short in-flight HTTP requests finish.
+
+The Gateway then closes every upgraded WebSocket tunnel with a `1012` (`Service Restart`) close frame at a frame boundary before exiting, without appending a duplicate close frame if the Space already sent one.
 
 A Space refuses to start when `min_reader_version` is newer than its build's version, and the refusal names both versions. An older build refuses a record whose `min_reader_version` moved past it, so a downgrade needs the Operator's own backup.
 

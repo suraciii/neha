@@ -18,7 +18,10 @@ use serde_json::{Value, json};
 use crate::bot::run::{McpDiscoveryFailure, discover_server_tools, server_secret_set};
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::mcp::{MAX_UI_RESOURCE_URI, McpAnswer, McpClient, McpError, McpResource};
+use crate::mcp::{
+    MAX_UI_RESOURCE_URI, McpAnswer, McpClient, McpCredentialError, McpError, McpResource,
+    ResolvedMcpCredential, refresh_after_rejection,
+};
 use crate::state::McpServerView;
 
 use super::mcp::{
@@ -44,8 +47,10 @@ const MAX_APP_ARGUMENT_BYTES: usize = 64 * 1024;
 
 /// Why one relayed request could not complete.
 enum RelayFailure {
-    /// The server refused the credential; the client can connect an account.
+    /// The server refused the bearer; a refresh may fix it.
     AuthRequired,
+    /// The server refused the caller's authority; a refresh cannot fix it.
+    Forbidden,
     /// The server is unreachable, refused the launch, or broke the protocol.
     Unavailable,
 }
@@ -59,7 +64,7 @@ enum AppTools {
     /// make the server answer with a token the redaction does not know.
     Ready {
         tools: Vec<CachedTool>,
-        credential: Option<String>,
+        credential: ResolvedMcpCredential,
     },
     /// The server refused the caller's credential.
     AuthRequired,
@@ -76,7 +81,7 @@ pub(super) async fn mcp_app_call(
         AppTools::Ready { tools, credential } => (tools, credential),
         AppTools::AuthRequired => return Ok(auth_required(&view)),
     };
-    let secrets = server_secret_set(credential.as_deref(), &view);
+    let secrets = server_secret_set(&credential, &view);
     // Only a tool the server offers an app may run. A tool the Model alone
     // sees is refused like one that does not exist, so a client cannot widen
     // the server's declaration by naming a tool.
@@ -118,21 +123,27 @@ pub(super) async fn mcp_app_call(
         return Ok(read_outcome(confirmation));
     }
     validate_arguments(&arguments.arguments)?;
-    let answer = match relay_call(
+    let (answer, credential) = match relay_call(
         context,
         &view,
-        credential.as_deref(),
+        &credential,
+        account.id,
         &tool.name,
         &arguments.arguments,
     )
     .await
     {
-        Ok(answer) => answer,
-        Err(RelayFailure::AuthRequired) => return Ok(auth_required(&view)),
+        Ok((answer, credential)) => (answer, credential),
+        Err(RelayFailure::AuthRequired | RelayFailure::Forbidden) => {
+            return Ok(auth_required(&view));
+        }
         Err(RelayFailure::Unavailable) => {
             return Err(ApiError::unavailable(MCP_APP_UNAVAILABLE));
         }
     };
+    // The retry may have refreshed the access token: the answer is scrubbed
+    // with the credential the server actually received, not the stale one.
+    let secrets = server_secret_set(&credential, &view);
     // A block can hide the credential or connection metadata in bytes a text
     // scrubber cannot see (an image, an audio payload, a resource's blob,
     // `Other`, or `_meta`). The answer is refused whole rather than returned
@@ -170,7 +181,6 @@ pub(super) async fn mcp_app_resource(
         AppTools::Ready { credential, .. } => credential,
         AppTools::AuthRequired => return Ok(auth_required(&view)),
     };
-    let secrets = server_secret_set(credential.as_deref(), &view);
     // The relay serves the MCP Apps extension only: another scheme is no app
     // resource this Space reads, and an oversized URI is no declaration.
     if arguments.uri.len() > MAX_UI_RESOURCE_URI || !arguments.uri.starts_with("ui://") {
@@ -178,14 +188,18 @@ pub(super) async fn mcp_app_resource(
             "an app reads only a ui:// resource of a bounded length",
         ));
     }
-    let resource = match relay_resource(context, &view, credential.as_deref(), &arguments.uri).await
-    {
-        Ok(resource) => resource,
-        Err(RelayFailure::AuthRequired) => return Ok(auth_required(&view)),
-        Err(RelayFailure::Unavailable) => {
-            return Err(ApiError::unavailable(MCP_APP_UNAVAILABLE));
-        }
-    };
+    let (resource, credential) =
+        match relay_resource(context, &view, &credential, account.id, &arguments.uri).await {
+            Ok((resource, credential)) => (resource, credential),
+            Err(RelayFailure::AuthRequired | RelayFailure::Forbidden) => {
+                return Ok(auth_required(&view));
+            }
+            Err(RelayFailure::Unavailable) => {
+                return Err(ApiError::unavailable(MCP_APP_UNAVAILABLE));
+            }
+        };
+    // A refreshed token is what the server saw; scrub with it.
+    let secrets = server_secret_set(&credential, &view);
     // The app renders text; a resource of another encoding is no document it
     // can show, and its bytes may hide the credential behind an encoding the
     // literal redaction cannot see.
@@ -289,15 +303,26 @@ async fn app_tools(
         // The credential is the caller's own, or the Space's when the caller
         // has none. The Message's author and acting User are never consulted:
         // another account's credential must not answer this caller's request.
-        let credential = selected_mcp_credential(context.secrets, view.server, account.id)
-            .await
-            .map_err(ApiError::invalid_argument)?;
+        let credential = match selected_mcp_credential(
+            context.secrets,
+            context.oauth,
+            &context.config.mcp.oauth_clients,
+            context.config.policy.security.clone(),
+            view.server,
+            account.id,
+        )
+        .await
+        {
+            Ok(credential) => credential,
+            Err(McpCredentialError::AuthRequired) => return Ok(AppTools::AuthRequired),
+            Err(_) => return Err(ApiError::unavailable(MCP_APP_UNAVAILABLE)),
+        };
         // A cached declaration list belongs to the credential that discovered
         // it. A rotation replaces the credential; the declarations must be
         // discovered again rather than applying one account's visibility and
         // destructive hints to another account's call.
         if context.mcp_tools.generation() == generation
-            && discovered_with.as_deref() == credential.as_deref()
+            && discovered_with.as_deref() == credential.token()
         {
             return Ok(AppTools::Ready { tools, credential });
         }
@@ -315,7 +340,9 @@ async fn app_tools(
         view,
         &CommandMcp {
             blobs: context.blobs,
-            security: context.config.policy.security,
+            security: context.config.policy.security.clone(),
+            oauth: context.oauth,
+            deployment: &context.config.mcp.oauth_clients,
         },
     )
     .await;
@@ -325,15 +352,18 @@ async fn app_tools(
             // its answer; a Vault write after the discovery cannot make the
             // server receive a token the redaction does not know.
             let credential = discovered.credential.clone();
-            let secrets = server_secret_set(credential.as_deref(), view);
+            let secrets = server_secret_set(&credential, view);
             let tools: Vec<CachedTool> = discovered
                 .tools
                 .iter()
                 .map(|tool| cached_tool(tool, &secrets))
                 .collect();
-            context
-                .mcp_tools
-                .put_tools(key, generation, tools.clone(), credential.clone());
+            context.mcp_tools.put_tools(
+                key,
+                generation,
+                tools.clone(),
+                credential.token().map(str::to_owned),
+            );
             Ok(AppTools::Ready { tools, credential })
         }
         Err(McpDiscoveryFailure::AuthRequired) => Ok(AppTools::AuthRequired),
@@ -348,15 +378,33 @@ async fn app_tools(
 async fn relay_call(
     context: &CommandContext<'_>,
     view: &McpServerView,
-    credential: Option<&str>,
+    credential: &ResolvedMcpCredential,
+    acting: Id,
     tool: &str,
     arguments: &Value,
-) -> Result<McpAnswer, RelayFailure> {
+) -> Result<(McpAnswer, ResolvedMcpCredential), RelayFailure> {
     match view.transport() {
         McpTransport::StreamableHttp => {
-            let mut client = http_client(context, view, credential)?;
-            client.open().await.map_err(http_failure)?;
-            client.call(tool, arguments).await.map_err(http_failure)
+            match http_call(context, view, credential.token(), tool, arguments).await {
+                Ok(answer) => Ok((answer, credential.clone())),
+                Err(RelayFailure::AuthRequired) if credential.is_oauth() => {
+                    let refreshed = refresh_after_rejection(
+                        context.secrets,
+                        context.oauth,
+                        view.server,
+                        acting,
+                        context.config.policy.security.clone(),
+                        &context.config.mcp.oauth_clients,
+                        credential,
+                    )
+                    .await
+                    .map_err(|_| RelayFailure::AuthRequired)?;
+                    let answer =
+                        http_call(context, view, refreshed.token(), tool, arguments).await?;
+                    Ok((answer, refreshed))
+                }
+                Err(error) => Err(error),
+            }
         }
         McpTransport::Stdio => {
             // One budget covers the launch, the handshake, and the call: a
@@ -364,7 +412,7 @@ async fn relay_call(
             let deadline = StdioDeadline::after(STDIO_CALL_TIMEOUT);
             let called = deadline
                 .run(async {
-                    let mut client = stdio_client(context, view, credential).await?;
+                    let mut client = stdio_client(context, view, credential.token()).await?;
                     client.open().await.map_err(|_| RelayFailure::Unavailable)?;
                     client
                         .call(tool, arguments.clone())
@@ -373,7 +421,8 @@ async fn relay_call(
                 })
                 .await;
             match called {
-                Ok(result) => result,
+                Ok(Ok(answer)) => Ok((answer, credential.clone())),
+                Ok(Err(error)) => Err(error),
                 Err(_) => Err(RelayFailure::Unavailable),
             }
         }
@@ -384,14 +433,31 @@ async fn relay_call(
 async fn relay_resource(
     context: &CommandContext<'_>,
     view: &McpServerView,
-    credential: Option<&str>,
+    credential: &ResolvedMcpCredential,
+    acting: Id,
     uri: &str,
-) -> Result<McpResource, RelayFailure> {
+) -> Result<(McpResource, ResolvedMcpCredential), RelayFailure> {
     match view.transport() {
         McpTransport::StreamableHttp => {
-            let mut client = http_client(context, view, credential)?;
-            client.open().await.map_err(http_failure)?;
-            client.read_resource(uri).await.map_err(http_failure)
+            match http_read(context, view, credential.token(), uri).await {
+                Ok(resource) => Ok((resource, credential.clone())),
+                Err(RelayFailure::AuthRequired) if credential.is_oauth() => {
+                    let refreshed = refresh_after_rejection(
+                        context.secrets,
+                        context.oauth,
+                        view.server,
+                        acting,
+                        context.config.policy.security.clone(),
+                        &context.config.mcp.oauth_clients,
+                        credential,
+                    )
+                    .await
+                    .map_err(|_| RelayFailure::AuthRequired)?;
+                    let resource = http_read(context, view, refreshed.token(), uri).await?;
+                    Ok((resource, refreshed))
+                }
+                Err(error) => Err(error),
+            }
         }
         McpTransport::Stdio => {
             // The same one budget a call gets: a read launched past the
@@ -399,7 +465,7 @@ async fn relay_resource(
             let deadline = StdioDeadline::after(STDIO_CALL_TIMEOUT);
             let read = deadline
                 .run(async {
-                    let mut client = stdio_client(context, view, credential).await?;
+                    let mut client = stdio_client(context, view, credential.token()).await?;
                     client.open().await.map_err(|_| RelayFailure::Unavailable)?;
                     client
                         .read_resource(uri)
@@ -408,7 +474,8 @@ async fn relay_resource(
                 })
                 .await;
             match read {
-                Ok(result) => result,
+                Ok(Ok(resource)) => Ok((resource, credential.clone())),
+                Ok(Err(error)) => Err(error),
                 Err(_) => Err(RelayFailure::Unavailable),
             }
         }
@@ -425,9 +492,34 @@ fn http_client(
     credential: Option<&str>,
 ) -> Result<McpClient, RelayFailure> {
     let url = view.url.as_deref().ok_or(RelayFailure::Unavailable)?;
-    McpClient::new(url, credential, context.config.policy.security)
+    McpClient::new(url, credential, context.config.policy.security.clone())
         .map(|client| client.with_headers(&view.headers))
         .map_err(|_| RelayFailure::Unavailable)
+}
+
+/// Opens one HTTP client and calls one app-visible tool.
+async fn http_call(
+    context: &CommandContext<'_>,
+    view: &McpServerView,
+    credential: Option<&str>,
+    tool: &str,
+    arguments: &Value,
+) -> Result<McpAnswer, RelayFailure> {
+    let mut client = http_client(context, view, credential)?;
+    client.open().await.map_err(http_failure)?;
+    client.call(tool, arguments).await.map_err(http_failure)
+}
+
+/// Opens one HTTP client and reads one `ui://` resource.
+async fn http_read(
+    context: &CommandContext<'_>,
+    view: &McpServerView,
+    credential: Option<&str>,
+    uri: &str,
+) -> Result<McpResource, RelayFailure> {
+    let mut client = http_client(context, view, credential)?;
+    client.open().await.map_err(http_failure)?;
+    client.read_resource(uri).await.map_err(http_failure)
 }
 
 /// Starts the stdio client one relayed request uses.
@@ -457,9 +549,10 @@ async fn stdio_client(
 /// fixed unavailability, because a transport error can name an address.
 fn http_failure(error: McpError) -> RelayFailure {
     match error {
-        McpError::NotConnected { status } if status == 401 || status == 403 => {
-            RelayFailure::AuthRequired
-        }
+        McpError::NotConnected { status: 401 } => RelayFailure::AuthRequired,
+        // A 403 is an authority decision, not a spent token: refreshing would
+        // repeat the same refusal with a credential the server never lacked.
+        McpError::NotConnected { status: 403 } => RelayFailure::Forbidden,
         McpError::Unreachable(_) | McpError::Protocol(_) | McpError::NotConnected { .. } => {
             RelayFailure::Unavailable
         }

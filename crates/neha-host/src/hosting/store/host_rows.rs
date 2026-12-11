@@ -298,7 +298,7 @@ impl_security_rows!(
 
 /// The passkey limit in the database's integer range.
 pub(crate) fn passkey_limit() -> i64 {
-    i64::try_from(neha_space::identity::MAX_PASSKEYS).unwrap_or(i64::MAX)
+    i64::try_from(crate::passkey::MAX_PASSKEYS).unwrap_or(i64::MAX)
 }
 
 /// Maps the insert-and-count observation onto the caller's error contract.

@@ -40,9 +40,11 @@ Losing the last `Read` Grant removes access at once. Regaining access reads the 
 
 ## Group context
 
-A Bot in a Group MAY read the Group's other Threads and search its history through read-only tools bound to that Group. A Board Task's work log is one of those Threads.
+A Bot in a Group MAY read the Group's other Threads and search its history through read-only tools bound to that Group.
 
 A Group tool reads the latest record when it runs and never another Group. An answer enters the Bot's context as data, and losing `Read` ends access on the next call.
+
+A Group works without a Board by default. A User or Bot MAY open a standalone [Board](../../board/product.md) or promote a Group Thread Root onto an active Board they can post to. Promotion seeds a new Board Task and Board Thread with a read-only back-reference while leaving the Group under Group Grants.
 
 ## Canvas
 
@@ -50,7 +52,7 @@ A Group has one Canvas: a Markdown document of at most 64 KiB for shared goals, 
 
 Every write names the revision it read. A write whose revision is stale is refused with the current revision and last writer, and nothing is overwritten silently.
 
-A Subagent reads the Canvas and never edits it. Search covers its text, and an attached Board shares the Group's Canvas.
+A Subagent reads the Canvas and never edits it. Search covers its text.
 
 ## Addressing
 
@@ -130,3 +132,4 @@ Deletion keeps the append-only record and File bytes for audit, but no client ca
 ## Gaps
 
 - Group memory and Group compaction are available; Group Page sharing controls are not implemented yet.
+- Promoting a Group Thread Root onto a standalone Board is not yet implemented; Boards currently attach directly to Groups.

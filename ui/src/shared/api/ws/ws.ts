@@ -232,6 +232,9 @@ const ARGUMENT_COMMAND_NAMES = [
   "mcp_app_call",
   "mcp_app_resource",
   "mcp_connect",
+  "mcp_oauth_info",
+  "mcp_oauth_client_set",
+  "mcp_oauth_client_clear",
   "mcp_sign_in_start",
   "mcp_sign_in_status",
   "mcp_sign_in_finish",
@@ -383,6 +386,9 @@ export class Commands {
   // Whether the next scheduled attempt probes the session before connecting.
   // A socket that closed before greeting is ambiguous, and the probe settles it.
   private reconnectProbe = false;
+  // True from when a lost connection schedules recovery until a replacement
+  // socket finishes hello + subscribe + resend (or the session ends).
+  private reconnecting = false;
   private closed = false;
   // The Space refused this client's session, so the page signs in again rather
   // than reconnecting: a refused session never comes back on its own.
@@ -402,8 +408,6 @@ export class Commands {
   // A second reader of the same connection state, for the reconnect notice. It
   // is additive: the runtime keeps `onConnectionChange`, which renews its lease.
   onConnectionState: ((connected: boolean) => void) | null = null;
-  // The release of the client build the Space serves, from every hello.
-  onHello: ((release: string | null) => void) | null = null;
   // A connected Computer's live capabilities or permissions changed. This is
   // ephemeral and carries no record cursor.
   onComputerChanged: ((computer: string) => void) | null = null;
@@ -439,11 +443,8 @@ export class Commands {
     this.setConnected(false);
     this.following = null;
     this.reconnectAttempt = 0;
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    this.reconnectProbe = false;
+    this.clearReconnectTimer();
+    this.reconnecting = false;
     // A command waiting for a hello must not wait for a socket that is going.
     this.rejectHello(new ProtocolError("closed", "The Space connection is closed."));
     this.socket?.close();
@@ -499,27 +500,90 @@ export class Commands {
     if (this.authLost) {
       throw new ProtocolError("unauthorized", "The Space ended this session.");
     }
-    await this.ensureConnected();
-    const socket = this.socket;
-    if (!socket || socket.readyState !== WebSocket.OPEN) {
-      throw new ProtocolError("closed", "The Space connection is not open.");
-    }
-    // A socket that is merely OPEN has not greeted the Space yet; the hello
-    // promise is rejected by the close that would end this wait.
-    await this.hello;
-    if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) {
-      throw new ProtocolError("closed", "The Space connection is not open.");
-    }
     const id = commandId ?? uuidv7();
     const idempotent = options?.idempotent ?? true;
+    const certainOnFrameError = options?.certainOnFrameError === true;
+    // Serialize once: these bytes are both what leaves now and what is
+    // repeated after a reconnect, even if the caller reuses its object.
+    const frame = JSON.stringify(commandFrame(id, name, args));
+    // During an active disconnect or reconnect window, an idempotent command
+    // enters the pending queue immediately and rides the scheduled reconnect
+    // (delivered after hello + subscribe) instead of bypassing backoff/jitter.
+    const shouldQueue =
+      idempotent &&
+      (this.reconnecting ||
+        (this.following !== null &&
+          this.connecting === null &&
+          (this.socket === null || this.socket.readyState !== WebSocket.OPEN)));
+    if (shouldQueue) {
+      return this.queueCommand(id, frame, timeoutMs, idempotent, certainOnFrameError);
+    }
+    let socket = this.socket;
+    if (!this.connected || !socket || socket.readyState !== WebSocket.OPEN) {
+      await this.ensureConnected();
+      socket = this.socket;
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        throw new ProtocolError("closed", "The Space connection is not open.");
+      }
+      // A socket that is merely OPEN has not greeted the Space yet; the hello
+      // promise is rejected by the close that would end this wait.
+      await this.hello;
+      if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) {
+        throw new ProtocolError("closed", "The Space connection is not open.");
+      }
+    }
+    return this.dispatchCommand(socket, id, frame, timeoutMs, idempotent, certainOnFrameError);
+  }
+
+  private queueCommand(
+    id: string,
+    frame: string,
+    timeoutMs: number,
+    idempotent: boolean,
+    certainOnFrameError: boolean,
+  ): Promise<unknown> {
     return new Promise<unknown>((resolve, reject) => {
       const timer = window.setTimeout(() => {
+        const entry = this.pending.get(id);
         this.pending.delete(id);
-        reject(new ProtocolError("timeout", "The Space did not answer in time.", false));
+        reject(
+          new ProtocolError("timeout", "The Space did not answer in time.", entry?.sentOn === null),
+        );
       }, timeoutMs);
-      // Serialize once: these bytes are both what leaves now and what is
-      // repeated after a reconnect, even if the caller reuses its object.
-      const frame = JSON.stringify(commandFrame(id, name, args));
+      this.pending.set(id, {
+        resolve,
+        reject,
+        timer,
+        frame,
+        idempotent,
+        sentOn: null,
+        certainOnFrameError,
+      });
+      if (
+        !this.reconnecting &&
+        (this.socket === null || this.socket.readyState === WebSocket.CLOSED)
+      ) {
+        this.scheduleReconnect(false);
+      }
+    });
+  }
+
+  private dispatchCommand(
+    socket: WebSocket,
+    id: string,
+    frame: string,
+    timeoutMs: number,
+    idempotent: boolean,
+    certainOnFrameError: boolean,
+  ): Promise<unknown> {
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        const entry = this.pending.get(id);
+        this.pending.delete(id);
+        reject(
+          new ProtocolError("timeout", "The Space did not answer in time.", entry?.sentOn === null),
+        );
+      }, timeoutMs);
       this.pending.set(id, {
         resolve,
         reject,
@@ -527,7 +591,7 @@ export class Commands {
         frame,
         idempotent,
         sentOn: socket,
-        certainOnFrameError: options?.certainOnFrameError === true,
+        certainOnFrameError,
       });
       try {
         socket.send(frame);
@@ -590,9 +654,20 @@ export class Commands {
     }
     if (this.connecting) return this.connecting;
 
+    // Starting a new connection supersedes any earlier backoff timer so a
+    // later disconnect never inherits a stale delay.
+    this.clearReconnectTimer();
+
     const connecting = new Promise<void>((resolve, reject) => {
       const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-      const socket = new WebSocket(`${scheme}//${location.host}/api/socket`);
+      let socket: WebSocket;
+      try {
+        socket = new WebSocket(`${scheme}//${location.host}/api/socket`);
+      } catch (error) {
+        this.reconnecting = false;
+        reject(error);
+        return;
+      }
       this.socket = socket;
       let settled = false;
       // Whether the Space answered hello on this socket. An error before it
@@ -606,6 +681,7 @@ export class Commands {
         if (settled) return;
         settled = true;
         window.clearTimeout(timer);
+        this.reconnecting = false;
         this.setConnected(true);
         resolve();
       };
@@ -668,6 +744,7 @@ export class Commands {
             "primary_bot",
             "presence",
             "standing_work",
+            "mcp_oauth_client",
             "computer_changes",
             "model_metadata",
             "model_metadata_fields",
@@ -692,12 +769,11 @@ export class Commands {
               greeted = true;
               // The session is back: the next loss starts a fresh, short retry.
               this.reconnectAttempt = 0;
-              this.reconnectProbe = false;
+              this.clearReconnectTimer();
               this.helloReject = null;
               this.serverVersion = frame.version ?? null;
               this.subscribeTail =
                 Array.isArray(frame.capabilities) && frame.capabilities.includes("subscribe_tail");
-              this.onHello?.(frame.release ?? null);
               helloResolve();
             } else if (frame?.type === "protocol_error") {
               socket.removeEventListener("message", onHello);
@@ -716,8 +792,8 @@ export class Commands {
         });
         this.helloReject = rejectHello;
         this.hello.then(() => {
-          if (this.socket !== socket) {
-            fail(new ProtocolError("closed", "A newer Space connection replaced this one."));
+          if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) {
+            fail(new ProtocolError("closed", "The Space connection closed before resuming."));
             return;
           }
           try {
@@ -733,6 +809,15 @@ export class Commands {
             // A write to a closing socket ends this session; the close handler
             // schedules the next attempt, which resubscribes and repeats the
             // commands that are still pending.
+            fail(
+              new ProtocolError(
+                "closed",
+                "The Space connection closed while resuming the session.",
+              ),
+            );
+            return;
+          }
+          if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) {
             fail(
               new ProtocolError(
                 "closed",
@@ -931,6 +1016,8 @@ export class Commands {
   private markOutdated(error: ProtocolError): void {
     if (this.outdated !== null || error.code !== "unsupported_version") return;
     this.outdated = error;
+    this.clearReconnectTimer();
+    this.reconnecting = false;
     this.onOutdated?.(error.release);
   }
 
@@ -939,8 +1026,18 @@ export class Commands {
   private refuseSession(): void {
     const first = !this.authLost;
     this.authLost = true;
+    this.clearReconnectTimer();
+    this.reconnecting = false;
     this.rejectAll(new ProtocolError("unauthorized", "The Space ended this session."));
     if (first) this.onUnauthorized?.();
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectProbe = false;
   }
 
   // Schedules the one connection attempt the client keeps. A socket that never
@@ -948,8 +1045,15 @@ export class Commands {
   // attempt asks the authenticated route first. Probing there instead of on
   // every close keeps an outage at one request per attempt, not two.
   private scheduleReconnect(probe: boolean): void {
-    if (this.closed || this.authLost || this.outdated !== null) return;
-    if (!this.following && !this.hasResendable()) return;
+    if (this.closed || this.authLost || this.outdated !== null) {
+      this.reconnecting = false;
+      return;
+    }
+    if (!this.following && !this.hasResendable()) {
+      this.reconnecting = false;
+      return;
+    }
+    this.reconnecting = true;
     if (this.reconnectTimer !== null) {
       // The attempt already scheduled keeps its delay; it only learns that the
       // session is ambiguous too.
@@ -962,18 +1066,35 @@ export class Commands {
       this.reconnectTimer = null;
       const shouldProbe = this.reconnectProbe;
       this.reconnectProbe = false;
-      if (this.closed || this.authLost || this.outdated !== null) return;
+      if (this.closed || this.authLost || this.outdated !== null) {
+        this.reconnecting = false;
+        return;
+      }
+      if (!this.following && !this.hasResendable()) {
+        this.reconnecting = false;
+        return;
+      }
       const connect = () => {
-        // A failed attempt schedules the next one from its close handler; this
-        // catch only covers a socket the browser refuses to construct.
-        void this.ensureConnected().catch(() => this.scheduleReconnect(false));
+        // A constructed socket schedules the next attempt from its close
+        // handler (with the right session-probe flag). Only a socket the
+        // browser refused to construct never emits close.
+        void this.ensureConnected().catch(() => {
+          if (this.socket === null) this.scheduleReconnect(false);
+        });
       };
       if (!shouldProbe) {
         connect();
         return;
       }
       void this.probeRefusedSession().then((refused) => {
-        if (this.closed || this.authLost || this.outdated !== null) return;
+        if (this.closed || this.authLost || this.outdated !== null) {
+          this.reconnecting = false;
+          return;
+        }
+        if (!this.following && !this.hasResendable()) {
+          this.reconnecting = false;
+          return;
+        }
         if (refused) this.refuseSession();
         else connect();
       });
@@ -1011,11 +1132,13 @@ export class Commands {
   // not sent twice. A throwing send propagates to the hello handler, which
   // fails the socket through the regular close path.
   private resendPending(socket: WebSocket): void {
-    if (socket.readyState !== WebSocket.OPEN) return;
+    if (socket.readyState !== WebSocket.OPEN) {
+      throw new Error("The Space connection is not open.");
+    }
     for (const pending of this.pending.values()) {
       if (!pending.idempotent || pending.sentOn === socket) continue;
-      pending.sentOn = socket;
       socket.send(pending.frame);
+      pending.sentOn = socket;
     }
   }
 
@@ -1036,16 +1159,17 @@ export class Commands {
   }
 
   private rejectAll(error: Error): void {
-    // Every command still pending here was dispatched and its answer was lost,
-    // so its outcome is uncertain: the Space may have recorded it.
-    const lost =
+    // A pending command that was dispatched may already have been recorded by
+    // the Space (uncertain); one that was only queued while disconnected never
+    // left the client (certain).
+    const makeError = (certain: boolean) =>
       error instanceof ProtocolError
-        ? new ProtocolError(error.code, error.message, false, error.release)
-        : new ProtocolError("closed", error.message, false);
+        ? new ProtocolError(error.code, error.message, certain, error.release)
+        : new ProtocolError("closed", error.message, certain);
     for (const [id, pending] of this.pending) {
       this.pending.delete(id);
       window.clearTimeout(pending.timer);
-      pending.reject(lost);
+      pending.reject(makeError(pending.sentOn === null));
     }
   }
 }
