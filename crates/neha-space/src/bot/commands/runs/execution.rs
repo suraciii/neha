@@ -270,17 +270,10 @@ pub(crate) async fn finish_quiet_run(
         plane: Some(Arc::clone(plane)),
     };
     // A quiet check reads no history: its own shell result taints it while it
-    // runs, and a recorded Action rebuilds that from the record.
-    let (tainted, externally_tainted) = match state.read() {
-        Ok(state) => match state.runs.get(&pending.run) {
-            Some(run) => (
-                crate::bot::run::auto_review::run_tainted(&state, run),
-                crate::bot::run::auto_review::run_externally_tainted(&state, run),
-            ),
-            None => (false, false),
-        },
-        Err(_) => (true, true),
-    };
+    // runs, and a recorded Action rebuilds that from the record. The record
+    // read happens after the lock is released, so no read guard crosses the
+    // await.
+    let tainted = crate::bot::run::auto_review::run_tainted(store, state, pending.run).await;
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -296,7 +289,6 @@ pub(crate) async fn finish_quiet_run(
         trusted_mcp_servers: std::collections::HashSet::new(),
         trusted_mcp_servers_loaded: false,
         tainted,
-        externally_tainted,
         frozen_instruction: None,
         instruction_refresh: false,
     };
@@ -478,6 +470,9 @@ async fn finish_quiet_terminal(
     succeeded: bool,
     error: &str,
 ) -> Result<Finished, ApiError> {
+    // The recorded Actions rebuild the taint this quiet check already read;
+    // the end persists it so a child delivery cannot launder it.
+    let tainted = crate::bot::run::auto_review::run_tainted(store, state, pending.run).await;
     let _gate = runs.gate(pending.bot.id).await;
     if !run_is_active(state, pending.run)? {
         return Ok(Finished::Cancelled);
@@ -494,6 +489,7 @@ async fn finish_quiet_terminal(
         None,
         neha::usage::Usage::default(),
         (!succeeded).then(|| error.to_owned()),
+        Some(tainted),
     );
     let appended = crate::commit::append(
         store,
@@ -514,6 +510,9 @@ async fn finish_quiet_cancelled(
     runs: &RunQueue,
     error: &str,
 ) -> Result<Finished, ApiError> {
+    // The recorded Actions rebuild the taint this quiet check already read;
+    // the end persists it so a child delivery cannot launder it.
+    let tainted = crate::bot::run::auto_review::run_tainted(store, state, pending.run).await;
     let _gate = runs.gate(pending.bot.id).await;
     if !run_is_active(state, pending.run)? {
         return Ok(Finished::Cancelled);
@@ -526,6 +525,7 @@ async fn finish_quiet_cancelled(
         None,
         neha::usage::Usage::default(),
         Some(error.to_owned()),
+        Some(tainted),
     );
     let appended = crate::commit::append(
         store,
@@ -784,7 +784,7 @@ pub(crate) async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, &pending, outcome, runs).await;
+                return finish_completion(store, state, &pending, outcome, runs, None).await;
             }
             let hosted = kind.as_deref() == Some("hosted");
             let owner = computer_view
@@ -818,7 +818,7 @@ pub(crate) async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, &pending, outcome, runs).await;
+                return finish_completion(store, state, &pending, outcome, runs, None).await;
             }
             // The sandbox sees the whole Computer Workspace at /workspace,
             // so Bots on the same Computer share its files. The run starts in
@@ -830,7 +830,7 @@ pub(crate) async fn finish_run_with(
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
                 };
-                return finish_completion(store, state, &pending, outcome, runs).await;
+                return finish_completion(store, state, &pending, outcome, runs, None).await;
             };
             let workspace = plane
                 .runtime
@@ -866,7 +866,7 @@ pub(crate) async fn finish_run_with(
                         usage: neha::usage::Usage::default(),
                         succeeded: false,
                     };
-                    return finish_completion(store, state, &pending, outcome, runs).await;
+                    return finish_completion(store, state, &pending, outcome, runs, None).await;
                 }
             }
         }

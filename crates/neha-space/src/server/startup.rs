@@ -2289,6 +2289,7 @@ async fn fail_interrupted(
             Some(message),
             usage,
             Some(error.clone()),
+            run.tainted,
         ),
     ];
     let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);

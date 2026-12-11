@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::bot::run::RunDeps;
 use crate::bot::run::journal::{ReasoningRedactor, RunLog};
 use crate::model::{ChatMessage, ChatRequest, ChatRole};
-use crate::state::{MessageView, ModelView, ProviderView, RunView, State};
+use crate::state::{ModelView, ProviderView, RunView, State};
 
 /// The longest User Message text one review reads.
 const MAX_USER_MESSAGE_CHARS: usize = 2_000;
@@ -216,125 +216,297 @@ pub(crate) fn action_taints(tool: &str, server: Option<Id>) -> bool {
         || neha_loop::tools::is_screen(tool)
 }
 
-/// Returns whether a recorded Action or Subagent delivery already read
-/// external untrusted text outside the Conversation itself.
+/// The prior turns one Subagent continuation reads in its private history.
+struct SubagentTurns {
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    subagent: Id,
+    /// The current Run's queue cursor; an earlier turn has a smaller one.
+    before: neha::seq::Seq,
+    /// Every earlier turn Hot still holds, with its durable flag. The record
+    /// must return each of these ids too: a query that misses one cannot be
+    /// trusted to enumerate the turns that left Hot.
+    hot: std::collections::HashMap<Id, Option<bool>>,
+}
+
+/// The evidence a Hot scan could not decide and the record must answer.
+struct ColdTaint {
+    /// Consumed deliveries: a Run that is missing or is not `Some(false)`
+    /// taints.
+    flags: Vec<Id>,
+    /// Prior turns of one Subagent, enumerated from the record.
+    turns: Option<SubagentTurns>,
+}
+
+/// What a taint scan decided from Hot state alone.
+enum TaintScan {
+    /// The recorded evidence already decides the answer.
+    Known(bool),
+    /// Part of the evidence left Hot; the record decides it.
+    Cold(ColdTaint),
+}
+
+/// Returns whether a Run begins with untrusted text already read.
 ///
-/// Silent compaction Note flush skips whenever this is true so external tool
-/// output or Subagent text cannot persist into L0 memory without review.
-pub(crate) fn run_externally_tainted(state: &crate::state::State, run: &RunView) -> bool {
-    run.actions
+/// A Run is tainted only by external untrusted text: a finished Action that
+/// read a server, shell, file, skill script, screen, or app; a Watcher trigger
+/// whose command output reaches the Run; a Subagent's delivery or detail read
+/// that carried a tainted child, or a continuation turn that reads an earlier
+/// tainted turn's text; and the end of a Run that already recorded its answer.
+/// Space-internal Messages, Group history, and Canvas are a trusted circle and
+/// never taint it. A Run missing from Hot or an unreadable record fails closed
+/// to tainted, so a restart cannot launder a tainted Run.
+pub(crate) async fn run_tainted(
+    store: &crate::store::ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    run: Id,
+) -> bool {
+    let scan = match state.read() {
+        Ok(state) => state
+            .runs
+            .get(&run)
+            .map(|view| scan_hot_taint(&state, view)),
+        Err(_) => None,
+    };
+    resolve_scan(&store.reader(), scan).await
+}
+
+/// Returns whether a replayed [`crate::state::State`] marks one Run tainted.
+///
+/// A replay has no Hot projection around it, so this reads the same rule with
+/// a record reader for any evidence that is not resident.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn run_tainted_with(
+    reader: &crate::store::StoreReader,
+    state: &crate::state::State,
+    run: Id,
+) -> bool {
+    let scan = state.runs.get(&run).map(|view| scan_hot_taint(state, view));
+    resolve_scan(reader, scan).await
+}
+
+/// Returns whether one Run in a Hot-only [`crate::state::State`] is tainted.
+///
+/// Unit tests replay raw events without a store. Evidence that left Hot fails
+/// closed, the same answer an unreadable record gives.
+#[cfg(test)]
+pub(crate) fn run_tainted_hot(state: &crate::state::State, run: Id) -> bool {
+    match state.runs.get(&run).map(|view| scan_hot_taint(state, view)) {
+        Some(TaintScan::Known(tainted)) => tainted,
+        Some(TaintScan::Cold(_)) | None => true,
+    }
+}
+
+/// Reads the recorded evidence for one Run.
+fn scan_hot_taint(state: &crate::state::State, run: &RunView) -> TaintScan {
+    if run.tainted == Some(true) {
+        return TaintScan::Known(true);
+    }
+    let mut tainted = false;
+    let mut cold = ColdTaint {
+        flags: Vec::new(),
+        turns: None,
+    };
+    // A Watcher trigger Run's own persisted command marks it: the fire derives
+    // that command from the quiet check it ran. No other row and no prompt
+    // text is read, so a projection gap cannot make a Watcher Run look like a
+    // Schedule Run.
+    if watcher_trigger(run) {
+        tainted = true;
+    }
+    // A Subagent continuation turn reads the private history the earlier turns
+    // left: its input, their answers, and their placeholders. A tainted earlier
+    // turn therefore taints the continuation even when it calls no tool.
+    if let Some(subagent) = run.subagent {
+        let mut hot = std::collections::HashMap::new();
+        for prior in state.runs.values().filter(|other| {
+            other.subagent == Some(subagent)
+                && other.chat == run.chat
+                && other.bot == run.bot
+                && other.acting == run.acting
+                && other.seq < run.seq
+                && (other.input.is_some() || other.result.is_some() || other.status.is_terminal())
+        }) {
+            hot.insert(prior.id, prior.tainted);
+            if prior.tainted != Some(false) {
+                tainted = true;
+            }
+        }
+        cold.turns = Some(SubagentTurns {
+            chat: run.chat,
+            bot: run.bot,
+            acting: run.acting,
+            subagent,
+            before: run.seq,
+            hot,
+        });
+    }
+    if run
+        .actions
         .iter()
         .any(|action| action.finished && action_taints(&action.tool, action.server))
-        // A reply that read a Subagent's answer read text this Run did not
-        // write. The reply keeps the delivered child ids, so the taint
-        // survives a restart after the child left Hot.
-        || state
-            .run_replies(run.id)
-            .iter()
-            .any(|reply| !reply.consumed_deliveries.is_empty())
-        // Reading one Subagent's detail answers with its output or error,
-        // which is text the parent Run did not write. That answer is recorded
-        // outside the delivery path, so the reply and its recorded answer are
-        // what rebuild the taint after a restart.
-        || state.run_replies(run.id).iter().any(|reply| {
-            reply.calls.iter().any(|call| {
-                call.server.is_none()
-                    && call.tool == neha_loop::tools::SUBAGENT_LIST
-                    && call
-                        .arguments
-                        .get("subagent")
-                        .is_some_and(|subagent| !subagent.is_null())
-                    && state
+    {
+        tainted = true;
+    }
+    for reply in state.run_replies(run.id) {
+        // A detail read answers with the child's output or error. A plain list
+        // and a definite "no such Subagent" refusal carry no external text; a
+        // detail answer whose durable flag is missing fails closed.
+        for call in &reply.calls {
+            if call.server.is_none()
+                && call.tool == neha_loop::tools::SUBAGENT_LIST
+                && call
+                    .arguments
+                    .get("subagent")
+                    .is_some_and(|subagent| !subagent.is_null())
+            {
+                // `None` is an unanswered call and `Some(None)` an answer that
+                // is not a detail (a list or a definite refusal): neither
+                // carries external text. A detail read carries its child's
+                // durable flag, and a detail answer written before the flag
+                // existed parses as tainted.
+                if matches!(
+                    state
                         .subagent_answers
                         .get(&(run.id, reply.step, call.call.clone()))
-                        .is_some_and(|answer| subagent_detail_answer(answer))
-            })
-        })
-}
-
-/// Returns whether one recorded `subagent_list` answer is a detail read.
-///
-/// A detail read answers with the Subagent's output or error. A plain list
-/// keeps its per-Subagent summaries and has no detail answer, so it does not
-/// taint the Run.
-fn subagent_detail_answer(answer: &str) -> bool {
-    serde_json::from_str::<Value>(answer)
-        .is_ok_and(|value| value.get("subagent").is_some() && value.get("output").is_some())
-}
-
-/// Returns whether a recorded Action, Group/Canvas read, or delivery already
-/// read untrusted text.
-///
-/// A resumed Run rebuilds this answer from its recorded Actions, recorded
-/// tool calls, and Subagent deliveries, so a restart cannot launder a tainted
-/// Run and a 1:1 memory payload never causes a substring false positive.
-pub(crate) fn run_tainted(state: &crate::state::State, run: &RunView) -> bool {
-    run_externally_tainted(state, run)
-        || state
-            .memory_answers
-            .iter()
-            .filter(|((answer_run, _, _), _)| *answer_run == run.id)
-            .any(|((_, step, call), answer)| {
-                memory_call_taints(state, run, *step, call).unwrap_or_else(|| {
-                    canvas_read_answer(answer)
-                        || answer.to_ascii_lowercase().contains("\"scope\":\"group\"")
-                })
-            })
-}
-
-/// Whether one recorded memory/history tool call read text another member may
-/// have written.
-///
-/// Looks up the recorded tool name in `RunReply.calls` so answer text itself
-/// is never matched by substring: `load_mcp_tools`, `remember`, `forget`, and
-/// `list_memories` never taint the Run, while Canvas reads, Group tools, and
-/// Group `search_history`/`read_history` calls do.
-fn memory_call_taints(
-    state: &crate::state::State,
-    run: &RunView,
-    step: u32,
-    call: &str,
-) -> Option<bool> {
-    let group = state.groups.contains_key(&run.chat);
-    for reply in state.run_replies(run.id) {
-        if reply.step != step {
-            continue;
+                        .map(|answer| subagent_detail_taint(answer)),
+                    Some(Some(true))
+                ) {
+                    tainted = true;
+                }
+            }
         }
-        if let Some(recorded) = reply
-            .calls
-            .iter()
-            .find(|recorded| recorded.call == call && recorded.server.is_none())
-        {
-            return Some(
-                matches!(
-                    recorded.tool.as_str(),
-                    neha_loop::tools::CANVAS_READ
-                        | neha_loop::tools::GROUP_READ
-                        | neha_loop::tools::GROUP_SEARCH
-                ) || (group
-                    && matches!(
-                        recorded.tool.as_str(),
-                        neha_loop::tools::SEARCH_HISTORY | neha_loop::tools::READ_HISTORY
-                    )),
-            );
+        // A reply that read a delivery read text this Run did not write when
+        // that child's durable flag is not clean. The reply keeps the child
+        // ids, so the taint survives the child leaving Hot.
+        for child in &reply.consumed_deliveries {
+            match state.runs.get(child) {
+                Some(view) if view.tainted != Some(false) => tainted = true,
+                Some(_) => {}
+                None => cold.flags.push(*child),
+            }
         }
     }
-    None
+    if tainted {
+        return TaintScan::Known(true);
+    }
+    // An ended Run persists the answer its recorder reached. A record whose
+    // end carries no value predates the field and fails closed: a restart must
+    // never launder a Run it cannot prove clean.
+    if let Some(tainted) = run.tainted {
+        return TaintScan::Known(tainted);
+    }
+    if run.status.is_terminal() {
+        return TaintScan::Known(true);
+    }
+    if cold.flags.is_empty() && cold.turns.is_none() {
+        TaintScan::Known(false)
+    } else {
+        TaintScan::Cold(cold)
+    }
 }
 
-/// Returns whether one recorded memory answer is a Canvas read.
-fn canvas_read_answer(answer: &str) -> bool {
-    // A Canvas read has two plain-text refusals; both still mean the Run asked
-    // for text another member wrote, so a restart keeps the taint.
-    matches!(
-        answer,
-        "This tool reads a Group's Canvas; this Run works in a Chat."
-            | "You no longer read this Group, so its Canvas is not available."
-    ) || serde_json::from_str::<Value>(answer).is_ok_and(|value| {
-        value.get("revision").is_some()
-            && value.get("content").is_some()
-            && value.get("updated_by").is_some()
-    })
+/// Returns whether one Run's own record proves a Watcher trigger.
+fn watcher_trigger(run: &RunView) -> bool {
+    if run.quiet || run.origin != neha::record::RunOrigin::StandingWork {
+        return false;
+    }
+    let (Some(work), Some(at)) = (run.standing_work, run.standing_scheduled_at) else {
+        return false;
+    };
+
+    run.command == crate::bot::automation::watcher_trigger_command(work, at)
+}
+
+/// Resolves the evidence a Hot scan could not decide.
+async fn resolve_scan(reader: &crate::store::StoreReader, scan: Option<TaintScan>) -> bool {
+    let Some(scan) = scan else {
+        return true;
+    };
+    let TaintScan::Cold(cold) = scan else {
+        let TaintScan::Known(tainted) = scan else {
+            unreachable!("a scan is known or cold")
+        };
+        return tainted;
+    };
+    // A child or earlier turn the record no longer names cannot prove itself
+    // clean, so an unreadable or missing row fails closed.
+    if !cold.flags.is_empty() {
+        let Ok(batch) = reader.runs_by_ids(&cold.flags).await else {
+            return true;
+        };
+        let mut flags = std::collections::HashMap::new();
+        for snapshot in batch.runs {
+            flags.insert(snapshot.run.id, snapshot.run.tainted);
+        }
+        if cold
+            .flags
+            .iter()
+            .any(|run| flags.get(run).copied().flatten() != Some(false))
+        {
+            return true;
+        }
+    }
+    if let Some(turns) = cold.turns {
+        let query = crate::store::read::SubagentQuery {
+            chat: Some(turns.chat),
+            bot: Some(turns.bot),
+            acting: Some(turns.acting),
+            subagent: Some(turns.subagent),
+            thread: None,
+            limit: None,
+            active_only: false,
+        };
+        let Ok(batch) = reader.subagent_runs(query).await else {
+            return true;
+        };
+        let returned: std::collections::HashSet<Id> = batch
+            .runs
+            .iter()
+            .filter(|prior| prior.seq < turns.before)
+            .map(|prior| prior.id)
+            .collect();
+        // Every earlier turn Hot knows must come back. A query that silently
+        // misses a row cannot be trusted to know the turns that left Hot, so
+        // an incomplete answer fails closed rather than reading the missing
+        // evidence as clean.
+        if turns.hot.keys().any(|known| !returned.contains(known)) {
+            return true;
+        }
+        for prior in batch.runs.iter().filter(|prior| prior.seq < turns.before) {
+            let flag = turns
+                .hot
+                .get(&prior.id)
+                .copied()
+                .flatten()
+                .or(prior.tainted);
+            if flag != Some(false) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns the durable taint flag one recorded `subagent_list` detail answer
+/// carries, or `None` when the answer is not a detail read.
+///
+/// A detail read answers with the Subagent's output or error; a plain list has
+/// no `subagent` and `output` pair, and a definite "no such Subagent" answer is
+/// plain text, so both stay clean. A detail answer written before the flag
+/// existed fails closed to tainted.
+fn subagent_detail_taint(answer: &str) -> Option<bool> {
+    let value = serde_json::from_str::<Value>(answer).ok()?;
+    value.get("subagent")?;
+    value.get("output")?;
+
+    Some(
+        value
+            .get("tainted")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    )
 }
 
 /// Returns the MCP servers this Run already reached through a successful call.
@@ -349,64 +521,6 @@ pub(crate) fn trusted_mcp_servers(run: &RunView) -> std::collections::HashSet<Id
         .filter(|action| action.status == neha::record::ActionStatus::Succeeded)
         .filter_map(|action| action.server)
         .collect()
-}
-
-/// Returns whether a Run begins with untrusted text already read.
-///
-/// A Group Run reads its Thread's history before it acts. Another person's
-/// Message in that history is untrusted text, so the Run begins tainted even
-/// before its first Action. The Hot projection keeps no Message history, so
-/// this reads the Run's prompt snapshot from the record.
-pub(crate) async fn starting_taint(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
-    run: Id,
-) -> bool {
-    let (recorded, group, other_member) = match state.read() {
-        Ok(state) => match state.runs.get(&run) {
-            Some(view) => {
-                let group = state.groups.get(&view.chat);
-                let other_member = group.is_some_and(|group| {
-                    group.members.iter().any(|member| match member.member {
-                        neha::record::GroupMemberRef::User { id } => id != view.acting,
-                        neha::record::GroupMemberRef::Bot { id } => id != view.bot,
-                    })
-                });
-                (run_tainted(&state, view), group.is_some(), other_member)
-            }
-            None => return true,
-        },
-        Err(_) => return true,
-    };
-    if recorded || !group {
-        return recorded;
-    }
-    // Another member can have written into a Thread or a compaction this Run
-    // reads even when the current window holds only its own Messages.
-    if other_member {
-        return true;
-    }
-    match crate::bot::run::prompt::load_history_snapshot(store, state, run).await {
-        Ok((snapshot, _state)) => {
-            // A compaction can hold a departed member's text after the
-            // original Messages left the window; without the reader of that
-            // summary, treat any compaction as untrusted.
-            !snapshot.compactions.is_empty()
-                || snapshot
-                    .messages
-                    .iter()
-                    .any(|message| message_from_another(message, snapshot.acting))
-        }
-        Err(_) => true,
-    }
-}
-
-/// Returns whether another person wrote one Message of the Run's prompt.
-fn message_from_another(message: &MessageView, acting: Id) -> bool {
-    match message.author {
-        Author::User(user) => user != acting,
-        Author::Bot(_) => true,
-    }
 }
 
 /// Asks one review Model about one call; every failure asks the User.
@@ -806,9 +920,43 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        MAX_ACTION_CHARS, MAX_REASON_CHARS, ReviewDecision, action_taints, canvas_read_answer,
-        clip_action, mask_sensitive, parse_verdict, request_text, subagent_detail_answer,
+        MAX_ACTION_CHARS, MAX_REASON_CHARS, ReviewDecision, action_taints, clip_action,
+        mask_sensitive, parse_verdict, request_text, run_tainted, subagent_detail_taint,
     };
+
+    /// The prior turn is known from Hot but has no projected row. Without the
+    /// completeness check the empty query would read as clean; the scan must
+    /// fail closed because the record cannot prove which turns left Hot.
+    #[tokio::test]
+    async fn a_missing_prior_turn_row_fails_closed() {
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let subagent = neha::id::Id::new();
+        let mut prior = crate::commands::fixtures::run_view(None);
+        prior.chat = neha::id::Id::new();
+        prior.bot = neha::id::Id::new();
+        prior.acting = neha::id::Id::new();
+        prior.subagent = Some(subagent);
+        prior.status = neha::record::RunStatus::Succeeded;
+        prior.result = Some("the earlier turn answered".to_owned());
+        prior.tainted = Some(false);
+        let mut current = prior.clone();
+        current.id = neha::id::Id::new();
+        current.seq = neha::seq::Seq::from_i64(2).unwrap();
+        current.status = neha::record::RunStatus::Running;
+        current.result = None;
+        current.input = Some("explain".to_owned());
+        current.tainted = None;
+        let prior_id = prior.id;
+        {
+            let mut state = space.state.write().unwrap();
+            state.runs.insert(prior_id, prior);
+            state.runs.insert(current.id, current.clone());
+        }
+        assert!(
+            run_tainted(&space.plane.store, &space.state, current.id).await,
+            "a known prior turn missing from the record fails closed"
+        );
+    }
 
     #[test]
     fn a_credential_argument_is_masked_before_a_review_reads_it() {
@@ -936,29 +1084,34 @@ mod tests {
     }
 
     #[test]
-    fn only_a_subagent_detail_read_is_untrusted_text() {
-        assert!(subagent_detail_answer(
-            r#"{"subagent":"00000000-0000-0000-0000-000000000000","title":"Research","status":"succeeded","run":"00000000-0000-0000-0000-000000000001","started_at":null,"error":null,"steps":1,"plan":[],"runs":1,"output":"the child found 42"}"#
-        ));
-        assert!(
-            !subagent_detail_answer(
+    fn a_subagent_detail_read_replays_its_childs_durable_taint() {
+        let detail = |tainted: &str| {
+            format!(
+                r#"{{"subagent":"00000000-0000-0000-0000-000000000000","title":"Research","status":"succeeded","run":"00000000-0000-0000-0000-000000000001","started_at":null,"error":null,"steps":1,"plan":[],"runs":1,"output":"the child found 42"{tainted}}}"#
+            )
+        };
+        assert_eq!(
+            subagent_detail_taint(&detail(r#","tainted":true"#)),
+            Some(true)
+        );
+        assert_eq!(
+            subagent_detail_taint(&detail(r#","tainted":false"#)),
+            Some(false)
+        );
+        // A detail answer written before the flag existed fails closed.
+        assert_eq!(subagent_detail_taint(&detail("")), Some(true));
+        assert_eq!(
+            subagent_detail_taint(
                 r#"{"subagents":[{"subagent":"x","title":"Research","status":"succeeded","run":"y","error":null,"runs":1}]}"#
             ),
+            None,
             "a plain list has no detail answer"
         );
-        assert!(
-            !subagent_detail_answer("No such Subagent belongs to this Conversation."),
+        assert_eq!(
+            subagent_detail_taint("No such Subagent belongs to this Conversation."),
+            None,
             "a not-found answer carries no child output"
         );
-    }
-
-    #[test]
-    fn a_canvas_answer_is_recorded_as_untrusted_text() {
-        assert!(canvas_read_answer(
-            r#"{"revision":1,"content":"hello","updated_at":null,"updated_by":null}"#
-        ));
-        assert!(!canvas_read_answer(r#"{"scope":"group","messages":[]}"#));
-        assert!(!canvas_read_answer("not json"));
     }
 
     #[test]

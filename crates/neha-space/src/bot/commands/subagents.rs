@@ -317,6 +317,7 @@ pub(crate) fn stop_drafts(
             None,
             state.run_usage(run.id),
             None,
+            run.tainted,
         ));
     }
     let ids: Vec<Id> = runs.iter().map(|run| run.id).collect();

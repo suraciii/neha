@@ -274,15 +274,10 @@ pub(crate) async fn compact_history(
     // that wrote notes leaves the notes in the record and the run with its
     // original history: the loop does not flush the same cut again.
     log.attempted.store(true, Ordering::SeqCst);
-    let externally_tainted = state.read().map_or(true, |state| {
-        state
-            .runs
-            .get(&pending.run)
-            .is_none_or(|run| super::auto_review::run_externally_tainted(&state, run))
-    });
+    let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
     // The silent turn writes notes first when the Run has not read untrusted
     // external tool output, so the summary can count on them.
-    if !externally_tainted {
+    if !tainted {
         log.write_notes(
             compactor,
             &history,
@@ -346,6 +341,9 @@ pub(crate) async fn finish_recovered_final(
     reply_usage: neha::usage::Usage,
     runs: &RunQueue,
 ) -> Result<Finished, ApiError> {
+    // The recovered answer ends a Run whose recorder never ran in this
+    // process, so the record rebuilds the taint the end persists.
+    let tainted = super::auto_review::run_tainted(store, state, run.id).await;
     let _gate = runs.gate(run.bot).await;
     // The plan was built before the gate: a stop or a steer may have landed
     // since. The record under the gate decides which of the three it is.
@@ -417,6 +415,7 @@ pub(crate) async fn finish_recovered_final(
         message,
         usage,
         (!succeeded).then(|| "the Model returned an empty reply".to_owned()),
+        Some(tainted),
     ));
     let confirmation = serde_json::json!({
         "run": run.id,
@@ -501,6 +500,7 @@ pub(crate) async fn finish_completion(
     pending: &PendingRun,
     outcome: RunOutcome,
     runs: &RunQueue,
+    tainted: Option<bool>,
 ) -> Result<Finished, ApiError> {
     let (text, usage, succeeded) = match outcome {
         RunOutcome::Reply {
@@ -553,7 +553,8 @@ pub(crate) async fn finish_completion(
     let (text, silent) =
         settle_completion(state, pending.run, pending.allow_silent, text, succeeded)?;
     let silent = silent || pending.subagent.is_some();
-    let (drafts, result) = completion_drafts(state, pending, text, usage, succeeded, silent)?;
+    let (drafts, result) =
+        completion_drafts(state, pending, text, usage, succeeded, silent, tainted)?;
     let completion = append(
         store,
         Id::new(),
@@ -623,6 +624,7 @@ fn completion_drafts(
     usage: neha::usage::Usage,
     succeeded: bool,
     silent: bool,
+    tainted: Option<bool>,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let usage = state
         .read()
@@ -658,6 +660,7 @@ fn completion_drafts(
         reply_id,
         usage,
         (!succeeded).then(|| text.clone()),
+        tainted,
     ));
     let result = json!({
         "run": pending.run,
@@ -1793,6 +1796,9 @@ async fn finish_failed_completion(
     usage: neha::usage::Usage,
     runs: &RunQueue,
 ) -> Result<Finished, ApiError> {
+    // The Run ends before its recorder rebuilt the live flag; the record is the
+    // one source that cannot launder a tainted Run.
+    let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
     match finish_completion(
         store,
         state,
@@ -1803,6 +1809,7 @@ async fn finish_failed_completion(
             succeeded: false,
         },
         runs,
+        Some(tainted),
     )
     .await?
     {
@@ -2052,13 +2059,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     }
     // A resumed Run rebuilds its taint from the record, so a restart cannot
     // launder a Run that already read untrusted text.
-    let tainted = super::auto_review::starting_taint(store, state, pending.run).await;
-    let externally_tainted = state.read().map_or(true, |state| {
-        state
-            .runs
-            .get(&pending.run)
-            .is_none_or(|run| super::auto_review::run_externally_tainted(&state, run))
-    });
+    let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
     let trusted_mcp_servers = std::collections::HashSet::new();
     let mut recorder = RunRecorder {
         log: log.clone(),
@@ -2075,7 +2076,6 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         trusted_mcp_servers_loaded: false,
         meter: review_meter,
         tainted,
-        externally_tainted,
         frozen_instruction: None,
         instruction_refresh: false,
     };
@@ -2193,7 +2193,16 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                 succeeded: false,
             },
         };
-        match finish_completion(store, state, &pending, outcome, runs).await? {
+        match finish_completion(
+            store,
+            state,
+            &pending,
+            outcome,
+            runs,
+            Some(recorder.tainted),
+        )
+        .await?
+        {
             Finished::SteersPending => {
                 // The reply is a completed step now; rebuild the next request
                 // from the record, which replays the answer and leaves the

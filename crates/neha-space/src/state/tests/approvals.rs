@@ -1143,3 +1143,127 @@ fn an_old_denied_record_replays_to_its_failed_end() {
     );
     assert_eq!(state.approval(approval).unwrap().decided, Some(false));
 }
+
+#[test]
+fn a_group_space_management_decision_ignores_the_post_rule() {
+    let (mut state, owner, bot, _chat) = bot_state(1);
+    let computer = state.bots[&bot].computer;
+    let acting = Id::new();
+    let writer = Id::new();
+    a_user(&mut state, owner, 9);
+    a_user(&mut state, acting, 10);
+    a_user(&mut state, writer, 11);
+    let group = Id::new();
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            12,
+        ))
+        .unwrap();
+    for (seq, principal, role) in [
+        (
+            13,
+            serde_json::json!({"kind": "user", "id": acting}),
+            "manage",
+        ),
+        (
+            14,
+            serde_json::json!({"kind": "user", "id": writer}),
+            "post",
+        ),
+        (15, serde_json::json!({"kind": "bot", "id": bot}), "post"),
+    ] {
+        state
+            .apply(&event(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "principal": principal,
+                    "role": role,
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    let run = Id::new();
+    let data = run_data(group, bot, run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            acting,
+            data.clone(),
+            16,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            acting,
+            data,
+            17,
+        ))
+        .unwrap();
+    let request = |state: &mut State, seq: i64| {
+        let approval = Id::new();
+        let mut requested = approval_requested(group, bot, computer, acting, run, approval);
+        requested["reason"] = serde_json::json!("space_management");
+        state
+            .apply(&acted_event(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                acting,
+                requested,
+                seq,
+            ))
+            .unwrap();
+        approval
+    };
+
+    // A Post writer who is neither the acting User nor the Bot's owner cannot
+    // answer a Space management card: the reason marks the management kind.
+    let approval = request(&mut state, 18);
+    let decided = approval_decided(run, approval, true, writer);
+    let refused = state
+        .apply(&acted_event(
+            EventKind::ApprovalDecided,
+            Author::User(writer),
+            writer,
+            decided,
+            19,
+        ))
+        .unwrap_err();
+    assert!(
+        refused.contains("answered by its acting User"),
+        "the Post member is refused: {refused}"
+    );
+
+    // The Bot's owner may answer the same card.
+    let decided = approval_decided(run, approval, true, owner);
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalDecided,
+            Author::User(owner),
+            owner,
+            decided,
+            20,
+        ))
+        .unwrap();
+
+    // The acting User may answer a later card too.
+    let approval = request(&mut state, 21);
+    let decided = approval_decided(run, approval, true, acting);
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalDecided,
+            Author::User(acting),
+            acting,
+            decided,
+            22,
+        ))
+        .unwrap();
+}

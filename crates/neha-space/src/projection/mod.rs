@@ -220,6 +220,7 @@ impl ProjectionTable {
                     | "usage_output"
                     | "usage_reasoning"
                     | "delivered"
+                    | "tainted"
             ),
             Self::Actions => matches!(
                 column,
@@ -671,6 +672,7 @@ pub(crate) struct RunRow {
     pub(crate) input: Option<String>,
     pub(crate) result: Option<String>,
     pub(crate) delivered: i64,
+    pub(crate) tainted: Option<i64>,
 }
 projection_row!(
     RunRow,
@@ -720,7 +722,8 @@ projection_row!(
         subagent_parent,
         input,
         result,
-        delivered
+        delivered,
+        tainted
     ]
 );
 

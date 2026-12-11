@@ -399,6 +399,7 @@ impl<'a> StandingOps<'a> {
                 Some(message),
                 neha::usage::Usage::default(),
                 Some("Standing Work was removed before the run started".to_owned()),
+                run.tainted,
             ));
         }
         drafts.push(
@@ -724,6 +725,7 @@ impl<'a> StandingOps<'a> {
             None,
             neha::usage::Usage::default(),
             Some("superseded by a newer Standing Work occurrence".to_owned()),
+            run.tainted,
         );
         self.append(
             Id::from_deterministic(0, &[b"standing-supersede", run.id.as_uuid().as_bytes()]),
@@ -1449,9 +1451,10 @@ impl<'a> StandingOps<'a> {
 
     /// Ends queued Standing Work that never started within 24 hours.
     pub async fn scan_stale(&self) -> Result<(), ApiError> {
+        type StaleRun = (Id, Id, Id, Option<Timestamp>, bool, Option<bool>);
         let now = self.expiry.clock().now();
         let active_runs = self.active_runs_for(None).await?;
-        let stale: Vec<(Id, Id, Id, Option<Timestamp>, bool)> = {
+        let stale: Vec<StaleRun> = {
             let state = self
                 .state
                 .read()
@@ -1474,11 +1477,12 @@ impl<'a> StandingOps<'a> {
                         work.work,
                         run.standing_scheduled_at,
                         run.standing_manual,
+                        run.tainted,
                     ))
                 })
                 .collect()
         };
-        for (run, bot, work_id, scheduled_at, manual) in stale {
+        for (run, bot, work_id, scheduled_at, manual, tainted) in stale {
             let _gate = self.runs.gate(bot).await;
             // A start may have won while this scan waited for the Bot gate.
             if !self
@@ -1529,6 +1533,7 @@ impl<'a> StandingOps<'a> {
                 Some(message),
                 neha::usage::Usage::default(),
                 Some("Computer 离线超过 24 小时".to_owned()),
+                tainted,
             ));
             self.append(
                 Id::from_deterministic(0, &[b"standing-stale", run.as_uuid().as_bytes()]),
@@ -1660,6 +1665,16 @@ fn standing_run_id(work: Id, at: Timestamp, message: bool) -> Id {
 
 fn standing_check_run_id(work: Id, at: Timestamp) -> Id {
     standing_command_id(b"standing-check-run", work, at)
+}
+
+/// Returns the command identifier a Watcher trigger Run records for one fire.
+///
+/// The trigger Run is queued with the command derived from its quiet check
+/// Run, so the Run's own `command` is the durable proof that its trigger text
+/// carries command output. Nothing is read from another row or from the
+/// prompt.
+pub(crate) fn watcher_trigger_command(work: Id, at: Timestamp) -> Id {
+    command_for_check(standing_check_run_id(work, at))
 }
 
 fn standing_command_id(domain: &[u8], work: Id, at: Timestamp) -> Id {

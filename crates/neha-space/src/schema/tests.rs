@@ -1536,6 +1536,63 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
 }
 
 #[tokio::test]
+async fn upgrading_a_version_forty_two_database_adds_a_nullable_run_taint() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    // Rewind the additive column and the baseline to the previous release.
+    sqlx::query("ALTER TABLE proj_runs DROP COLUMN tainted")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO proj_runs (\
+         run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
+         status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
+         usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json\
+         ) VALUES ('run', 'chat', 'bot', 'acting', 'command', 'message', 'user', 0, \
+         'succeeded', 1, 1, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query("PRAGMA user_version = 42")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '42' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    let shape: (String, i64, Option<String>) = sqlx::query_as(
+        "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('proj_runs') \
+         WHERE name = 'tainted'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(shape, ("INTEGER".to_owned(), 0, None));
+    // The Run that ended before the column existed keeps NULL, which a reader
+    // treats as tainted.
+    let tainted: Option<i64> =
+        sqlx::query_scalar("SELECT tainted FROM proj_runs WHERE run_id = 'run'")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(tainted, None);
+    // A recorded end written before the field existed decodes the same way.
+    let legacy: neha::record::RunFinished = serde_json::from_value(serde_json::json!({
+        "run": neha::id::Id::new().to_string(),
+        "status": "succeeded",
+    }))
+    .unwrap();
+    assert_eq!(legacy.tainted, None);
+}
+
+#[tokio::test]
 async fn fresh_schema_has_reasoning_and_metadata_tables_with_their_keys() {
     let mut connection = connection().await;
 

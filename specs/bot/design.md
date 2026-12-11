@@ -673,4 +673,3 @@ A Handoff from one Bot to another carries the authority of the User the first Bo
 - An independent reviewer of approvals is not yet specified.
 - Board Task Subagents (and deferring Board Task settlement until Subagents finish) are not yet implemented; Board Task Runs currently omit Subagent tools.
 - Board management and cross-Board routing tools, Board context tools (`board_read`, `board_search`), multi-document Canvas selectors, and `board` Memory scope are not yet implemented.
-- Space-internal Member Messages, Group history, and Canvas reads currently still mark Runs as tainted, and durable per-child `tainted` delivery flags are not yet persisted for conditional taint replay.

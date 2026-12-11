@@ -257,6 +257,8 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
             json!({"title": "Research", "prompt": "Find X"}),
         ),
         text("the parent acknowledged"),
+        // The child reads external text, so its detail read taints the parent.
+        tool("shell", json!({"command": "printf untrusted"})),
         text("the child found 42"),
         text("the delivery was noted"),
         tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
@@ -286,7 +288,7 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
     wait_status(&mut socket, child, "succeeded").await;
     assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
     wait_delivered(&running, child).await;
-    script.lock().unwrap()[4] = tool(
+    script.lock().unwrap()[5] = tool(
         neha_loop::tools::SUBAGENT_LIST,
         json!({"subagent": subagent}),
     );
@@ -319,7 +321,8 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
         .await
         .unwrap();
     assert!(
-        neha_space::test_support::run_tainted(&replayed, tainted),
+        neha_space::test_support::run_tainted(running.test_fields().store, &replayed, tainted,)
+            .await,
         "a record replay keeps the Subagent-detail taint after a restart"
     );
 
@@ -371,6 +374,8 @@ async fn pause_before_subagent_list(detail: bool) -> PausedList {
             json!({"title": "Research", "prompt": "Find X"}),
         ),
         text("the parent acknowledged"),
+        // The child reads external text, so its detail read taints the parent.
+        tool("shell", json!({"command": "printf untrusted"})),
         text("the child found 42"),
         text("the delivery was noted"),
         tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
@@ -400,7 +405,7 @@ async fn pause_before_subagent_list(detail: bool) -> PausedList {
     } else {
         json!({})
     };
-    script.lock().unwrap()[4] = tool(neha_loop::tools::SUBAGENT_LIST, arguments);
+    script.lock().unwrap()[5] = tool(neha_loop::tools::SUBAGENT_LIST, arguments);
 
     // The Model reply is recorded before the list runs; the pause is the
     // crash window the answer and its taint must survive.
@@ -476,7 +481,7 @@ async fn a_restart_before_a_subagent_detail_answer_keeps_the_parent_tainted() {
         .await
         .unwrap();
     assert!(
-        neha_space::test_support::run_tainted(&replayed, run),
+        neha_space::test_support::run_tainted(restarted.test_fields().store, &replayed, run).await,
         "the replayed record alone marks the Run tainted"
     );
 
@@ -520,4 +525,355 @@ async fn a_restart_before_a_plain_subagent_list_answer_keeps_the_parent_clean() 
     provider_task.abort();
     drop(directory);
     restarted.shutdown().await;
+}
+
+/// Waits for the nth delivery Run one finished child queues in a Chat.
+async fn wait_for_delivery_run(running: &Running, chat: Id, nth: usize) -> Id {
+    for _ in 0..500 {
+        let events = running
+            .test_fields()
+            .store
+            .events_from(Seq::ZERO, 100_000)
+            .await
+            .unwrap()
+            .events;
+        let ids: Vec<Id> = events
+            .iter()
+            .filter_map(|event| {
+                (event.kind == EventKind::RunQueued
+                    && event.data["origin"] == json!("subagent_delivery")
+                    && event.data["chat"] == json!(chat))
+                .then(|| serde_json::from_value::<Id>(event.data["run"].clone()).ok())
+                .flatten()
+            })
+            .collect();
+        if ids.len() >= nth {
+            return ids[nth - 1];
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("delivery Run {nth} never queued");
+}
+
+/// Waits for the next turn of one Subagent after `first`.
+async fn wait_for_next_turn(running: &Running, chat: Id, subagent: Id, first: Id) -> Id {
+    for _ in 0..500 {
+        {
+            let state = running.test_fields().state.read().unwrap();
+            if let Some(run) = state.runs.values().find(|run| {
+                run.chat == chat
+                    && run.subagent == Some(subagent)
+                    && run.id != first
+                    && run.status == neha::record::RunStatus::Succeeded
+            }) {
+                return run.id;
+            }
+        }
+        let mut replayed = neha_space::State::default();
+        running
+            .test_fields()
+            .store
+            .replay(&mut replayed)
+            .await
+            .unwrap();
+        if let Some(run) = replayed.runs.values().find(|run| {
+            run.chat == chat
+                && run.subagent == Some(subagent)
+                && run.id != first
+                && run.status == neha::record::RunStatus::Succeeded
+        }) {
+            return run.id;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the Subagent's next turn never finished");
+}
+
+/// A continuation turn starts tainted when it reads an earlier turn's text
+/// that came from outside the Space, even when the continuation runs no tool.
+/// The parent that reads its delivery is tainted, and a restart keeps both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_continuation_inherits_an_earlier_turns_taint() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent acknowledged"),
+        tool("shell", json!({"command": "printf untrusted"})),
+        text("the child read the value"),
+        text("the first delivery was noted"),
+        text("send placeholder"),
+        hold("queued"),
+        text("it was the untrusted value"),
+        tool("automation_create", draft_automation()),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: neha::record::ApprovalMode::Standard,
+        },
+    )
+    .await;
+
+    // The first turn reads external text; its parent ends before it does.
+    let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
+    let child = wait_for_child(&running, chat).await;
+    let subagent = subagent_of(&running, child).await;
+    wait_status(&mut socket, child, "succeeded").await;
+    assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
+    let delivery = wait_for_delivery_run(&running, chat, 1).await;
+    assert_eq!(wait_run(&mut socket, delivery).await["status"], "succeeded");
+
+    // A later Run sends the same Subagent a follow-up. The continuation turn
+    // only restates the earlier answer and calls no tool.
+    script.lock().unwrap()[5] = tool(
+        neha_loop::tools::SUBAGENT_SEND,
+        json!({"subagent": subagent, "message": "Now explain it."}),
+    );
+    let sender = run_of(&submit(&mut socket, chat, "Ask the child to explain.", None).await);
+    for _ in 0..500 {
+        if recorded.lock().unwrap().len() >= 8 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    gates[0].open();
+    assert_eq!(wait_run(&mut socket, sender).await["status"], "succeeded");
+    let continuation = wait_for_next_turn(&running, chat, subagent, child).await;
+    let stored = running
+        .test_fields()
+        .store
+        .reader()
+        .run_by_id(continuation)
+        .await
+        .unwrap()
+        .expect("the continuation turn keeps its projected row");
+    assert_eq!(
+        stored.tainted,
+        Some(true),
+        "the continuation reads the earlier turn's external text"
+    );
+
+    // Its delivery reaches a Run that then wants a durable write; that Run is
+    // tainted, so Standard raises the Review card.
+    let second = wait_for_delivery_run(&running, chat, 2).await;
+    let approval = approval_for_run(&mut socket, second).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "the delivery that read the tainted continuation asks"
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, second).await["status"], "succeeded");
+
+    // The same answers survive a real restart of the Space.
+    let root = running.server_home();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
+    let mut after = neha_space::State::default();
+    restarted
+        .test_fields()
+        .store
+        .replay(&mut after)
+        .await
+        .unwrap();
+    assert_eq!(
+        after.runs[&continuation].tainted,
+        Some(true),
+        "the restarted record keeps the continuation taint"
+    );
+    assert_eq!(
+        after.runs[&second].tainted,
+        Some(true),
+        "the restarted record keeps the delivery taint"
+    );
+    restarted.shutdown().await;
+}
+
+/// One continuation turn waiting on its first MCP write, with an earlier turn
+/// that did (or did not) read external text. The continuation has not ended, so
+/// its own durable flag is still `None`.
+struct WaitingContinuation {
+    _directory: tempfile::TempDir,
+    running: Running,
+    socket: Socket,
+    provider_task: tokio::task::JoinHandle<()>,
+    server_task: tokio::task::JoinHandle<()>,
+    first: Id,
+    continuation: Id,
+}
+
+async fn continuation_waiting_on_mcp(tainted_prior: bool) -> WaitingContinuation {
+    let (directory, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (url, _log, server_task) = fake_mcp_server_declaring_tool(
+        "create_issue",
+        json!({"readOnlyHint": false}),
+        |_| json!({"content": [{"type": "text", "text": "created"}]}),
+    )
+    .await;
+    let mcp_tool = "mcp__docs__create_issue";
+    let mut script = vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent acknowledged"),
+    ];
+    if tainted_prior {
+        script.push(tool("shell", json!({"command": "printf untrusted"})));
+    }
+    script.push(text("the child read the value"));
+    script.push(text("the first delivery was noted"));
+    let send_index = script.len();
+    script.push(text("send placeholder"));
+    // Either the sending Run or the continuation turn receives these two
+    // replies; both are the same first MCP write, so the order cannot change
+    // what the test observes.
+    script.push(hold_tool(mcp_tool, json!({"title": "follow up"})));
+    script.push(hold_tool(mcp_tool, json!({"title": "follow up"})));
+    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(script).await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMcpEnable { bot, server },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: neha::record::ApprovalMode::Standard,
+        },
+    )
+    .await;
+
+    let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
+    let first = wait_for_child(&running, chat).await;
+    let subagent = subagent_of(&running, first).await;
+    wait_status(&mut socket, first, "succeeded").await;
+    assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
+    let delivery = wait_for_delivery_run(&running, chat, 1).await;
+    assert_eq!(wait_run(&mut socket, delivery).await["status"], "succeeded");
+
+    script.lock().unwrap()[send_index] = tool(
+        neha_loop::tools::SUBAGENT_SEND,
+        json!({"subagent": subagent, "message": "Now explain it."}),
+    );
+    let _sender = run_of(&submit(&mut socket, chat, "Ask the child to explain.", None).await);
+    let expected = script.lock().unwrap().len(); // requests through the two holds
+    for _ in 0..500 {
+        if recorded.lock().unwrap().len() >= expected {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    for gate in &gates {
+        gate.open();
+    }
+    // The continuation turn is waiting on its first MCP write card.
+    let mut continuation = None;
+    for _ in 0..500 {
+        {
+            let state = running.test_fields().state.read().unwrap();
+            continuation = state
+                .runs
+                .values()
+                .find(|run| {
+                    run.chat == chat
+                        && run.subagent == Some(subagent)
+                        && run.id != first
+                        && run.status == neha::record::RunStatus::Waiting
+                })
+                .map(|run| run.id);
+        }
+        if continuation.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let continuation = continuation.expect("the continuation asks before its first MCP write");
+
+    WaitingContinuation {
+        _directory: directory,
+        running,
+        socket,
+        provider_task,
+        server_task,
+        first,
+        continuation,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_continuation_reads_a_cold_prior_turn_from_the_record() {
+    for tainted_prior in [false, true] {
+        let WaitingContinuation {
+            _directory: directory,
+            running,
+            mut socket,
+            provider_task,
+            server_task,
+            first,
+            continuation,
+        } = continuation_waiting_on_mcp(tainted_prior).await;
+        let store = running.test_fields().store;
+        let mut replayed = neha_space::State::default();
+        store.replay(&mut replayed).await.unwrap();
+        let run = replayed
+            .runs
+            .get(&continuation)
+            .expect("the waiting continuation is in the replay");
+        assert_eq!(
+            run.status,
+            neha::record::RunStatus::Waiting,
+            "the scanned Run is still waiting"
+        );
+        assert_eq!(run.tainted, None, "a live Run has no end flag");
+        assert!(
+            run.subagent.is_some(),
+            "the continuation keeps its Subagent identity"
+        );
+        assert!(
+            run.input.is_some(),
+            "the continuation's own turn stays in the record"
+        );
+        let first_row = store
+            .reader()
+            .run_by_id(first)
+            .await
+            .unwrap()
+            .expect("the earlier turn keeps its projected row");
+        assert_eq!(
+            first_row.tainted,
+            Some(tainted_prior),
+            "the evidence flag the cold lookup must read"
+        );
+        // Only the evidence turn leaves Hot; the scanned Run keeps its row.
+        assert!(replayed.runs.remove(&first).is_some());
+        assert_eq!(replayed.runs[&continuation].tainted, None);
+        assert_eq!(
+            neha_space::test_support::run_tainted(store, &replayed, continuation).await,
+            tainted_prior,
+            "the cold earlier turn decides (tainted turn: {tainted_prior})"
+        );
+
+        socket.close(None).await.unwrap();
+        provider_task.abort();
+        server_task.abort();
+        running.shutdown().await;
+        drop(directory);
+    }
 }

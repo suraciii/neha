@@ -1015,6 +1015,7 @@ mod tests {
             input: None,
             result: None,
             delivered: false,
+            tainted: None,
             seq: Seq::from_i64(1).unwrap(),
             started: Some(Seq::from_i64(1).unwrap()),
             started_at: Some(Timestamp::UNIX_EPOCH),

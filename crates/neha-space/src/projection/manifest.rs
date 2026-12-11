@@ -38,12 +38,17 @@ use crate::schema;
 /// and granted entry). An upgraded Space holding version 15 or earlier
 /// rebuilds once so the new fields exist.
 ///
+/// Version 17 adds the durable taint flag a finished Run carries, so a cold
+/// replay can rebuild a Subagent delivery's taint without the child staying in
+/// Hot state. An upgraded Space holding version 16 or earlier rebuilds once so
+/// the new field exists.
+///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
-/// version 16 as soon as its schema 38 expansion includes every additive
+/// version 17 as soon as its schema expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
-/// startup. An N-1 writer that meets version 16 refuses its own append and
+/// startup. An N-1 writer that meets version 17 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "16";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "17";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
