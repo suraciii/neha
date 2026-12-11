@@ -111,6 +111,19 @@ describe("the WeChat channel section", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("shows the reason when the QR code cannot be created", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+    vi.spyOn(api, "startChannelAuth").mockRejectedValue(new Error("offline"));
+    const view = renderSection();
+
+    fireEvent.click(await waitFor(() => view.getByRole("button", { name: "Connect WeChat" })));
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe(
+        "The QR code could not be created. Try again.",
+      ),
+    );
+  });
+
   it("shows the QR code and waits for the scan", async () => {
     vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
     const start = vi.spyOn(api, "startChannelAuth").mockResolvedValue({

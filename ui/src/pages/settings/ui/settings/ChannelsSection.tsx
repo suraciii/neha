@@ -466,7 +466,7 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
           </Show>
         </Show>
 
-        <Show when={actionError() && !scan()}>
+        <Show when={!scan() && actionError()}>
           {(message) => (
             <p class="field__error" role="alert">
               {message()}
