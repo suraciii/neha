@@ -591,6 +591,29 @@ async fn a_cold_space_wakes_the_hrw_node_and_cold_control_does_not_activate_it()
         std::time::Duration::from_secs(300),
     )
     .await;
+    let target = format!("/internal/spaces/{SPACE}/freeze");
+    let signature = GatewaySignature::new(SECRET).sign("POST", &target, "gateway.internal:7337");
+    let status = reqwest::Client::new()
+        .post(format!("http://{}{target}", gateway.addr))
+        .header("host", "gateway.internal:7337")
+        .header("x-neha-gateway-signature", signature)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let total = *first_count.lock().unwrap() + *second_count.lock().unwrap();
+    assert_eq!(total, 0, "cold control must not wake or forward");
+
+    let status = reqwest::Client::new()
+        .post(format!("http://{}{target}", gateway.addr))
+        .header("host", "gateway.internal:7337")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
     reqwest::Client::new()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", "space.neha.example")
@@ -608,28 +631,20 @@ async fn a_cold_space_wakes_the_hrw_node_and_cold_control_does_not_activate_it()
         2
     );
 
-    let target = format!("/internal/spaces/{SPACE}/freeze");
-    let signature = GatewaySignature::new(SECRET).sign("POST", &target, "gateway.internal:7337");
+    // A successful cold wake caches the owner so the next request skips wake.
     let status = reqwest::Client::new()
-        .post(format!("http://{}{target}", gateway.addr))
-        .header("host", "gateway.internal:7337")
-        .header("x-neha-gateway-signature", signature)
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "space.neha.example")
         .send()
         .await
         .unwrap()
         .status();
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::OK);
     let total = *first_count.lock().unwrap() + *second_count.lock().unwrap();
-    assert_eq!(total, 2, "cold control must not wake or forward");
-
-    let status = reqwest::Client::new()
-        .post(format!("http://{}{target}", gateway.addr))
-        .header("host", "gateway.internal:7337")
-        .send()
-        .await
-        .unwrap()
-        .status();
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        total, 3,
+        "cached wake owner serves follow-up without re-waking"
+    );
     gateway.shutdown().await;
 }
 
@@ -1523,11 +1538,17 @@ async fn active_streaming_uploads_and_responses_outlive_the_response_header_time
 async fn a_misdirected_storm_shares_one_refresh_and_keeps_rerouting() {
     let stale_requests = Arc::new(AtomicUsize::new(0));
     let stale_state = Arc::clone(&stale_requests);
+    let storm_barrier = Arc::new(tokio::sync::Barrier::new(4));
+    let stale_barrier = Arc::clone(&storm_barrier);
     let stale = server(Router::new().fallback(move |request: Request<Body>| {
         let requests = Arc::clone(&stale_state);
+        let barrier = Arc::clone(&stale_barrier);
         async move {
             let _ = request;
             requests.fetch_add(1, Ordering::SeqCst);
+            // Hold until all 4 requests reach the stale owner so none can cache
+            // the replacement owner before the others hit the 421 storm.
+            barrier.wait().await;
             StatusCode::MISDIRECTED_REQUEST.into_response()
         }
     }))
@@ -1922,6 +1943,456 @@ async fn a_failed_directory_refresh_is_shared_by_concurrent_421s() {
         reads + 1,
         "every 421 inside the cooldown shares the one failed refresh"
     );
+    gateway.shutdown().await;
+}
+
+/// Under `maxSurge: 100%`, old Pods `O1, O2, O3` drain within milliseconds of
+/// each other while new Pods `N1, N2, N3` register and claim Spaces. A refresh
+/// triggered by `O1` must never suppress refreshes for `O2` or `O3`, and a
+/// fallback wake must exclude previously rejected Pods and walk past multiple
+/// draining Pods to reach a ready replacement with zero `502`s.
+#[tokio::test(flavor = "multi_thread")]
+async fn simultaneous_max_surge_drains_across_three_pods_produce_zero_502s() {
+    let o1_hits = Arc::new(AtomicUsize::new(0));
+    let o1_hits_state = Arc::clone(&o1_hits);
+    let o1 = server(Router::new().fallback(move || {
+        let hits = Arc::clone(&o1_hits_state);
+        async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            StatusCode::MISDIRECTED_REQUEST
+        }
+    }))
+    .await;
+    let o1_addr = o1.addr;
+    let n1 = server(Router::new().fallback(|request: Request<Body>| async move {
+        if request.uri().path().ends_with("/wake") {
+            StatusCode::NO_CONTENT.into_response()
+        } else {
+            (StatusCode::OK, "n1").into_response()
+        }
+    }))
+    .await;
+    let n2 = server(Router::new().fallback(|request: Request<Body>| async move {
+        if request.uri().path().ends_with("/wake") {
+            StatusCode::NO_CONTENT.into_response()
+        } else {
+            (StatusCode::OK, "n2").into_response()
+        }
+    }))
+    .await;
+    let n3 = server(Router::new().fallback(|request: Request<Body>| async move {
+        if request.uri().path().ends_with("/wake") {
+            StatusCode::NO_CONTENT.into_response()
+        } else {
+            (StatusCode::OK, "n3").into_response()
+        }
+    }))
+    .await;
+    let n2_addr = n2.addr.to_string();
+    // O2 reports N2 in X-Neha-Owner-Addr before N2 is in the Gateway snapshot.
+    let o2 = server(Router::new().fallback(move || {
+        let owner = n2_addr.clone();
+        async move { misdirected(&owner) }
+    }))
+    .await;
+    // O3 returns a bare 421 (released Space).
+    let o3 = server(Router::new().fallback(|| async { StatusCode::MISDIRECTED_REQUEST })).await;
+    // Two more draining Pods for the wake-walk check: one points back at the
+    // already-excluded O1, and the other returns a bare 421.
+    let stale_o1_redirect = server(Router::new().fallback(move || {
+        let owner = o1_addr.to_string();
+        async move { misdirected(&owner) }
+    }))
+    .await;
+    let stale_o3 =
+        server(Router::new().fallback(|| async { StatusCode::MISDIRECTED_REQUEST })).await;
+
+    let s1 = Id::new();
+    let s2 = Id::new();
+    let s3 = Id::new();
+    // Pick s4 so HRW ranks both draining Pods ahead of N1, deterministically
+    // forcing wake() to preserve `exclude` and walk past 2 draining candidates.
+    let s4 = loop {
+        let candidate = Id::new();
+        let text = candidate.to_string();
+        let s_n1 = neha_gateway::rendezvous::score(&text, n1.addr);
+        let s_r1 = neha_gateway::rendezvous::score(&text, stale_o1_redirect.addr);
+        let s_r3 = neha_gateway::rendezvous::score(&text, stale_o3.addr);
+        if s_n1 < s_r1 && s_n1 < s_r3 {
+            break candidate;
+        }
+    };
+    let make_snapshot = |nodes, spaces: Vec<(&str, SpacePlacement)>| {
+        let mut active = HashMap::new();
+        let mut by_id = HashMap::new();
+        for (addr, space) in spaces {
+            active.insert(addr.to_owned(), space.clone());
+            by_id.insert(space.id, space);
+        }
+        ClusterSnapshot {
+            active,
+            by_id,
+            nodes,
+        }
+    };
+
+    let initial = make_snapshot(
+        vec![
+            node(o1.addr, false),
+            node(o2.addr, false),
+            node(o3.addr, false),
+        ],
+        vec![
+            ("s1", placement(s1, Some(o1.addr))),
+            ("s2", placement(s2, Some(o2.addr))),
+            ("s3", placement(s3, Some(o3.addr))),
+            ("s4", placement(s4, Some(o1.addr))),
+        ],
+    );
+    let (gateway, directory, _roots) = gateway(vec![], initial).await;
+    // Use a long cooldown so any global cooldown across Pods/Spaces would fail.
+    gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
+    let client = reqwest::Client::new();
+
+    // T+0ms: O1 drains s1; N1 claims s1.
+    directory.set(make_snapshot(
+        vec![
+            node(o1.addr, true),
+            node(o2.addr, false),
+            node(o3.addr, false),
+            node(n1.addr, false),
+        ],
+        vec![
+            ("s1", placement(s1, Some(n1.addr))),
+            ("s2", placement(s2, Some(o2.addr))),
+            ("s3", placement(s3, Some(o3.addr))),
+            ("s4", placement(s4, Some(o1.addr))),
+        ],
+    ));
+    let r1 = client
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "s1.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::OK);
+    assert_eq!(r1.text().await.unwrap(), "n1");
+
+    // T+15ms (inside cooldown): O2 drains s2; N2 registers and claims s2.
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    directory.set(make_snapshot(
+        vec![
+            node(o1.addr, true),
+            node(o2.addr, true),
+            node(o3.addr, false),
+            node(n1.addr, false),
+            node(n2.addr, false),
+        ],
+        vec![
+            ("s1", placement(s1, Some(n1.addr))),
+            ("s2", placement(s2, Some(n2.addr))),
+            ("s3", placement(s3, Some(o3.addr))),
+            ("s4", placement(s4, Some(o1.addr))),
+        ],
+    ));
+    let r2 = client
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "s2.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::OK);
+    assert_eq!(r2.text().await.unwrap(), "n2");
+
+    // T+30ms (still inside cooldown): O3 drains s3; N3 registers and claims s3.
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    directory.set(make_snapshot(
+        vec![
+            node(o1.addr, true),
+            node(o2.addr, true),
+            node(o3.addr, true),
+            node(n1.addr, false),
+            node(n2.addr, false),
+            node(n3.addr, false),
+        ],
+        vec![
+            ("s1", placement(s1, Some(n1.addr))),
+            ("s2", placement(s2, Some(n2.addr))),
+            ("s3", placement(s3, Some(n3.addr))),
+            ("s4", placement(s4, Some(o1.addr))),
+        ],
+    ));
+    let r3 = client
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "s3.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), StatusCode::OK);
+    assert_eq!(r3.text().await.unwrap(), "n3");
+
+    // T+45ms (still inside cooldown): s4 starts on O1 (421), refreshes to a
+    // cold Space with two still-unmarked draining Pods ahead of N1 in HRW.
+    // wake() must keep O1 excluded (even when stale_o1_redirect points back
+    // to O1!) and walk past both draining Pods to wake N1.
+    let o1_hits_before_s4 = o1_hits.load(Ordering::SeqCst);
+    directory.set(make_snapshot(
+        vec![
+            node(o1.addr, false),
+            node(stale_o1_redirect.addr, false),
+            node(stale_o3.addr, false),
+            node(n1.addr, false),
+        ],
+        vec![("s4", placement(s4, None))],
+    ));
+    let r4 = client
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "s4.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r4.status(), StatusCode::OK);
+    assert_eq!(r4.text().await.unwrap(), "n1");
+    assert_eq!(
+        o1_hits.load(Ordering::SeqCst),
+        o1_hits_before_s4 + 1,
+        "excluded O1 must not be contacted again during fallback wake"
+    );
+
+    gateway.shutdown().await;
+}
+
+/// Multi-upstream root configs must rotate on connect retry, and an idle
+/// keep-alive close on a bodyless root request must retry transparently.
+#[tokio::test(flavor = "multi_thread")]
+async fn root_retry_fails_over_upstreams_and_recovers_from_idle_keepalive_close() {
+    // 1. Multi-upstream failover: first upstream refuses connections, second
+    //    upstream is healthy.
+    let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead_listener.local_addr().unwrap();
+    drop(dead_listener);
+    let live = server(Router::new().fallback(|| async { "live host" })).await;
+    let directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    directory.set(snapshot(Vec::new(), Vec::new()));
+    let config = neha_gateway::Config {
+        domain: DOMAIN.to_owned(),
+        root_upstreams: vec![dead_addr.to_string(), live.addr.to_string()],
+        single_space_address: None,
+        secret: SECRET.to_vec(),
+        trusted_proxies: Vec::new(),
+        connect_timeout: Duration::from_millis(750),
+        response_header_timeout: Duration::from_secs(30),
+        refresh_interval: Duration::from_secs(300),
+        websocket_idle_timeout: Duration::from_secs(300),
+        unknown_rate_limit: 2,
+        unknown_rate_window: Duration::from_secs(10),
+    };
+    let gw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let failover_gw = neha_gateway::serve_with_directory(config, gw_listener, directory)
+        .await
+        .unwrap();
+    failover_gw.set_root_connect_retry_delay_for_test(Duration::from_millis(5));
+    let response = reqwest::Client::new()
+        .get(format!("http://{}/api/host/config", failover_gw.addr))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "live host");
+    failover_gw.shutdown().await;
+
+    // 2. Idle keep-alive close before response headers: first request warms
+    //    the pooled socket; on the second request the server closes that
+    //    keep-alive socket before writing headers, and answers the retry on a
+    //    fresh connection.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root_addr = listener.local_addr().unwrap();
+    let root_task = tokio::spawn(async move {
+        let (mut first_socket, _) = listener.accept().await.unwrap();
+        read_http_headers(&mut first_socket).await;
+        first_socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\nwarm",
+            )
+            .await
+            .unwrap();
+        // Wait for the second request on the pooled socket, then close without
+        // writing response headers (simulating a racing idle keep-alive close).
+        read_http_headers(&mut first_socket).await;
+        drop(first_socket);
+
+        let (mut retry_socket, _) = listener.accept().await.unwrap();
+        read_http_headers(&mut retry_socket).await;
+        retry_socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nretried")
+            .await
+            .unwrap();
+    });
+    let directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    directory.set(snapshot(Vec::new(), Vec::new()));
+    let config = neha_gateway::Config {
+        domain: DOMAIN.to_owned(),
+        root_upstreams: vec![root_addr.to_string()],
+        single_space_address: None,
+        secret: SECRET.to_vec(),
+        trusted_proxies: Vec::new(),
+        connect_timeout: Duration::from_millis(750),
+        response_header_timeout: Duration::from_secs(30),
+        refresh_interval: Duration::from_secs(300),
+        websocket_idle_timeout: Duration::from_secs(300),
+        unknown_rate_limit: 2,
+        unknown_rate_window: Duration::from_secs(10),
+    };
+    let gw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let keepalive_gw = neha_gateway::serve_with_directory(config, gw_listener, directory)
+        .await
+        .unwrap();
+    keepalive_gw.set_root_connect_retry_delay_for_test(Duration::from_millis(5));
+    let client = reqwest::Client::new();
+
+    let warm = client
+        .get(format!("http://{}/api/host/config", keepalive_gw.addr))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(warm.status(), StatusCode::OK);
+    assert_eq!(warm.text().await.unwrap(), "warm");
+
+    let retried = client
+        .get(format!("http://{}/api/host/config", keepalive_gw.addr))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retried.status(), StatusCode::OK);
+    assert_eq!(retried.text().await.unwrap(), "retried");
+
+    root_task.await.unwrap();
+    keepalive_gw.shutdown().await;
+}
+
+/// A 1-replica rolling replacement `[O1]` -> `[N1]` sees `snapshot.nodes.len() == 1`
+/// after `O1` answers `421` and deregisters; `wake()` must still attempt `N1`
+/// instead of returning `502` because `attempts (1) >= snapshot.nodes.len() (1)`.
+#[tokio::test(flavor = "multi_thread")]
+async fn cold_wake_on_single_replica_replacement_reaches_new_pod() {
+    let space = Id::new();
+    let directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    let n1 = server(Router::new().fallback(|request: Request<Body>| async move {
+        if request.uri().path().ends_with("/wake") {
+            StatusCode::NO_CONTENT.into_response()
+        } else {
+            (StatusCode::OK, "n1").into_response()
+        }
+    }))
+    .await;
+    let dir_on_o1 = Arc::clone(&directory);
+    let n1_addr = n1.addr;
+    let o1 = server(Router::new().fallback(move || {
+        let dir = Arc::clone(&dir_on_o1);
+        async move {
+            // O1 deregisters and N1 is the sole remaining Pod (len == 1).
+            dir.set(snapshot(
+                vec![node(n1_addr, false)],
+                vec![placement(space, None)],
+            ));
+            StatusCode::MISDIRECTED_REQUEST
+        }
+    }))
+    .await;
+    directory.set(snapshot(
+        vec![node(o1.addr, false)],
+        vec![placement(space, None)],
+    ));
+    let config = neha_gateway::Config {
+        domain: DOMAIN.to_owned(),
+        root_upstreams: vec!["127.0.0.1:1".to_owned()],
+        single_space_address: None,
+        secret: SECRET.to_vec(),
+        trusted_proxies: Vec::new(),
+        connect_timeout: Duration::from_millis(750),
+        response_header_timeout: Duration::from_secs(30),
+        refresh_interval: Duration::from_secs(300),
+        websocket_idle_timeout: Duration::from_secs(300),
+        unknown_rate_limit: 2,
+        unknown_rate_window: Duration::from_secs(10),
+    };
+    let gw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = neha_gateway::serve_with_directory(config, gw_listener, directory)
+        .await
+        .unwrap();
+    let response = reqwest::Client::new()
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "n1");
+    gateway.shutdown().await;
+}
+
+/// A bodyless mutating `DELETE` on the root Host route may already have been
+/// received and executed when the upstream closes before response headers, so
+/// `ConnectionClosed` must NOT replay it (only `Connect` before bytes leave may).
+#[tokio::test(flavor = "multi_thread")]
+async fn root_delete_does_not_retry_after_connection_closed_before_response() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root_addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_server = Arc::clone(&hits);
+    // Keep accepting after the first dropped socket and answer 200 OK on any
+    // retry, so a regression that replays DELETE on ConnectionClosed fails both
+    // the status and hit-count assertions.
+    let root_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let count = hits_server.fetch_add(1, Ordering::SeqCst) + 1;
+            read_http_headers(&mut socket).await;
+            if count == 1 {
+                drop(socket);
+            } else {
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nretried",
+                    )
+                    .await;
+            }
+        }
+    });
+    let directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    directory.set(snapshot(Vec::new(), Vec::new()));
+    let config = neha_gateway::Config {
+        domain: DOMAIN.to_owned(),
+        root_upstreams: vec![root_addr.to_string()],
+        single_space_address: None,
+        secret: SECRET.to_vec(),
+        trusted_proxies: Vec::new(),
+        connect_timeout: Duration::from_millis(750),
+        response_header_timeout: Duration::from_secs(30),
+        refresh_interval: Duration::from_secs(300),
+        websocket_idle_timeout: Duration::from_secs(300),
+        unknown_rate_limit: 2,
+        unknown_rate_window: Duration::from_secs(10),
+    };
+    let gw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = neha_gateway::serve_with_directory(config, gw_listener, directory)
+        .await
+        .unwrap();
+    gateway.set_root_connect_retry_delay_for_test(Duration::from_millis(5));
+    let response = reqwest::Client::new()
+        .delete(format!("http://{}/api/host/sessions/s1", gateway.addr))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    root_task.abort();
     gateway.shutdown().await;
 }
 

@@ -522,15 +522,15 @@ Updates have two independent layers. The Space layer replaces the browser client
 
 ### Space page updates
 
-The Space serves the built client. Each build carries a release identity in its entry point, and the Space reports the identity of the entry point it serves when it opens a session. A page compares its own identity with the Space's.
+The Space serves the built client. Each build carries a release identity in its entry point, and the Space reports its own release identity when it opens a session.
 
-When both identities are known and differ, and the Space accepted the page's protocol, the page keeps working silently. It opens no prompt or dialog and does not reload for the build change; the build it runs keeps talking to the Space for as long as the Space accepts that build's protocol.
+When the Space accepts the page's protocol, the page keeps working silently even when the Space serves a newer build. It opens no prompt or dialog and does not reload for the build change.
 
-A failed dynamic import is the one automatic reload. An installed page that asks for an asset the Space no longer serves reloads itself once to load the current entry point. The client records that reload in the tab, so a chunk that stays broken cannot reload the page more than once in ten seconds.
+A user-triggered dynamic import whose asset the Space no longer serves is the one automatic reload. Speculative background warm-ups MUST NOT trigger a reload. When the Space or Host is reachable, the client records the reload in the tab (limiting automatic reloads to once in ten seconds), drops the worker's cached shell entry, and reloads once.
 
-That reload drops the worker's cached shell entry first, so it cannot reopen the build that asked for the missing asset. Nothing else reloads without the User's action.
+When the client is offline or the Space cannot be reached, a failed dynamic import MUST keep the page and the worker's cached shell entry intact. Nothing else reloads without the User's action.
 
-When the User reloads, the page loads the build the Space serves now. The page reads the entry point from a route the client's worker does not answer, verifies it, and only then leaves the page. A failed read keeps the page.
+When the User triggers a recovery reload from the client, the page loads the build the Space serves now. It reads the entry point from a route the client's worker does not answer, verifies it, drops the worker's cached shell entry, and only then leaves the page. A failed read keeps the page.
 
 When the Space refuses the page's protocol, the page cannot talk to it at all. It replaces the client with one state that says the page needs a reload; that reload loads the Space's build. It never shows first-run setup for a Space it could not read, and it does not reconnect on its own.
 
@@ -1612,7 +1612,9 @@ Counts use the same translated term, such as 聊天 for Chat. Dates follow the a
 
 Every surface distinguishes loading, empty, ready, and failed. An error states what failed and what the User can do next.
 
-A failed command keeps the record the client already shows. An idempotent command that loses its connection is resent with the same command id, so the Space returns the original result instead of running it twice. A command that is not idempotent, and any terminal error, is not retried silently.
+A brief disconnection stays silent while the client reconnects. If the connection stays down for three seconds, the client shows a non-blocking, non-focusing reconnect notice until the connection returns.
+
+A failed command keeps the record the client already shows. An idempotent command that loses its connection or runs while the client is reconnecting is sent with the same command id, so the Space returns the original result instead of running it twice. A command that is not idempotent, and any terminal error, is not retried silently.
 
 ## Gaps
 

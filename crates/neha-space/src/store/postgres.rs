@@ -1990,16 +1990,35 @@ impl PostgresStore {
     pub(crate) async fn settle_handoff(&self, now: Timestamp) -> Result<(), StoreError> {
         let _write = self.write_lock.lock().await;
         let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        if self.lease.node().is_fenced() {
+            return Err(StoreError::AlreadyOwned);
+        }
         let mut transaction = self.pool.begin().await?;
-        cluster::write_next_wakeup(&mut transaction, self.space_id, Some(now)).await?;
-        // A checkpoint that failed after closing the store already released the
-        // lease. There is nothing left to release, but the due-now wakeup must
-        // still commit, so an absent lease is not an error here.
-        let released = match self.lease.release_in_transaction(&mut transaction).await {
-            Ok(()) => true,
-            Err(StoreError::AlreadyOwned) => false,
+        // Release the lease first (locking `space_leases`) before touching
+        // `space_next_wakeups`. A checkpoint that failed after already
+        // releasing THIS lease is allowed to commit the due-now wakeup only if
+        // the lease row is still unclaimed at this exact fencing token; if
+        // another Pod or a fencing bump advanced the row, roll back and refuse
+        // so a stale owner can never overwrite the new owner's wakeup index.
+        match self.lease.release_in_transaction(&mut transaction).await {
+            Ok(()) => {}
+            Err(StoreError::AlreadyOwned) => {
+                let still_ours_released: Option<i64> = space_query_scalar(
+                    self.space_id,
+                    "SELECT 1 FROM space_leases \
+                     WHERE fencing_token = ? AND owner_pod_id IS NULL AND owner_id IS NULL \
+                     FOR UPDATE",
+                )
+                .bind(i64::try_from(self.lease.fencing_token()).unwrap_or(i64::MAX))
+                .fetch_optional(&mut *transaction)
+                .await?;
+                if still_ours_released.is_none() {
+                    return Err(StoreError::AlreadyOwned);
+                }
+            }
             Err(error) => return Err(error),
-        };
+        }
+        cluster::write_next_wakeup(&mut transaction, self.space_id, Some(now)).await?;
         if let Err(error) = transaction.commit().await {
             *self
                 .last_persisted_wakeup
@@ -2011,9 +2030,10 @@ impl PostgresStore {
             .last_persisted_wakeup
             .lock()
             .expect("wakeup cache lock") = Some(Some(now));
-        if released {
-            self.lease.mark_released();
-        }
+        // Both paths (`Ok(())` and `still_ours_released`) guarantee our lease
+        // row is released in PostgreSQL; mark it released locally so Drop does
+        // not spawn a redundant best-effort release that logs AlreadyOwned.
+        self.lease.mark_released();
         self.closed.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -8035,6 +8055,61 @@ mod tests {
             .await
             .unwrap();
         assert!(draining, "the released lease is marked draining");
+    }
+
+    #[tokio::test]
+    async fn settle_handoff_refuses_to_overwrite_wakeup_after_another_owner_took_over() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL fenced settle_handoff test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let first = PostgresStore::open((*pool).clone(), space).await.unwrap();
+
+        // Expire the first owner so a second owner takes over with a newer
+        // fencing token and writes its own future wakeup.
+        stop_heartbeat_for_test(&first.lease);
+        expire_lease_for_test(&pool, space).await.unwrap();
+        let second = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let new_owner_due = Timestamp::from_microseconds(1_900_000_000_000_000).unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        cluster::write_next_wakeup(&mut tx, space, Some(new_owner_due))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        // A stale owner settling a failed handoff must be rejected and must
+        // leave both the new owner's lease and its wakeup untouched.
+        let stale_due = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let error = first.settle_handoff(stale_due).await.unwrap_err();
+        assert!(
+            matches!(error, StoreError::AlreadyOwned),
+            "stale owner settle must fail with AlreadyOwned: {error:?}"
+        );
+        let wake: Option<i64> =
+            space_query_scalar(space, "SELECT next_due_at FROM space_next_wakeups")
+                .fetch_optional(&*pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            wake,
+            Some(new_owner_due.as_microseconds()),
+            "stale settle must not overwrite the new owner's wakeup"
+        );
+        let owner: Option<Uuid> =
+            space_query_scalar(space, "SELECT owner_pod_id FROM space_leases")
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            owner,
+            Some(second.lease.owner_pod_id()),
+            "stale settle must not disturb the new owner's lease"
+        );
     }
 
     #[tokio::test]

@@ -1465,7 +1465,12 @@ async fn a_definite_reset_failure_leaves_the_command_id_retryable() {
         !running.is_resetting_for_test(computer),
         "a definite failure releases the Computer"
     );
+    let retry_started = Instant::now();
     let retried = command_with_id(&mut socket, command_id, reset()).await;
+    assert!(
+        retry_started.elapsed() < Duration::from_secs(1),
+        "a same-process definite-failure retry skips the 2s remote takeover grace"
+    );
     assert_eq!(retried["computer"], json!(computer));
     assert_eq!(
         running
@@ -1496,6 +1501,74 @@ async fn a_definite_reset_failure_leaves_the_command_id_retryable() {
         })
         .count();
     assert_eq!(resets, 2, "one refused attempt and one retry; no replay");
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_reset_settle_keeps_the_mark_until_recovery_settles_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task, _gates) =
+        fake_supervisor_with_reset(false, "complete").await;
+    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "SettleBeforeRelease".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let command_id = Id::new();
+    let reset = || CommandCall::ComputerReset { computer };
+
+    // Simulate `settle_command` failing once after the Supervisor confirms the
+    // reset complete: foreground must hand the confirmed tracking entry to
+    // recovery without releasing the Computer or forgetting tracking.
+    neha_space::workers::fail_next_reset_settle_for_test(command_id);
+    assert_eq!(
+        try_command_with_id(&mut socket, command_id, reset()).await,
+        Err(ErrorCode::Internal)
+    );
+
+    // Background recovery settles the confirmed command row before releasing
+    // the reset mark.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while running.is_resetting_for_test(computer) {
+        assert!(
+            Instant::now() < deadline,
+            "recovery did not settle and release the confirmed reset"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let recorded = running
+        .test_fields()
+        .store
+        .command(command_id)
+        .await
+        .unwrap()
+        .expect("the reset command row exists")
+        .result
+        .expect("recovery settled the command row before releasing the mark");
+    assert_eq!(recorded["computer"], json!(computer));
+
+    // A same-id retry now replays that settled answer without asking the
+    // Supervisor to wipe the Workspace a second time.
+    let replayed = command_with_id(&mut socket, command_id, reset()).await;
+    assert_eq!(replayed, recorded);
+    let resets = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|call| {
+            call.path == format!("/v1/workers/{computer}/reset") && !call.epoch.is_empty()
+        })
+        .count();
+    assert_eq!(
+        resets, 1,
+        "a failed foreground settle must not let a retry trigger a second clear"
+    );
 
     running.shutdown().await;
 }

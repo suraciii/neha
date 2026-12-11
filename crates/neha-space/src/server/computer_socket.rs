@@ -385,9 +385,13 @@ async fn handle_computer_socket(
     // a stop must end that wait so its handler drops the home lock.
     let mut stopping = server.stopping.subscribe();
     if server.is_closed() {
+        let _ = socket
+            .send(super::socket::stopping_close(server.pod_draining()))
+            .await;
         return;
     }
     let hello = tokio::select! {
+        biased;
         _ = stopping.recv() => {
             // A Computer that connected while the Space drains gets the same
             // 1012 as one already connected: it reconnects to the new Owner.
@@ -521,7 +525,7 @@ async fn handle_computer_socket(
         return;
     }
 
-    let (sink, mut stream) = socket.split();
+    let (mut sink, mut stream) = socket.split();
     let (frames, mut outgoing) = mpsc::channel::<HostFrame>(computer_link::FRAME_QUEUE);
     // The daemon waits for this acknowledgement before it calls the channel
     // connected and resets its retry delay. Queue it before the link is
@@ -602,10 +606,28 @@ async fn handle_computer_socket(
                     .await;
                 // A channel the Computer already replaced must not touch the
                 // live session; its own handler ends on the link's close
-                // signal, so this handshake simply stops here.
+                // signal, so this handshake simply stops here. When a Pod drain
+                // closed meter admission before `server.close()`, answer `1012`
+                // so the Computer reconnects cleanly to the new Owner.
                 let Some(connected) = connected else {
+                    let still_current = server
+                        .links
+                        .link(computer)
+                        .is_some_and(|current| Arc::ptr_eq(&current, &link));
                     server.links.disconnect(&link);
                     link.mark_writer_stopped();
+                    if still_current && server.pod_draining() {
+                        if !server.is_closed() {
+                            let _ =
+                                tokio::time::timeout(computer_link::FRAME_TIMEOUT, stopping.recv())
+                                    .await;
+                        }
+                        let _ = tokio::time::timeout(
+                            computer_link::FRAME_TIMEOUT,
+                            sink.send(super::socket::stopping_close(true)),
+                        )
+                        .await;
+                    }
                     return;
                 };
                 compute_session = Some(connected.session_id);
@@ -835,12 +857,25 @@ async fn handle_computer_socket(
             break;
         }
         tokio::select! {
+            biased;
             // The Space is stopping: end this channel so its handler can drop
             // the server handle that keeps the home lock.
             _ = stopping.recv() => break,
             changed = closing.changed() => {
                 let _ = changed;
                 break;
+            }
+            _ = ping.tick() => {
+                if last_pong.elapsed() >= COMPUTER_IDLE {
+                    break;
+                }
+                // A heartbeat must never block the reader: when the queue is
+                // full the Computer is already wedged, and its requests will
+                // fail on their own deadline.
+                let _ = frames.try_send(HostFrame::Ping);
+                if refresh_permissions {
+                    let _ = frames.try_send(HostFrame::QueryPermissions);
+                }
             }
             message = stream.next() => {
                 let Some(Ok(message)) = message else { break; };
@@ -899,18 +934,6 @@ async fn handle_computer_socket(
                         }
                     }
                     Err(_) => break,
-                }
-            }
-            _ = ping.tick() => {
-                if last_pong.elapsed() >= COMPUTER_IDLE {
-                    break;
-                }
-                // A heartbeat must never block the reader: when the queue is
-                // full the Computer is already wedged, and its requests will
-                // fail on their own deadline.
-                let _ = frames.try_send(HostFrame::Ping);
-                if refresh_permissions {
-                    let _ = frames.try_send(HostFrame::QueryPermissions);
                 }
             }
         }

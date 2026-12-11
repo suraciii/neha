@@ -12,7 +12,6 @@ use crate::time::Timestamp;
 /// The content one `ask_user` call asks the acting User.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct QuestionInput {
     /// The Question the User reads.
     pub text: String,

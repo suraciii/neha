@@ -1853,9 +1853,9 @@ fn startup_space(server: &SpaceServer) -> Option<Id> {
     server.space_id.parse().ok()
 }
 
-/// Returns whether a startup scan must stop before enqueueing or waking.
+/// Returns whether a startup scan or watcher must stop before acting.
 fn startup_stopped(server: &SpaceServer, halt: Option<&StartupHalt>) -> bool {
-    server.is_closed() || halt.is_some_and(|halt| halt())
+    server.is_closed() || server.runs.draining() || halt.is_some_and(|halt| halt())
 }
 
 fn is_stale(now: Timestamp, scheduled_at: Timestamp) -> bool {
@@ -1977,11 +1977,11 @@ pub(crate) async fn spawn_with_halt(
                         std::future::pending::<()>().await;
                     }
                 } => {
-                    if server.is_closed() {
+                    if startup_stopped(&server, halt.as_ref()) {
                         return;
                     }
                     let _decision = server.standing.lock.lock().await;
-                    if server.is_closed() {
+                    if startup_stopped(&server, halt.as_ref()) {
                         return;
                     }
                     if let Err(error) =

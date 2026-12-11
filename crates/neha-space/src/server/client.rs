@@ -421,4 +421,55 @@ mod tests {
             None
         );
     }
+
+    #[tokio::test]
+    async fn api_shell_returns_cache_control_no_store() {
+        use std::sync::Arc;
+
+        use axum::body::Body;
+        use axum::http::header::{CACHE_CONTROL, HOST};
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt as _;
+
+        let home_dir = tempfile::tempdir().unwrap();
+        let ui_dir = tempfile::tempdir().unwrap();
+        let html =
+            r#"<!doctype html><meta name="neha-build" content="build-42"><title>Neha</title>"#;
+        std::fs::write(ui_dir.path().join("index.html"), html).unwrap();
+
+        let home = crate::home::Home::open(home_dir.path()).unwrap();
+        let mut server = super::SpaceServer::open(home).await.unwrap();
+        server.ui = Some(ui_dir.path().to_path_buf());
+        let server = Arc::new(server);
+
+        let response = server
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/shell")
+                    .header(HOST, "127.0.0.1")
+                    .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                        [127, 0, 0, 1],
+                        12345,
+                    ))))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store"),
+            "/api/shell must never be cached so recovery always reads the live build"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), html.as_bytes());
+    }
 }

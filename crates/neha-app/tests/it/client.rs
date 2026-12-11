@@ -609,3 +609,227 @@ fn pairing_requests_bypass_a_system_proxy() {
         proxy.abort();
     });
 }
+
+#[tokio::test]
+async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let bot = Id::new();
+    let chat = Id::new();
+    let work = Id::new();
+    let run = Id::new();
+    let message = Id::new();
+    let sender = Id::new();
+    let file = Id::new();
+
+    // A mock Space one release ahead: echoes the caller's protocol version and
+    // widens both top-level command results and embedded wire structs with
+    // additive fields an N-1 CLI does not know.
+    let space = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(frame)) = socket.next().await {
+                let Message::Text(text) = frame else {
+                    continue;
+                };
+                let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+                match frame["type"].as_str() {
+                    Some("hello") => {
+                        let greeting = serde_json::json!({
+                            "type": "hello",
+                            "version": frame["version"].clone(),
+                            "future_hello_field": "vNext",
+                        });
+                        socket
+                            .send(Message::Text(greeting.to_string().into()))
+                            .await
+                            .unwrap();
+                    }
+                    Some("command") => {
+                        let result = match frame["command"]["name"].as_str() {
+                            Some("message_send") => serde_json::json!({
+                                "message": message,
+                                "sender": sender,
+                                "targets": [],
+                                "future_receipt_field": "vNext",
+                            }),
+                            Some("standing_work_list") => serde_json::json!([{
+                                "work": work,
+                                "bot": bot,
+                                "conversation": chat,
+                                "creator": sender,
+                                "name": "Daily check",
+                                "trigger": {"kind": "schedule", "every_seconds": 3600},
+                                "prompt": "Summarize status",
+                                "time_zone": "UTC",
+                                "paused": false,
+                                "done": false,
+                                "next_due": null,
+                                "failures": 0,
+                                "seq": "1",
+                                "future_work_field": "vNext",
+                            }]),
+                            Some("standing_work_history") => serde_json::json!([{
+                                "scheduled_at": "2026-01-01T00:00:00Z",
+                                "fired_at": "2026-01-01T00:00:01Z",
+                                "outcome": {
+                                    "kind": "started",
+                                    "run": run,
+                                    "future_outcome_field": "vNext",
+                                },
+                                "run_status": "succeeded",
+                                "future_fire_field": 42,
+                            }]),
+                            Some("chat_read") => serde_json::json!([{
+                                "id": message,
+                                "chat": chat,
+                                "author": {"kind": "bot", "id": bot},
+                                "acting": sender,
+                                "text": "Done",
+                                "file": null,
+                                "card": {
+                                    "kind": "app",
+                                    "file": file,
+                                    "future_card_field": "vNext",
+                                },
+                                "at": "2026-01-01T00:00:02Z",
+                                "seq": "2",
+                                "run": run,
+                                "handoff": {
+                                    "root": message,
+                                    "hop": 1,
+                                    "path": [bot, Id::new()],
+                                    "command": Id::new(),
+                                    "future_handoff_field": true,
+                                },
+                                "automation": {
+                                    "id": work,
+                                    "name": "Daily check",
+                                    "future_automation_field": "vNext",
+                                },
+                                "future_message_field": 7,
+                            }]),
+                            Some("run_show") => serde_json::json!({
+                                "id": run,
+                                "chat": chat,
+                                "bot": bot,
+                                "acting": sender,
+                                "command": Id::new(),
+                                "origin": "user",
+                                "quiet": false,
+                                "message": message,
+                                "delivered": false,
+                                "seq": "3",
+                                "status": "succeeded",
+                                "reply": message,
+                                "usage": {
+                                    "uncached_input": 10,
+                                    "cache_read": 0,
+                                    "cache_write": 0,
+                                    "output": 5,
+                                    "reasoning": 0,
+                                    "future_usage_field": 99,
+                                },
+                                "usage_seq": "3",
+                                "error": null,
+                                "approval": null,
+                                "vault_request": null,
+                                "question": null,
+                                "cwd": null,
+                                "once_grant": null,
+                                "steps": [],
+                                "actions": [],
+                                "plan": [{
+                                    "title": "Check logs",
+                                    "state": "done",
+                                    "future_plan_field": "vNext",
+                                }],
+                                "future_run_field": "vNext",
+                            }),
+                            other => panic!("unexpected command {other:?}"),
+                        };
+                        let reply = serde_json::json!({
+                            "type": "confirmed",
+                            "id": frame["id"].clone(),
+                            "result": result,
+                        });
+                        socket
+                            .send(Message::Text(reply.to_string().into()))
+                            .await
+                            .unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+
+    let credential = credential_at(address);
+    let sent = neha_app::client::command_message_send(
+        &credential,
+        neha::surface::CommandCall::MessageSend(neha::surface::MessageSend {
+            chat,
+            text: "hi".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await
+    .expect("message_send decodes additive fields");
+    assert!(matches!(
+        sent,
+        neha_app::client::SendAnswer::Receipt(receipt) if receipt.message == message
+    ));
+
+    let works: Vec<neha_space::state::StandingWorkView> = neha_app::client::command_typed(
+        &credential,
+        neha::surface::CommandCall::StandingWorkList { bot: Some(bot) },
+    )
+    .await
+    .expect("standing_work_list decodes additive fields");
+    assert_eq!(works.len(), 1);
+    assert_eq!(works[0].work, work);
+
+    let history: Vec<neha_space::state::StandingWorkFireView> = neha_app::client::command_typed(
+        &credential,
+        neha::surface::CommandCall::StandingWorkHistory { work, limit: None },
+    )
+    .await
+    .expect("standing_work_history decodes additive fields on fire view and outcome");
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        history[0].outcome,
+        neha::record::StandingOutcome::Started { run, check: None }
+    );
+
+    let messages: Vec<neha_space::state::MessageView> = neha_app::client::command_typed(
+        &credential,
+        neha::surface::CommandCall::ChatRead { chat, from: None },
+    )
+    .await
+    .expect("chat_read decodes additive fields on message, card, handoff, and automation");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, message);
+    assert_eq!(messages[0].card.as_ref().unwrap().file, Some(file));
+    assert_eq!(messages[0].handoff.as_ref().unwrap().hop, 1);
+    assert_eq!(messages[0].automation.as_ref().unwrap().id, work);
+
+    let shown: neha_space::commands::responses::RunShowResult =
+        neha_app::client::command_typed(&credential, neha::surface::CommandCall::RunShow { run })
+            .await
+            .expect("run_show decodes additive fields on run, usage, and plan entries");
+    assert_eq!(shown.id, run);
+    assert_eq!(shown.plan.len(), 1);
+    assert_eq!(shown.plan[0].title, "Check logs");
+
+    space.abort();
+}

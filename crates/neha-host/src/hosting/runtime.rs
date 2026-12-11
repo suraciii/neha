@@ -95,6 +95,14 @@ const DRAIN_CONCURRENCY: usize = 16;
 /// How long a stopping listener may take to finish short in-flight HTTP.
 const LISTENER_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a draining Space waits for accepted WebSocket handlers to finish
+/// flushing their `1012` close frame before the runtime drops.
+const SOCKET_CLOSE_GRACE: Duration = Duration::from_secs(3);
+
+/// How long shutdown waits for outbound handoff wake requests to finish.
+/// Each wake request carries a 2-second HTTP timeout, so this caps the batch.
+const HANDOFF_WAKE_GRACE: Duration = Duration::from_secs(3);
+
 /// Records the last steps of a handoff so tests can assert their order.
 #[cfg(test)]
 static DRAIN_STEPS: std::sync::Mutex<Vec<(Id, &'static str)>> = std::sync::Mutex::new(Vec::new());
@@ -360,9 +368,7 @@ impl DeploymentRuntime {
                 // publishing it after shutdown snapshotted the serving map.
                 if let Some(error) = self.stopped_opening() {
                     drop(spaces);
-                    if runtime.abort_for_drain().await {
-                        self.fire_handoff_wake(id);
-                    }
+                    self.abort_stopped_hosted(id, &runtime).await;
                     if !single_default {
                         let _ = self.cp.store.forget_space(id).await;
                         if !existed {
@@ -838,19 +844,22 @@ impl DeploymentRuntime {
         Ok(())
     }
 
+    /// Returns the per-Space shutdown mutex that serializes every teardown of `id`.
+    async fn shutdown_lock(&self, id: Id) -> Arc<tokio::sync::Mutex<()>> {
+        let mut shutdowns = self.shutdowns.lock().await;
+        Arc::clone(
+            shutdowns
+                .entry(id)
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
     /// Removes a Space from the serving maps and stops its runtime.
     pub(super) async fn stop_space_runtime(&self, id: Id) {
         // Freeze and delete both stop one Space; the second waits for the
         // first, so neither can answer while the other still has an open in
         // flight.
-        let stopping = {
-            let mut shutdowns = self.shutdowns.lock().await;
-            Arc::clone(
-                shutdowns
-                    .entry(id)
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            )
-        };
+        let stopping = self.shutdown_lock(id).await;
         let _stopping = stopping.lock().await;
         // An open may already own the OnceCell. Waiting for it here means no
         // later initializer can start Runs after the delete answer.
@@ -1210,13 +1219,7 @@ impl DeploymentRuntime {
         // before any billing, recovery, or Run work below starts on a runtime
         // the unload would never hand off.
         if let Some(error) = self.stopped_opening() {
-            if self.pod_is_draining() {
-                if opening.abort_for_drain().await {
-                    self.fire_handoff_wake(space.id);
-                }
-            } else {
-                opening.abort().await;
-            }
+            self.abort_stopped_opening(space.id, opening).await;
             return Err(error);
         }
         opening.start_billing_reconciliation(delegated_models);
@@ -1267,12 +1270,13 @@ impl DeploymentRuntime {
             }
             // A scan the shutdown catches must not enqueue or wake work on
             // this still-unpublished runtime; the gate reads the live
-            // deployment state instead of a value sampled before the awaits.
+            // deployment state instead of a value sampled before the awaits,
+            // and fails closed if the deployment runtime has already dropped.
             let control = Arc::downgrade(self);
             let halt: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
                 control
                     .upgrade()
-                    .is_some_and(|hosting| hosting.pod_is_draining())
+                    .is_none_or(|hosting| hosting.pod_is_draining() || hosting.pod_is_fenced())
             });
             opening
                 .start_background_tasks(cursor, halt)
@@ -1292,13 +1296,7 @@ impl DeploymentRuntime {
         }
         .await;
         if let Err(error) = opened {
-            if self.pod_is_draining() {
-                if opening.abort_for_drain().await {
-                    self.fire_handoff_wake(space.id);
-                }
-            } else {
-                opening.abort().await;
-            }
+            self.abort_stopped_opening(space.id, opening).await;
             return Err(error);
         }
 
@@ -1328,6 +1326,20 @@ impl DeploymentRuntime {
         Ok(runtime)
     }
 
+    /// Returns whether this Pod has self-fenced after missed heartbeats.
+    fn pod_is_fenced(&self) -> bool {
+        #[cfg(feature = "postgres")]
+        {
+            self.cluster_node
+                .as_ref()
+                .is_some_and(|node| node.is_fenced())
+        }
+        #[cfg(not(feature = "postgres"))]
+        {
+            false
+        }
+    }
+
     /// Returns whether this Pod stopped opening Spaces for the drain.
     ///
     /// A Cluster Pod persists the marker in `cluster_nodes`; every deployment
@@ -1352,18 +1364,118 @@ impl DeploymentRuntime {
     fn stopped_opening(&self) -> Option<HostingError> {
         // Fencing outranks a drain: a fenced Pod answers 503, never 421, even
         // when both began together.
-        #[cfg(feature = "postgres")]
-        if self
-            .cluster_node
-            .as_ref()
-            .is_some_and(|node| node.is_fenced())
-        {
+        if self.pod_is_fenced() {
             return Some(HostingError::Unavailable("the Pod is fenced".to_owned()));
         }
         if self.pod_is_draining() {
             return Some(HostingError::OwnerMoved);
         }
         None
+    }
+
+    /// Aborts a live runtime that was refused before publication because the
+    /// Pod began draining or fenced.
+    async fn abort_stopped_hosted(self: &Arc<Self>, id: Id, runtime: &SpaceRuntime) {
+        if !self.pod_is_fenced() && self.pod_is_draining() {
+            if runtime
+                .abort_for_drain_with_fence(|| self.pod_is_fenced())
+                .await
+                && self.cp.proxy.deployment().is_cluster()
+                && !self.pod_is_fenced()
+                && let Some(wake) = self.fire_handoff_wake(id)
+            {
+                let _ = wake.await;
+            }
+        } else {
+            runtime.abort().await;
+        }
+    }
+
+    /// Aborts an incomplete activation refused because the Pod began draining
+    /// or fenced.
+    async fn abort_stopped_opening(self: &Arc<Self>, id: Id, opening: neha_space::OpeningSpace) {
+        if !self.pod_is_fenced() && self.pod_is_draining() {
+            if opening
+                .abort_for_drain_with_fence(|| self.pod_is_fenced())
+                .await
+                && self.cp.proxy.deployment().is_cluster()
+                && !self.pod_is_fenced()
+                && let Some(wake) = self.fire_handoff_wake(id)
+            {
+                let _ = wake.await;
+            }
+        } else {
+            opening.abort().await;
+        }
+    }
+
+    /// Tears down a runtime built by `open_runtime` that cannot be published,
+    /// serialized with `unload_runtime` and `stop_space_runtime` on
+    /// `shutdowns[id]`.
+    ///
+    /// Keeps `id` registered in `self.opening` until teardown finishes (when
+    /// this caller still owns `cell`) so `RunningHosting::shutdown()` cannot
+    /// observe both `spaces` and `opening` empty and exit while a drain
+    /// checkpoint is still running. If `unload_runtime` or `stop_space_runtime`
+    /// already claimed and removed `cell` from `self.opening`, that caller
+    /// already tore down `runtime` under `shutdowns[id]`, so this is a no-op.
+    async fn abort_unpublished_open(
+        self: &Arc<Self>,
+        id: Id,
+        cell: &OpeningCell,
+        runtime: &Arc<SpaceRuntime>,
+        drain_handoff: bool,
+    ) {
+        let shutdown = self.shutdown_lock(id).await;
+        let _shutdown = shutdown.lock().await;
+        let still_owns_cell = {
+            let opening = self.opening.lock().await;
+            opening
+                .get(&id)
+                .is_some_and(|current| Arc::ptr_eq(current, cell))
+        };
+        if !still_owns_cell {
+            // `cluster_round` clears `self.opening` on a fence without awaiting
+            // in-flight `OnceCell`s so a wedged open cannot block fencing. If
+            // nobody else tore this runtime down, close and abort it here so
+            // background tasks and Run pumps never leak alive on a fenced Pod.
+            if !runtime.is_closed() {
+                runtime.abort().await;
+            }
+            return;
+        }
+        if drain_handoff && !self.pod_is_fenced() {
+            if runtime
+                .abort_for_drain_with_fence(|| self.pod_is_fenced())
+                .await
+                && self.cp.proxy.deployment().is_cluster()
+                && !self.pod_is_fenced()
+                && let Some(wake) = self.fire_handoff_wake(id)
+            {
+                let _ = wake.await;
+            }
+        } else {
+            runtime.abort().await;
+        }
+        let mut opening = self.opening.lock().await;
+        if opening
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, cell))
+        {
+            opening.remove(&id);
+        }
+    }
+
+    /// Waits for a Space that already entered its post-`store.drain()`
+    /// checkpoint window to close, so callers receive `421` (or `503` if
+    /// fenced) only after the lease is released rather than a transient `503`.
+    async fn wait_for_draining_close(&self, runtime: &SpaceRuntime) -> StatusCode {
+        runtime.wait_for_close(SOCKET_CLOSE_GRACE).await;
+        if self.pod_is_fenced() {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::MISDIRECTED_REQUEST
+        }
     }
 
     /// Opens or returns a Space runtime without running pending Member cleanup.
@@ -1374,12 +1486,7 @@ impl DeploymentRuntime {
         if self.role == Role::Host {
             return Err(StatusCode::MISDIRECTED_REQUEST);
         }
-        #[cfg(feature = "postgres")]
-        if self
-            .cluster_node
-            .as_ref()
-            .is_some_and(|node| node.is_fenced())
-        {
+        if self.pod_is_fenced() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         let space = self
@@ -1394,9 +1501,25 @@ impl DeploymentRuntime {
         }
         // A Space this Pod already serves keeps serving while the Pod drains:
         // in-flight Bot CLI callbacks, client commands, and file reads must not
-        // fail merely because no new Space is opened here.
+        // fail merely because no new Space is opened here. Once its store has
+        // drained for the final checkpoint, wait for the close so the caller
+        // gets `421` after the lease releases instead of a `503` from a closed
+        // store.
         if let Some(runtime) = self.spaces.lock().await.get(&space.id).cloned() {
+            if runtime.is_draining_store_closed() {
+                return Err(self.wait_for_draining_close(&runtime).await);
+            }
             return Ok(runtime);
+        }
+        // Fencing outranks draining; check both before any Cluster owner lookup
+        // so a draining Pod avoids a redundant database roundtrip.
+        if self.pod_is_fenced() {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        // This Pod no longer holds the Space and is stopping: do not take the
+        // lease back. Answer 421 so the client reaches the new Owner.
+        if self.pod_is_draining() {
+            return Err(StatusCode::MISDIRECTED_REQUEST);
         }
         #[cfg(feature = "postgres")]
         if self.cp.proxy.deployment().is_cluster() {
@@ -1410,11 +1533,6 @@ impl DeploymentRuntime {
                 _ => {}
             }
         }
-        // This Pod no longer holds the Space and is stopping: do not take the
-        // lease back. Answer 421 so the client reaches the new Owner.
-        if self.pod_is_draining() {
-            return Err(StatusCode::MISDIRECTED_REQUEST);
-        }
         #[cfg(test)]
         pause_opening_admission(space.id).await;
         // The check and the insertion share the opening lock, so a shutdown
@@ -1422,6 +1540,9 @@ impl DeploymentRuntime {
         // descheduled between its check and this insertion.
         let cell = {
             let mut opening = self.opening.lock().await;
+            if self.pod_is_fenced() {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
             if self.pod_is_draining() {
                 return Err(StatusCode::MISDIRECTED_REQUEST);
             }
@@ -1450,73 +1571,84 @@ impl DeploymentRuntime {
                 let mut spaces = self.spaces.lock().await;
                 // Another request may have won the insertion while this one
                 // waited for the shared open: it is the serving runtime.
-                if let Some(existing) = spaces.get(&space.id) {
-                    return Ok(Arc::clone(existing));
+                if let Some(existing) = spaces.get(&space.id).cloned() {
+                    drop(spaces);
+                    if existing.is_draining_store_closed() {
+                        return Err(self.wait_for_draining_close(&existing).await);
+                    }
+                    return Ok(existing);
                 }
                 // A fence or a drain that began during the open must abort the
                 // runtime this request just built, before it can serve a
                 // single request or keep a lease this Pod may no longer hold.
-                #[cfg(feature = "postgres")]
-                if self
-                    .cluster_node
-                    .as_ref()
-                    .is_some_and(|node| node.is_fenced())
-                {
+                if self.pod_is_fenced() {
                     drop(spaces);
-                    self.opening.lock().await.remove(&space.id);
-                    runtime.abort().await;
+                    self.abort_unpublished_open(space.id, &cell, runtime, false)
+                        .await;
                     return Err(StatusCode::SERVICE_UNAVAILABLE);
                 }
                 if self.pod_is_draining() {
                     drop(spaces);
-                    self.opening.lock().await.remove(&space.id);
-                    if runtime.abort_for_drain().await {
-                        self.fire_handoff_wake(space.id);
-                    }
+                    self.abort_unpublished_open(space.id, &cell, runtime, true)
+                        .await;
                     return Err(StatusCode::MISDIRECTED_REQUEST);
                 }
-                let current = self
-                    .cp
-                    .store
-                    .space(space.id)
-                    .await
-                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                let current = match self.cp.store.space(space.id).await {
+                    Ok(current) => current,
+                    Err(_) => {
+                        drop(spaces);
+                        self.abort_unpublished_open(space.id, &cell, runtime, false)
+                            .await;
+                        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                    }
+                };
+                // The host-row read above awaits under the lock, so a fence or
+                // shutdown may have begun after the pre-read check. Fencing
+                // always outranks draining.
+                if self.pod_is_fenced() {
+                    drop(spaces);
+                    self.abort_unpublished_open(space.id, &cell, runtime, false)
+                        .await;
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                if self.pod_is_draining() {
+                    drop(spaces);
+                    self.abort_unpublished_open(space.id, &cell, runtime, true)
+                        .await;
+                    return Err(StatusCode::MISDIRECTED_REQUEST);
+                }
                 if current.is_none_or(|current| {
                     current.deleted_at.is_some() || current.status != "active"
                 }) {
                     drop(spaces);
-                    self.opening.lock().await.remove(&space.id);
-                    runtime.abort().await;
+                    self.abort_unpublished_open(space.id, &cell, runtime, false)
+                        .await;
                     return Err(StatusCode::NOT_FOUND);
                 }
-                spaces.insert(space.id, Arc::clone(runtime));
-                // The host-row read above awaits under the lock, so shutdown
-                // may have begun after the pre-insert check. A runtime
-                // published now could otherwise outlive the drain: remove it
-                // and settle the handoff instead of serving it.
-                if self.pod_is_draining() {
-                    spaces.remove(&space.id);
+                if runtime.is_closed() {
                     drop(spaces);
-                    self.opening.lock().await.remove(&space.id);
-                    if runtime.abort_for_drain().await {
-                        self.fire_handoff_wake(space.id);
-                    }
-                    return Err(StatusCode::MISDIRECTED_REQUEST);
+                    self.abort_unpublished_open(space.id, &cell, runtime, false)
+                        .await;
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
                 }
+                spaces.insert(space.id, Arc::clone(runtime));
                 Ok(Arc::clone(runtime))
             }
             Err(error) => {
                 // A failed open leaves no cached failure: the next request
                 // tries again after a transient disk or lock problem.
-                self.opening.lock().await.remove(&space.id);
+                {
+                    let mut opening = self.opening.lock().await;
+                    if opening
+                        .get(&space.id)
+                        .is_some_and(|current| Arc::ptr_eq(current, &cell))
+                    {
+                        opening.remove(&space.id);
+                    }
+                }
                 // Fencing outranks a drain: a fenced Pod must answer 503 even
                 // when a stop began during the same open.
-                #[cfg(feature = "postgres")]
-                if self
-                    .cluster_node
-                    .as_ref()
-                    .is_some_and(|node| node.is_fenced())
-                {
+                if self.pod_is_fenced() {
                     return Err(StatusCode::SERVICE_UNAVAILABLE);
                 }
                 // A stop that began during the open makes another Pod the
@@ -1554,9 +1686,15 @@ impl DeploymentRuntime {
         }
     }
 
-    /// Releases one Space during a bounded Pod drain.
-    pub(super) async fn drain_space(self: &Arc<Self>, id: Id, drain: Option<SpaceDrain>) {
-        if let Err(error) = self.unload_runtime(id, true, false, drain).await {
+    /// Releases one Space during a bounded Pod drain and returns any spawned
+    /// handoff wake task so shutdown can await it before exiting.
+    pub(super) async fn drain_space(
+        self: &Arc<Self>,
+        id: Id,
+        drain: Option<SpaceDrain>,
+    ) -> Option<JoinHandle<()>> {
+        let (result, wake) = self.unload_runtime_with_wake(id, true, false, drain).await;
+        if let Err(error) = result {
             tracing::warn!(
                 target: "neha::cluster",
                 event = "cluster.drain_space_failed",
@@ -1565,6 +1703,7 @@ impl DeploymentRuntime {
                 "the Space could not finish its drain checkpoint"
             );
         }
+        wake
     }
 
     /// Runs fencing, idle passivation, and the elected wakeup scan.
@@ -1671,6 +1810,7 @@ impl DeploymentRuntime {
     /// does it stop serving and answer `1012`. A Cluster handoff has a
     /// successor Owner and skips worker parking; a Standalone stop has none
     /// and stops its Hosted Workers before the final flush.
+    #[cfg(any(test, feature = "postgres"))]
     async fn unload_runtime(
         self: &Arc<Self>,
         id: Id,
@@ -1678,14 +1818,19 @@ impl DeploymentRuntime {
         prepare_passivation: bool,
         drain: Option<SpaceDrain>,
     ) -> Result<(), HostingError> {
-        let shutdown = {
-            let mut shutdowns = self.shutdowns.lock().await;
-            Arc::clone(
-                shutdowns
-                    .entry(id)
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            )
-        };
+        self.unload_runtime_with_wake(id, release, prepare_passivation, drain)
+            .await
+            .0
+    }
+
+    async fn unload_runtime_with_wake(
+        self: &Arc<Self>,
+        id: Id,
+        release: bool,
+        prepare_passivation: bool,
+        drain: Option<SpaceDrain>,
+    ) -> (Result<(), HostingError>, Option<JoinHandle<()>>) {
+        let shutdown = self.shutdown_lock(id).await;
         let _shutdown = shutdown.lock().await;
         let opening = self.opening.lock().await.remove(&id);
         let runtime = self.spaces.lock().await.get(&id).cloned();
@@ -1702,10 +1847,11 @@ impl DeploymentRuntime {
             (None, None) => None,
         };
         let Some(runtime) = runtime else {
-            return Ok(());
+            return (Ok(()), None);
         };
-        let drain = drain.filter(|_| release);
-        let mode = match (release, drain) {
+        let fenced = self.pod_is_fenced();
+        let drain = drain.filter(|_| release && !fenced);
+        let mode = match (release && !fenced, drain) {
             (false, _) => neha_space::UnloadMode::Fenced,
             (true, Some(request)) => neha_space::UnloadMode::Drain {
                 budget: request.budget,
@@ -1715,9 +1861,12 @@ impl DeploymentRuntime {
                 passivate: prepare_passivation,
             },
         };
-        let outcome = runtime.unload(mode).await;
+        let outcome = runtime
+            .unload_with_fence(mode, || self.pod_is_fenced())
+            .await;
+        let drained = drain.is_some() && !outcome.fenced;
         #[cfg(test)]
-        if drain.is_some() {
+        if drained {
             if outcome.parked_workers {
                 record_drain_step(id, "manager_stopped");
                 record_drain_step(id, "parked_workers");
@@ -1726,10 +1875,10 @@ impl DeploymentRuntime {
         }
         self.spaces.lock().await.remove(&id);
         #[cfg(test)]
-        if drain.is_some() {
+        if drained {
             record_drain_step(id, "removed");
         }
-        if drain.is_some() {
+        if drained {
             // The last thing a drain does to its clients: `pod_draining()` is
             // still true, so every socket handler answers a standard 1012 and
             // the client reconnects silently to the new or restarted Space.
@@ -1737,30 +1886,48 @@ impl DeploymentRuntime {
             #[cfg(test)]
             record_drain_step(id, "closed");
         }
-        if outcome.wake_after_handoff {
-            self.fire_handoff_wake(id);
+        let wake = if outcome.wake_after_handoff
+            && !outcome.fenced
+            && !self.pod_is_fenced()
+            && drain.is_some_and(|request| request.handoff)
+        {
+            self.fire_handoff_wake(id)
+        } else {
+            None
+        };
+        // Wait for accepted WebSocket handlers (clients, Computers, and
+        // Viewers) to finish flushing their `1012` close frame before the
+        // process can exit, bounded so a wedged peer cannot stall shutdown.
+        if drained
+            && !runtime
+                .wait_for_accepted_sockets_bounded(SOCKET_CLOSE_GRACE)
+                .await
+        {
+            tracing::warn!(
+                target: "neha::cluster",
+                event = "cluster.drain_socket_close_timeout",
+                space = %id,
+                "accepted WebSocket handlers did not finish flushing 1012 within the grace"
+            );
         }
         drop(runtime);
-        outcome.checkpoint_result?;
-        Ok(())
+        (outcome.checkpoint_result.map_err(Into::into), wake)
     }
 
-    /// Asks the Gateway to wake this Space's new Owner, without delaying the
-    /// Pod's stop.
+    /// Asks the Gateway to wake this Space's new Owner and returns the spawned
+    /// handle so shutdown can await it before exiting.
     ///
     /// The due-now wakeup the drain checkpoint wrote keeps the work from
     /// stalling even when this request fails; firing it here cuts the
     /// Unattended Run handoff to about one request.
-    fn fire_handoff_wake(self: &Arc<Self>, id: Id) {
+    fn fire_handoff_wake(self: &Arc<Self>, id: Id) -> Option<JoinHandle<()>> {
         #[cfg(test)]
         record_drain_step(id, "wake");
         #[cfg(feature = "postgres")]
         {
-            let Some(gateway) = self.gateway_url() else {
-                return;
-            };
+            let gateway = self.gateway_url()?;
             let hosting = Arc::clone(self);
-            tokio::spawn(async move {
+            Some(tokio::spawn(async move {
                 if let Err(error) = hosting.wake_space_through_gateway(id, &gateway).await {
                     tracing::warn!(
                         target: "neha::cluster",
@@ -1770,10 +1937,13 @@ impl DeploymentRuntime {
                         "the handoff wake failed; the due-now wakeup remains for the scanner"
                     );
                 }
-            });
+            }))
         }
         #[cfg(not(feature = "postgres"))]
-        let _ = id;
+        {
+            let _ = id;
+            None
+        }
     }
 
     /// Scans due wakeups once and activates cold Spaces without a Gateway.
@@ -2525,6 +2695,7 @@ impl RunningHosting {
         // listener never stops while a Space could still be inserted behind
         // it; a round that makes no progress is reported and bounded.
         let mut previous: Vec<Id> = Vec::new();
+        let mut handoff_wakes: Vec<JoinHandle<()>> = Vec::new();
         loop {
             let mut spaces = self
                 .hosting
@@ -2555,19 +2726,23 @@ impl RunningHosting {
             let mut drains = tokio::task::JoinSet::new();
             for id in spaces {
                 while drains.len() >= DRAIN_CONCURRENCY {
-                    let _ = drains.join_next().await;
+                    if let Some(Ok(Some(wake))) = drains.join_next().await {
+                        handoff_wakes.push(wake);
+                    }
                 }
                 let hosting = Arc::clone(&self.hosting);
                 let drain = policy.drain();
-                drains.spawn(async move {
-                    hosting.drain_space(id, drain).await;
-                });
+                drains.spawn(async move { hosting.drain_space(id, drain).await });
             }
-            while drains.join_next().await.is_some() {}
+            while let Some(joined) = drains.join_next().await {
+                if let Ok(Some(wake)) = joined {
+                    handoff_wakes.push(wake);
+                }
+            }
         }
         // Every Space released: stop accepting new HTTP and let the short
-        // in-flight requests finish. The WebSocket handlers already saw their
-        // 1012 when each Space closed, so this wait is only HTTP's.
+        // in-flight requests finish. The WebSocket handlers already flushed
+        // their 1012 when each Space closed, so this wait is only HTTP's.
         self.hosting.cp.stop_listener();
         let mut listener = self.task;
         if tokio::time::timeout(LISTENER_GRACE, &mut listener)
@@ -2580,6 +2755,25 @@ impl RunningHosting {
                 "the listener did not stop within its grace; aborting it"
             );
             listener.abort();
+        }
+        // Finish any outbound handoff wake requests before the process exits;
+        // each request carries a 2-second timeout, and this grace caps the
+        // batch so a wedged Gateway can never stall shutdown.
+        if !handoff_wakes.is_empty() {
+            let mut remaining = handoff_wakes;
+            let wait = async {
+                for wake in &mut remaining {
+                    let _ = wake.await;
+                }
+            };
+            if tokio::time::timeout(HANDOFF_WAKE_GRACE, wait)
+                .await
+                .is_err()
+            {
+                for wake in remaining {
+                    wake.abort();
+                }
+            }
         }
         // The fencing monitor ran through the drain; the scans stop last.
         #[cfg(feature = "postgres")]
@@ -4038,7 +4232,17 @@ impl DeploymentRuntime {
                 }
             };
             return match runtime.router().oneshot(request).await {
-                Ok(response) => response,
+                Ok(response) => {
+                    if response.status() == StatusCode::SERVICE_UNAVAILABLE
+                        && runtime.is_draining_store_closed()
+                        && !hosting.pod_is_fenced()
+                        && hosting.wait_for_draining_close(&runtime).await
+                            == StatusCode::MISDIRECTED_REQUEST
+                    {
+                        return hosting.owner_moved_response(default.id).await;
+                    }
+                    response
+                }
                 Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             };
         }
@@ -4099,7 +4303,20 @@ impl DeploymentRuntime {
             }
         };
         match runtime.router().oneshot(request).await {
-            Ok(response) => response,
+            Ok(response) => {
+                if response.status() == StatusCode::SERVICE_UNAVAILABLE
+                    && runtime.is_draining_store_closed()
+                    && !hosting.pod_is_fenced()
+                    && hosting.wait_for_draining_close(&runtime).await
+                        == StatusCode::MISDIRECTED_REQUEST
+                {
+                    if let Ok(space_id) = runtime.space_id().parse::<Id>() {
+                        return hosting.owner_moved_response(space_id).await;
+                    }
+                    return Self::owner_moved_response_with(None);
+                }
+                response
+            }
             Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         }
     }
@@ -4224,9 +4441,7 @@ impl DeploymentRuntime {
                 // that began during the open must not publish this runtime.
                 if let Some(error) = self.stopped_opening() {
                     drop(spaces);
-                    if runtime.abort_for_drain().await {
-                        self.fire_handoff_wake(space.id);
-                    }
+                    self.abort_stopped_hosted(space.id, &runtime).await;
                     return Err(error);
                 }
                 if let Err(error) = self.cp.store.activate_space(space.id).await {
@@ -5777,6 +5992,204 @@ mod tests {
         drop(directory);
     }
 
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn a_standalone_restart_drain_never_fires_a_gateway_wake_even_with_gateway_url_set() {
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (directory, mut hosting, space) = deployment_with_space("standalone-no-wake").await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_addr = listener.local_addr().unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let route_wakes = Arc::clone(&wakes);
+        let gateway = tokio::spawn(async move {
+            let app = Router::new().route(
+                "/internal/spaces/{id}/wake",
+                post(move || {
+                    let wakes = Arc::clone(&route_wakes);
+                    async move {
+                        wakes.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::NO_CONTENT
+                    }
+                }),
+            );
+            let _ = axum::serve(listener, app).await;
+        });
+        hosting
+            .gateway_url
+            .set(format!("http://{gateway_addr}"))
+            .unwrap();
+        crate::hosting::with_control_plane_mut(&mut hosting, |cp| {
+            cp.proxy = neha_space::proxy::ProxyConfig::local_with_gateway_for_test("secret");
+        });
+        let runtime = hosting
+            .open_runtime("standalone-no-wake")
+            .await
+            .expect("the Space opens");
+        {
+            let mut state = runtime.server.state.write().expect("the Space state");
+            let run = neha_space::state::RunView {
+                result: None,
+                delivered: false,
+                subagent: None,
+                subagent_title: None,
+                subagent_parent: None,
+                input: None,
+                id: Id::new(),
+                chat: Id::new(),
+                bot: Id::new(),
+                acting: Id::new(),
+                command: Id::new(),
+                settles_command: true,
+                origin: neha::record::RunOrigin::User,
+                standing_work: None,
+                quiet: false,
+                standing_command: None,
+                standing_interval: None,
+                standing_generation: None,
+                standing_scheduled_at: None,
+                standing_manual: false,
+                standing_instruction: None,
+                session_time_zone: None,
+                budget_deadline: None,
+                message: Id::new(),
+                thread_id: None,
+                seq: Seq::from_i64(1).unwrap(),
+                started: Some(Seq::from_i64(2).unwrap()),
+                started_at: Some(neha::time::Timestamp::UNIX_EPOCH),
+                finished_at: None,
+                status: neha_space::state::RunStatus::Running,
+                reply: None,
+                usage: None,
+                usage_seq: Seq::ZERO,
+                error: None,
+                approval: None,
+                vault_request: None,
+                question: None,
+                cwd: None,
+                cwd_writable: false,
+                once_grant: None,
+                once_read_grant: None,
+                computer: None,
+                access: None,
+                steps: Vec::new(),
+                actions: Vec::new(),
+                plan: Vec::new(),
+                waiting: None,
+                allow_silent: false,
+            };
+            state.runs.insert(run.id, run);
+        }
+        let wake = hosting
+            .drain_space(
+                space.id,
+                Some(SpaceDrain::restart(Duration::from_millis(50))),
+            )
+            .await;
+        assert!(
+            wake.is_none(),
+            "a Standalone restart drain must never spawn a Gateway handoff wake"
+        );
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        assert!(
+            !drain_steps_for_test(space.id).contains(&"wake"),
+            "no wake step is recorded for a Standalone restart drain"
+        );
+        gateway.abort();
+        drop(directory);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn concurrent_open_runtime_and_unload_runtime_during_drain_never_double_teardown() {
+        let (directory, hosting, space) = deployment_with_space("concurrent-teardown").await;
+        let (reached, release) = pause_before_publish_for_test(space.id);
+        let opener = {
+            let hosting = Arc::clone(&hosting);
+            tokio::spawn(async move { hosting.open_runtime("concurrent-teardown").await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), reached.notified())
+            .await
+            .expect("the open reaches its publish boundary");
+        // Release the open without starting shutdown yet, then immediately
+        // start shutdown and unload concurrently with `open_runtime`'s
+        // post-init publish checks.
+        hosting.cp.begin_shutdown();
+        let unloader = {
+            let hosting = Arc::clone(&hosting);
+            tokio::spawn(async move {
+                hosting
+                    .drain_space(
+                        space.id,
+                        Some(SpaceDrain::handoff(Duration::from_millis(50))),
+                    )
+                    .await
+            })
+        };
+        release.notify_one();
+        let open_result = tokio::time::timeout(Duration::from_secs(5), opener)
+            .await
+            .expect("open_runtime finishes")
+            .expect("open_runtime task");
+        let _ = tokio::time::timeout(Duration::from_secs(5), unloader)
+            .await
+            .expect("drain_space finishes")
+            .expect("drain_space task");
+        assert_eq!(open_result.err(), Some(StatusCode::MISDIRECTED_REQUEST));
+        assert!(hosting.spaces.lock().await.is_empty());
+        assert!(hosting.opening.lock().await.is_empty());
+        drop(directory);
+    }
+
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    #[tokio::test]
+    async fn a_fenced_pod_returns_503_over_421_and_skips_drain_checkpoint() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL fenced-drain test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (directory, mut hosting, space) = deployment_with_space("fenced-drain").await;
+        let (pool, _schema) = neha_space::postgres::test_pool(&url).await.unwrap();
+        let control = neha_space::postgres::control_pool_from(&pool)
+            .await
+            .unwrap();
+        let node =
+            neha_space::postgres::cluster::ClusterNode::start(control, "127.0.0.1:7337".to_owned())
+                .await
+                .unwrap();
+        crate::hosting::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.cluster_node = Some(Arc::clone(&node));
+        });
+        let runtime = hosting
+            .open_runtime("fenced-drain")
+            .await
+            .expect("the Space opens");
+        // Fence the Pod AND begin shutdown together: fencing must outrank
+        // draining everywhere (503 on open_runtime, and unload_runtime skips
+        // checkpoint_for_drain / settle_handoff / wake).
+        hosting.cp.begin_shutdown();
+        node.expire_watchdog_for_test();
+        let wake = hosting
+            .drain_space(
+                space.id,
+                Some(SpaceDrain::handoff(Duration::from_millis(50))),
+            )
+            .await;
+        assert!(wake.is_none(), "a fenced Pod never fires a handoff wake");
+        assert!(
+            drain_steps_for_test(space.id).is_empty(),
+            "a fenced Pod bypasses the drain checkpoint/handoff steps"
+        );
+        assert!(runtime.is_closed());
+        assert_eq!(
+            hosting.open_runtime("fenced-drain").await.err(),
+            Some(StatusCode::SERVICE_UNAVAILABLE),
+            "fencing outranks draining and returns 503 instead of 421"
+        );
+        drop(directory);
+    }
+
     #[tokio::test]
     async fn readiness_answers_503_while_draining_and_liveness_stays_ok() {
         use axum::body::Body;
@@ -6178,5 +6591,47 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fencing_while_open_is_unpublished_still_aborts_the_runtime() {
+        let Some((directory, mut hosting, pool)) = postgres_hosting().await else {
+            return;
+        };
+        let space = Id::new();
+        let server =
+            open_postgres_runtime(directory.path().join("space"), Arc::clone(&pool), space).await;
+        let node = neha_space::server::test_support::cluster_node_for_test(&server)
+            .expect("postgres cluster node");
+        crate::hosting::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.cluster_node = Some(Arc::clone(&node));
+        });
+
+        let runtime = Arc::new(SpaceRuntime::from_server_for_test(Arc::clone(&server)));
+        runtime.spawn_background_for_test(std::future::pending());
+        let cell: OpeningCell = Arc::new(tokio::sync::OnceCell::new());
+        let _ = cell.set(Ok(Arc::clone(&runtime)));
+        hosting
+            .opening
+            .lock()
+            .await
+            .insert(space, Arc::clone(&cell));
+
+        // Fencing clears `self.opening` without tearing down the in-flight cell.
+        node.expire_watchdog_for_test();
+        hosting.cluster_round(false).await.unwrap();
+        assert!(!hosting.opening.lock().await.contains_key(&space));
+        assert!(!runtime.is_closed());
+
+        // `open_runtime`'s post-await fence branch calls `abort_unpublished_open`.
+        hosting
+            .abort_unpublished_open(space, &cell, &runtime, false)
+            .await;
+        assert!(
+            runtime.is_closed(),
+            "fencing must still close an unpublished runtime after cluster_round clears opening"
+        );
+        assert_eq!(runtime.background_tasks_running_for_test(), 0);
     }
 }
