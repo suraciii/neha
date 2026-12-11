@@ -1499,8 +1499,8 @@ async fn a_lost_channel_ends_a_full_access_actions_process_tree() {
     std::fs::create_dir_all(&folder).unwrap();
     let started = folder.join("started");
     let alive = folder.join("alive");
-    let config = channel_config(workspace.path());
     let (listener, address) = space_listener().await;
+    let config = channel_config(workspace.path());
     let space = tokio::spawn({
         let started = started.clone();
         let alive = alive.clone();
@@ -1760,8 +1760,8 @@ async fn a_space_that_sends_faster_than_the_worker_is_disconnected() {
     let workspace = tempfile::tempdir().unwrap();
     let bot = Id::new();
     let (folder, runtimes) = managed_bot(workspace.path(), bot);
-    let config = channel_config(workspace.path());
     let (listener, address) = space_listener().await;
+    let config = channel_config(workspace.path());
     let space = tokio::spawn({
         let folder = folder.clone();
         async move {
@@ -1837,8 +1837,8 @@ async fn a_space_that_sends_huge_frames_is_disconnected() {
     let workspace = tempfile::tempdir().unwrap();
     let bot = Id::new();
     let (folder, runtimes) = managed_bot(workspace.path(), bot);
-    let config = channel_config(workspace.path());
     let (listener, address) = space_listener().await;
+    let config = channel_config(workspace.path());
     let space = tokio::spawn({
         let folder = folder.clone();
         async move {
@@ -2308,8 +2308,8 @@ async fn a_space_that_stops_reading_is_disconnected() {
     let bot = Id::new();
     let (folder, runtimes) = managed_bot(workspace.path(), bot);
     std::fs::write(folder.join("big.bin"), vec![7_u8; 4 * 1024 * 1024]).unwrap();
-    let config = channel_config(workspace.path());
     let (listener, address) = space_listener().await;
+    let config = channel_config(workspace.path());
     let space = tokio::spawn({
         async move {
             let mut socket = accept_space(listener).await;
@@ -2347,8 +2347,8 @@ async fn a_space_that_stops_reading_is_disconnected() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_space_that_stops_sending_ends_the_channel() {
     let workspace = tempfile::tempdir().unwrap();
-    let config = channel_config(workspace.path());
     let (listener, address) = space_listener().await;
+    let config = channel_config(workspace.path());
     let space = tokio::spawn(async move {
         let socket = accept_space(listener).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2413,5 +2413,511 @@ async fn a_skill_script_runs_through_the_channel() {
     assert!(
         !staging.exists() || std::fs::read_dir(&staging).unwrap().next().is_none(),
         "the delivered script leaves nothing behind"
+    );
+}
+
+/// Reads the next device frame the daemon sends.
+async fn next_space_answer(socket: &mut SpaceSocket) -> DeviceFrame {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(15), socket.next())
+            .await
+            .expect("the daemon answers in time")
+            .expect("the daemon keeps the channel open")
+            .expect("the daemon sends a text frame");
+        let Message::Text(text) = message else {
+            continue;
+        };
+        return serde_json::from_str(&text).expect("the daemon sends a device frame");
+    }
+}
+
+/// Reads one process answer, failing the test on a refused frame.
+async fn expect_process_reply(socket: &mut SpaceSocket, id: u64) -> neha_computer::ProcessReply {
+    match next_space_answer(socket).await {
+        DeviceFrame::Result {
+            id: answered,
+            status,
+            output,
+            ..
+        } => {
+            assert_eq!(answered, id, "the answer names the request that asked");
+            assert_eq!(status, ActionStatus::Succeeded, "{}", output.text);
+            serde_json::from_str(&output.text).expect("a process answer is JSON")
+        }
+        DeviceFrame::Failed { id, message } => {
+            panic!("process request {id} was refused: {message}")
+        }
+        other => panic!("expected a process answer, got {other:?}"),
+    }
+}
+
+/// Reads one session until it ends, returning everything it printed.
+async fn read_until_exit(
+    socket: &mut SpaceSocket,
+    bot: &str,
+    run: &str,
+    mut reply: neha_computer::ProcessReply,
+) -> String {
+    let mut text = reply.stdout.text.clone() + &reply.stderr.text;
+    let mut id = 100;
+    while !reply.exited {
+        send_space_frame(
+            socket,
+            HostFrame::ProcessRead {
+                id,
+                bot: bot.to_owned(),
+                run: run.to_owned(),
+                session: reply.session.clone(),
+                stdout_cursor: reply.stdout.next_cursor,
+                stderr_cursor: reply.stderr.next_cursor,
+                wait_ms: 5_000,
+            },
+        )
+        .await;
+        reply = expect_process_reply(socket, id).await;
+        id += 1;
+        text.push_str(&reply.stdout.text);
+        text.push_str(&reply.stderr.text);
+    }
+    text
+}
+
+/// Starts the daemon on a fake Space and returns the daemon task.
+fn serve_daemon(
+    address: std::net::SocketAddr,
+    workspace: PathBuf,
+    runtimes: TestRuntimes,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let config = channel_config(&workspace);
+        let daemon = connect_daemon(address, &workspace).await;
+        let _ = tokio::time::timeout(
+            Duration::from_secs(30),
+            serve_channel(&config, &[], &[], daemon, runtimes),
+        )
+        .await;
+    })
+}
+
+/// A pipe session streams its output once per byte range, and its exit is
+/// visible to the read that waited for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pipe_process_streams_incrementally_by_cursor() {
+    let workspace = tempfile::tempdir().unwrap();
+    let bot = Id::new();
+    let (_folder, runtimes) = managed_bot(workspace.path(), bot);
+    let (listener, address) = space_listener().await;
+    let space = tokio::spawn({
+        let bot = bot.to_string();
+        async move {
+            let mut socket = accept_space(listener).await;
+            send_space_frame(
+                &mut socket,
+                HostFrame::ProcessStart {
+                    id: 1,
+                    bot: bot.clone(),
+                    run: "run-1".to_owned(),
+                    command: "printf one; sleep 0.3; printf two".to_owned(),
+                    pty: false,
+                    working_dir: None,
+                    access: AccessFrame::default(),
+                    env: Vec::new(),
+                    secret_files: Vec::new(),
+                    wait_ms: 0,
+                },
+            )
+            .await;
+            let reply = expect_process_reply(&mut socket, 1).await;
+            assert_eq!(reply.stdout.cursor, 0);
+            let text = read_until_exit(&mut socket, &bot, "run-1", reply).await;
+            assert_eq!(text, "onetwo", "every byte arrives once, in order");
+            let _ = socket.close(None).await;
+        }
+    });
+    let daemon = serve_daemon(address, workspace.path().to_path_buf(), runtimes);
+    space.await.unwrap();
+    daemon.await.unwrap();
+}
+
+/// A terminal session reads what the Space writes and ends on an interrupt.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pty_process_reads_input_and_stops_on_interrupt() {
+    let workspace = tempfile::tempdir().unwrap();
+    let bot = Id::new();
+    let (_folder, runtimes) = managed_bot(workspace.path(), bot);
+    let (listener, address) = space_listener().await;
+    let space = tokio::spawn({
+        let bot = bot.to_string();
+        async move {
+            let mut socket = accept_space(listener).await;
+            send_space_frame(
+                &mut socket,
+                HostFrame::ProcessStart {
+                    id: 1,
+                    bot: bot.clone(),
+                    run: "run-1".to_owned(),
+                    command: "read line; echo got:$line; sleep 30".to_owned(),
+                    pty: true,
+                    working_dir: None,
+                    access: AccessFrame::default(),
+                    env: Vec::new(),
+                    secret_files: Vec::new(),
+                    wait_ms: 0,
+                },
+            )
+            .await;
+            let started = expect_process_reply(&mut socket, 1).await;
+            assert!(started.pty, "the session really runs on a terminal");
+            send_space_frame(
+                &mut socket,
+                HostFrame::ProcessWrite {
+                    id: 2,
+                    bot: bot.clone(),
+                    run: "run-1".to_owned(),
+                    session: started.session.clone(),
+                    input: Some("hello\n".to_owned()),
+                    signal: None,
+                },
+            )
+            .await;
+            let written = expect_process_reply(&mut socket, 2).await;
+            assert_eq!(written.written, 6);
+            let mut cursors = (started.stdout.next_cursor, started.stderr.next_cursor);
+            let mut text = String::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while !text.contains("got:hello") && tokio::time::Instant::now() < deadline {
+                send_space_frame(
+                    &mut socket,
+                    HostFrame::ProcessRead {
+                        id: 3,
+                        bot: bot.clone(),
+                        run: "run-1".to_owned(),
+                        session: started.session.clone(),
+                        stdout_cursor: cursors.0,
+                        stderr_cursor: cursors.1,
+                        wait_ms: 2_000,
+                    },
+                )
+                .await;
+                let reply = expect_process_reply(&mut socket, 3).await;
+                cursors = (reply.stdout.next_cursor, reply.stderr.next_cursor);
+                text.push_str(&reply.stdout.text);
+                text.push_str(&reply.stderr.text);
+            }
+            assert!(
+                text.contains("got:hello"),
+                "the terminal echoes the input: {text:?}"
+            );
+            send_space_frame(
+                &mut socket,
+                HostFrame::ProcessWrite {
+                    id: 4,
+                    bot: bot.clone(),
+                    run: "run-1".to_owned(),
+                    session: started.session.clone(),
+                    input: None,
+                    signal: Some(neha_computer::ProcessSignal::Interrupt),
+                },
+            )
+            .await;
+            let _ = expect_process_reply(&mut socket, 4).await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            let mut ended = false;
+            while tokio::time::Instant::now() < deadline {
+                send_space_frame(
+                    &mut socket,
+                    HostFrame::ProcessRead {
+                        id: 5,
+                        bot: bot.clone(),
+                        run: "run-1".to_owned(),
+                        session: started.session.clone(),
+                        stdout_cursor: cursors.0,
+                        stderr_cursor: cursors.1,
+                        wait_ms: 2_000,
+                    },
+                )
+                .await;
+                let reply = expect_process_reply(&mut socket, 5).await;
+                cursors = (reply.stdout.next_cursor, reply.stderr.next_cursor);
+                if reply.exited {
+                    ended = true;
+                    break;
+                }
+            }
+            assert!(ended, "the interrupt ends the terminal session");
+            let _ = socket.close(None).await;
+        }
+    });
+    let daemon = serve_daemon(address, workspace.path().to_path_buf(), runtimes);
+    space.await.unwrap();
+    daemon.await.unwrap();
+}
+
+/// A read waiting for output holds no other work on the machine behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_read_does_not_block_a_concurrent_shell() {
+    let workspace = tempfile::tempdir().unwrap();
+    let bot = Id::new();
+    let (_folder, runtimes) = managed_bot(workspace.path(), bot);
+    let (listener, address) = space_listener().await;
+    let space = tokio::spawn({
+        let bot = bot.to_string();
+        async move {
+            let mut socket = accept_space(listener).await;
+            send_space_frame(
+                &mut socket,
+                HostFrame::ProcessStart {
+                    id: 1,
+                    bot: bot.clone(),
+                    run: "run-1".to_owned(),
+                    command: "sleep 30".to_owned(),
+                    pty: false,
+                    working_dir: None,
+                    access: AccessFrame::default(),
+                    env: Vec::new(),
+                    secret_files: Vec::new(),
+                    wait_ms: 0,
+                },
+            )
+            .await;
+            let started = expect_process_reply(&mut socket, 1).await;
+            // One read parks for three seconds on a silent session, and a
+            // shell action follows it on the same channel.
+            send_space_frame(
+                &mut socket,
+                HostFrame::ProcessRead {
+                    id: 2,
+                    bot: bot.clone(),
+                    run: "run-1".to_owned(),
+                    session: started.session,
+                    stdout_cursor: 0,
+                    stderr_cursor: 0,
+                    wait_ms: 3_000,
+                },
+            )
+            .await;
+            send_space_frame(
+                &mut socket,
+                HostFrame::Action {
+                    id: 3,
+                    bot: bot.clone(),
+                    action: WireAction::Shell {
+                        command: "echo fast".to_owned(),
+                    },
+                    working_dir: None,
+                    access: AccessFrame::default(),
+                    env: Vec::new(),
+                    secret_files: Vec::new(),
+                    traceparent: None,
+                    screen_generation: None,
+                },
+            )
+            .await;
+            let first = next_space_answer(&mut socket).await;
+            let DeviceFrame::Result {
+                id, status, output, ..
+            } = first
+            else {
+                panic!("expected a result, got {first:?}");
+            };
+            assert_eq!(
+                id, 3,
+                "the shell answers while the session read still waits"
+            );
+            assert_eq!(status, ActionStatus::Succeeded);
+            assert!(output.text.contains("fast"), "{}", output.text);
+            let waited = next_space_answer(&mut socket).await;
+            assert!(
+                matches!(waited, DeviceFrame::Result { id: 2, .. }),
+                "the waiting read answers after its wait, got {waited:?}"
+            );
+            let _ = socket.close(None).await;
+        }
+    });
+    let daemon = serve_daemon(address, workspace.path().to_path_buf(), runtimes);
+    space.await.unwrap();
+    daemon.await.unwrap();
+}
+
+/// One Bot keeps at most eight sessions on a Computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ninth_process_session_is_refused() {
+    let workspace = tempfile::tempdir().unwrap();
+    let bot = Id::new();
+    let (_folder, runtimes) = managed_bot(workspace.path(), bot);
+    let (listener, address) = space_listener().await;
+    let space = tokio::spawn({
+        let bot = bot.to_string();
+        async move {
+            let mut socket = accept_space(listener).await;
+            for id in 1..=8 {
+                send_space_frame(
+                    &mut socket,
+                    HostFrame::ProcessStart {
+                        id,
+                        bot: bot.clone(),
+                        run: "run-1".to_owned(),
+                        command: "sleep 30".to_owned(),
+                        pty: false,
+                        working_dir: None,
+                        access: AccessFrame::default(),
+                        env: Vec::new(),
+                        secret_files: Vec::new(),
+                        wait_ms: 0,
+                    },
+                )
+                .await;
+                let _ = expect_process_reply(&mut socket, id).await;
+            }
+            send_space_frame(
+                &mut socket,
+                HostFrame::ProcessStart {
+                    id: 9,
+                    bot: bot.clone(),
+                    run: "run-1".to_owned(),
+                    command: "sleep 30".to_owned(),
+                    pty: false,
+                    working_dir: None,
+                    access: AccessFrame::default(),
+                    env: Vec::new(),
+                    secret_files: Vec::new(),
+                    wait_ms: 0,
+                },
+            )
+            .await;
+            match next_space_answer(&mut socket).await {
+                DeviceFrame::Failed { message, .. } => {
+                    assert!(
+                        message.contains("8 sessions"),
+                        "the refusal names the bound: {message}"
+                    );
+                }
+                other => panic!("the ninth session must be refused, got {other:?}"),
+            }
+            let _ = socket.close(None).await;
+        }
+    });
+    let daemon = serve_daemon(address, workspace.path().to_path_buf(), runtimes);
+    space.await.unwrap();
+    daemon.await.unwrap();
+}
+
+/// A Run's end ends every session it owned, including a descendant that left
+/// the process group.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn process_stop_run_ends_every_session_of_a_run() {
+    let workspace = tempfile::tempdir().unwrap();
+    let bot = Id::new();
+    let (_folder, runtimes) = managed_bot(workspace.path(), bot);
+    let alive = workspace.path().join("alive");
+    let started = workspace.path().join("started");
+    let (listener, address) = space_listener().await;
+    let space = tokio::spawn({
+        let bot = bot.to_string();
+        let alive = alive.clone();
+        let started = started.clone();
+        async move {
+            let mut socket = accept_space(listener).await;
+            send_space_frame(
+                &mut socket,
+                HostFrame::ProcessStart {
+                    id: 1,
+                    bot: bot.clone(),
+                    run: "run-1".to_owned(),
+                    command: format!(
+                        "setsid sh -c 'sleep 0.6; touch {}' >/dev/null 2>&1 & touch {}; sleep 30",
+                        alive.display(),
+                        started.display()
+                    ),
+                    pty: false,
+                    working_dir: None,
+                    access: AccessFrame::default(),
+                    env: Vec::new(),
+                    secret_files: Vec::new(),
+                    wait_ms: 0,
+                },
+            )
+            .await;
+            let _ = expect_process_reply(&mut socket, 1).await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while !started.exists() && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(started.exists(), "the session started");
+            send_space_frame(
+                &mut socket,
+                HostFrame::ProcessStopRun {
+                    bot: bot.clone(),
+                    run: "run-1".to_owned(),
+                },
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let _ = socket.close(None).await;
+        }
+    });
+    let daemon = serve_daemon(address, workspace.path().to_path_buf(), runtimes);
+    space.await.unwrap();
+    daemon.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(
+        !alive.exists(),
+        "a Run's end leaves no session descendant alive, including one in its own session"
+    );
+}
+
+/// A lost channel ends the sessions it started.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_channel_ends_a_process_tree() {
+    let workspace = tempfile::tempdir().unwrap();
+    let bot = Id::new();
+    let (_folder, runtimes) = managed_bot(workspace.path(), bot);
+    let alive = workspace.path().join("alive");
+    let started = workspace.path().join("started");
+    let (listener, address) = space_listener().await;
+    let space = tokio::spawn({
+        let bot = bot.to_string();
+        let alive = alive.clone();
+        let started = started.clone();
+        async move {
+            let mut socket = accept_space(listener).await;
+            send_space_frame(
+                &mut socket,
+                HostFrame::ProcessStart {
+                    id: 1,
+                    bot,
+                    run: "run-1".to_owned(),
+                    command: format!(
+                        "setsid sh -c 'sleep 0.6; touch {}' >/dev/null 2>&1 & touch {}; sleep 30",
+                        alive.display(),
+                        started.display()
+                    ),
+                    pty: false,
+                    working_dir: None,
+                    access: AccessFrame::default(),
+                    env: Vec::new(),
+                    secret_files: Vec::new(),
+                    wait_ms: 0,
+                },
+            )
+            .await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while !started.exists() && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(started.exists(), "the session started");
+            drop(socket);
+        }
+    });
+    let daemon = serve_daemon(address, workspace.path().to_path_buf(), runtimes);
+    space.await.unwrap();
+    daemon.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(
+        !alive.exists(),
+        "a lost channel ends every session it started"
     );
 }

@@ -100,13 +100,13 @@ const MAX_CANCELLED_IDS: usize = CHANNEL_QUEUE * 2;
 /// Coordinates out-of-band `HostFrame::Cancel` notices from the reader task to
 /// the serial action worker task without blocking either side.
 #[derive(Default)]
-struct CancelTracker {
+pub(super) struct CancelTracker {
     ids: Mutex<VecDeque<u64>>,
     notify: Notify,
 }
 
 impl CancelTracker {
-    fn cancel(&self, id: u64) {
+    pub(super) fn cancel(&self, id: u64) {
         let mut ids = self.ids.lock().expect("cancel tracker lock");
         if !ids.contains(&id) {
             if ids.len() >= MAX_CANCELLED_IDS {
@@ -118,7 +118,7 @@ impl CancelTracker {
         self.notify.notify_waiters();
     }
 
-    fn take(&self, id: u64) -> bool {
+    pub(super) fn take(&self, id: u64) -> bool {
         let mut ids = self.ids.lock().expect("cancel tracker lock");
         let Some(index) = ids.iter().position(|queued| *queued == id) else {
             return false;
@@ -127,7 +127,7 @@ impl CancelTracker {
         true
     }
 
-    async fn wait_for(&self, id: Option<u64>) {
+    pub(super) async fn wait_for(&self, id: Option<u64>) {
         let Some(id) = id else {
             return std::future::pending().await;
         };
@@ -475,6 +475,9 @@ pub(super) async fn serve_channel(
     // starts its desktop through it, so the held-desktop bound cannot be
     // exceeded by two starts that both saw room.
     let desktop_starts: Arc<tokio::sync::Mutex<()>> = Arc::new(tokio::sync::Mutex::new(()));
+    // The managed sessions this channel started. They outlive the frames that
+    // started them and end with the channel, like every other command (Law 7).
+    let processes: Arc<crate::ProcessManager> = Arc::new(crate::ProcessManager::new());
     let (frames, mut incoming) = mpsc::channel::<(HostFrame, usize)>(CHANNEL_QUEUE);
     let inbound_bytes = Arc::new(AtomicUsize::new(0));
     // The runtime of the action the worker is running, so the worker can stop
@@ -506,6 +509,7 @@ pub(super) async fn serve_channel(
         let screen_isolation = isolation.clone();
         let screen_runtimes = Arc::clone(&runtimes);
         let screen_current = Arc::clone(&current);
+        let process_manager = Arc::clone(&processes);
         let stop = stop.clone();
         let mut stopped = stop.subscribe();
         async move {
@@ -634,6 +638,34 @@ pub(super) async fn serve_channel(
                                     viewer_departed(&desktops, &controls, &session);
                                     close_screen(&screens, &session);
                                 }
+                            }
+                            // A managed session outlives its frame: every
+                            // process frame gets a task of its own, so a wait
+                            // for output never holds an action behind it.
+                            Ok(
+                                frame @ (HostFrame::ProcessStart { .. }
+                                | HostFrame::ProcessRead { .. }
+                                | HostFrame::ProcessWrite { .. }
+                                | HostFrame::ProcessStop { .. }
+                                | HostFrame::ProcessList { .. }
+                                | HostFrame::ProcessStopRun { .. }),
+                            ) => {
+                                super::process::spawn(
+                                    super::process::ProcessContext {
+                                        config: screen_config.clone(),
+                                        hidden: screen_hidden.clone(),
+                                        denied: screen_denied.clone(),
+                                        isolation: screen_isolation.clone(),
+                                        runtimes: Arc::clone(&screen_runtimes),
+                                        worker,
+                                        processes: Arc::clone(&process_manager),
+                                        answers: answers.clone(),
+                                        outbound_bytes: Arc::clone(&outbound_bytes),
+                                        stop: stop.clone(),
+                                        cancels: Arc::clone(&cancels),
+                                    },
+                                    frame,
+                                );
                             }
                             Ok(frame) => {
                                 let size = text.len();
@@ -854,6 +886,9 @@ pub(super) async fn serve_channel(
     }
 
     shutdown_screens(&desktops, &screens, &draining, &controls).await;
+    // Every session this channel started ends with it: a Space that left must
+    // not leave a dev server or an interactive CLI running on the machine.
+    processes.shutdown();
 
     if panic {
         return Err(ChannelPanic.into());

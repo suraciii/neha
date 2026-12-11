@@ -261,6 +261,9 @@ impl LocalRuntime {
                 Ok(secrets) => secrets,
                 Err(message) => return ActionResult::failed(message),
             };
+            let mut environment = self.env.lock().map(|env| env.clone()).unwrap_or_default();
+            environment.push(("NEHA_SCRIPT_PATH".to_owned(), path.to_owned()));
+            environment.push(("NEHA_SCRIPT_ARGS".to_owned(), arguments_path.to_owned()));
             let mut command = Command::new(&shell.path);
             command
                 .current_dir(self.base())
@@ -273,13 +276,7 @@ impl LocalRuntime {
                     "-File",
                 ])
                 .arg(wrapper.path());
-            let mut command = self.configure_shell_command_with_env(
-                command,
-                &[
-                    ("NEHA_SCRIPT_PATH".to_owned(), path.to_owned()),
-                    ("NEHA_SCRIPT_ARGS".to_owned(), arguments_path.to_owned()),
-                ],
-            );
+            let mut command = self.configure_shell_command(command, &environment);
             command.envs(secrets.env.iter().cloned());
             let process = PreparedShell {
                 command,
@@ -342,7 +339,17 @@ impl LocalRuntime {
         if let Err(result) = check_shell_command(&command) {
             return result;
         }
-        let process = match self.shell_command_with(&command, Some(&script)) {
+        let env = self.env.lock().map(|env| env.clone()).unwrap_or_default();
+        let secret_files = self
+            .secret_files
+            .lock()
+            .map(|files| files.clone())
+            .unwrap_or_default();
+        let process = match self.shell_command_with(
+            &command,
+            Some(&script),
+            ShellIo::action(&env, &secret_files),
+        ) {
             Ok(process) => process,
             Err(result) => return result,
         };
@@ -461,7 +468,13 @@ impl LocalRuntime {
     /// them, and only the accepted roots are mounted. A full-access shell builds
     /// no fence at all.
     fn shell_command(&self, command: &str) -> Result<PreparedShell, ActionResult> {
-        self.shell_command_with(command, None)
+        let env = self.env.lock().map(|env| env.clone()).unwrap_or_default();
+        let secret_files = self
+            .secret_files
+            .lock()
+            .map(|files| files.clone())
+            .unwrap_or_default();
+        self.shell_command_with(command, None, ShellIo::action(&env, &secret_files))
     }
 
     /// Builds one shell process, mounting `script` when it is a sealed script.
@@ -473,17 +486,16 @@ impl LocalRuntime {
         &self,
         command: &str,
         script: Option<&SealedScript>,
+        io: ShellIo<'_>,
     ) -> Result<PreparedShell, ActionResult> {
         #[cfg(windows)]
         let mut temporary_script = None;
         // The action's file credentials, written once where its shell can read
         // them: sealed anonymous files bound into a bubblewrap sandbox, the
-        // fence's own scratch directory, or a host directory.
-        let secret_entries = self
-            .secret_files
-            .lock()
-            .map(|files| files.clone())
-            .unwrap_or_default();
+        // fence's own scratch directory, or a host directory. They arrive with
+        // the request instead of a runtime slot, because a managed session runs
+        // without the shell lock and two Runs' credentials must not meet.
+        let secret_entries = io.secret_files;
         let mut secrets: Option<SecretFiles> = None;
         // Copies of granted roots that happened to own a fixed child number;
         // they must stay open until the child that starts bubblewrap exists.
@@ -496,14 +508,15 @@ impl LocalRuntime {
                 self.cwd.as_deref(),
                 self.cli_dir.as_deref(),
                 &self.system_hidden,
+                io.pty.is_some(),
             )
             .map_err(ActionResult::failed)?;
             mount_script(&mut arguments, script);
             #[cfg(target_os = "linux")]
-            let (secret, secret_fds) = bubblewrap_secret_files(&secret_entries, &mut arguments)
+            let (secret, secret_fds) = bubblewrap_secret_files(secret_entries, &mut arguments)
                 .map_err(ActionResult::failed)?;
             #[cfg(not(target_os = "linux"))]
-            let secret = sandbox_secret_files(&secret_entries).map_err(ActionResult::failed)?;
+            let secret = sandbox_secret_files(secret_entries).map_err(ActionResult::failed)?;
             secrets = Some(secret);
             #[cfg(target_os = "linux")]
             let command = match script {
@@ -585,9 +598,9 @@ impl LocalRuntime {
                     // The fence allows reads in its scratch directory alone,
                     // so the secret files live there and the fence removes
                     // them with the shell.
-                    let secret = SecretFiles::in_directory(fence.temporary.path(), &secret_entries)
+                    let secret = SecretFiles::in_directory(fence.temporary.path(), secret_entries)
                         .map_err(ActionResult::failed)?;
-                    process = self.configure_shell_command(process);
+                    process = self.configure_shell_command(process, io.env);
                     process.env("TMPDIR", fence.temporary.path());
                     process.envs(secret.env.iter().cloned());
                     return Ok(PreparedShell {
@@ -691,16 +704,17 @@ impl LocalRuntime {
                         write_roots: &write_roots,
                         read_roots: &read_roots,
                         cli_dir: self.cli_dir.as_deref(),
+                        pty: io.pty.is_some(),
                     })
                     .map_err(ActionResult::failed)?;
                     mount_script(&mut arguments, script);
                     #[cfg(target_os = "linux")]
                     let (secret, secret_fds) =
-                        bubblewrap_secret_files(&secret_entries, &mut arguments)
+                        bubblewrap_secret_files(secret_entries, &mut arguments)
                             .map_err(ActionResult::failed)?;
                     #[cfg(not(target_os = "linux"))]
                     let secret =
-                        sandbox_secret_files(&secret_entries).map_err(ActionResult::failed)?;
+                        sandbox_secret_files(secret_entries).map_err(ActionResult::failed)?;
                     secrets = Some(secret);
                     let mut process = Command::new(bwrap);
                     process.args(arguments);
@@ -785,10 +799,40 @@ impl LocalRuntime {
         };
         let secrets = match secrets {
             Some(secrets) => secrets,
-            None => host_secret_files(&secret_entries).map_err(ActionResult::failed)?,
+            None => host_secret_files(secret_entries).map_err(ActionResult::failed)?,
         };
-        let mut process = self.configure_shell_command(process);
+        let mut process = self.configure_shell_command(process, io.env);
         process.envs(secrets.env.iter().cloned());
+        if io.session && io.pty.is_none() {
+            // A pipe session receives input, so its standard input stays open.
+            process.stdin(Stdio::piped());
+        }
+        #[cfg(unix)]
+        if let Some(pty) = io.pty {
+            // The terminal's slave is the command's every standard stream, so
+            // an interactive CLI sees a terminal instead of a pipe. The
+            // TERM default arrives only when the caller named none: after
+            // `env_clear` a full-screen CLI has no terminal description at
+            // all.
+            process
+                .stdin(pty.stdio().map_err(ActionResult::failed)?)
+                .stdout(pty.stdio().map_err(ActionResult::failed)?)
+                .stderr(pty.stdio().map_err(ActionResult::failed)?);
+            if !io.env.iter().any(|(key, _)| key == "TERM") {
+                process.env("TERM", TERM_DEFAULT);
+            }
+            let descriptor = pty.slave_fd();
+            // SAFETY: the closure runs in the child between `fork` and `exec`,
+            // where `login_tty` calls only `setsid`, `ioctl`, `dup2`, and
+            // `close`; it allocates nothing and touches only this child. The
+            // descriptor is the slave this `Pty` owns, and that value outlives
+            // the spawn.
+            unsafe {
+                process.pre_exec(move || super::pty::claim_controlling_terminal(descriptor));
+            }
+        }
+        #[cfg(windows)]
+        let _ = io.pty;
         Ok(PreparedShell {
             command: process,
             _secret_files: secrets,
@@ -803,16 +847,16 @@ impl LocalRuntime {
         })
     }
 
-    /// Applies the common working environment, stdio, and drop behaviour.
-    fn configure_shell_command(&self, process: Command) -> Command {
-        self.configure_shell_command_with_env(process, &[])
-    }
-
-    /// Applies the common configuration and invocation-specific environment.
-    fn configure_shell_command_with_env(
+    /// Applies the common configuration and the request's environment.
+    ///
+    /// The environment arrives with the request: an action passes the runtime
+    /// slot the Space filled for it, and a managed session passes its own
+    /// frame's entries, because sessions do not share the shell lock and must
+    /// never see another Run's credential.
+    fn configure_shell_command(
         &self,
         mut process: Command,
-        extra_env: &[(String, String)],
+        environment: &[(String, String)],
     ) -> Command {
         let (home, temporary) = if self.container {
             (
@@ -922,10 +966,7 @@ impl LocalRuntime {
                 .env("HOME", home)
                 .env("TMPDIR", temporary);
         }
-        process
-            .envs(self.env.lock().map(|env| env.clone()).unwrap_or_default())
-            .envs(extra_env.iter().cloned())
-            .kill_on_drop(true);
+        process.envs(environment.iter().cloned()).kill_on_drop(true);
         process
     }
 
@@ -1054,80 +1095,168 @@ impl LocalRuntime {
         }
     }
 
+    /// Starts one managed process or terminal session.
+    ///
+    /// Unlike [`run_shell`](LocalRuntime::run_shell) this returns as soon as
+    /// the child exists: the streams, the child handle, and the private-file
+    /// guards belong to the session that reads and writes them afterwards. A
+    /// terminal session does not call `process_group(0)`: the child claims a
+    /// session of its own in `pre_exec`, and `setsid` refuses to start one for
+    /// a process that is already a process-group leader.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn spawn_session(
+        &self,
+        command: &str,
+        pty: bool,
+        env: &[(String, String)],
+        secret_files: &[(String, String)],
+    ) -> Result<SessionChild, ActionResult> {
+        check_shell_command(command)?;
+        #[cfg(unix)]
+        let terminal = if pty {
+            Some(super::pty::Pty::open().map_err(ActionResult::failed)?)
+        } else {
+            None
+        };
+        #[cfg(not(unix))]
+        let terminal = {
+            let _ = pty;
+            None::<()>
+        };
+        let shell = self.shell_command_with(
+            command,
+            None,
+            ShellIo {
+                #[cfg(unix)]
+                pty: terminal.as_ref(),
+                #[cfg(not(unix))]
+                pty: None,
+                session: true,
+                env,
+                secret_files,
+            },
+        )?;
+        let PreparedShell {
+            command: mut process,
+            _secret_files,
+            #[cfg(target_os = "linux")]
+            _grant_handles,
+            #[cfg(target_os = "macos")]
+            _seatbelt,
+            #[cfg(windows)]
+            _temporary_files,
+            #[cfg(windows)]
+            sandboxed,
+        } = shell;
+        let guards = SessionGuards {
+            _secret_files,
+            #[cfg(target_os = "linux")]
+            _grant_handles,
+            #[cfg(target_os = "macos")]
+            _seatbelt,
+            #[cfg(windows)]
+            _temporary_files,
+            #[cfg(windows)]
+            _sandbox: None,
+            #[cfg(windows)]
+            _temporary: None,
+            #[cfg(windows)]
+            _lease: None,
+        };
+        #[cfg(unix)]
+        if terminal.is_none() {
+            // A pipe session keeps one process group, so an interrupt reaches
+            // the session's foreground work and the group kill is complete.
+            process.process_group(0);
+        }
+        #[cfg(windows)]
+        if sandboxed {
+            return self.spawn_windows_sandbox_session(process, guards).await;
+        }
+        #[cfg(windows)]
+        process.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
+        #[cfg(windows)]
+        let job = match JobObject::create() {
+            Some(job) => job,
+            None => {
+                return Err(ActionResult::failed(
+                    "cannot start a session: Windows could not create its process job",
+                ));
+            }
+        };
+        let spawned = process.spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(error) => return Err(ActionResult::failed(spawn_failure_message(&error))),
+        };
+        let pid = match child.id() {
+            Some(pid) => pid,
+            None => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(ActionResult::failed(
+                    "cannot start a session: the Computer returned no process id",
+                ));
+            }
+        };
+        #[cfg(windows)]
+        {
+            let assigned = child.raw_handle().is_some_and(|handle| {
+                // SAFETY: `raw_handle` is the live child process handle and the
+                // child has not been reaped.
+                unsafe { job.assign(handle) }
+            });
+            if !assigned {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(ActionResult::failed(
+                    "cannot start a session: Windows could not put it under its process job",
+                ));
+            }
+            if !JobObject::resume_suspended_child(pid) {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Err(ActionResult::failed(
+                    "cannot start a session: Windows could not resume its process job child",
+                ));
+            }
+        }
+        let stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .map(|stream| Box::pin(stream) as super::process::BoxedRead);
+        let stderr = child
+            .stderr
+            .take()
+            .map(|stream| Box::pin(stream) as super::process::BoxedRead);
+        #[cfg(unix)]
+        let terminal = terminal.map(super::pty::Pty::into_master);
+        Ok(SessionChild {
+            pid,
+            wait: SessionWait::Child(child),
+            #[cfg(unix)]
+            terminal,
+            stdin,
+            #[cfg(windows)]
+            stdin_pipe: None,
+            #[cfg(windows)]
+            job: Some(job),
+            stdout,
+            stderr,
+            guards,
+        })
+    }
+
     /// Starts one Managed Windows command under the restricted-token fence.
     #[cfg(windows)]
     async fn run_windows_sandbox_shell(&self, process: Command) -> ActionResult {
         let mut process = process;
-        let _temporary = match tempfile::Builder::new().prefix("neha-shell-").tempdir() {
-            Ok(temporary) => temporary,
-            Err(error) => {
-                return ActionResult::failed(format!("cannot start a fenced shell: {error}"));
-            }
+        let fence = match self.windows_fence(&mut process, "shell").await {
+            Ok(fence) => fence,
+            Err(result) => return result,
         };
-        let temporary = _temporary.path().to_path_buf();
-        process.env("TMP", &temporary).env("TEMP", &temporary);
-        let root = self.root.clone();
-        let system_hidden = self.system_hidden.clone();
-        // The token carries a capability SID per read-only grant the owner
-        // still holds, so a revoked grant's SID never reaches a new token.
-        let read_grants = self.standing_read_roots.clone();
-        let mut extra = Vec::new();
-        for (path, file) in &self.write_roots {
-            if self
-                .denied
-                .iter()
-                .any(|denied| super::fs::path_within(denied, path))
-            {
-                return ActionResult::failed(format!(
-                    "the shell write root contains a denied path: {}",
-                    path.display()
-                ));
-            }
-            let file = match file.try_clone() {
-                Ok(file) => file,
-                Err(error) => {
-                    return ActionResult::failed(format!(
-                        "cannot open a fenced write root: {error}"
-                    ));
-                }
-            };
-            extra.push(super::windows_sandbox::ExtraRoot {
-                path: path.clone(),
-                file,
-                standing: self.standing_write_roots.contains(path),
-            });
-        }
-        // Commands sharing an external directory must finish restoring a one-off
-        // label before the next command reads that directory's descriptor.
-        static EXTERNAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        let lease = if extra.is_empty() {
-            None
-        } else {
-            Some(EXTERNAL.lock().await)
-        };
-        // Tuple fields drop in order, including when the future is cancelled
-        // during initialization: restore the descriptor before releasing the lease.
-        let fenced = match tokio::task::spawn_blocking(move || {
-            super::windows_sandbox::WindowsSandbox::new(
-                &root,
-                &temporary,
-                extra,
-                &system_hidden,
-                &read_grants,
-            )
-            .map(|sandbox| (sandbox, lease))
-        })
-        .await
-        {
-            Ok(Ok(sandbox)) => sandbox,
-            Ok(Err(error)) => {
-                return ActionResult::failed(format!("cannot start a fenced shell: {error}"));
-            }
-            Err(error) => {
-                return ActionResult::failed(format!("cannot start a fenced shell: {error}"));
-            }
-        };
-        let mut prepared = match fenced.0.spawn(&process) {
+        let mut prepared = match fence.sandbox.spawn(&process) {
             Ok(prepared) => prepared,
             Err(error) => {
                 return ActionResult::failed(format!("cannot start a fenced shell: {error}"));
@@ -1149,6 +1278,259 @@ impl LocalRuntime {
         let running = prepared.into_running();
         super::process::run_running(running, in_flight, self.timeout).await
     }
+
+    /// Starts one Managed Windows pipe session under the restricted-token
+    /// fence.
+    ///
+    /// The fence outlives the spawn because the session keeps running: its
+    /// sandbox, temporary directory, and one-off grant lease move into the
+    /// session's guards.
+    #[cfg(windows)]
+    async fn spawn_windows_sandbox_session(
+        &self,
+        mut process: Command,
+        mut guards: SessionGuards,
+    ) -> Result<SessionChild, ActionResult> {
+        for file in guards._secret_files.files() {
+            if let Err(error) = super::windows_sandbox::grant_read_file(&self.root, file.path()) {
+                return Err(ActionResult::failed(format!(
+                    "cannot let the fenced session read its secret file: {error}"
+                )));
+            }
+        }
+        let fence = self.windows_fence(&mut process, "session").await?;
+        let mut prepared = match fence.sandbox.spawn(&process) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                return Err(ActionResult::failed(format!(
+                    "cannot start a fenced session: {error}"
+                )));
+            }
+        };
+        if let Err(error) = prepared.resume() {
+            return Err(ActionResult::failed(format!(
+                "cannot start a fenced session: {error}"
+            )));
+        }
+        guards._sandbox = Some(fence.sandbox);
+        guards._temporary = Some(fence.temporary);
+        guards._lease = fence.lease;
+        let running = prepared.into_session_running();
+        Ok(SessionChild {
+            pid: running.pid,
+            wait: SessionWait::Boxed(running.wait),
+            stdout: running.stdout,
+            stderr: running.stderr,
+            stdin: None,
+            stdin_pipe: running.stdin,
+            job: Some(running.job),
+            guards,
+        })
+    }
+
+    /// Builds the restricted-token fence one Windows shell or session runs
+    /// under, with its private temporary directory and one-off grant lease.
+    #[cfg(windows)]
+    async fn windows_fence(
+        &self,
+        process: &mut Command,
+        noun: &str,
+    ) -> Result<WindowsFence, ActionResult> {
+        let temporary = match tempfile::Builder::new().prefix("neha-shell-").tempdir() {
+            Ok(temporary) => temporary,
+            Err(error) => {
+                return Err(ActionResult::failed(format!(
+                    "cannot start a fenced {noun}: {error}"
+                )));
+            }
+        };
+        let temporary_path = temporary.path().to_path_buf();
+        process
+            .env("TMP", &temporary_path)
+            .env("TEMP", &temporary_path);
+        let root = self.root.clone();
+        let system_hidden = self.system_hidden.clone();
+        // The token carries a capability SID per read-only grant the owner
+        // still holds, so a revoked grant's SID never reaches a new token.
+        let read_grants = self.standing_read_roots.clone();
+        let mut extra = Vec::new();
+        for (path, file) in &self.write_roots {
+            if self
+                .denied
+                .iter()
+                .any(|denied| super::fs::path_within(denied, path))
+            {
+                return Err(ActionResult::failed(format!(
+                    "the {noun} write root contains a denied path: {}",
+                    path.display()
+                )));
+            }
+            let file = match file.try_clone() {
+                Ok(file) => file,
+                Err(error) => {
+                    return Err(ActionResult::failed(format!(
+                        "cannot open a fenced write root: {error}"
+                    )));
+                }
+            };
+            extra.push(super::windows_sandbox::ExtraRoot {
+                path: path.clone(),
+                file,
+                standing: self.standing_write_roots.contains(path),
+            });
+        }
+        // Commands sharing an external directory must finish restoring a one-off
+        // label before the next command reads that directory's descriptor.
+        static EXTERNAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let lease = if extra.is_empty() {
+            None
+        } else {
+            Some(EXTERNAL.lock().await)
+        };
+        // Tuple fields drop in order, including when the future is cancelled
+        // during initialization: restore the descriptor before releasing the lease.
+        let fenced = match tokio::task::spawn_blocking(move || {
+            super::windows_sandbox::WindowsSandbox::new(
+                &root,
+                &temporary_path,
+                extra,
+                &system_hidden,
+                &read_grants,
+            )
+            .map(|sandbox| (sandbox, lease))
+        })
+        .await
+        {
+            Ok(Ok(sandbox)) => sandbox,
+            Ok(Err(error)) => {
+                return Err(ActionResult::failed(format!(
+                    "cannot start a fenced {noun}: {error}"
+                )));
+            }
+            Err(error) => {
+                return Err(ActionResult::failed(format!(
+                    "cannot start a fenced {noun}: {error}"
+                )));
+            }
+        };
+        Ok(WindowsFence {
+            sandbox: fenced.0,
+            temporary,
+            lease: fenced.1,
+        })
+    }
+}
+
+/// The Windows restricted-token fence one shell or session runs under.
+#[cfg(windows)]
+struct WindowsFence {
+    sandbox: super::windows_sandbox::WindowsSandbox,
+    /// The private directory the sandbox's temporary files live in.
+    temporary: tempfile::TempDir,
+    /// The one-off grant label lease the fence holds while the command runs.
+    lease: Option<tokio::sync::MutexGuard<'static, ()>>,
+}
+
+/// The terminal description a managed terminal session gets when its request
+/// names none.
+///
+/// The shell environment is cleared before every command, so without this a
+/// full-screen CLI has no terminal description to draw with. A pipe session
+/// keeps the shell's own environment, which has none either.
+pub(super) const TERM_DEFAULT: &str = "xterm-256color";
+
+/// What one built shell command receives from the request that asked for it.
+pub(super) struct ShellIo<'a> {
+    /// The terminal the command's standard streams use, for a managed terminal
+    /// session; `None` for a pipe action or a pipe session.
+    #[cfg(unix)]
+    pub(super) pty: Option<&'a super::pty::Pty>,
+    #[cfg(not(unix))]
+    pub(super) pty: Option<&'a ()>,
+    /// Whether this command is a managed session, whose standard input stays
+    /// open because the session receives input.
+    pub(super) session: bool,
+    /// The environment entries this request adds to the fixed base.
+    pub(super) env: &'a [(String, String)],
+    /// The file credentials this request adds to the command.
+    pub(super) secret_files: &'a [(String, String)],
+}
+
+impl<'a> ShellIo<'a> {
+    /// The input one ordinary action has: pipes, no terminal, its own
+    /// credentials.
+    pub(super) fn action(
+        env: &'a [(String, String)],
+        secret_files: &'a [(String, String)],
+    ) -> Self {
+        Self {
+            pty: None,
+            session: false,
+            env,
+            secret_files,
+        }
+    }
+}
+
+/// One spawned managed session: its child, streams, and the guards its command
+/// needs for as long as it runs.
+///
+/// The guards remove this session's private files when the session ends, the
+/// same way an action's result drops them; a session that outlives the action
+/// that started it must therefore hold them itself.
+pub(super) struct SessionChild {
+    pub(super) pid: u32,
+    /// What reports the session's exit.
+    pub(super) wait: SessionWait,
+    /// The command's standard output, when it has one.
+    pub(super) stdout: Option<super::process::BoxedRead>,
+    /// The command's standard error, when it has one.
+    pub(super) stderr: Option<super::process::BoxedRead>,
+    /// The terminal master this session reads and writes, when it is a
+    /// terminal session.
+    #[cfg(unix)]
+    pub(super) terminal: Option<std::os::fd::OwnedFd>,
+    /// The command's standard input, when it is a pipe session.
+    pub(super) stdin: Option<tokio::process::ChildStdin>,
+    /// The Windows sandbox's standard-input pipe, which is not a tokio child
+    /// stream because the sandbox creates it itself.
+    #[cfg(windows)]
+    pub(super) stdin_pipe: Option<std::fs::File>,
+    /// The Windows job that owns the session's whole process tree.
+    #[cfg(windows)]
+    pub(super) job: Option<crate::win32::JobObject>,
+    /// The private files, seatbelt fence, and descriptors this session's
+    /// command needs while it runs.
+    pub(super) guards: SessionGuards,
+}
+
+/// What reports one session's exit.
+pub(super) enum SessionWait {
+    /// A tokio child the session owns.
+    Child(tokio::process::Child),
+    /// A wait future the Windows sandbox already built.
+    #[cfg(windows)]
+    Boxed(super::process::BoxedWait),
+}
+
+/// The guards one managed session keeps for its whole life.
+pub(super) struct SessionGuards {
+    _secret_files: SecretFiles,
+    #[cfg(target_os = "linux")]
+    _grant_handles: Vec<std::fs::File>,
+    #[cfg(target_os = "macos")]
+    _seatbelt: Option<super::seatbelt::Fence>,
+    #[cfg(windows)]
+    _temporary_files: Vec<TemporaryScript>,
+    /// The restricted-token fence the session's command runs under.
+    #[cfg(windows)]
+    _sandbox: Option<super::windows_sandbox::WindowsSandbox>,
+    /// The private directory the sandbox's temporary files live in.
+    #[cfg(windows)]
+    _temporary: Option<tempfile::TempDir>,
+    /// The one-off grant label lease the sandbox holds while the session runs.
+    #[cfg(windows)]
+    _lease: Option<tokio::sync::MutexGuard<'static, ()>>,
 }
 
 /// A built shell command and the private file, if any, that must outlive it.
@@ -1483,6 +1865,7 @@ pub(super) fn probe_bwrap(bwrap: &Path, folder: &Path, hidden: &[PathBuf]) -> Re
         write_roots: &[],
         read_roots: &[],
         cli_dir: None,
+        pty: false,
     })?;
     let output = std::process::Command::new(bwrap)
         .args(arguments)
@@ -1520,7 +1903,7 @@ pub fn probe_hosted(bwrap: &Path, workspace: &Path) -> Result<(), RuntimeError> 
     check_bwrap_version(bwrap).map_err(RuntimeError::NoSandbox)?;
     let output = std::process::Command::new(bwrap)
         .args(
-            hosted_sandbox_args(bwrap, workspace, None, None, &[])
+            hosted_sandbox_args(bwrap, workspace, None, None, &[], false)
                 .map_err(RuntimeError::NoSandbox)?,
         )
         .arg("/usr/bin/sh")
@@ -1583,6 +1966,12 @@ pub(super) struct GrantedSandbox<'a> {
     pub read_roots: &'a [GrantMount],
     /// The directory holding this build's CLI, mounted read-only.
     pub cli_dir: Option<&'a Path>,
+    /// Whether the command is a terminal session.
+    ///
+    /// A terminal session's controlling terminal is the daemon's own pseudo-
+    /// terminal, so bubblewrap must not start a fresh session: that would drop
+    /// the terminal the session exists to serve.
+    pub pty: bool,
 }
 
 /// Builds bubblewrap arguments from string literals.
@@ -1686,12 +2075,17 @@ pub(super) fn sandbox_args(policy: &GrantedSandbox<'_>) -> Result<Vec<OsString>,
         // channel beside the filesystem; a private IPC namespace keeps them
         // out of the machine's.
         "--unshare-ipc",
-        // A fresh session drops the controlling terminal, so a command cannot
-        // reach the daemon's terminal through `/dev/tty` even though it runs
-        // on the same machine.
-        "--new-session",
-        "--die-with-parent",
     ]));
+    // A fresh session drops the controlling terminal, so a command cannot
+    // reach the daemon's terminal through `/dev/tty` even though it runs on
+    // the same machine. A terminal session keeps the controlling terminal it
+    // was given: it is the daemon's own pseudo-terminal, not the machine's,
+    // and the sandbox would otherwise lose the interface the session exists to
+    // serve.
+    if !policy.pty {
+        arguments.push(OsString::from("--new-session"));
+    }
+    arguments.push(OsString::from("--die-with-parent"));
     for (descriptor, target) in policy.read_roots {
         arguments.push(OsString::from("--ro-bind-fd"));
         arguments.push(OsString::from(descriptor.to_string()));
@@ -1819,6 +2213,7 @@ fn hosted_sandbox_args(
     cwd: Option<&Path>,
     cli_dir: Option<&Path>,
     hidden: &[PathBuf],
+    pty: bool,
 ) -> Result<Vec<OsString>, String> {
     let mut arguments = Vec::new();
     let mut system_mounts = Vec::new();
@@ -1853,12 +2248,17 @@ fn hosted_sandbox_args(
             "/dev/shm",
             "--unshare-pid",
             "--unshare-ipc",
-            "--new-session",
-            "--die-with-parent",
         ]
         .into_iter()
         .map(OsString::from),
     );
+    // A terminal session keeps the controlling terminal the daemon gave it:
+    // its own pseudo-terminal, never the machine's. Every other shell starts
+    // a fresh session so it cannot reach the daemon's terminal at all.
+    if !pty {
+        arguments.push(OsString::from("--new-session"));
+    }
+    arguments.push(OsString::from("--die-with-parent"));
     if let Some(directory) = cli_dir {
         arguments.push(OsString::from("--dir"));
         arguments.push(OsString::from("/opt"));
@@ -4065,5 +4465,44 @@ mod secret_mount_tests {
         let mut arguments = ["--"].into_iter().map(OsString::from).collect::<Vec<_>>();
         mount_secret_files(&mut arguments, &[]);
         assert_eq!(arguments, [OsString::from("--")]);
+    }
+}
+
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
+mod session_sandbox_tests {
+    use std::path::Path;
+
+    use super::{GrantedSandbox, sandbox_args};
+
+    /// Builds one sandbox's arguments with, or without, a terminal session.
+    fn arguments(pty: bool) -> Vec<std::ffi::OsString> {
+        sandbox_args(&GrantedSandbox {
+            source: Path::new("/tmp").as_os_str(),
+            folder: Path::new("/tmp"),
+            cwd: Path::new("/tmp"),
+            system_hidden: &[],
+            denied: &[],
+            protected: &[],
+            toolchain: &[],
+            write_roots: &[],
+            read_roots: &[],
+            cli_dir: None,
+            pty,
+        })
+        .expect("the test's resolver layout is mountable")
+    }
+
+    #[test]
+    fn a_terminal_session_keeps_its_controlling_terminal() {
+        let terminal = arguments(true);
+        assert!(
+            !terminal.iter().any(|argument| argument == "--new-session"),
+            "a terminal session keeps the daemon's pseudo-terminal"
+        );
+        let pipe = arguments(false);
+        assert!(
+            pipe.iter().any(|argument| argument == "--new-session"),
+            "a pipe session still drops the daemon's terminal"
+        );
     }
 }

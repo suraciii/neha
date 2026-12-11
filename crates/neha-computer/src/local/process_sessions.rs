@@ -1,0 +1,1372 @@
+//! Managed process and terminal sessions on one Computer.
+//!
+//! A session outlives the frame that started it: it keeps running while the
+//! Space reads its output by cursor, writes its input, or does something else
+//! on the same machine. The manager owns every session the channel started, so
+//! the end of the channel ends them (Law 7), and each session's output lives in
+//! a bounded ring a read can resume from at any time.
+//!
+//! Process frames do not go through the serial action queue: a wait of up to
+//! thirty seconds for output must not hold a `shell` or a file read behind it.
+//! The daemon channel spawns one task per process frame beside its reader,
+//! exactly as it does for a screen.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::sync::Notify;
+
+use crate::channel::ProcessSignal;
+
+use super::LocalRuntime;
+use super::process::BoxedRead;
+
+/// How many sessions one Bot may keep on one Computer.
+pub const MAX_SESSIONS_PER_BOT: usize = 8;
+/// The longest one read may wait for output.
+pub const MAX_WAIT: Duration = Duration::from_secs(30);
+/// The most text one write may deliver.
+pub const MAX_INPUT_BYTES: usize = 16 * 1024;
+/// The most output one read returns across both streams.
+pub const MAX_READ_BYTES: usize = 16 * 1024;
+/// The longest session id the Computer accepts.
+pub const MAX_SESSION_ID_BYTES: usize = 128;
+/// How many bytes of one stream a session keeps for later reads.
+const STREAM_BUFFER_BYTES: usize = 512 * 1024;
+/// How long a session's exit waits for its streams to drain.
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+/// How long a stop waits for the killed tree to report its exit.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// The Bot and Run a session belongs to.
+///
+/// A session is reachable only through the identity that started it: a later
+/// Run cannot read, write, or stop an earlier Run's session.
+#[derive(Clone, Copy, Debug)]
+pub struct Owner<'a> {
+    /// The Bot whose folder and access the session uses.
+    pub bot: &'a str,
+    /// The Run that owns the session.
+    pub run: &'a str,
+}
+
+/// What one session start asks the Computer for.
+#[derive(Clone, Copy, Debug)]
+pub struct StartRequest<'a> {
+    /// The Bot whose folder and access the session uses.
+    pub bot: &'a str,
+    /// The Run that owns the session.
+    pub run: &'a str,
+    /// The command line to run.
+    pub command: &'a str,
+    /// Whether the session gets a terminal instead of pipes.
+    pub pty: bool,
+    /// How long the answer waits for the first output.
+    pub wait: Duration,
+    /// Environment entries this session's command sees.
+    pub env: &'a [(String, String)],
+    /// File credentials this session's command reads.
+    pub secret_files: &'a [(String, String)],
+}
+
+/// The read positions one caller has consumed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cursors {
+    /// The first stdout byte the caller has not seen.
+    pub stdout: u64,
+    /// The first stderr byte the caller has not seen.
+    pub stderr: u64,
+}
+
+/// One stream's increment for one read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chunk {
+    /// The first byte this chunk answers from.
+    pub cursor: u64,
+    /// The first byte a later read resumes from.
+    pub next_cursor: u64,
+    /// The bytes themselves, as text.
+    pub text: String,
+    /// How many bytes between `cursor` and the retained output were lost.
+    pub lost_bytes: u64,
+}
+
+/// What one session start, read, write, or stop answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessReply {
+    /// The session this answer is about.
+    pub session: String,
+    /// The stdout increment, when this answer has one.
+    pub stdout: Chunk,
+    /// The stderr increment, when this answer has one.
+    pub stderr: Chunk,
+    /// Whether the session's process has ended.
+    pub exited: bool,
+    /// The exit code, when the process exited normally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// The signal that ended the process, on a platform that reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i32>,
+    /// Whether the session really runs on a terminal.
+    pub pty: bool,
+    /// How many bytes a write delivered.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub written: usize,
+    /// A platform note the tool result reads, such as a pipe fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// One session as a listing describes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    /// The session id.
+    pub session: String,
+    /// The command line the session runs.
+    pub command: String,
+    /// Whether the session runs on a terminal.
+    pub pty: bool,
+    /// Whether the process has ended.
+    pub exited: bool,
+    /// The first stdout byte an unread session would return.
+    pub stdout_cursor: u64,
+    /// The first stderr byte an unread session would return.
+    pub stderr_cursor: u64,
+}
+
+/// What one session listing answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessListReply {
+    /// The sessions this Run owns on this Computer.
+    pub sessions: Vec<ProcessInfo>,
+}
+
+/// One managed process tool call, as the loop parses it.
+///
+/// A Space turns this into the matching [`HostFrame`](crate::HostFrame); a
+/// Computer under the Space's own process serves it directly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProcessCall {
+    /// Starts a session.
+    Start {
+        /// The command line to run.
+        command: String,
+        /// Whether the session gets a terminal.
+        pty: bool,
+        /// How long the answer waits for the first output, in milliseconds.
+        wait_ms: u64,
+    },
+    /// Reads a session's output by cursor.
+    Read {
+        /// The session to read.
+        session: String,
+        /// The first stdout byte the caller has not seen.
+        stdout_cursor: u64,
+        /// The first stderr byte the caller has not seen.
+        stderr_cursor: u64,
+        /// How long the answer may wait for output, in milliseconds.
+        wait_ms: u64,
+    },
+    /// Writes text, or one signal, into a session.
+    Write {
+        /// The session to write to.
+        session: String,
+        /// The text to deliver, when this write delivers text.
+        input: Option<String>,
+        /// The signal to deliver, when this write delivers one.
+        signal: Option<ProcessSignal>,
+    },
+    /// Stops one session.
+    Stop {
+        /// The session to stop.
+        session: String,
+    },
+    /// Lists this Run's sessions.
+    List,
+}
+
+/// Which of a session's two streams one piece of state describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
+/// One stream's retained output.
+#[derive(Default)]
+struct Ring {
+    bytes: VecDeque<u8>,
+    /// How many bytes this stream produced in total.
+    total: u64,
+}
+
+impl Ring {
+    fn push(&mut self, bytes: &[u8]) {
+        self.total += bytes.len() as u64;
+        self.bytes.extend(bytes.iter().copied());
+        while self.bytes.len() > STREAM_BUFFER_BYTES {
+            self.bytes.pop_front();
+        }
+    }
+
+    /// The first byte this ring still holds.
+    fn retained_start(&self) -> u64 {
+        self.total - self.bytes.len() as u64
+    }
+
+    /// Returns the bytes from `cursor`, at most `budget`, plus the position
+    /// they start at and the bytes lost before them.
+    fn read(&self, cursor: u64, budget: usize) -> (u64, Vec<u8>, u64) {
+        let retained_start = self.retained_start();
+        let lost = retained_start.saturating_sub(cursor);
+        let start = cursor.max(retained_start);
+        let skip = (start - retained_start) as usize;
+        let take = budget.min(self.bytes.len() - skip);
+        (
+            start,
+            self.bytes.iter().skip(skip).take(take).copied().collect(),
+            lost,
+        )
+    }
+}
+
+/// What one session's streams and process state look like right now.
+#[derive(Default)]
+struct SessionState {
+    stdout: Ring,
+    stderr: Ring,
+    stdout_closed: bool,
+    stderr_closed: bool,
+    exited: bool,
+    exit_code: Option<i32>,
+    signal: Option<i32>,
+}
+
+/// How one session's input reaches its command.
+enum SessionInput {
+    /// A pipe session's standard input.
+    Pipe(tokio::process::ChildStdin),
+    /// A Windows sandbox's standard-input pipe.
+    #[cfg(windows)]
+    WindowsPipe(tokio::fs::File),
+    /// A terminal session's master.
+    #[cfg(unix)]
+    Terminal(Arc<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>>),
+}
+
+/// One live or finished managed session.
+struct Session {
+    id: String,
+    bot: String,
+    run: String,
+    command: String,
+    pty: bool,
+    pid: u32,
+    state: Mutex<SessionState>,
+    notify: Notify,
+    input: tokio::sync::Mutex<Option<SessionInput>>,
+    /// The cursors the last answer left the caller at, for eviction.
+    last_read: Mutex<Cursors>,
+    /// The private files and fences this session's command needs while it
+    /// runs. Their `Drop` removes them when the session ends.
+    _guards: Mutex<Option<super::shell::SessionGuards>>,
+    #[cfg(windows)]
+    job: Mutex<Option<crate::win32::JobObject>>,
+    _pumps: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    pumps_done: AtomicUsize,
+}
+
+impl Session {
+    fn owns(&self, owner: Owner<'_>) -> bool {
+        self.bot == owner.bot && self.run == owner.run
+    }
+
+    fn push(&self, stream: Stream, bytes: &[u8]) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            match stream {
+                Stream::Stdout => state.stdout.push(bytes),
+                Stream::Stderr => state.stderr.push(bytes),
+            }
+        }
+        self.notify.notify_waiters();
+    }
+
+    fn close_stream(&self, stream: Stream) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            match stream {
+                Stream::Stdout => state.stdout_closed = true,
+                Stream::Stderr => state.stderr_closed = true,
+            }
+        }
+        self.notify.notify_waiters();
+    }
+
+    fn has_output(&self, cursors: Cursors) -> bool {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.stdout.total > cursors.stdout || state.stderr.total > cursors.stderr
+    }
+
+    fn exited(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .exited
+    }
+
+    /// Records how far one answer moved the caller.
+    fn remember_read(&self, cursors: Cursors) {
+        if let Ok(mut last) = self.last_read.lock() {
+            *last = cursors;
+        }
+    }
+
+    /// Whether every byte this session produced has been answered.
+    fn fully_read(&self) -> bool {
+        let Ok(last) = self.last_read.lock() else {
+            return false;
+        };
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        last.stdout >= state.stdout.total && last.stderr >= state.stderr.total
+    }
+
+    /// Builds one answer from the retained output and the process state.
+    fn reply(&self, cursors: Cursors) -> ProcessReply {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut budget = MAX_READ_BYTES;
+        let stdout = chunk(
+            &state.stdout,
+            cursors.stdout,
+            budget,
+            state.exited || state.stdout_closed,
+        );
+        budget = budget.saturating_sub(stdout.text.len());
+        let stderr = chunk(
+            &state.stderr,
+            cursors.stderr,
+            budget,
+            state.exited || state.stderr_closed,
+        );
+        ProcessReply {
+            session: self.id.clone(),
+            stdout,
+            stderr,
+            exited: state.exited,
+            exit_code: state.exit_code,
+            signal: state.signal,
+            pty: self.pty,
+            written: 0,
+            note: None,
+        }
+    }
+
+    /// Writes text into the session's input.
+    async fn write_text(&self, text: &str) -> Result<usize, String> {
+        let mut guard = self.input.lock().await;
+        let Some(input) = guard.as_mut() else {
+            return Err("the session no longer accepts input".to_owned());
+        };
+        let result = match input {
+            SessionInput::Pipe(stdin) => {
+                stdin.write_all(text.as_bytes()).await.map(|()| text.len())
+            }
+            #[cfg(windows)]
+            SessionInput::WindowsPipe(file) => {
+                file.write_all(text.as_bytes()).await.map(|()| text.len())
+            }
+            #[cfg(unix)]
+            SessionInput::Terminal(terminal) => write_terminal(terminal, text.as_bytes()).await,
+        };
+        match result {
+            Ok(written) => {
+                // A line-oriented CLI sees its input when the line ends.
+                if text.ends_with('\n')
+                    && let SessionInput::Pipe(stdin) = input
+                {
+                    let _ = stdin.flush().await;
+                }
+                Ok(written)
+            }
+            Err(error) => Err(format!("cannot write to the session: {error}")),
+        }
+    }
+
+    /// Delivers one signal to the session.
+    async fn signal(&self, signal: ProcessSignal) -> Result<(), String> {
+        match signal {
+            ProcessSignal::Interrupt => {
+                if self.pty {
+                    // A terminal delivers the interrupt through its own line
+                    // discipline, exactly as a person's Ctrl-C would.
+                    return self.write_text("\u{3}").await.map(|_| ());
+                }
+                #[cfg(unix)]
+                {
+                    // SAFETY: `pid` is this session's live process-group leader
+                    // (a pipe session always gets `process_group(0)`), so the
+                    // negative id names its group and nothing else.
+                    unsafe { libc::kill(-(self.pid as i32), libc::SIGINT) };
+                    Ok(())
+                }
+                #[cfg(windows)]
+                {
+                    // A Windows pipe session has no console to signal; ending
+                    // its tree is the only reliable interrupt. The tool result
+                    // says what happened.
+                    self.kill();
+                    Ok(())
+                }
+            }
+            ProcessSignal::Eof => {
+                if self.pty {
+                    return self.write_text("\u{4}").await.map(|_| ());
+                }
+                // Closing the writer is end-of-file for a pipe session.
+                let mut guard = self.input.lock().await;
+                let _ = guard.take();
+                Ok(())
+            }
+        }
+    }
+
+    /// Ends the session's whole process tree.
+    fn kill(&self) {
+        #[cfg(windows)]
+        if let Ok(job) = self.job.lock()
+            && let Some(job) = job.as_ref()
+        {
+            job.terminate();
+        }
+        #[cfg(unix)]
+        super::process::kill_tree(Some(self.pid));
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Writes one pipe's output into a session.
+async fn pump(mut reader: BoxedRead, session: Arc<Session>, stream: Stream) {
+    let mut buffer = vec![0u8; 8192];
+    loop {
+        match reader.read(&mut buffer).await {
+            Ok(0) => break,
+            Ok(count) => session.push(stream, &buffer[..count]),
+            Err(_) => break,
+        }
+    }
+    session.close_stream(stream);
+    session.pumps_done.fetch_add(1, Ordering::SeqCst);
+    session.notify.notify_waiters();
+}
+
+/// Reads one terminal master until the terminal ends.
+#[cfg(unix)]
+async fn pump_terminal(
+    terminal: Arc<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>>,
+    session: Arc<Session>,
+) {
+    use std::os::fd::AsRawFd as _;
+
+    let mut buffer = [0u8; 8192];
+    loop {
+        let Ok(mut ready) = terminal.readable().await else {
+            break;
+        };
+        let outcome = ready.try_io(|inner| {
+            // SAFETY: the buffer is writable and the descriptor is a live
+            // terminal master owned by this session.
+            let read = unsafe {
+                libc::read(
+                    inner.get_ref().as_raw_fd(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                )
+            };
+            if read < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(read as usize)
+            }
+        });
+        match outcome {
+            // Every slave closed: Linux reports it as an error, not end-of-file.
+            Ok(Ok(0)) | Ok(Err(_)) => break,
+            Ok(Ok(count)) => session.push(Stream::Stdout, &buffer[..count]),
+            // Readiness was consumed by another wait; the terminal has nothing
+            // to read right now.
+            Err(_would_block) => continue,
+        }
+    }
+    session.close_stream(Stream::Stdout);
+    session.pumps_done.fetch_add(1, Ordering::SeqCst);
+    session.notify.notify_waiters();
+}
+
+/// Writes bytes to one terminal master, waiting for the terminal to accept them.
+#[cfg(unix)]
+async fn write_terminal(
+    terminal: &tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>,
+    bytes: &[u8],
+) -> std::io::Result<usize> {
+    use std::os::fd::AsRawFd as _;
+
+    let mut written = 0;
+    while written < bytes.len() {
+        let mut ready = terminal.writable().await?;
+        let outcome = ready.try_io(|inner| {
+            // SAFETY: the remaining slice is readable and the descriptor is a
+            // live terminal master owned by this session.
+            let count = unsafe {
+                libc::write(
+                    inner.get_ref().as_raw_fd(),
+                    bytes[written..].as_ptr().cast(),
+                    bytes.len() - written,
+                )
+            };
+            if count < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(count as usize)
+            }
+        });
+        match outcome {
+            Ok(Ok(0)) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(Ok(count)) => written += count,
+            Ok(Err(error)) => return Err(error),
+            Err(_would_block) => {}
+        }
+    }
+    Ok(written)
+}
+
+/// Waits for one session's command to end, then records its exit.
+async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: usize) {
+    let status = match wait {
+        super::shell::SessionWait::Child(mut child) => child.wait().await,
+        #[cfg(windows)]
+        super::shell::SessionWait::Boxed(wait) => wait.await,
+    };
+    // The command's exit does not always end its output: a descendant may keep
+    // a pipe or the terminal open for a moment. A short grace lets the readers
+    // deliver what the command wrote before the answer says it ended.
+    let deadline = tokio::time::Instant::now() + DRAIN_GRACE;
+    while session.pumps_done.load(Ordering::SeqCst) < pumps {
+        let notified = session.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if session.pumps_done.load(Ordering::SeqCst) >= pumps {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let _ = tokio::time::timeout(remaining, notified).await;
+    }
+    {
+        let mut state = session
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        state.exited = true;
+        if let Ok(status) = status {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt as _;
+                state.signal = status.signal();
+            }
+            state.exit_code = status.code();
+        }
+    }
+    session.notify.notify_waiters();
+}
+
+/// One Bot's and Run's sessions plus the starts in flight.
+#[derive(Default)]
+struct Registry {
+    sessions: HashMap<String, Arc<Session>>,
+    /// Starts that have not inserted their session yet, by Bot.
+    starting: HashMap<String, usize>,
+}
+
+impl Registry {
+    fn sessions_for_bot(&self, bot: &str) -> usize {
+        self.sessions
+            .values()
+            .filter(|session| session.bot == bot)
+            .count()
+            + self.starting.get(bot).copied().unwrap_or(0)
+    }
+}
+
+/// The sessions one Computer channel started.
+#[derive(Default)]
+pub struct ProcessManager {
+    registry: Mutex<Registry>,
+    ids: AtomicU64,
+}
+
+impl ProcessManager {
+    /// Builds an empty manager.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Starts one session and returns its command's first output.
+    ///
+    /// The answer waits at most `request.wait` (capped at [`MAX_WAIT`]) for
+    /// output or the command's exit. A start whose caller stopped waiting kills
+    /// the session it just made: the Space has no id for it, and a session
+    /// nobody can name must not keep running.
+    pub async fn start(
+        &self,
+        runtime: &LocalRuntime,
+        request: StartRequest<'_>,
+    ) -> Result<ProcessReply, String> {
+        if request.command.trim().is_empty() {
+            return Err("the command is empty".to_owned());
+        }
+        let id = {
+            let mut registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if registry.sessions_for_bot(request.bot) >= MAX_SESSIONS_PER_BOT {
+                return Err(format!(
+                    "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
+                ));
+            }
+            // Reclaim a session whose process ended and whose output the
+            // caller has already read in full.
+            registry.sessions.retain(|_, session| {
+                !(session.bot == request.bot && session.exited() && session.fully_read())
+            });
+            *registry.starting.entry(request.bot.to_owned()).or_insert(0) += 1;
+            format!("process-{}", self.ids.fetch_add(1, Ordering::SeqCst) + 1)
+        };
+        let _ticket = StartingTicket {
+            manager: self,
+            bot: request.bot,
+        };
+        // A Windows sandbox has no terminal: its restricted token serves the
+        // pipe mode, so the request falls back and the answer says so.
+        #[cfg(windows)]
+        let (pty, note) = if request.pty {
+            (
+                false,
+                Some(
+                    "this Computer runs a managed session over pipes only, so the session has no terminal"
+                        .to_owned(),
+                ),
+            )
+        } else {
+            (false, None)
+        };
+        #[cfg(not(windows))]
+        let (pty, note) = (request.pty, None);
+        let spawned = runtime
+            .spawn_session(request.command, pty, request.env, request.secret_files)
+            .await
+            .map_err(|result| result.error.unwrap_or(result.output.text))?;
+        let session = Arc::new(Session {
+            id: id.clone(),
+            bot: request.bot.to_owned(),
+            run: request.run.to_owned(),
+            command: request.command.to_owned(),
+            pty,
+            pid: spawned.pid,
+            state: Mutex::new(SessionState::default()),
+            notify: Notify::new(),
+            input: tokio::sync::Mutex::new(None),
+            last_read: Mutex::new(Cursors::default()),
+            _guards: Mutex::new(Some(spawned.guards)),
+            #[cfg(windows)]
+            job: Mutex::new(spawned.job),
+            _pumps: Mutex::new(Vec::new()),
+            pumps_done: AtomicUsize::new(0),
+        });
+        let mut pumps = Vec::new();
+        let mut expected = 0usize;
+        #[cfg(unix)]
+        {
+            if let Some(master) = spawned.terminal {
+                // SAFETY: the `AsyncFd` takes ownership of the master and keeps
+                // it for its whole life, so its descriptor stays open and names
+                // the same terminal.
+                let terminal = unsafe { tokio::io::unix::AsyncFd::register(master) }
+                    .map_err(|error| format!("cannot watch the session's terminal: {error}"))?;
+                let terminal = Arc::new(terminal);
+                *session.input.lock().await = Some(SessionInput::Terminal(Arc::clone(&terminal)));
+                pumps.push(tokio::spawn(pump_terminal(
+                    Arc::clone(&terminal),
+                    Arc::clone(&session),
+                )));
+                expected += 1;
+            }
+        }
+        if let Some(stream) = spawned.stdout {
+            pumps.push(tokio::spawn(pump(
+                stream,
+                Arc::clone(&session),
+                Stream::Stdout,
+            )));
+            expected += 1;
+        }
+        if let Some(stream) = spawned.stderr {
+            pumps.push(tokio::spawn(pump(
+                stream,
+                Arc::clone(&session),
+                Stream::Stderr,
+            )));
+            expected += 1;
+        }
+        if let Some(input) = spawned.stdin {
+            *session.input.lock().await = Some(SessionInput::Pipe(input));
+        }
+        #[cfg(windows)]
+        if let Some(input) = spawned.stdin_pipe {
+            *session.input.lock().await =
+                Some(SessionInput::WindowsPipe(tokio::fs::File::from_std(input)));
+        }
+        *session
+            ._pumps
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = pumps;
+        tokio::spawn(finish(Arc::clone(&session), spawned.wait, expected));
+        // Until the answer names this session, a start that stops waiting must
+        // end it: the Space has no id for it, so nothing else ever could.
+        let keeper = StartKeeper {
+            session: Arc::clone(&session),
+            armed: true,
+        };
+        let reply = self
+            .wait_for_output(&session, Cursors::default(), request.wait)
+            .await;
+        {
+            let mut registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            registry.sessions.insert(id, Arc::clone(&session));
+        }
+        keeper.finish();
+        let mut reply = reply;
+        reply.note = note;
+        Ok(reply)
+    }
+
+    /// Reads one session's output, waiting up to `wait` for some.
+    pub async fn read(
+        &self,
+        owner: Owner<'_>,
+        session: &str,
+        cursors: Cursors,
+        wait: Duration,
+    ) -> Result<ProcessReply, String> {
+        let session = self.session(owner, session)?;
+        Ok(self.wait_for_output(&session, cursors, wait).await)
+    }
+
+    /// Writes text, or delivers one signal, into one session.
+    pub async fn write(
+        &self,
+        owner: Owner<'_>,
+        session: &str,
+        input: Option<&str>,
+        signal: Option<ProcessSignal>,
+    ) -> Result<ProcessReply, String> {
+        let (input, signal) = match (input, signal) {
+            (Some(text), None) => (Some(text), None),
+            (None, Some(signal)) => (None, Some(signal)),
+            (None, None) => {
+                return Err("a write delivers either input or one signal".to_owned());
+            }
+            (Some(_), Some(_)) => {
+                return Err("a write delivers either input or one signal, not both".to_owned());
+            }
+        };
+        if let Some(text) = input
+            && text.len() > MAX_INPUT_BYTES
+        {
+            return Err(format!(
+                "one write delivers at most {MAX_INPUT_BYTES} bytes"
+            ));
+        }
+        let session = self.session(owner, session)?;
+        let mut written = 0;
+        if let Some(text) = input {
+            written = session.write_text(text).await?;
+        } else if let Some(signal) = signal {
+            session.signal(signal).await?;
+        }
+        Ok(ProcessReply {
+            session: session.id.clone(),
+            stdout: Chunk::default(),
+            stderr: Chunk::default(),
+            exited: session.exited(),
+            exit_code: None,
+            signal: None,
+            pty: session.pty,
+            written,
+            note: None,
+        })
+    }
+
+    /// Stops one session and answers the output it had not delivered yet.
+    pub async fn stop(
+        &self,
+        owner: Owner<'_>,
+        session: &str,
+        cursors: Cursors,
+    ) -> Result<ProcessReply, String> {
+        let session = self.session(owner, session)?;
+        session.kill();
+        let deadline = tokio::time::Instant::now() + STOP_GRACE;
+        while !session.exited() {
+            let notified = session.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if session.exited() {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let _ = tokio::time::timeout(remaining, notified).await;
+        }
+        let reply = session.reply(cursors);
+        {
+            let mut registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            registry.sessions.remove(&session.id);
+        }
+        session.remember_read(Cursors {
+            stdout: reply.stdout.next_cursor,
+            stderr: reply.stderr.next_cursor,
+        });
+        Ok(reply)
+    }
+
+    /// Lists the sessions one Run owns.
+    pub async fn list(&self, owner: Owner<'_>) -> ProcessListReply {
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut sessions: Vec<ProcessInfo> = registry
+            .sessions
+            .values()
+            .filter(|session| session.owns(owner))
+            .map(|session| {
+                let state = session
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                ProcessInfo {
+                    session: session.id.clone(),
+                    command: session.command.clone(),
+                    pty: session.pty,
+                    exited: state.exited,
+                    stdout_cursor: state.stdout.retained_start(),
+                    stderr_cursor: state.stderr.retained_start(),
+                }
+            })
+            .collect();
+        sessions.sort_by(|left, right| left.session.cmp(&right.session));
+        ProcessListReply { sessions }
+    }
+
+    /// Ends every session one Run owns.
+    ///
+    /// The Space sends this after the Run ended. It cannot wait for the exits:
+    /// it runs where the Run's terminal event was observed, so it signals the
+    /// trees and lets their own tasks record the endings.
+    pub fn cancel_run(&self, owner: Owner<'_>) {
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for session in registry
+            .sessions
+            .values()
+            .filter(|session| session.owns(owner))
+        {
+            session.kill();
+        }
+    }
+
+    /// Ends every session this manager owns.
+    pub fn shutdown(&self) {
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for session in registry.sessions.values() {
+            session.kill();
+        }
+    }
+
+    /// Returns one session after checking the caller owns it.
+    fn session(&self, owner: Owner<'_>, id: &str) -> Result<Arc<Session>, String> {
+        if id.is_empty() || id.len() > MAX_SESSION_ID_BYTES {
+            return Err("this Computer has no such session".to_owned());
+        }
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(session) = registry.sessions.get(id) else {
+            return Err(format!(
+                "this Computer has no session {id:?} for this Run; it may have ended or the Computer reconnected"
+            ));
+        };
+        if !session.owns(owner) {
+            return Err(format!(
+                "session {id:?} belongs to another Run, so this Computer will not use it"
+            ));
+        }
+        Ok(Arc::clone(session))
+    }
+
+    /// Waits up to `wait` for output or the session's end, then answers.
+    async fn wait_for_output(
+        &self,
+        session: &Arc<Session>,
+        cursors: Cursors,
+        wait: Duration,
+    ) -> ProcessReply {
+        let wait = wait.min(MAX_WAIT);
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let notified = session.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if session.has_output(cursors) || session.exited() {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let _ = tokio::time::timeout(remaining, notified).await;
+        }
+        let reply = session.reply(cursors);
+        session.remember_read(Cursors {
+            stdout: reply.stdout.next_cursor,
+            stderr: reply.stderr.next_cursor,
+        });
+        reply
+    }
+}
+
+impl Drop for ProcessManager {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Counts one start in flight, and gives the count back however it ends.
+struct StartingTicket<'a> {
+    manager: &'a ProcessManager,
+    bot: &'a str,
+}
+
+impl Drop for StartingTicket<'_> {
+    fn drop(&mut self) {
+        let mut registry = self
+            .manager
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(count) = registry.starting.get_mut(self.bot) {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
+/// Ends the session a start made, unless the start's answer names it.
+struct StartKeeper {
+    session: Arc<Session>,
+    armed: bool,
+}
+
+impl StartKeeper {
+    fn finish(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StartKeeper {
+    fn drop(&mut self) {
+        if self.armed {
+            self.session.kill();
+        }
+    }
+}
+
+/// Builds one answer chunk from a ring.
+fn chunk(ring: &Ring, cursor: u64, budget: usize, at_end: bool) -> Chunk {
+    let (start, bytes, lost) = ring.read(cursor, budget);
+    let (text, consumed) = decode(&bytes, at_end);
+    let next_cursor = if bytes.is_empty() && lost > 0 {
+        start
+    } else {
+        start + consumed as u64
+    };
+    Chunk {
+        cursor,
+        next_cursor,
+        text,
+        lost_bytes: lost,
+    }
+}
+
+/// Decodes one stream's bytes, keeping an incomplete character for later.
+///
+/// A read answers text, so a byte sequence that ends in the middle of one
+/// character waits for the rest of it instead of returning a replacement. An
+/// invalid sequence that cannot become a character is replaced and passed on,
+/// so a binary stream cannot stall the cursor.
+fn decode(bytes: &[u8], at_end: bool) -> (String, usize) {
+    if bytes.is_empty() {
+        return (String::new(), 0);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => (text.to_owned(), bytes.len()),
+        Err(error) => {
+            let valid = error.valid_up_to();
+            match error.error_len() {
+                // A sequence that can never be valid: replace it and continue.
+                Some(length) => {
+                    let end = (valid + length).min(bytes.len());
+                    (String::from_utf8_lossy(&bytes[..end]).into_owned(), end)
+                }
+                // An unfinished sequence at the end: keep it for the next read,
+                // unless the stream is over and it will never finish.
+                None if at_end => (String::from_utf8_lossy(bytes).into_owned(), bytes.len()),
+                None => (String::from_utf8_lossy(&bytes[..valid]).into_owned(), valid),
+            }
+        }
+    }
+}
+
+/// Whether one counted value is zero, for `skip_serializing_if`.
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::LocalRuntime;
+    use super::{Cursors, Owner, ProcessManager, StartRequest};
+    use crate::channel::ProcessSignal;
+    use std::time::Duration;
+
+    /// Builds a managed runtime inside one temporary workspace.
+    fn workspace() -> (tempfile::TempDir, LocalRuntime) {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let runtime = LocalRuntime::new(directory.path()).expect("a managed runtime");
+        (directory, runtime)
+    }
+
+    #[tokio::test]
+    async fn a_cursor_reads_each_byte_once() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "printf 'one'; sleep 0.2; printf 'two'",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let mut cursors = Cursors::default();
+        let mut text = reply.stdout.text.clone();
+        cursors.stdout = reply.stdout.next_cursor;
+        for _ in 0..20 {
+            let reply = manager
+                .read(owner, &reply.session, cursors, Duration::from_secs(5))
+                .await
+                .expect("the session reads");
+            text.push_str(&reply.stdout.text);
+            cursors.stdout = reply.stdout.next_cursor;
+            if reply.exited {
+                break;
+            }
+        }
+        assert_eq!(text, "onetwo");
+        assert!(manager.list(owner).await.sessions[0].exited);
+    }
+
+    #[tokio::test]
+    async fn an_exit_wakes_a_waiting_read() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let started = manager
+            .start(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "sleep 0.1",
+                    pty: false,
+                    wait: Duration::from_millis(0),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let started_at = std::time::Instant::now();
+        let reply = manager
+            .read(
+                owner,
+                &started.session,
+                Cursors::default(),
+                Duration::from_secs(10),
+            )
+            .await
+            .expect("the session reads");
+        assert!(reply.exited, "the exit wakes the read");
+        assert!(
+            started_at.elapsed() < Duration::from_secs(5),
+            "the read returns when the process ends, not when its wait expires"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_ninth_session_for_one_bot_is_refused() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let mut sessions = Vec::new();
+        for _ in 0..8 {
+            let reply = manager
+                .start(
+                    &runtime,
+                    StartRequest {
+                        bot: owner.bot,
+                        run: owner.run,
+                        command: "sleep 30",
+                        pty: false,
+                        wait: Duration::from_millis(0),
+                        env: &[],
+                        secret_files: &[],
+                    },
+                )
+                .await
+                .expect("the session starts");
+            sessions.push(reply.session);
+        }
+        let refused = manager
+            .start(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "sleep 30",
+                    pty: false,
+                    wait: Duration::from_millis(0),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await;
+        assert!(refused.is_err(), "the ninth session is refused");
+        for session in sessions {
+            let _ = manager.stop(owner, &session, Cursors::default()).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_kills_the_whole_process_tree() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let marker = _directory.path().join("alive");
+        let reply = manager
+            .start(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: &format!(
+                        "setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 & sleep 30",
+                        marker.display()
+                    ),
+                    pty: false,
+                    wait: Duration::from_millis(0),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        manager
+            .stop(owner, &reply.session, Cursors::default())
+            .await
+            .expect("the session stops");
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(
+            !marker.exists(),
+            "a stopped session leaves no descendant alive, including one in its own session"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_eof_signal_closes_a_pipe_session_input() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "cat",
+                    pty: false,
+                    wait: Duration::from_millis(0),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        manager
+            .write(owner, &reply.session, Some("hello\n"), None)
+            .await
+            .expect("the session receives input");
+        manager
+            .write(owner, &reply.session, None, Some(ProcessSignal::Eof))
+            .await
+            .expect("the session receives end-of-file");
+        let mut cursors = Cursors::default();
+        let mut text = String::new();
+        for _ in 0..20 {
+            let reply = manager
+                .read(owner, &reply.session, cursors, Duration::from_secs(5))
+                .await
+                .expect("the session reads");
+            text.push_str(&reply.stdout.text);
+            cursors.stdout = reply.stdout.next_cursor;
+            if reply.exited {
+                break;
+            }
+        }
+        assert_eq!(text, "hello\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_terminal_session_reads_input_and_stops_on_interrupt() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "read line; echo got:$line; sleep 30",
+                    pty: true,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the terminal session starts");
+        assert!(reply.pty, "the session really runs on a terminal");
+        manager
+            .write(owner, &reply.session, Some("hello\n"), None)
+            .await
+            .expect("the session receives input");
+
+        let mut cursors = Cursors {
+            stdout: reply.stdout.next_cursor,
+            stderr: reply.stderr.next_cursor,
+        };
+        let mut text = reply.stdout.text.clone();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !text.contains("got:hello") && std::time::Instant::now() < deadline {
+            let reply = manager
+                .read(owner, &reply.session, cursors, Duration::from_secs(5))
+                .await
+                .expect("the session reads");
+            text.push_str(&reply.stdout.text);
+            text.push_str(&reply.stderr.text);
+            cursors.stdout = reply.stdout.next_cursor;
+            cursors.stderr = reply.stderr.next_cursor;
+        }
+        assert!(
+            text.contains("got:hello"),
+            "the terminal echoes the input: {text:?}"
+        );
+        // Let the shell reach the command the interrupt is meant to stop.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        manager
+            .write(owner, &reply.session, None, Some(ProcessSignal::Interrupt))
+            .await
+            .expect("the interrupt reaches the session");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut exited = false;
+        while std::time::Instant::now() < deadline {
+            let reply = manager
+                .read(owner, &reply.session, cursors, Duration::from_secs(5))
+                .await
+                .expect("the session reads");
+            cursors.stdout = reply.stdout.next_cursor;
+            cursors.stderr = reply.stderr.next_cursor;
+            if reply.exited {
+                exited = true;
+                break;
+            }
+        }
+        assert!(exited, "the interrupt ends the session");
+        let _ = manager.stop(owner, &reply.session, cursors).await;
+    }
+}
