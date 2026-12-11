@@ -20,6 +20,7 @@ import type {
   CommandCall,
   CommandCallTuple,
   CommandName,
+  CommandOptions,
   CommandResultMap,
   Computer,
   EventKind,
@@ -2512,13 +2513,29 @@ function checkCommandShape(name: string, args: unknown): void | Promise<void> {
 
 export class FakeCommands {
   onConnectionChange: ((connected: boolean) => void) | null = null;
+  onConnectionState: ((connected: boolean) => void) | null = null;
   onHello: ((release: string | null) => void) | null = null;
   onOutdated: ((release: string | null) => void) | null = null;
   onComputerChanged: ((computer: string) => void) | null = null;
   static current: FakeCommands | null = null;
+  // The fake holds the same connection state contract as the real transport:
+  // false until the session greets, true afterwards, and callbacks fire only on
+  // a change.
+  private connected = false;
 
   constructor() {
     FakeCommands.current = this;
+  }
+
+  isConnected(): boolean {
+    return this.connected;
+  }
+
+  private setConnected(connected: boolean): void {
+    if (this.connected === connected) return;
+    this.connected = connected;
+    this.onConnectionChange?.(connected);
+    this.onConnectionState?.(connected);
   }
 
   supportsStandingWork(): boolean {
@@ -2537,7 +2554,7 @@ export class FakeCommands {
     space.handlers = handlers;
     if (space.outdatedRelease !== null) this.onOutdated?.(space.outdatedRelease);
     this.onHello?.(space.helloRelease);
-    this.onConnectionChange?.(true);
+    this.setConnected(true);
     // A real Space answers a subscribe with one snapshot frame, which a page
     // that asked for no cursor reads as its first page of the record.
     await Promise.resolve();
@@ -2546,12 +2563,18 @@ export class FakeCommands {
 
   async close(): Promise<void> {
     space.handlers = null;
-    this.onConnectionChange?.(false);
+    this.setConnected(false);
   }
 
   async command<K extends CommandName>(...call: CommandCallTuple<K>): Promise<CommandResultMap[K]>;
   async command(
-    ...call: [name: CommandName, args?: unknown, timeoutMs?: number, commandId?: string]
+    ...call: [
+      name: CommandName,
+      args?: unknown,
+      timeoutMs?: number,
+      commandId?: string,
+      options?: CommandOptions,
+    ]
   ): Promise<unknown> {
     const [name, args, timeoutMs] = call;
     // A refused protocol fails every read the way the real connection does.

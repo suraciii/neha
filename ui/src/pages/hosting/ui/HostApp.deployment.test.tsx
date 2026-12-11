@@ -1363,11 +1363,14 @@ describe("HostApp Space leaving", () => {
   });
 
   it("keeps Leave available when impact loading fails and retries the preview", async () => {
+    // The transport retries a handoff status on its own, so a sustained outage
+    // answers every attempt; the jitter is pinned low to keep the test quick.
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const fetchSpy = mockHostApi({
       account,
       quota: 1,
       spaces: [space],
-      spaceLeaveImpactStatuses: [503],
+      spaceLeaveImpactStatuses: [503, 503, 503],
     });
     const view = render(() => <HostApp />);
 
@@ -1384,7 +1387,7 @@ describe("HostApp Space leaving", () => {
     );
     expect(
       fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/leave-impact")),
-    ).toHaveLength(2);
+    ).toHaveLength(4);
 
     flush(() =>
       fireEvent.click(required(buttonByText(dialog, "Leave Space"), "Leave Space is missing")),
