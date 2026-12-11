@@ -455,7 +455,7 @@ async fn refresh_locked(
     }
     // A credential written while this deployment admitted loopback endpoints
     // cannot be refreshed against an address the policy now refuses.
-    if !endpoint_allowed(&credential.token_endpoint, security.allow_private_endpoints) {
+    if !endpoint_allowed(&credential.token_endpoint, &security) {
         return Err(McpCredentialError::Failed);
     }
 

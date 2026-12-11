@@ -391,7 +391,7 @@ async fn mcp_view_reachable(
                 url,
                 Some(credential),
                 &server.headers,
-                context.config.policy.security,
+                context.config.policy.security.clone(),
             )
             .await
             .is_ok(),
@@ -663,7 +663,7 @@ pub(super) async fn mcp_add(
             &url,
             arguments.credential.as_deref(),
             &std::collections::BTreeMap::new(),
-            context.config.policy.security,
+            context.config.policy.security.clone(),
         )
         .await;
         let connected = connection.is_ok();
@@ -828,7 +828,7 @@ pub(super) async fn mcp_add(
         &url,
         arguments.credential.as_deref(),
         &std::collections::BTreeMap::new(),
-        context.config.policy.security,
+        context.config.policy.security.clone(),
     )
     .await;
     let connected = connection.is_ok();
@@ -1062,7 +1062,7 @@ async fn mcp_reader_connection(
             context.secrets,
             context.oauth,
             &context.config.mcp.oauth_clients,
-            context.config.policy.security,
+            context.config.policy.security.clone(),
             server.server,
             reader,
         )
@@ -1085,7 +1085,7 @@ async fn mcp_reader_connection(
                     url,
                     resolved.token(),
                     &server.headers,
-                    context.config.policy.security,
+                    context.config.policy.security.clone(),
                 )
                 .await;
                 match first {
@@ -1112,7 +1112,7 @@ async fn mcp_reader_connection(
                             context.oauth,
                             server.server,
                             reader,
-                            context.config.policy.security,
+                            context.config.policy.security.clone(),
                             &context.config.mcp.oauth_clients,
                             &resolved,
                         )
@@ -1122,7 +1122,7 @@ async fn mcp_reader_connection(
                                 url,
                                 refreshed.token(),
                                 &server.headers,
-                                context.config.policy.security,
+                                context.config.policy.security.clone(),
                             )
                             .await
                             .map_err(mcp_http_failure_reason),

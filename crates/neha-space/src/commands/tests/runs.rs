@@ -3808,6 +3808,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             api_key: String::new(),
             model: "test-model".to_owned(),
             provider: "test-provider".to_owned(),
+            provider_scope: neha::usage::ProviderScope::Space,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
             thinking: None,
             reads_images: true,

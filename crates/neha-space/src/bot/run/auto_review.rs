@@ -459,6 +459,7 @@ pub(crate) async fn review_call(
         api_key: &target.api_key,
         model: &target.model.name,
         provider: &provider,
+        provider_scope: target.provider.scope,
         messages: vec![
             ChatMessage::new(ChatRole::System, SYSTEM_PROMPT),
             ChatMessage::new(ChatRole::User, request),

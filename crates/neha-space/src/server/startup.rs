@@ -560,7 +560,9 @@ impl SpaceServer {
                 catalog_cache,
                 shared.catalog_http(),
             ),
-            None => CatalogStore::with_cache(&config.catalog, catalog_cache, policy.security),
+            None => {
+                CatalogStore::with_cache(&config.catalog, catalog_cache, policy.security.clone())
+            }
         });
         crate::metrics::install_mcp_telemetry();
         let local_hosted = local_hosted.then(|| LocalSandboxRoot::from_home(&home));
@@ -703,7 +705,7 @@ impl SpaceServer {
             &store,
             external_origin.as_deref().or(public_url.as_deref()),
             shared.as_deref(),
-            policy.security,
+            policy.security.clone(),
         )
         .await?;
         let (events, _) = broadcast::channel(256);
@@ -808,10 +810,11 @@ impl SpaceServer {
                 package_indexes: crate::package_index::PackageIndexCache::default(),
                 signins: tokio::sync::Mutex::new(HashMap::new()),
                 oauth: match shared.as_ref() {
-                    Some(shared) => {
-                        crate::oauth::OAuthClient::with_http(shared.oauth_http(), policy.security)
-                    }
-                    None => crate::oauth::OAuthClient::with_policy(policy.security),
+                    Some(shared) => crate::oauth::OAuthClient::with_http(
+                        shared.oauth_http(),
+                        policy.security.clone(),
+                    ),
+                    None => crate::oauth::OAuthClient::with_policy(policy.security.clone()),
                 },
                 authority,
                 directory,

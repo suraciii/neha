@@ -75,10 +75,16 @@ The deployment's resolved security policy decides which endpoint classes its Spa
 | --- | --- | --- | --- |
 | Email required | No | Yes | Yes |
 | `stdio` MCP | Allowed | Allowed only outside containers and Cluster | Refused |
-| Private endpoints | Allowed | Allowed (configurable via `NEHA_ALLOW_PRIVATE_ENDPOINTS`) | Refused by default (configurable via `NEHA_ALLOW_PRIVATE_ENDPOINTS`) |
+| Private endpoints | Allowed | Allowed (configurable via `NEHA_ALLOW_PRIVATE_ENDPOINTS`, `NEHA_OUTBOUND_ALLOWLIST`, or `NEHA_OUTBOUND_PROXY`) | Refused by default for Space endpoints (configurable via `NEHA_ALLOW_PRIVATE_ENDPOINTS`, `NEHA_OUTBOUND_ALLOWLIST`, or `NEHA_OUTBOUND_PROXY`) |
 | Process master key | Refused | Refused | Refused |
 
-Where private endpoints are allowed, an Operator MAY tighten that policy. A Space MUST enforce the resolved policy for Provider, MCP, and Plugin-index requests, including redirects.
+Where private endpoints are allowed, an Operator MAY tighten that policy. A Space MUST enforce the resolved policy for tenant-configured Provider, MCP, and Plugin-index requests, including redirects. Operator-configured Deployment Providers are infrastructure endpoints and MUST NOT be blocked by the tenant private-endpoint restriction.
+
+When `NEHA_OUTBOUND_PROXY` is set, tenant outbound requests MUST route through that HTTP(S) proxy and delegate egress filtering to it. System-internal traffic MUST NOT route through `NEHA_OUTBOUND_PROXY`.
+
+When `NEHA_OUTBOUND_ALLOWLIST` is set without `NEHA_OUTBOUND_PROXY`, matching CIDRs, IPs, exact hostnames, and `*.suffix` hostnames MUST be permitted while other non-public addresses stay refused unless `NEHA_ALLOW_PRIVATE_ENDPOINTS=1` explicitly overrides private-endpoint filtering.
+
+A policy refusal MUST fail immediately without retry and MUST NOT expose resolved private IP addresses to Space Users.
 
 The Supervisor MUST bind each Worker to its Space's identifier and mount only that Space's Workspace.
 

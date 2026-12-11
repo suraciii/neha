@@ -64,6 +64,7 @@ pub(crate) struct Compactor<'a> {
     pub(crate) api_key: String,
     pub(crate) model: String,
     pub(crate) provider: String,
+    pub(crate) provider_scope: neha::usage::ProviderScope,
     pub(crate) protocol: ProviderProtocol,
     /// The Model's thinking mapping, so a private call resolves levels the
     /// same way the run's calls do.
@@ -98,6 +99,7 @@ impl<'a> Compactor<'a> {
             api_key: pending.api_key.clone(),
             model: pending.model.name.clone(),
             provider: pending.provider.id.to_string(),
+            provider_scope: pending.provider.scope,
             protocol,
             thinking: pending.model.thinking.clone(),
             reads_images: pending.model.reads_images,
@@ -143,6 +145,7 @@ impl<'a> Compactor<'a> {
             self.protocol,
             self.thinking.clone(),
         )
+        .with_provider_scope(self.provider_scope)
         .with_reads_images(self.reads_images)
         .with_cache_key(self.cache_key.clone());
         if let Some(guard) = self.budget {
@@ -673,6 +676,7 @@ mod tests {
             api_key: "sk-test".to_owned(),
             model: "test-model".to_owned(),
             provider: "test-provider".to_owned(),
+            provider_scope: neha::usage::ProviderScope::Space,
             protocol: ProviderProtocol::OpenAiResponses,
             thinking: None,
             reads_images: true,

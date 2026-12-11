@@ -49,6 +49,8 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertIn("NEHA_REGISTRATION_MODE: ${NEHA_REGISTRATION_MODE:-invite_only}", compose)
         self.assertIn("NEHA_DEFAULT_SPACE_QUOTA: ${NEHA_DEFAULT_SPACE_QUOTA:-1}", compose)
         self.assertIn("NEHA_ALLOW_PRIVATE_ENDPOINTS: ${NEHA_ALLOW_PRIVATE_ENDPOINTS:-}", compose)
+        self.assertIn("NEHA_OUTBOUND_PROXY: ${NEHA_OUTBOUND_PROXY:-}", compose)
+        self.assertIn("NEHA_OUTBOUND_ALLOWLIST: ${NEHA_OUTBOUND_ALLOWLIST:-}", compose)
         self.assertIn("${NEHA_CADDYFILE:-./Caddyfile}", compose)
         self.assertNotIn("NEHA_MASTER_KEY", compose)
         single = (ROOT / "Caddyfile").read_text(encoding="utf-8")
