@@ -1543,13 +1543,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         if (session !== sessionGeneration) return;
       }
       let groups: Group[] = [];
+      let groupsRead = false;
       try {
         groups = await commands.command("group_list");
         if (session !== sessionGeneration) return;
         seedGroups(groups);
         updateChat({ groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)) });
+        groupsRead = true;
       } catch {
         // A failed Group read leaves the live membership events as the answer.
+        // Its emptiness is not the Space saying the User left every Group.
       }
       // A reset closes the socket and rejects its waiters; issuing the next
       // read here would reconnect the signed-out page before the stale-write
@@ -1681,6 +1684,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ),
       };
       const groupIds = new Set(groups.map((group) => group.id));
+      // The Groups the answer names or the page already holds, so a failed
+      // Group read cannot empty the Cards and an item can rebuild one whose
+      // Card the page never saw.
+      const groupKeys = new Set([
+        ...groupIds,
+        ...Object.keys(chatState.groupApprovals),
+        ...groupCards.keys(),
+      ]);
       setChatState((draft) => {
         draft.attention = listedAttention;
         // Every pending Approval, not only the ones in the new Group list: a
@@ -1690,7 +1701,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           if (!listedApprovalIds.has(id)) delete draft.pending[id];
         }
         for (const approval of fullCards) draft.pending[approval.approval] = approval;
-        for (const id of new Set([...groupIds, ...Object.keys(draft.groupApprovals)])) {
+        for (const id of groupKeys) {
           const merged = mergeGroupApprovals(
             groupCards.get(id) ?? [],
             draft.groupApprovals[id] ?? [],
@@ -1698,10 +1709,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           const remaining = merged.filter(
             (card) => !isWaitingApproval(card) || listedApprovalIds.has(card.approval),
           );
-          // A Group the Space no longer lists, or one with no card left, keeps
-          // no projection at all.
-          if (!groupIds.has(id) || remaining.length === 0) delete draft.groupApprovals[id];
-          else draft.groupApprovals[id] = remaining;
+          // A Group the Space's new list no longer names, or one with no card
+          // left, keeps no projection at all. A failed Group read names no
+          // Group, so it leaves every Card where the attention answer put it.
+          if ((groupsRead && !groupIds.has(id)) || remaining.length === 0) {
+            delete draft.groupApprovals[id];
+          } else {
+            draft.groupApprovals[id] = remaining;
+          }
         }
         for (const [id, question] of Object.entries(draft.questions)) {
           if (listedQuestionIds.has(id)) continue;

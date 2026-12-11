@@ -781,6 +781,50 @@ describe("calibration", () => {
     expect(chatState.groupApprovals.g1).toBeUndefined();
   });
 
+  it("keeps a bounded Group Approval when the Group list read fails", async () => {
+    let failGroups = false;
+    let attentionCalls = 0;
+    let items = [boundedGroupApprovalItem()];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") {
+        if (failGroups) throw new Error("group list unavailable");
+        return [group];
+      }
+      if (name === "attention_list") {
+        attentionCalls += 1;
+        return { items } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, setChatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+    expect(chatState.groupApprovals.g1).toBeTruthy();
+
+    // A failed Group read is not the Space saying the User left: it must not
+    // empty the Card, and the attention answer rebuilds one the page lost.
+    setChatState((draft) => {
+      delete draft.groupApprovals.g1;
+    });
+    failGroups = true;
+    handlers().onSnapshot?.([], "3", false);
+    await vi.waitFor(() => expect(attentionCalls).toBe(2));
+    expect(value.waitingBots()).toBe(1);
+    expect(chatState.attention.approvals.a4).toBe("g1");
+    expect(chatState.groupApprovals.g1?.some((card) => card.approval === "a4")).toBe(true);
+
+    // Only the authoritative list no longer naming it removes the Card.
+    failGroups = false;
+    items = [];
+    handlers().onSnapshot?.([], "5", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    expect(chatState.groupApprovals.g1).toBeUndefined();
+  });
+
   it("prunes a Group lost while offline even when the new list never names it", async () => {
     let gone = false;
     const command = vi.fn(async (name: string) => {
