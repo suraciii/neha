@@ -3243,7 +3243,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       resumeScreenWait(run);
       return;
     }
-    setWait(setChatState, run, waiting);
+    // The answer names the wait the Space still holds for this User, so it is
+    // answerable until a later read says otherwise.
+    setWait(setChatState, run, { ...waiting, answerable: true });
     const owner = runChats.get(run) ?? chatState.activeChat?.id ?? null;
     if (owner !== null) holdChatRun(owner, run, "waiting");
   }
