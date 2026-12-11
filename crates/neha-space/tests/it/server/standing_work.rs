@@ -3303,6 +3303,32 @@ async fn an_unattended_management_write_asks() {
                 || event.data["name"] != json!("Behind the back")),
         "an unattended write never runs without its answer"
     );
+    // The Watcher's command output reached the Run, so its end persists the
+    // taint and a replay rebuilds it from the record.
+    let replayed = fixture.full_state().await;
+    assert_eq!(
+        replayed.runs[&run].tainted,
+        Some(true),
+        "a Watcher-triggered Run persists its taint"
+    );
+    let mut replayed_cold = neha_space::State::default();
+    fixture
+        .running
+        .test_fields()
+        .store
+        .replay(&mut replayed_cold)
+        .await
+        .unwrap();
+    neha_space::test_support::evict_cold_history(&mut replayed_cold);
+    assert!(
+        neha_space::test_support::run_tainted(
+            fixture.running.test_fields().store,
+            &replayed_cold,
+            run,
+        )
+        .await,
+        "a cold replay keeps the Watcher taint"
+    );
     fixture.shutdown().await;
 }
 
@@ -3709,5 +3735,189 @@ async fn every_automation_tool_runs_end_to_end_under_its_new_name() {
         "no old tool name reached the Model: {actions:?}"
     );
 
+    fixture.shutdown().await;
+}
+
+/// A Watcher fires its prompt Run with the command's stdout in the trigger
+/// text. That Run starts tainted, so a durable Automation write asks instead
+/// of running silently, and the taint survives the record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watcher_trigger_run_is_tainted_from_its_first_step() {
+    let mut fixture = fixture(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "watch value",
+                "when": {"kind": "watch", "command": "cat value.txt", "every_seconds": 300},
+                "prompt": "Explain the changed value."
+            }),
+        ),
+        text("created"),
+        tool(
+            "automation_create",
+            json!({
+                "name": "follow up",
+                "when": schedule_every(600),
+                "prompt": "Send the changed value somewhere else."
+            }),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: neha::record::ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    watch_twice(&mut fixture, work).await;
+
+    // The changed-output Run's Automation write asks under Minimal prompts:
+    // without the taint Minimal prompts would run it without a card.
+    fixture
+        .wait_for("the tainted standing work card", || {
+            fixture.state().approvals.iter().any(|approval| {
+                fixture.state().runs.get(&approval.run).is_some_and(|run| {
+                    run.standing_work == Some(work)
+                        && !run.quiet
+                        && approval.reason == neha::record::ApprovalReason::Review
+                })
+            })
+        })
+        .await;
+    let (run, approval) = {
+        let state = fixture.state();
+        let approval = state
+            .approvals
+            .iter()
+            .find(|approval| {
+                state
+                    .runs
+                    .get(&approval.run)
+                    .is_some_and(|run| run.standing_work == Some(work) && !run.quiet)
+            })
+            .cloned()
+            .unwrap();
+        (approval.run, approval.approval)
+    };
+    let spawned = {
+        let live = fixture.state();
+        live.runs
+            .get(&run)
+            .expect("the Watcher trigger Run is hot")
+            .clone()
+    };
+    // The trigger text carries the changed output, and the Run's history
+    // begins tainted even before any of its own tools ran.
+    assert_eq!(spawned.origin, RunOrigin::StandingWork);
+    assert!(!spawned.quiet);
+    decide_approval(&mut fixture.local.socket, approval, false, false).await;
+    fixture
+        .wait_for_full("the tainted prompt run to finish", |state| {
+            state
+                .runs
+                .get(&run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    // The taint lives in the record, so a restarted Space keeps it.
+    let fixture = fixture.restart_after(Duration::ZERO).await;
+    let replayed = fixture.full_state().await;
+    assert_eq!(
+        replayed.runs[&run].tainted,
+        Some(true),
+        "the Watcher trigger Run persists Some(true)"
+    );
+    let mut cold = neha_space::State::default();
+    fixture
+        .running
+        .test_fields()
+        .store
+        .replay(&mut cold)
+        .await
+        .unwrap();
+    neha_space::test_support::evict_cold_history(&mut cold);
+    assert!(
+        neha_space::test_support::run_tainted(fixture.running.test_fields().store, &cold, run,)
+            .await,
+        "a restart rebuilds the Watcher taint from the record"
+    );
+    fixture.shutdown().await;
+}
+
+/// A Schedule fire carries no command output, so its prompt Run stays clean
+/// and its Automation write keeps running silently under Minimal prompts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_trigger_run_stays_clean() {
+    let mut fixture = fixture(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "daily check",
+                "when": schedule_every(300),
+                "prompt": "Report the standing work result."
+            }),
+        ),
+        text("created"),
+        tool(
+            "automation_create",
+            json!({
+                "name": "follow up",
+                "when": schedule_every(600),
+                "prompt": "Send the report somewhere else."
+            }),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: neha::record::ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    fixture.clock.advance(Duration::from_secs(300));
+    fixture
+        .wait_for_full("the scheduled run to finish", |state| {
+            state.standing_firings.get(&work).is_some_and(|history| {
+                history.iter().any(|firing| {
+                    matches!(
+                        firing.outcome,
+                        StandingOutcome::Started { run, .. } if state
+                            .runs
+                            .get(&run)
+                            .is_some_and(|run| run.status == RunStatus::Succeeded)
+                    )
+                })
+            })
+        })
+        .await;
+    let (_run, tainted, cards) = {
+        let state = fixture.full_state().await;
+        let run = state
+            .standing_firings
+            .get(&work)
+            .unwrap()
+            .iter()
+            .find_map(|firing| match firing.outcome {
+                StandingOutcome::Started { run, .. } => Some(run),
+                _ => None,
+            })
+            .unwrap();
+        let cards = state
+            .approvals
+            .iter()
+            .filter(|approval| approval.run == run)
+            .count();
+        (run, state.runs[&run].tainted, cards)
+    };
+    assert_eq!(tainted, Some(false), "a Schedule Run stays clean");
+    assert_eq!(cards, 0, "a clean Automation write runs without a card");
     fixture.shutdown().await;
 }

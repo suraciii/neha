@@ -1424,3 +1424,97 @@ async fn a_group_raises_the_routine_create_bot_card() {
     );
     fixture.shutdown().await;
 }
+
+/// A tainted Group Run's management card keeps the management kind, so only
+/// the acting User or the Bot's owner answers it; a Post member is refused by
+/// the command, by the list hint, and by the push audience (the record layer
+/// and the audience layer have their own tests).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tainted_group_management_card_answers_only_its_acting_user() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
+    let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let token = session["token"].as_str().unwrap();
+    let mut member = open_socket(&fixture.running, token).await;
+    let created = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            name: "Project".to_owned(),
+            users: vec![eve],
+            bots: vec![fixture.bot],
+            public: false,
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
+    fixture
+        .reprovide(vec![
+            tool("shell", json!({"command": "printf untrusted"})),
+            tool(SPACE_CREATE_GROUP, json!({"name":"From Group"})),
+            text("done"),
+        ])
+        .await;
+
+    let queued = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::MessageSend(neha::surface::MessageSend {
+            chat: group,
+            text: "make a Group".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![fixture.bot],
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let run = run_of(&queued);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(
+        approval["reason"], "space_management",
+        "a tainted Group Run keeps the management card kind"
+    );
+    let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+
+    let listed = command(
+        &mut member,
+        Id::new(),
+        CommandCall::ApprovalList { chat: Some(group) },
+    )
+    .await;
+    let card = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["approval"] == json!(id))
+        .expect("the Post member reads the card");
+    assert_eq!(
+        card["can_answer"],
+        json!(false),
+        "only the acting User or the Bot's owner answers a management card"
+    );
+    let refused = try_command(
+        &mut member,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: id,
+            allow: true,
+            lasting: false,
+        },
+    )
+    .await;
+    assert_eq!(refused.unwrap_err().0, neha::error::ErrorCode::Forbidden);
+
+    decide_approval(&mut fixture.socket, id, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    member.close(None).await.unwrap();
+    fixture.shutdown().await;
+}

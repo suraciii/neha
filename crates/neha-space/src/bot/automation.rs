@@ -1667,6 +1667,14 @@ fn standing_check_run_id(work: Id, at: Timestamp) -> Id {
     standing_command_id(b"standing-check-run", work, at)
 }
 
+/// Returns the quiet check Run a Watcher fire records before its trigger Run.
+///
+/// The identifier is derived from the Standing Work and the occurrence, so a
+/// reader can find the recorded trigger identity without reading prompt text.
+pub(crate) fn watcher_check_run(work: Id, at: Timestamp) -> Id {
+    standing_check_run_id(work, at)
+}
+
 fn standing_command_id(domain: &[u8], work: Id, at: Timestamp) -> Id {
     Id::from_deterministic(
         (at.as_microseconds().max(0) as u64) / 1_000,

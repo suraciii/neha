@@ -3058,7 +3058,11 @@ impl RunRecorder<'_> {
                     neha_loop::Dispatched::default(),
                 ));
             }
-            let lasting_scope = if always_asks || !attended {
+            // A card that exists only because of the taint offers no lasting
+            // answer: injected text must not turn one review into standing
+            // consent. A boundary action never offered one anyway.
+            let tainted_card = tainted && !always_asks;
+            let lasting_scope = if always_asks || !attended || tainted_card {
                 None
             } else {
                 neha_loop::tools::space_management_lasting_scope(&call.tool, &call.arguments)
@@ -3076,10 +3080,6 @@ impl RunRecorder<'_> {
                 && !always_asks
                 && ask_rule.is_none()
                 && management_reviewable(&state, self.log.acting, call);
-            // A tainted Run's routine write exists only because of the taint,
-            // so its card stays a Review card. A boundary action asks anyway
-            // and keeps the Space management card.
-            let taint_card = tainted && !always_asks && ask_rule.is_none();
             (
                 run,
                 bot,
@@ -3088,10 +3088,9 @@ impl RunRecorder<'_> {
                 space_management_summary(&state, self.log.acting, call),
                 reviewable,
                 approval_mode,
-                taint_card,
             )
         };
-        let (run, bot, lasting_scope, rule, summary, reviewable, approval_mode, taint_card) = plan;
+        let (run, bot, lasting_scope, rule, summary, reviewable, approval_mode) = plan;
         let mut review_reason = None;
         // Auto review judges a routine management write when the User chose
         // Auto. Minimal prompts has no reviewer of its own, but a tainted Run
@@ -3167,11 +3166,11 @@ impl RunRecorder<'_> {
             "tool": call.tool,
             "arguments": call.arguments,
             "summary": summary,
-            "reason": if taint_card {
-                ApprovalReason::Review
-            } else {
-                ApprovalReason::SpaceManagement
-            },
+            // Every Space management write keeps this reason: the answerability
+            // rule and the push audience identify a management card by it. A
+            // "Review" card is the user-facing meaning of asking, not a reason
+            // value; the taint is what forced the card, not what kind it is.
+            "reason": ApprovalReason::SpaceManagement,
             "ambiguous": false,
             "skill": null,
             "script": null,

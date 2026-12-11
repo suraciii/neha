@@ -46,7 +46,7 @@ use crate::schema;
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
 /// version 17 as soon as its schema expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
-/// startup. An N-1 writer that meets version 16 refuses its own append and
+/// startup. An N-1 writer that meets version 17 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
 pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "17";
 

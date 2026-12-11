@@ -1888,8 +1888,12 @@ async fn a_tainted_attended_run_keeps_a_review_card_under_a_lasting_allow() {
     let run = run_of(&submit(&mut socket, chat, "organize the space", None).await);
     let approval = approval_for_run(&mut socket, run).await;
     assert_eq!(
-        approval["reason"], "review",
-        "a lasting Allow rule must not run a tainted management write silently"
+        approval["reason"], "space_management",
+        "a tainted management write keeps the one answerable management kind"
+    );
+    assert!(
+        approval["lasting_scope"].is_null(),
+        "a card raised only by the taint offers no Always allow: {approval}"
     );
     decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
@@ -1986,6 +1990,197 @@ async fn a_clean_subagent_delivery_leaves_the_reading_run_clean() {
         stored.tainted,
         Some(false),
         "the clean end persists its flag for a later replay"
+    );
+    // The child already left Hot when the delivery Run read it, so the clean
+    // flag came from `proj_runs.tainted`, not from the live RunView.
+    assert!(
+        !running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .runs
+            .contains_key(&child),
+        "the delivered child is cold"
+    );
+    let child_row = running
+        .test_fields()
+        .store
+        .reader()
+        .run_by_id(child)
+        .await
+        .unwrap()
+        .expect("the child keeps its projected row");
+    assert_eq!(child_row.tainted, Some(false));
+    let mut replayed = neha_space::State::default();
+    running
+        .test_fields()
+        .store
+        .replay(&mut replayed)
+        .await
+        .unwrap();
+    // Keep the reading Run resident and drop only the delivered child, so the
+    // scan must ask `proj_runs.tainted` for the clean flag.
+    assert!(replayed.runs.remove(&child).is_some());
+    assert!(
+        !neha_space::test_support::run_tainted(running.test_fields().store, &replayed, delivery,)
+            .await,
+        "a cold clean delivery leaves the reading Run clean"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+/// A tainted attended private Chat raises the ordinary Space management card
+/// under Standard: the taint forces the ask, it does not change the card kind,
+/// and the card offers no lasting answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tainted_attended_run_asks_the_management_card_under_standard() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool(
+            neha_loop::tools::SPACE_CREATE_BOT,
+            json!({"name": "Direct"}),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    enable_management(&mut socket, bot).await;
+
+    let run = run_of(&submit(&mut socket, chat, "organize the space", None).await);
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "space_management",
+        "only this kind lets the acting User or the Bot's owner answer"
+    );
+    assert!(
+        approval["lasting_scope"].is_null() && approval["lasting_scope_display"].is_null(),
+        "a card raised only by the taint offers no Always allow: {approval}"
+    );
+    assert!(
+        approval.get("review_reason").is_none_or(Value::is_null),
+        "no reviewer ran under Standard: {approval}"
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    assert!(
+        bots.as_array()
+            .unwrap()
+            .iter()
+            .any(|bot| bot["name"] == json!("Direct")),
+        "the write created the Bot"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+/// Under Minimal prompts a tainted attended Run's routine management write
+/// goes to the configured reviewer instead of running silently.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tainted_minimal_run_hands_a_management_write_to_the_reviewer() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool(
+            neha_loop::tools::SPACE_CREATE_BOT,
+            json!({"name": "Direct"}),
+        ),
+        verdict("allow", "routine organization the user asked for"),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    enable_management(&mut socket, bot).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "organize the space", None).await);
+    assert_eq!(
+        wait_run(&mut socket, run).await["status"],
+        "succeeded",
+        "the reviewer allowed the routine write"
+    );
+    assert!(
+        approvals_in(&mut socket, None)
+            .await
+            .into_iter()
+            .all(|view| view["run"] != json!(run)),
+        "an allowed write leaves no card"
+    );
+    assert_eq!(
+        review_requests(&recorded).len(),
+        1,
+        "Minimal prompts handed the tainted management write to the reviewer"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+/// A reviewer that asks keeps the human management card, still under
+/// Minimal prompts and still with the management kind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tainted_minimal_run_keeps_the_reviewed_management_card() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool(
+            neha_loop::tools::SPACE_CREATE_BOT,
+            json!({"name": "Direct"}),
+        ),
+        verdict("ask", "the request does not name a new Bot"),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    enable_management(&mut socket, bot).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "organize the space", None).await);
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "space_management");
+    assert_eq!(
+        approval["review_reason"],
+        json!("the request does not name a new Bot")
+    );
+    assert!(approval["lasting_scope"].is_null());
+    assert_eq!(review_requests(&recorded).len(), 1);
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    assert_eq!(
+        bots.as_array().unwrap().len(),
+        2,
+        "the denied write created no Bot"
     );
 
     socket.close(None).await.unwrap();

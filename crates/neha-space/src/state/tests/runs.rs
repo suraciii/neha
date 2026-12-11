@@ -3343,6 +3343,163 @@ fn a_resumed_run_rebuilds_its_taint_from_its_finished_actions() {
 }
 
 #[test]
+fn a_subagent_detail_refusal_is_not_external_text() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let run = Id::new();
+    let data = run_data(chat, bot, run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data.clone(),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            data,
+            5,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "detail-1",
+                    "tool": neha_loop::tools::SUBAGENT_LIST,
+                    "arguments": {"subagent": Id::new()},
+                }],
+            }),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::SubagentAnswered,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "call": "detail-1",
+                "answer": "No such Subagent belongs to this Conversation.",
+            }),
+            7,
+        ))
+        .unwrap();
+    assert!(
+        !crate::bot::run::auto_review::run_tainted_hot(&state, run),
+        "a definite no-such-Subagent refusal carries no external text"
+    );
+}
+
+#[test]
+fn a_subagent_detail_answer_replays_its_children_taint() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let detail = |tainted: bool| {
+        serde_json::json!({
+            "subagent": Id::new().to_string(),
+            "title": "Research",
+            "status": "succeeded",
+            "run": Id::new().to_string(),
+            "started_at": null,
+            "error": null,
+            "steps": 1,
+            "plan": [],
+            "runs": 1,
+            "output": "the child found 42",
+            "tainted": tainted,
+        })
+    };
+    let legacy = serde_json::json!({
+        "subagent": Id::new().to_string(),
+        "title": "Research",
+        "status": "succeeded",
+        "run": Id::new().to_string(),
+        "started_at": null,
+        "error": null,
+        "steps": 1,
+        "plan": [],
+        "runs": 1,
+        "output": "the child found 42",
+    });
+    for (index, (answer, expected)) in
+        [(detail(false), false), (detail(true), true), (legacy, true)]
+            .into_iter()
+            .enumerate()
+    {
+        let run = Id::new();
+        let data = run_data(chat, bot, run);
+        let seq = 10 + index as i64 * 3;
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                data.clone(),
+                seq,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                data,
+                seq + 1,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "content": null,
+                    "calls": [{
+                        "call": "detail-1",
+                        "tool": neha_loop::tools::SUBAGENT_LIST,
+                        "arguments": {"subagent": Id::new()},
+                    }],
+                }),
+                seq + 2,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::SubagentAnswered,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "call": "detail-1",
+                    "answer": answer.to_string(),
+                }),
+                seq + 3,
+            ))
+            .unwrap();
+        assert_eq!(
+            crate::bot::run::auto_review::run_tainted_hot(&state, run),
+            expected,
+            "detail answer {index}"
+        );
+    }
+}
+
+#[test]
 fn an_ended_run_without_a_taint_flag_fails_closed() {
     let (mut state, owner, bot, chat) = bot_state(1);
     let run = Id::new();
