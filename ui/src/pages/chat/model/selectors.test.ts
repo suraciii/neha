@@ -336,7 +336,7 @@ describe("chat selectors", () => {
             groups: [group("g1")],
             bots: [bot("b1", "One"), bot("b2", "Two")],
             questions: {
-              q1: question("q1"),
+              q1: question("q1", { answerable: true }),
               q2: question("q2", { acting: "u2" }),
               q3: question("q3", { closed: true }),
               // Another member's Group Question counts only when the Space's
@@ -364,7 +364,13 @@ describe("chat selectors", () => {
               v2: request("v2", { chat: "h2", bot: "b2", saved: true }),
             },
             waits: {
-              "r-takeover": { reason: "takeover", text: "Look", request: "t1", answer: null },
+              "r-takeover": {
+                reason: "takeover",
+                text: "Look",
+                request: "t1",
+                answer: null,
+                answerable: true,
+              },
               "r-control": { reason: "control" },
               "r-declined": { reason: "takeover", request: "t2", answer: "not_now" },
             },

@@ -1643,7 +1643,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             seedRun(setChatState, item.conversation, item.run, "waiting");
             seeded.add(item.conversation);
           }
-          setWait(setChatState, item.run, item.wait);
+          setWait(setChatState, item.run, { ...item.wait, answerable: true });
           continue;
         }
         if (settledRuns.has(item.run)) continue;
@@ -2146,6 +2146,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // A rename renames the Chat on screen too: its header names the Bot, so
       // it shows the new name without waiting for a read. A picture updates
       // the header, empty state, open details, and roster the same way.
+      // A Bot's sharing change can take away (or grant) the right to answer
+      // what waits for it, even while a Run keeps working.
+      if (event.kind === "neha.bot.access.changed") queueAttentionRefresh();
       const name = retiredField("name", isString);
       const bot = retiredField("bot", isString);
       const patch: Partial<Bot> = {};
@@ -2165,6 +2168,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.bot.deleted") {
+      // A deleted Bot takes every wait it asked for with it; the authoritative
+      // list retires what the page still derives.
+      queueAttentionRefresh();
       const bot = typeof event.data.bot === "string" ? event.data.bot : null;
       if (bot) void applyBotDeleted(bot);
       return;
@@ -2532,6 +2538,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         queueAttentionRefresh();
         return;
       }
+      // The acting User's own request is answerable now; a later read clears
+      // this if access changed.
+      question.answerable = true;
       if (!isSubagentRun(question.run) && isBackgroundRun(question.run)) {
         subagentRuns.add(question.run);
       }
@@ -2722,6 +2731,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           ? { reason: "control", text: null, answer, request }
           : { reason: "takeover", text, answer, request };
       setWait(setChatState, run, wait);
+      // The Space's attention list decides whether this takeover request is
+      // answerable; the wait itself only shows its reason.
+      if (reason === "takeover") queueAttentionRefresh();
       holdChatRun(owner, run, "waiting");
       if (activeId() === owner) {
         const current = chatState.activeChat;
@@ -3431,8 +3443,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (attentionRefreshTimer !== null) return;
     attentionRefreshTimer = window.setTimeout(() => {
       attentionRefreshTimer = null;
-      void calibrate();
+      // The read goes through the record feed so an event that lands while the
+      // reads run is replayed over their answer, and so one session's queued
+      // calibration cannot write into the next.
+      record().queueCalibrate();
     }, 120);
+  }
+  function clearAttentionRefresh() {
+    if (attentionRefreshTimer === null) return;
+    window.clearTimeout(attentionRefreshTimer);
+    attentionRefreshTimer = null;
   }
 
   // Coalesces the record reads a burst of events asks for.
@@ -4924,6 +4944,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // timers the runtime owns.
   function resetSession(): void {
     record().resetSession();
+    clearAttentionRefresh();
     setProviderWriting(false);
     notifications.reset();
     presence.stop();
@@ -4968,10 +4989,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       window.clearTimeout(refreshTimer);
       refreshTimer = null;
     }
-    if (attentionRefreshTimer !== null) {
-      window.clearTimeout(attentionRefreshTimer);
-      attentionRefreshTimer = null;
-    }
+    clearAttentionRefresh();
     paneHandoff.dispose();
   }
 

@@ -302,9 +302,10 @@ export function createChatSelectors({
     };
     for (const question of Object.values(chatState.questions)) {
       if (question.decision || question.expired || question.closed === true) continue;
-      // A Chat Question belongs to its acting User. A Group Question belongs to
-      // any member with Post; the Space's attention list marks those.
-      if (question.acting !== mine && question.answerable !== true) continue;
+      // Only the Space's answerability marks a Question: its request event
+      // marks the acting User's own, and calibration marks what the
+      // authoritative list admits (or clears it after an access change).
+      if (question.answerable !== true) continue;
       const conversation = conversationOf(question.chat);
       push({
         kind: "question",
@@ -357,6 +358,9 @@ export function createChatSelectors({
     // into a wait for control, which is no request to answer.
     for (const [run, wait] of Object.entries(chatState.waits)) {
       if (wait.reason !== "takeover" || wait.answer === "not_now") continue;
+      // The wait alone names why the Run stands aside; only the Space's
+      // attention list says whether this User may answer it.
+      if (wait.answerable !== true) continue;
       const conversation = conversationOf(runChatOf(run));
       const bot = runBot(run) ?? conversationBot(conversation);
       push({

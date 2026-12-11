@@ -245,7 +245,7 @@ export type {
   RunTrace,
   RunTraceResult,
   RunWaitReason,
-  RunWaitView as RunWait,
+  RunWaitView,
   Search,
   SearchGroup,
   SearchKind,
@@ -339,6 +339,12 @@ export type Message = Omit<MessageView, "runs" | "mentions" | "all_bots" | "hand
 export type Card = CardData;
 // The Space's projections are generated from Rust; re-export them here.
 export type { BoardView, TaskView };
+
+// Whether the Space's authoritative attention list currently names a Run's
+// takeover wait, so the roster row and title count it only while it may be
+// answered. Only calibration sets the marker; a record event supplies the wait
+// itself.
+export type RunWait = RunWaitView & { answerable?: boolean };
 
 export type QuestionView = WireQuestionView & {
   closed?: boolean;

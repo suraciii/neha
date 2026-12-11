@@ -420,7 +420,178 @@ describe("calibration", () => {
     expect(chatState.requests.v9).toBeUndefined();
     expect(chatState.waits.r9).toBeUndefined();
   });
+  it("does not resurrect a takeover the User answers while calibration reads", async () => {
+    let calls = 0;
+    let asked!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    let release!: (value: AttentionListResult) => void;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        calls += 1;
+        if (calls === 1) return { items: [groupTakeoverItem()] } satisfies AttentionListResult;
+        asked();
+        return new Promise<AttentionListResult>((resolve) => {
+          release = resolve;
+        });
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    expect(value.attentionEntries()).toHaveLength(1);
+    expect(chatState.waits.r9?.answerable).toBe(true);
+
+    // A coalesced calibration starts and its answer waits.
+    handlers().onSnapshot?.([], "3", false);
+    await waiting;
+    // The User answers the takeover while that read is in flight.
+    handlers().onEvent?.(event("neha.run.resumed", { run: "r9" }, "4"));
+    // The stale answer names the withdrawn wait; the feed replays the answer
+    // over it, so the old snapshot cannot bring the Card back.
+    release({ items: [groupTakeoverItem()] });
+    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(0));
+    expect(chatState.waits.r9).toBeUndefined();
+  });
+
+  it("does not restore a deleted Group's waits from an in-flight calibration", async () => {
+    let calls = 0;
+    let asked!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    let release!: (value: AttentionListResult) => void;
+    const items = [groupQuestionItem(), groupCredentialItem(), groupTakeoverItem()];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        calls += 1;
+        if (calls === 1) return { items } satisfies AttentionListResult;
+        asked();
+        return new Promise<AttentionListResult>((resolve) => {
+          release = resolve;
+        });
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(3));
+
+    handlers().onSnapshot?.([], "3", false);
+    await waiting;
+    // The Group is removed while the read is in flight.
+    handlers().onEvent?.(
+      event("neha.group.deleted", { group: "g1", was_public: false, members: ["u1"] }, "4"),
+    );
+    release({ items });
+    await vi.waitFor(() => expect(value.attentionEntries()).toHaveLength(0));
+    expect(chatState.questions.q9).toBeUndefined();
+    expect(chatState.requests.v9).toBeUndefined();
+    expect(chatState.waits.r9).toBeUndefined();
+  });
+
+  it("drops a queued attention calibration when the session ends", async () => {
+    let calls = 0;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        calls += 1;
+        return { items: [] } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, handlers } = runtimeWith(command);
+
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(calls).toBe(1));
+
+    // An authority change queues a debounced read, and the User signs out
+    // before it fires: the reset clears the timer, so no command follows.
+    handlers().onEvent?.(
+      event("neha.group.grant_revoked", { group: "g1", principal: { kind: "bot", id: "b2" } }, "3"),
+    );
+    value.resetSession();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(calls).toBe(1);
+  });
+
+  it("zeroes the waiting count when a Bot's access is revoked", async () => {
+    let revoked = false;
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return { items: revoked ? [] : [chatQuestionItem()] } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, handlers } = runtimeWith(command);
+
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
+
+    revoked = true;
+    handlers().onEvent?.(
+      event("neha.bot.access.changed", { bot: "b1", access: { kind: "owner_only" } }, "4"),
+    );
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
+    expect(value.attentionEntries()).toHaveLength(0);
+  });
 });
+
+/// The acting User's own Chat Question as the Space's attention list names it.
+function chatQuestionItem(): AttentionItem {
+  return {
+    kind: "question",
+    conversation: "c1",
+    conversation_kind: "chat",
+    bot: "b1",
+    run: "r1",
+    id: "q1",
+    created_at: "2026-01-01T00:00:00.000Z",
+    waiting_on: "u1",
+    summary: "Which environment?",
+    question: {
+      question: "q1",
+      message: "m1",
+      run: "r1",
+      chat: "c1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "call-0",
+      input: { text: "Which environment?" },
+      decision: null,
+      answer: null,
+      expired: false,
+      closed: false,
+      expires_at: null,
+      seq: "3",
+    },
+  };
+}
 
 /// One other member's Group Question as the Space's attention list names it.
 function groupQuestionItem(): AttentionItem {
