@@ -83,4 +83,23 @@ describe("admin Deployment usage", () => {
     expect(billing.usagePeriod()).toBe("month");
     expect(billing.usageKind()).toBe("all");
   });
+
+  it("ignores a usage read that answers after sign-out", async () => {
+    let resolve!: (response: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementationOnce(
+      () =>
+        new Promise<Response>((done) => {
+          resolve = done;
+        }),
+    );
+    const billing = controller();
+    const pending = billing.loadAdminUsage("days7", "compute");
+    billing.resetAdminBilling();
+    resolve(answer({ period: "days7", total_cost_micro_usd: 1 }));
+    await pending;
+    flush();
+    expect(billing.adminUsage()).toBeNull();
+    expect(billing.usagePeriod()).toBe("month");
+    expect(billing.usageKind()).toBe("all");
+  });
 });
