@@ -116,7 +116,11 @@ function quota(): SpaceQuotaGetResult {
 }
 
 function renderSection(
-  options: { summary?: UsageSummaryResult; isLocalDeployment?: boolean } = {},
+  options: {
+    summary?: UsageSummaryResult;
+    isLocalDeployment?: boolean;
+    computeSupported?: boolean;
+  } = {},
 ) {
   return render(() => (
     <SpaceUsageSection
@@ -127,7 +131,7 @@ function renderSection(
       summaryStatus="ready"
       quota={quota()}
       quotaStatus="ready"
-      computeSupported
+      computeSupported={options.computeSupported ?? true}
       isLocalDeployment={options.isLocalDeployment}
       busy={false}
       onPeriod={async () => {}}
@@ -220,5 +224,25 @@ describe("SpaceUsageSection Space Computers", () => {
     const cells = [...row.querySelectorAll("td")].map((cell) => cell.textContent?.trim());
     expect(cells).toContain("1h");
     expect(cells.some((cell) => cell?.includes("$0.40"))).toBe(false);
+  });
+
+  it("marks the no-Compute cost split instead of $0.00 when pricing is missing", () => {
+    const view = renderSection({
+      computeSupported: false,
+      summary: summary({
+        total_cost_micro_usd: 0,
+        model_cost_micro_usd: 0,
+        compute_cost_micro_usd: 0,
+        compute_seconds: 0,
+        compute_sessions: 0,
+        space_owned_cost_micro_usd: 0,
+        deployment_cost_micro_usd: 0,
+        call_count: 3,
+        unpriced_calls: 3,
+        by_computer: [],
+      }),
+    });
+    expect(view.container.textContent).toContain("Deployment Unknown · Space Unknown");
+    expect(view.container.textContent).not.toContain("Deployment $0.00");
   });
 });

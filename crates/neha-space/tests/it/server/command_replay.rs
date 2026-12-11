@@ -603,15 +603,15 @@ async fn a_refresh_replay_keeps_the_recorded_refreshed_from() {
     let typed: neha_space::commands::responses::ProviderRefreshResult =
         serde_json::from_value(replay).expect("the replayed answer reads as the declared type");
     assert_eq!(typed.provider, provider);
-    assert_eq!(typed.refreshed_from, "named");
+    assert_eq!(typed.refreshed_from.as_deref(), Some("named"));
 
-    // A record written before this field existed still reads: the field is
-    // optional on the replay path.
+    // A record written before this field became part of the answer still
+    // reads: the source is simply unknown.
     let mut historical = first;
     historical.as_object_mut().unwrap().remove("refreshed_from");
     let historical: neha_space::commands::responses::ProviderRefreshResult =
         serde_json::from_value(historical).expect("an older recorded answer still reads");
-    assert_eq!(historical.refreshed_from, "");
+    assert_eq!(historical.refreshed_from, None);
 
     socket.close(None).await.unwrap();
     running.shutdown().await;

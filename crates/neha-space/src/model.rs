@@ -722,7 +722,7 @@ fn classify_transport(timeout: bool, causes: &[String]) -> TransportKind {
         || lower.contains("no address associated with hostname")
     {
         TransportKind::Dns
-    } else if lower.contains("connection refused") {
+    } else if lower.contains("connection refused") || lower.contains("actively refused") {
         TransportKind::ConnectionRefused
     } else if lower.contains("certificate")
         || lower.contains("tls")
@@ -2012,6 +2012,15 @@ mod tests {
                 .iter()
                 .all(|cause| !cause.contains("ssl.example.com")),
             "the request URL never reaches the detail: {causes:?}"
+        );
+        assert_eq!(
+            fake_kind(&[
+                "error sending request for url (https://api.example.com/v1/chat)",
+                "client error (Connect)",
+                "No connection could be made because the target machine actively refused it. (os error 10061)",
+            ]),
+            TransportKind::ConnectionRefused,
+            "Windows names the same refusal with different words"
         );
         assert_eq!(
             fake_kind(&[

@@ -1512,7 +1512,8 @@ pub struct ProviderTest {
     /// The draft protocol; absent uses the saved one or the vendor's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<ProviderProtocol>,
-    /// The draft key; a saved Provider reads its sealed key instead.
+    /// The draft key; a saved Provider reads its sealed key unless this states
+    /// a replacement.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub api_key: String,
     /// A Model name to look for in the listing.

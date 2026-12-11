@@ -389,9 +389,17 @@ export default function SpaceUsageSection(props: {
                   fallback={
                     <span class="usage-kpi__sub">
                       {t("settings.usage.scope.deployment")}{" "}
-                      {formatMicroUsd(summary().deployment_cost_micro_usd)} ·{" "}
-                      {t("settings.usage.scope.space")}{" "}
-                      {formatMicroUsd(summary().space_owned_cost_micro_usd)}
+                      {formatCostCoverage(
+                        summary().deployment_cost_micro_usd,
+                        summary().unpriced_calls,
+                        summary().call_count,
+                      )}{" "}
+                      · {t("settings.usage.scope.space")}{" "}
+                      {formatCostCoverage(
+                        summary().space_owned_cost_micro_usd,
+                        summary().unpriced_calls,
+                        summary().call_count,
+                      )}
                     </span>
                   }
                 >

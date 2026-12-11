@@ -192,7 +192,9 @@ describe("desktop notifications", () => {
       },
       { kind: "bot", id: "b2" },
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The event dispatch is synchronous; draining one microtask is enough to
+    // prove no deferred notice is queued behind it.
+    await Promise.resolve();
     expect(notify).not.toHaveBeenCalled();
   });
 
