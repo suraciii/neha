@@ -152,6 +152,23 @@ pub enum Finished {
     SteersPending,
 }
 
+/// The deterministic cache-affinity key one Run's Conversation sends.
+///
+/// The key hashes the Bot, the Chat, and the Thread (or the Chat itself as the
+/// root of a Conversation with no Thread). It carries no User text, and it
+/// stays the same for every step and every later Run in the same place, so a
+/// Provider routes them to one warm cache while another Bot or Thread keeps
+/// its own.
+pub(crate) fn cache_key_for_run(state: crate::state::StateRef<'_>, run: Id) -> Option<String> {
+    let state = state.read().ok()?;
+    let run = state.runs.get(&run)?;
+    let thread_or_root = state.run_thread_id(run).unwrap_or(run.chat);
+    let digest =
+        crate::blobs::digest(format!("v1:{}:{}:{thread_or_root}", run.bot, run.chat).as_bytes());
+
+    Some(format!("neha:{}", &digest[..32]))
+}
+
 /// Compacts a Chat's history before a run when the projection reaches the
 /// Model's threshold.
 ///
@@ -187,7 +204,7 @@ pub(crate) async fn compact_history(
         pending.run,
         pending.acting,
         &offered.skills,
-        &log.parts.prerequisite_previews,
+        &offered.mcp.prompt_catalog(),
     ));
     if neha_loop::estimate_tokens_with_system(Some(&system), &history, &offered.tools) < threshold {
         return (history, history_cursors);
@@ -235,7 +252,13 @@ pub(crate) async fn compact_history(
     // original history: the loop does not flush the same cut again.
     log.attempted.store(true, Ordering::SeqCst);
     // The silent turn writes notes first, so the summary can count on them.
-    log.write_notes(compactor, &history).await;
+    log.write_notes(
+        compactor,
+        &history,
+        &offered.tools,
+        &offered.mcp.prompt_catalog(),
+    )
+    .await;
     let Some(summary) = compactor.summarize(&plan.span).await else {
         return (history, history_cursors);
     };
@@ -255,7 +278,12 @@ pub(crate) async fn compact_history(
     let Ok((snapshot, state)) = load_history_snapshot(store, state, pending.run).await else {
         return (history, history_cursors);
     };
-    let history = history_messages_from_snapshot(&snapshot, &state, Some(pending.message));
+    let history = history_messages_from_snapshot(
+        &snapshot,
+        &state,
+        Some(pending.message),
+        &log.parts.prerequisite_previews,
+    );
     let history_cursors =
         crate::bot::run::history_cursors_from_snapshot(&snapshot, Some(pending.message));
     (history, history_cursors)
@@ -1887,6 +1915,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     log.history_cursors = history_cursors;
     let protocol = provider_protocol(&pending.provider)?;
     let provider_id = pending.provider.id.to_string();
+    let cache_key = cache_key_for_run(state, pending.run);
     let budget = || match log.draining_refusal() {
         // Hosted Compute may have drained this Run's Computer since the last
         // step. The next Provider attempt would be paid for on a Worker that
@@ -1908,9 +1937,11 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         pending.model.thinking.clone(),
     )
     .with_reads_images(pending.model.reads_images)
-    .with_budget_guard(&budget);
+    .with_budget_guard(&budget)
+    .with_cache_key(cache_key.clone());
     let mut compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
-        .with_budget_guard(&budget);
+        .with_budget_guard(&budget)
+        .with_cache_key(cache_key);
     let review_meter = meter.clone();
     if let Some(meter) = meter {
         let compaction_meter: Arc<dyn crate::billing::UsageMeter> = meter.for_compaction();
@@ -1937,8 +1968,10 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         trusted_mcp_servers_loaded: false,
         meter: review_meter,
         tainted,
+        frozen_instruction: None,
+        instruction_refresh: false,
     };
-    let (tools, skills) = (offered.tools, offered.skills);
+    let tools = offered.tools;
     let mcp = &offered.mcp;
     // A run that resumes after a User held its screen observes the screen
     // before it acts: the coordinates of the reply it stood in changed while
@@ -1957,19 +1990,10 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         // recorded order keeps the tool prefix stable across the restart.
         let mut request_tools = tools.clone();
         restore_loaded_mcp_tools(state, pending.run, mcp, &mut request_tools);
-        // The prompt is rebuilt for every request: the entries that apply now
-        // are the ones this request reads.
+        // The instruction was frozen when the Run started; the steps of one
+        // Run share it byte for byte until a compaction replaces it.
         let mut request = RunRequest::new(
-            prompt_for_with_previews(
-                state,
-                &pending.bot.name,
-                pending.bot.id,
-                pending.chat.id(),
-                pending.run,
-                pending.acting,
-                &skills,
-                &recorder.log.parts.prerequisite_previews,
-            ),
+            recorder.start_instruction(),
             std::mem::take(&mut history),
             pending.model.max_output,
         )
@@ -2113,6 +2137,58 @@ mod tests {
         .unwrap();
         view.allow_silent = true;
         view
+    }
+
+    #[test]
+    fn a_cache_key_is_stable_per_conversation_and_isolated_by_bot_and_thread() {
+        let bot = Id::new();
+        let other_bot = Id::new();
+        let chat = Id::new();
+        let thread = Id::new();
+        let other_thread = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        let elsewhere = Id::new();
+        let other_bot_run = Id::new();
+        let mut state = State::default();
+        for (run, run_bot, run_thread) in [
+            (first, bot, thread),
+            (second, bot, thread),
+            (elsewhere, bot, other_thread),
+            (other_bot_run, other_bot, thread),
+        ] {
+            let mut view = run_view(run);
+            view.bot = run_bot;
+            view.chat = chat;
+            view.thread_id = Some(run_thread);
+            state.runs.insert(run, view);
+        }
+        let shared = SharedState::from_state(state);
+        let key = super::cache_key_for_run(&shared, first).expect("the Run holds a key");
+
+        assert!(key.starts_with("neha:"), "{key}");
+        assert_eq!(key.len(), "neha:".len() + 32, "the digest is truncated");
+        assert!(
+            key["neha:".len()..]
+                .chars()
+                .all(|character| character.is_ascii_hexdigit()),
+            "the key names no Conversation text: {key}"
+        );
+        assert_eq!(
+            key,
+            super::cache_key_for_run(&shared, second).expect("the other Run holds a key"),
+            "a later Run in the same Bot and Thread keeps the same key"
+        );
+        assert_ne!(
+            key,
+            super::cache_key_for_run(&shared, elsewhere).expect("the other Thread holds a key"),
+            "another Thread keeps its own cache route"
+        );
+        assert_ne!(
+            key,
+            super::cache_key_for_run(&shared, other_bot_run).expect("the other Bot holds a key"),
+            "another Bot keeps its own cache route"
+        );
     }
 
     #[test]
@@ -2300,6 +2376,7 @@ mod tests {
             thinking: None,
             continuation: None,
             allow_empty: false,
+            disable_tools: false,
         };
 
         let failure = neha_loop::Model::complete(&model, request)

@@ -3797,10 +3797,13 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             model_max_output: 100,
             budget: None,
             meter: None,
+            cache_key: None,
         },
         trusted_mcp_servers: std::collections::HashSet::new(),
         trusted_mcp_servers_loaded: false,
         tainted: false,
+        frozen_instruction: None,
+        instruction_refresh: false,
     };
     let action = Id::new();
     recorder
@@ -4140,8 +4143,12 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         let mut request = pending(&state_guard, bot, chat, owner);
         request.run = run;
         request.message = parent_message;
-        let history =
-            crate::bot::run::build_history_from_snapshot(&snapshot, &state_guard, &request);
+        let history = crate::bot::run::build_history_from_snapshot(
+            &snapshot,
+            &state_guard,
+            &request,
+            &std::collections::HashMap::new(),
+        );
         assert!(
             history
                 .iter()
@@ -7914,5 +7921,64 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
     assert_eq!(
         space.plane.state.read().unwrap().tasks[&task_id].state,
         neha::record::TaskState::Claimed
+    );
+}
+
+#[tokio::test]
+async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
+    use neha::record::{PlanEntry, PlanState};
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+
+    let frozen = recorder.start_instruction();
+    assert!(
+        !frozen.contains("Buy the pass"),
+        "the run starts without a plan: {frozen}"
+    );
+    assert_eq!(
+        recorder.instruction().await.unwrap(),
+        None,
+        "a normal step keeps the frozen instruction"
+    );
+
+    // A plan write while the Run works must not rewrite the step's prefix.
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .plan = vec![PlanEntry {
+        title: "Buy the pass".to_owned(),
+        state: PlanState::Doing,
+    }];
+    assert_eq!(
+        recorder.start_instruction(),
+        frozen,
+        "the frozen instruction is byte-identical after a plan write"
+    );
+    assert_eq!(
+        recorder.instruction().await.unwrap(),
+        None,
+        "a plan write alone does not refresh the instruction"
+    );
+
+    // A compaction cuts the history the prompt described, so the next
+    // request reads the record's newest memory and plan.
+    let refreshed = recorder.refresh_instruction();
+    assert!(
+        refreshed.contains("- doing: Buy the pass"),
+        "the refreshed instruction names the current plan: {refreshed}"
+    );
+    assert_ne!(refreshed, frozen);
+    assert_eq!(recorder.instruction().await.unwrap(), Some(refreshed));
+    assert_eq!(
+        recorder.instruction().await.unwrap(),
+        None,
+        "the refresh is read once, then the refreshed instruction freezes again"
     );
 }

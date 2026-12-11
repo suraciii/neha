@@ -127,7 +127,9 @@ The bounds of a Plan and the no-change rule for a write that passes one follow [
 
 The `plan` tool's description tells the Model to update an entry when it finishes, and that not every action needs an entry.
 
-Before each ordinary run step request, the current Plan enters the system prompt, rebuilt from the record. The prompt has a stable part and a per-request part; the Plan is the first line of the per-request part. A later capability adds per-step lines after it.
+A Run's system prompt is built once when the Run starts, and every ordinary step request of that Run sends it byte for byte. The Plan the Run started with enters the prompt; a `plan` call's arguments and its recorded result stay in the history, so the Model reads every later state without the prompt changing.
+
+A compaction rebuilds the prompt from the record, and the request after it reads the newest memory and Plan.
 
 ## Waiting and resuming
 
@@ -143,7 +145,7 @@ A run that yields to a User's control records `neha.run.waiting` with reason `co
 
 The end of a wait is recorded as `neha.run.resumed` with reason `control`, `takeover_accepted`, or `takeover_declined`, and the sentence its first request reads. A run whose wait has a resume after it is not waiting: a later approval or a later wait replays as the run's own Event.
 
-A resumed run reads one sentence in its first request: the User has finished using the screen and it takes a fresh screenshot, or the User declined to take control and it continues another way. The sentence is read once, and a later request keeps only the rebuilt prompt.
+A resumed run reads one sentence in its first request: the User has finished using the screen and it takes a fresh screenshot, or the User declined to take control and it continues another way. The sentence rides that request's projection only: it never enters the system prompt, and a later request does not read it again.
 
 A `screen_act` batch with `observe` true, the default, captures a trailing screenshot after its last action. A `screen_act` call that returns that screenshot updates the Run's observed screen generation. When `observe_before_input` is set, the Space MUST refuse `screen_act` before its first step until a built-in `screenshot` succeeds.
 
@@ -401,19 +403,29 @@ The byte limit of each kind, the refusal of a write that passes it, and the all-
 
 A `remember` result names the entry's id, kind, and scope, and the capacity left for that kind. A `forget` result names the entries it removed.
 
-The system prompt is rebuilt for every request from the entries that apply to the Acting User and the conversation. The same record and request give the same prompt.
+The system prompt is built when the Run starts from the entries that apply to the Acting User and the conversation, and the same record and request give the same prompt. A later Run in the same conversation reads the same prefix. The prompt stays byte-identical across the Run's steps, and a compaction rebuilds it from the record.
 
 A Group request injects the Bot's instructions, Group memory, skills, and File and Page instructions. It excludes private Chat history and `owner` and `user` Memory.
 
-The prompt states the Bot's identity, its instructions, then the skills and the File, Page, memory-tool, Group-context, token, and shared-folder instructions, then the memory entries, and then the current Plan.
+The prompt states the Bot's identity, its instructions, then the skills and the File, Page, memory-tool, Group-context, token, and shared-folder instructions, then the memory entries, and then the Plan the Run started with.
 
 The memory entries are the Guidelines (`rule`) and the Notes (`note`) under a label that marks them as data; each names its id and date. A Chat receives only entries scoped to that Chat.
 
 A Group Run replays only its Thread's Root and Replies. Its Group tools read the same Group's other Threads, and private Chat history enters no Group context.
 
-A Board Task Run with completed needs reads one pointer line per completed prerequisite: its Task id, Thread id, and the Thread root's preview. The list carries no reply text, and the Bot reads details with `group_read`.
+A Board Task Run with completed needs reads one pointer line per completed prerequisite: its Task id, Thread id, and the Thread root's preview. The list travels in the Run's triggering User Message, not its system prompt, so consecutive Runs in one conversation share one prompt prefix. It carries no reply text, and the Bot reads details with `group_read`.
 
 The prompt names `../shared/` as the shared folder when the Run's Computer is a shared Hosted Computer.
+
+### Prompt cache
+
+Every Model request keeps its stable prefix cacheable. An Anthropic Messages request carries at most two cache breakpoints: one on the system instruction, which also covers the tool table before it, and one on the last message content block that can carry a marker. A request whose messages hold no such block carries the system breakpoint alone.
+
+An OpenAI-family request carries one deterministic cache key per Bot, Conversation, and Thread. The key is a truncated SHA-256 digest of those identifiers and contains no User text.
+
+A Chat Completions request carries it only when its base address is the public OpenAI endpoint: another compatible server MAY refuse an unknown top-level field. A Responses request carries it to every base address and removes it when the endpoint rejects it.
+
+A private note-flush request reuses the Run's cache key and tool table with the Model's tool choice disabled. An endpoint that refuses the tool choice gets one retry without tools, so a cache optimization never blocks a compaction.
 
 ### History tools
 
@@ -463,7 +475,9 @@ A Chat Run is offered neither tool. A Subagent reads the parent's Group under th
 
 `canvas_read` and `canvas_edit` follow the same boundary. An edit MUST name `expected_revision`; a stale revision, an `old_text` that does not appear exactly once, or content over 64 KiB is a tool result and changes nothing. A Subagent is offered `canvas_read` only.
 
-The static Group guidance names the Group context and Canvas tools and carries no Group text or revision. A Group change therefore leaves the prompt prefix stable.
+The static Group guidance names the Group context and Canvas tools and states the one silence rule every Group Run reads: a Run MAY answer `NO_REPLY` only when the Message did not address it and it produced no visible action.
+
+The guidance carries no Group text, revision, or per-Run silence state, so a Group change and an unaddressed Run leave the prompt prefix stable.
 
 ### Pruning and compaction
 

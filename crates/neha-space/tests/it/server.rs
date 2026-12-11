@@ -4657,6 +4657,23 @@ fn system_text(request: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// The text of every Message in one recorded Model request.
+///
+/// A one-shot sentence rides the request projection rather than the system
+/// prompt, so a test that looks for it reads the whole request.
+fn request_text(request: &Value) -> String {
+    request["messages"]
+        .as_array()
+        .map(|messages| {
+            messages
+                .iter()
+                .filter_map(|message| message["content"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
 /// Reads one command's answer without assuming the order two commands
 /// answered in.
 async fn settled(socket: &mut Socket, wanted: Id) -> Result<Value, (ErrorCode, String)> {

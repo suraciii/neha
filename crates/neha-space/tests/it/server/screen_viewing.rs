@@ -1371,7 +1371,7 @@ async fn a_takeover_accepted_while_the_user_holds_the_screen_binds_the_claim() {
         assert!(
             requests
                 .iter()
-                .any(|request| system_text(request).contains("take a fresh screenshot")),
+                .any(|request| request_text(request).contains("take a fresh screenshot")),
             "the resumed run reads the accepted instruction: {requests:?}"
         );
     }

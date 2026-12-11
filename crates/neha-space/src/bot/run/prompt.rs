@@ -12,7 +12,7 @@ use neha::memory::MemoryKind;
 use neha::record::{Author, ComputerSharing, PlanState, TaskState};
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use neha_loop::model::Message as LoopMessage;
+use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 
 use crate::bot::memory::memory_applies;
 use crate::server::ApiError;
@@ -22,9 +22,7 @@ use crate::store::read::{HistoryRequest, HistorySnapshot};
 
 #[cfg(test)]
 use super::journal::snapshot_bot_replied_since;
-use super::journal::{
-    KEPT_TEXT_PERCENT, PromptParts, PromptPartsSystem, summary_message, summary_up_to_at,
-};
+use super::journal::{KEPT_TEXT_PERCENT, summary_message, summary_up_to_at};
 use super::lifecycle::PendingRun;
 
 /// The memory sections of one request's system prompt.
@@ -186,9 +184,11 @@ const PAGE_SKILL_PROMPT: &str = "\n\n         Pages: a Page is a durable HTML re
 
 /// The Group reading guidance the system prompt carries.
 ///
-/// The sentence is static: the Group's Canvas and history themselves are
+/// The sentences are static: the Group's Canvas and history themselves are
 /// pulled with the tools, so a busy Group never changes the prompt prefix.
-const GROUP_CONTEXT_PROMPT: &str = "\n\n         Group context: use `canvas_read` / `canvas_edit` for the Group's shared Markdown Canvas (goals, specs, repo links, live notes), `group_read` to inspect recent Threads or a specific Thread/Task, and `group_search` to search Group history.";
+/// The silence rule stays here instead of following the Run's live state, so
+/// an unaddressed Run and an addressed one share one prompt.
+const GROUP_CONTEXT_PROMPT: &str = "\n\n         Group context: use `canvas_read` / `canvas_edit` for the Group's shared Markdown Canvas (goals, specs, repo links, live notes), `group_read` to inspect recent Threads or a specific Thread/Task, and `group_search` to search Group history. When this Message does not address you and you have not produced a visible action, reply with exactly `NO_REPLY` (no punctuation, no explanation, and no tool calls) to stay silent; if you were addressed, received a follow-up Message, or already produced a visible action, answer normally.";
 
 /// The read-only Group guidance a Subagent's system prompt carries.
 ///
@@ -230,19 +230,6 @@ const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: you can in
 const TOKEN_SECRET_PROMPT: &str = " These commands already have NEHA_BOT_TOKEN, NEHA_SPACE_URL, and NEHA_CHAT; never print the token or put it in a file.";
 const HANDOFF_PROMPT: &str = " In this Group, answer with ordinary final text: it posts in the current Thread, and writing `@User` in it only notifies that User. Naming another Bot in ordinary text is narrative and does not wake it. To hand the next stage to exactly one Bot in this Group, call handoff_to_bot with {\"to\":\"<bot id or exact Bot name>\",\"text\":\"...\"}; it records the Handoff and queues the target Run in this Thread. The shell endpoint $NEHA_SPACE_URL/api/bot/messages remains compatible. After a successful handoff, end your turn without writing another Message. For parallel work or a multi-stage pipeline with dependencies, create Board Tasks with task_create instead of chaining handoffs. A Bot may hand work back to a Bot already on the chain, but after the Group's configured automatic handoffs since the last human Message in the Thread the chain must stop and write to the User, and no path exceeds 32 hops.";
 
-/// The sentence an unaddressed Group Run reads when it may stay silent.
-///
-/// It is static, so it joins the stable tool instructions rather than the
-/// memory section that changes when the Bot writes one.
-fn no_reply_prompt() -> String {
-    format!(
-        "\n\nThis Group message did not address you directly. If another member is better suited \
-         or you have nothing substantive to add, reply with exactly `{}` (no punctuation, no \
-         explanation, and no tool calls).",
-        neha_loop::silent::NO_REPLY
-    )
-}
-
 /// The File guidance a Subagent reads. A Subagent may take a File the User
 /// sent, but it cannot post a Message or a Page: its answer goes to the parent
 /// Bot, which delivers it.
@@ -250,9 +237,9 @@ const SUBAGENT_FILE_PROMPT: &str = " To read a File the User sent to the Convers
 
 /// The plan section of one request's prompt.
 ///
-/// The section is the current plan of the run, oldest line first. It is
-/// rebuilt from the record for every request, so the Plan stays in the prompt
-/// after a compaction; a run with no plan (or one it cleared) adds no section.
+/// The section is the plan the Run carries, oldest line first. The Run freezes
+/// it with the rest of the instruction at start, and only a compaction
+/// rebuilds it; a run with no plan (or one it cleared) adds no section.
 pub(crate) fn plan_prompt(state: crate::state::StateRef<'_>, run: Id) -> Option<String> {
     let state = state.read().ok()?;
     let plan = &state.runs.get(&run)?.plan;
@@ -364,6 +351,28 @@ fn needs_prompt(
     (listed > 0).then_some(section)
 }
 
+/// The trigger input a Run's first User Message carries.
+///
+/// A Standing Work instruction and a Board Task's completed prerequisites
+/// describe why this Run exists, not who the Bot is, so they travel with the
+/// Run's trigger instead of its system prompt: consecutive Runs in one
+/// Conversation then share a byte-identical prompt prefix.
+pub(crate) fn run_trigger_prompt(
+    state: &State,
+    run: Id,
+    prerequisite_previews: &HashMap<Id, String>,
+) -> Option<String> {
+    let mut sections = Vec::new();
+    if let Some(instruction) = state.standing_instruction(run) {
+        sections.push(instruction.to_owned());
+    }
+    if let Some(needs) = needs_prompt(state, run, prerequisite_previews) {
+        sections.push(needs);
+    }
+
+    (!sections.is_empty()).then(|| sections.join("\n\n"))
+}
+
 /// Returns one text cut to a byte budget on a character boundary.
 fn truncated(text: &str, max: usize) -> String {
     if text.len() <= max {
@@ -392,8 +401,9 @@ fn shares_hosted_computer(state: &State, run: Id) -> bool {
 /// The order follows [Bot](../../../../specs/bot/design.md#memory-and-context):
 /// the Bot's identity, the skills, the File and Page instructions, the memory
 /// tool guidance, the tool instructions that keep the run token secret, the
-/// memory entries that change when the Bot writes one, and last the current
-/// plan that changes from step to step.
+/// memory entries that change when the Bot writes one, and last the plan the
+/// Run started with. A Run sends one frozen instruction until a compaction
+/// rebuilds it.
 #[cfg(test)]
 pub(crate) fn system_prompt_with_skills(
     state: crate::state::StateRef<'_>,
@@ -427,16 +437,7 @@ pub(crate) fn prompt_for(
     acting: Id,
     skills: &str,
 ) -> String {
-    prompt_for_with_previews(
-        state,
-        bot_name,
-        bot,
-        chat,
-        run,
-        acting,
-        skills,
-        &HashMap::new(),
-    )
+    prompt_for_with_previews(state, bot_name, bot, chat, run, acting, skills, "")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -448,9 +449,9 @@ pub(crate) fn prompt_for_with_previews(
     run: Id,
     acting: Id,
     skills: &str,
-    prerequisite_previews: &HashMap<Id, String>,
+    mcp_catalog: &str,
 ) -> String {
-    let (group, owner, instructions, subagent, may_stay_silent) = state
+    let (group, owner, instructions, subagent) = state
         .read()
         .map(|state| {
             let run_view = state.runs.get(&run);
@@ -462,13 +463,9 @@ pub(crate) fn prompt_for_with_previews(
                     .get(&bot)
                     .and_then(|bot| bot.instructions.clone()),
                 run_view.and_then(|run| run.subagent),
-                run_view.is_some_and(|run| run.allow_silent)
-                    && !state.run_handed_off_without_later_steer(run)
-                    && !state.run_addressed_by_steer(run)
-                    && !state.run_has_visible_side_effect(run),
             )
         })
-        .unwrap_or((false, None, None, None, false));
+        .unwrap_or((false, None, None, None));
     // A Subagent answers its parent, not the User. Its prompt keeps the
     // owner's instructions, the skills, the plan, and read-only memory, but
     // drops every section that would teach it to address the User directly.
@@ -497,6 +494,7 @@ pub(crate) fn prompt_for_with_previews(
             prompt.push_str(SHARED_FILES_PROMPT);
         }
         prompt.push_str(TOKEN_SECRET_PROMPT);
+        prompt.push_str(mcp_catalog);
         let memory = memory_prompt_for(state, bot, chat, acting);
         if !memory.is_empty() {
             prompt.push_str("\n\n");
@@ -534,13 +532,11 @@ pub(crate) fn prompt_for_with_previews(
         owner.is_some_and(|owner| owner == acting),
     ));
     prompt.push_str(TOKEN_SECRET_PROMPT);
+    prompt.push_str(mcp_catalog);
     if group {
         let handoff = handoff_prompt(state, chat, bot);
         if !handoff.is_empty() {
             prompt.push_str(&handoff);
-        }
-        if may_stay_silent {
-            prompt.push_str(&no_reply_prompt());
         }
     }
     // The entries change when the Bot remembers or forgets one, so they
@@ -551,27 +547,11 @@ pub(crate) fn prompt_for_with_previews(
         prompt.push_str("\n\n");
         prompt.push_str(&memory.text());
     }
-    // The per-request section follows the stable tool instructions: the plan
+    // The plan is snapshot at Run start with the rest of the instruction; it
     // changes as the run works, so it comes last.
     if let Some(plan) = plan_prompt(state, run) {
         prompt.push_str("\n\n");
         prompt.push_str(&plan);
-    }
-    if let Some(needs) = state
-        .read()
-        .ok()
-        .and_then(|state| needs_prompt(&state, run, prerequisite_previews))
-    {
-        prompt.push_str("\n\n");
-        prompt.push_str(&needs);
-    }
-    if let Some(instruction) = state
-        .read()
-        .ok()
-        .and_then(|state| state.standing_instruction(run).map(str::to_owned))
-    {
-        prompt.push_str("\n\n");
-        prompt.push_str(&instruction);
     }
 
     prompt
@@ -581,38 +561,6 @@ pub(crate) fn prompt_for_with_previews(
 #[cfg(test)]
 pub(crate) fn system_prompt(state: crate::state::StateRef<'_>, pending: &PendingRun) -> String {
     system_prompt_with_skills(state, pending, "")
-}
-
-impl PromptPartsSystem for PromptParts {
-    /// Rebuilds the prompt from the record as it stands now.
-    fn system(&self, state: crate::state::StateRef<'_>) -> String {
-        let mut prompt = prompt_for_with_previews(
-            state,
-            &self.bot_name,
-            self.bot,
-            self.chat,
-            self.run,
-            self.acting,
-            &self.skills,
-            &self.prerequisite_previews,
-        );
-        // The resume sentence goes last, where the per-request section lives,
-        // and only the first request after the resume reads it. A run that
-        // waits for an approval in between keeps it for the request that
-        // follows the approval.
-        let note = state.read().ok().and_then(|state| {
-            self.runtime
-                .lock()
-                .ok()
-                .and_then(|mut runtime| runtime.take_resume_note(&state, self.run))
-        });
-        if let Some(note) = note {
-            prompt.push_str("\n\n");
-            prompt.push_str(&note);
-        }
-
-        prompt
-    }
 }
 
 fn handoff_prompt(state: crate::state::StateRef<'_>, chat: Id, source: Id) -> String {
@@ -883,20 +831,25 @@ pub(crate) fn history_messages_for_run(
     run_message: Option<Id>,
 ) -> Vec<LoopMessage> {
     let snapshot = snapshot_for_test(state, chat, bot, acting, cutoff, run_message);
-    history_messages_from_snapshot(&snapshot, state, run_message)
+    history_messages_from_snapshot(&snapshot, state, run_message, &HashMap::new())
 }
 
 /// Builds history only from the rows in one projected snapshot.
+///
+/// `prerequisite_previews` feeds the trigger sections a Board Task's Run
+/// reads; a caller without them still renders from Hot state when it can.
 pub(crate) fn history_messages_from_snapshot(
     snapshot: &HistorySnapshot,
     state: &State,
     run_message: Option<Id>,
+    prerequisite_previews: &HashMap<Id, String>,
 ) -> Vec<LoopMessage> {
     let thread = run_message
         .and_then(|run_message| snapshot.message(run_message))
         .and_then(|message| message.thread_id);
     let (summary, messages) = history_parts(snapshot, thread);
     let mut history = Vec::with_capacity(messages.len() + 1);
+    let mut trigger_index = None;
     if let Some(summary) = summary {
         let up_to = summary_up_to_at(
             snapshot.messages.iter(),
@@ -907,6 +860,7 @@ pub(crate) fn history_messages_from_snapshot(
         history.push(summary_message(&summary.summary, summary.up_to_seq, up_to));
     }
     for message in messages {
+        let index = history.len();
         let current_handoff = run_message == Some(message.id)
             && message.acting == Some(snapshot.acting)
             && message
@@ -925,6 +879,27 @@ pub(crate) fn history_messages_from_snapshot(
                 message,
                 snapshot.bot,
             ));
+        }
+        if run_message == Some(message.id) {
+            trigger_index = Some(index);
+        }
+    }
+    // The Run's trigger input rides its first User Message: the system prompt
+    // stays byte-identical across consecutive Runs in one Conversation. A Run
+    // without a recorded trigger Message (Standing Work) reads the same
+    // sections as a final User turn instead.
+    if run_message.is_some()
+        && let Some(trigger) = run_trigger_prompt(state, snapshot.run, prerequisite_previews)
+    {
+        match trigger_index.map(|index| &mut history[index]) {
+            Some(message) if message.role == LoopRole::User => {
+                let content = message.content.get_or_insert_default();
+                if !content.is_empty() {
+                    content.push_str("\n\n");
+                }
+                content.push_str(&trigger);
+            }
+            _ => history.push(LoopMessage::user(trigger)),
         }
     }
 
@@ -1109,6 +1084,7 @@ pub(crate) fn build_history_from_snapshot(
     snapshot: &HistorySnapshot,
     state: &State,
     pending: &PendingRun,
+    prerequisite_previews: &HashMap<Id, String>,
 ) -> Vec<LoopMessage> {
     // A Subagent has no Chat history of its own: its earlier Runs carry the
     // continuation, and the new input is the last User turn.
@@ -1124,7 +1100,12 @@ pub(crate) fn build_history_from_snapshot(
             .collect();
     }
 
-    history_messages_from_snapshot(snapshot, state, Some(pending.message))
+    history_messages_from_snapshot(
+        snapshot,
+        state,
+        Some(pending.message),
+        prerequisite_previews,
+    )
 }
 
 #[cfg(test)]
@@ -1155,6 +1136,7 @@ pub(crate) fn build_history(
         &HistorySnapshot::from_state(request, &state),
         &state,
         pending,
+        &HashMap::new(),
     ))
 }
 
@@ -1471,6 +1453,37 @@ mod tests {
         )
     }
 
+    /// Builds the history one Run reads, anchored at its trigger Message.
+    fn history_for_run(fixture: &Fixture, run_message: Id) -> Vec<LoopMessage> {
+        let thread = fixture
+            .state
+            .message(run_message, fixture.chat)
+            .and_then(|message| message.thread_id);
+        let request = HistoryRequest {
+            run: fixture.run,
+            chat: fixture.chat,
+            thread,
+            group: fixture.state.groups.contains_key(&fixture.chat),
+            bot: fixture.bot,
+            acting: fixture.owner,
+            after: Seq::ZERO,
+            cutoff: Seq::from_i64(20).unwrap(),
+            run_seq: Seq::from_i64(20).unwrap(),
+            subagent: None,
+            message_ids: Vec::new(),
+            run_ids: Vec::new(),
+            include_subagent_catalog: false,
+        };
+        let snapshot = HistorySnapshot::from_state(request, &fixture.state);
+
+        history_messages_from_snapshot(
+            &snapshot,
+            &fixture.state,
+            Some(run_message),
+            &HashMap::new(),
+        )
+    }
+
     #[test]
     fn a_board_run_names_only_its_completed_prerequisites() {
         let mut fixture = fixture(true, false);
@@ -1507,7 +1520,8 @@ mod tests {
         fixture.state.tasks.insert(waiting, waiting_task);
         fixture.state.tasks.insert(board, board_task);
 
-        let found = prompt(&fixture);
+        let found = run_trigger_prompt(&fixture.state, fixture.run, &HashMap::new())
+            .expect("the Board Task's prerequisites are trigger input");
 
         let heading = "Completed prerequisite tasks (use group_read with thread to inspect results and files):";
         assert!(
@@ -1524,9 +1538,14 @@ mod tests {
             !found.contains(&format!("Task {waiting}")),
             "a waiting need is skipped: {found}"
         );
+        let system = prompt(&fixture);
         assert!(
-            found.contains("Group context: use `canvas_read` / `canvas_edit`"),
-            "a Group run reads the static Group guidance: {found}"
+            !system.contains(heading),
+            "the prerequisites stay out of the system prompt: {system}"
+        );
+        assert!(
+            system.contains("Group context: use `canvas_read` / `canvas_edit`"),
+            "a Group run reads the static Group guidance: {system}"
         );
     }
 
@@ -1534,6 +1553,10 @@ mod tests {
     fn a_run_without_a_task_and_a_chat_state_no_prerequisites() {
         let chat_state = fixture(false, false);
         let chat_prompt = prompt(&chat_state);
+        assert!(
+            run_trigger_prompt(&chat_state.state, chat_state.run, &HashMap::new()).is_none(),
+            "a Run without trigger input adds no section"
+        );
         assert!(
             !chat_prompt.contains("Completed prerequisite tasks"),
             "{chat_prompt}"
@@ -1548,6 +1571,7 @@ mod tests {
             !prompt(&group_state).contains("Completed prerequisite tasks"),
             "a Group run bound to no Task states no prerequisite"
         );
+        assert!(run_trigger_prompt(&group_state.state, group_state.run, &HashMap::new()).is_none());
     }
 
     #[test]
@@ -1595,7 +1619,8 @@ mod tests {
         fixture.state.tasks.insert(completed, completed_task);
         fixture.state.tasks.insert(board, board_task);
 
-        let found = prompt(&fixture);
+        let found = run_trigger_prompt(&fixture.state, fixture.run, &HashMap::new())
+            .expect("the Board Task's prerequisites are trigger input");
         let line = found
             .lines()
             .find(|line| line.starts_with(&format!("- Task {completed} (thread {root}): ")))
@@ -1658,7 +1683,11 @@ mod tests {
     }
 
     #[test]
-    fn an_unaddressed_group_run_reads_the_no_reply_sentence() {
+    fn a_group_run_reads_the_static_silence_rule() {
+        assert!(
+            GROUP_CONTEXT_PROMPT.contains(neha_loop::silent::NO_REPLY),
+            "the static rule names the sentinel the Space reads"
+        );
         let mut fixture = fixture(true, true);
         // A Handoff needs another Bot member to name.
         let helper = Id::new();
@@ -1698,26 +1727,79 @@ mod tests {
             "the Group prompt points parallel work at Board Tasks: {addressed}"
         );
         assert!(
-            !addressed.contains("reply with exactly `NO_REPLY`"),
-            "an addressed Group Run is never told to stay silent: {addressed}"
+            addressed.contains("reply with exactly `NO_REPLY`"),
+            "every Group Run reads the one static silence rule: {addressed}"
         );
 
+        fixture.state.handed_off_runs.insert(fixture.run);
+        assert!(
+            prompt(&fixture).contains("reply with exactly `NO_REPLY`"),
+            "the rule does not follow the Run's live state"
+        );
+    }
+
+    #[test]
+    fn a_private_chat_reads_no_group_silence_rule() {
+        let private_chat = fixture(false, false);
+        assert!(
+            !prompt(&private_chat).contains("reply with exactly `NO_REPLY`"),
+            "a private Chat reads no Group silence rule"
+        );
+    }
+
+    #[test]
+    fn a_run_reads_its_trigger_input_on_the_trigger_message() {
+        let mut fixture = fixture(true, false);
+        let root = thread(&mut fixture, "Ship the parser", 8);
         fixture
             .state
             .runs
             .get_mut(&fixture.run)
             .unwrap()
-            .allow_silent = true;
-        let quiet = prompt(&fixture);
-        assert!(
-            quiet.contains("reply with exactly `NO_REPLY`"),
-            "an unaddressed Group Run learns the sentinel: {quiet}"
+            .standing_instruction = Some("Standing Work parser-check was triggered.".to_owned());
+        let completed = Id::new();
+        let board = Id::new();
+        let completed_task = task(
+            &fixture,
+            completed,
+            root,
+            TaskState::Completed,
+            Vec::new(),
+            None,
         );
+        let board_task = task(
+            &fixture,
+            board,
+            root,
+            TaskState::Claimed,
+            vec![completed],
+            Some(fixture.run),
+        );
+        fixture.state.tasks.insert(completed, completed_task);
+        fixture.state.tasks.insert(board, board_task);
 
-        fixture.state.handed_off_runs.insert(fixture.run);
+        let history = history_for_run(&fixture, root);
+
+        let trigger = history
+            .iter()
+            .find(|message| {
+                message
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Standing Work parser-check was triggered."))
+            })
+            .expect("the trigger Message carries the Run's input");
+        assert_eq!(trigger.role, LoopRole::User);
         assert!(
-            !prompt(&fixture).contains("reply with exactly `NO_REPLY`"),
-            "a Run that already handed work off is not told to stay silent"
+            trigger
+                .content
+                .as_deref()
+                .is_some_and(|text| text.contains("Completed prerequisite tasks")),
+            "both trigger sections ride the same Message: {trigger:?}"
+        );
+        assert!(
+            !prompt(&fixture).contains("Standing Work parser-check"),
+            "the trigger input stays out of the system prompt"
         );
     }
 }

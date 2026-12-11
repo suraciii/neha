@@ -513,6 +513,8 @@ pub(super) fn vault_recorder<'a>(
         trusted_mcp_servers: std::collections::HashSet::new(),
         trusted_mcp_servers_loaded: false,
         tainted: false,
+        frozen_instruction: None,
+        instruction_refresh: false,
     }
 }
 

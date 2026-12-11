@@ -26,9 +26,10 @@ pub use execute::Finished;
 pub(crate) use execute::{
     ActionScrubber, McpCredentialFuture, OfferedTools, RunActionRuntime, RunExecution,
     RunMcpCapabilities, RunRecoveryPlanner, RunRuntime, StdioSpecFuture, bot_environment,
-    compact_history, discover_tools, execute_run, finish_completion, finish_recovered_final,
-    load_resume_continuation, maybe_settle_legacy_command, mcp_tool_fits_run, replay_pictures,
-    restore_loaded_mcp_tools, run_access, screens_offered, server_secret_set,
+    cache_key_for_run, compact_history, discover_tools, execute_run, finish_completion,
+    finish_recovered_final, load_resume_continuation, maybe_settle_legacy_command,
+    mcp_tool_fits_run, replay_pictures, restore_loaded_mcp_tools, run_access, screens_offered,
+    server_secret_set,
 };
 #[cfg(test)]
 pub(crate) use execute::{
