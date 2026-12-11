@@ -482,7 +482,25 @@ describe("the Deployment root", () => {
     expect(view.container.querySelector("main.terminal-approval")).toBeNull();
     expect(view.container.querySelector(".host__main > .terminal-approval")).toBeTruthy();
     expect(view.container.querySelector(".terminal-approval .brand")).toBeNull();
+    expect(view.container.querySelector(".host__bar")).toBeTruthy();
+    expect(view.container.querySelectorAll("header")).toHaveLength(1);
     expect(view.container.querySelectorAll("main")).toHaveLength(1);
+  });
+
+  it("renders a single entry header on signed-out AuthShell routes", async () => {
+    history.replaceState({}, "", "/");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") {
+        return answer({ ...config, account: null });
+      }
+      throw new Error(`unexpected request ${path}`);
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.container.querySelector(".auth__head")).toBeTruthy());
+    expect(view.container.querySelector(".host__bar")).toBeNull();
+    expect(view.container.querySelectorAll("header")).toHaveLength(1);
   });
 
   it("reads Authenticator state from Host me on the root Account page", async () => {

@@ -128,7 +128,10 @@ Controls MUST use one height scale across every surface (4px-grid steps plus 34p
 
 - Text buttons use four variants: primary (ink), quiet (bordered), danger, and ghost (borderless row action with a 40px minimum hit width). Links styled as buttons MUST NOT show an underline.
 - Icon buttons use three desktop sizes: 28px for dense inline triggers, 32px (8px corner) for page Back, dialog Close, row edit, and help, and 40px beside inputs such as catalog Refresh. On a phone, icon actions keep 40px targets while Back, Close, and attachment circles use 44px (with the 40px exceptions at 560px and narrower).
-- Multi-line textareas grow from an 88px minimum height and MUST NOT inherit the 40px single-line field height. Native `<select>` controls MUST inherit the interface font.
+- Multi-line textareas grow from an 88px minimum height and MUST NOT inherit the 40px single-line field height. Native `<select>` controls MUST inherit the interface font and draw the shared chevron token with matching right padding across themes.
+- Control choice follows option semantics: instant-apply booleans use the monochrome Switch, while form-submit booleans and multi-select lists use the styled Checkbox.
+- Closed 2–3 item self-evident choices use `SegmentedControl`, while closed choices that carry policy or safety explanations use a Radio list.
+- Open or growing enumerations (such as Language) and short dynamic lists use a styled `<select>`, while long dynamic vendor or Model lists use a searchable popover picker.
 
 #### Dialogs and popovers
 
@@ -211,8 +214,7 @@ First-run Provider setup remains inside the signed-in shell's 720px reading colu
 | Terminal sign-in approval | Standalone single-line bar; one centered 440px column without a card: state heading naming the terminal that asks, one line of guidance, the code as the largest text, one consequence line, quiet Decline on the left and ink Allow on the right; success shows a check and one line | Entry, ready, approving, declining, approved, declined, invalid, unavailable, unknown; signed-out with one reason line over the sign-in form | [TerminalApprovalPage.tsx](../../ui/src/shared/terminal/TerminalApprovalPage.tsx) |
 | Terminal sign-in (Settings) | Quiet heading, CommandSnippet, quiet action opening `/device` | Ready | [TerminalLoginSection.tsx](../../ui/src/pages/settings/ui/settings/TerminalLoginSection.tsx) |
 | Authenticator setup | QR code, selectable secret, Copy control, one-time note, six-digit confirmation | Ready, working, failed | [AccountAuthenticator.tsx](../../ui/src/pages/settings/ui/AccountAuthenticator.tsx) |
-| Preferences section | Language, Appearance, Sending, and Run details in one section; each choice keeps the standard row and control pattern | Ready, working, error | [PreferencesSection.tsx](../../ui/src/pages/settings/ui/settings/PreferencesSection.tsx) |
-| Appearance section | Each theme occupies one row with an icon, its name, and a radio button at the far edge. Only System carries a one-line explanation | System, Light, Dark | [SettingsDialog.tsx](../../ui/src/pages/settings/ui/SettingsDialog.tsx) |
+| Preferences section | Appearance (3-item segmented control), Language (styled `<select>` dropdown in native scripts), Run details (monochrome switch), and synced Sending and Approvals radio lists; each choice keeps the standard row and control pattern | Ready, working, error | [PreferencesSection.tsx](../../ui/src/pages/settings/ui/settings/PreferencesSection.tsx) |
 | Chat header | One quiet 52px line: Bot picture and name, 28px bar pills (state, Subagent, Stop, Attention), a 32px icon screen toggle, and a 32px panel toggle while the wide Computer panel is collapsed | Working, waiting, failed, screen open, Computer panel collapsed | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Attention pill | Solid ink button with inverse ink text and no border, waiting label, compact icon; stays solid ink when collapsed to a phone circle | Waiting | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |
 | Chat empty | Bot picture, heading, prompt chips | No Messages | [ChatView.tsx](../../ui/src/pages/chat/ui/ChatView.tsx) |

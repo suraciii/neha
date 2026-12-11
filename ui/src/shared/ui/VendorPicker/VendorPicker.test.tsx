@@ -1,0 +1,97 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { closeShortcutLayer } from "@/shared/lib/shortcuts";
+import VendorPicker from "./VendorPicker";
+
+afterEach(cleanup);
+
+describe("VendorPicker", () => {
+  const options = [
+    { value: "openai", label: "OpenAI", meta: "12/46" },
+    { value: "anthropic", label: "Anthropic", meta: "8/18" },
+    { value: "deepseek", label: "DeepSeek", meta: "4/4" },
+  ];
+
+  it("focuses the search field on open, filters vendors, and restores focus on selection and Escape", async () => {
+    const [value, setValue] = createSignal("");
+    const view = render(() => (
+      <VendorPicker
+        name="vendor"
+        ariaLabel="Provider"
+        emptyLabel="None"
+        options={options}
+        value={value()}
+        onChange={setValue}
+      />
+    ));
+
+    const trigger = view.getByRole("button", { name: "Provider" });
+    expect(trigger.textContent).toContain("None");
+
+    flush(() => fireEvent.click(trigger));
+    const search = await waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>(".vendor-picker__input");
+      if (!input) throw new Error("missing search input");
+      return input;
+    });
+    await waitFor(() => expect(document.activeElement).toBe(search));
+    expect(search.getAttribute("aria-label")).toBeTruthy();
+
+    // Escape closes the popover and returns focus to the trigger.
+    flush(() => closeShortcutLayer());
+    await waitFor(() => expect(document.querySelector(".vendor-picker__popover")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+
+    // Reopen, filter to one match, and confirm with Enter.
+    flush(() => fireEvent.click(trigger));
+    const reopenedSearch = await waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>(".vendor-picker__input");
+      if (!input) throw new Error("missing search input");
+      return input;
+    });
+    flush(() => fireEvent.input(reopenedSearch, { target: { value: "anth" } }));
+    const visible = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(visible.map((item) => item.textContent)).toEqual(["Anthropic8/18"]);
+
+    flush(() => fireEvent.keyDown(reopenedSearch, { key: "Enter" }));
+    expect(value()).toBe("anthropic");
+    expect(trigger.textContent).toContain("Anthropic (8/18)");
+    expect(view.container.querySelector<HTMLInputElement>('input[name="vendor"]')?.value).toBe(
+      "anthropic",
+    );
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+
+    // ArrowDown navigates options and emptyLabel resets the selection.
+    flush(() => fireEvent.click(trigger));
+    const searchAgain = await waitFor(() => {
+      const input = document.querySelector<HTMLInputElement>(".vendor-picker__input");
+      if (!input) throw new Error("missing search input");
+      return input;
+    });
+    flush(() => fireEvent.keyDown(searchAgain, { key: "ArrowDown" }));
+    const noneOption = document.querySelector<HTMLButtonElement>('[role="option"]');
+    expect(document.activeElement).toBe(noneOption);
+    flush(() => fireEvent.click(noneOption as HTMLButtonElement));
+    expect(value()).toBe("");
+    expect(trigger.textContent).toContain("None");
+  });
+
+  it("stays closed when disabled and avoids an empty-query no-match banner", () => {
+    const view = render(() => (
+      <VendorPicker
+        ariaLabel="Provider"
+        emptyLabel="None"
+        options={[]}
+        value=""
+        disabled
+        onChange={() => {}}
+      />
+    ));
+    const trigger = view.getByRole("button", { name: "Provider" }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    flush(() => fireEvent.click(trigger));
+    expect(document.querySelector(".vendor-picker__popover")).toBeNull();
+  });
+});

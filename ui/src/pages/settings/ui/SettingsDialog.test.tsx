@@ -1239,17 +1239,19 @@ describe("SettingsDialog section boundaries", () => {
 
     const view = renderDialog("general");
     await waitFor(() => expect(read).toHaveBeenCalledOnce());
-    const select = await waitFor(() => {
-      const found = view.container.querySelector<HTMLSelectElement>(
-        'select[aria-label="Registration mode"]',
+    const modeGroup = await waitFor(() => {
+      const found = view.container.querySelector<HTMLFieldSetElement>(
+        'fieldset[aria-label="Registration mode"]',
       );
-      if (!found) throw new Error("missing registration select");
+      if (!found) throw new Error("missing registration segmented control");
       return found;
     });
-    expect(select.value).toBe("invite_only");
-    fireEvent.change(select, { target: { value: "open" } });
+    const modeButtons = () => Array.from(modeGroup.querySelectorAll<HTMLButtonElement>("button"));
+    expect(modeButtons()[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(modeButtons()[1]?.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(modeButtons()[1] as HTMLButtonElement);
     await waitFor(() => expect(update).toHaveBeenCalledWith({ registration_mode: "open" }));
-    await waitFor(() => expect(select.value).toBe("open"));
+    await waitFor(() => expect(modeButtons()[1]?.getAttribute("aria-pressed")).toBe("true"));
   });
 
   it("marks sibling workspace elements inert while open and restores them on unmount", async () => {

@@ -211,7 +211,7 @@ export default function SpaceUsageSection(props: {
         >
           <div class="usage-inline-form">
             <select
-              class="input"
+              class="input input--sm"
               name={`member_quota_mode_${row.user_id}`}
               aria-label={t("settings.spaceUsage.members.limit")}
               value={memberMode()}
@@ -224,7 +224,7 @@ export default function SpaceUsageSection(props: {
             </select>
             <Show when={memberMode() === "custom"}>
               <input
-                class="input mono usage-usd-input"
+                class="input input--sm mono usage-usd-input"
                 type="text"
                 name={`member_quota_usd_${row.user_id}`}
                 aria-label={t("settings.spaceUsage.members.limit")}

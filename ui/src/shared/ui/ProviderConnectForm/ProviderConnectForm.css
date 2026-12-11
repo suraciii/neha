@@ -79,20 +79,21 @@
     border-top: 1px solid var(--line-soft);
   }
 
-  .provider-preview__row--pick {
+  .check.provider-preview__row--pick {
+    display: grid;
+    width: 100%;
+    min-height: 0;
     grid-template-columns: 18px minmax(0, 1fr);
     align-items: start;
+    gap: 4px 10px;
     cursor: pointer;
   }
 
-  .provider-preview__row--pick > input {
-    width: 16px;
-    height: 16px;
+  .check.provider-preview__row--pick > input {
     margin-top: 2px;
-    accent-color: var(--accent);
   }
 
-  .provider-preview__row--pick > .provider-preview__meta {
+  .check.provider-preview__row--pick > .provider-preview__meta {
     grid-column: 2;
   }
 

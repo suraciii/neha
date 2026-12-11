@@ -1709,6 +1709,7 @@ const app = {
   "settings.personalModels.hint":
     "Personal Providers are visible only to you, work only on your private Bots, and do not count toward Space limits.",
   "settings.preferences.language": "Language",
+  "settings.preferences.synced": "Synced across devices",
   "settings.preferences.language.note":
     "Only affects this browser; it does not sync to your other devices.",
   "settings.preferences.note":

@@ -1640,6 +1640,7 @@ const app: Record<AppKey, string> = {
   "settings.personalModels.hint":
     "个人模型提供商仅你可见，只能用于你的私有 Bot，不计入 Space 限额。",
   "settings.preferences.language": "语言",
+  "settings.preferences.synced": "全部设备同步",
   "settings.preferences.language.note": "仅影响当前浏览器，不同步到其他设备。",
   "settings.preferences.note":
     "外观、语言和运行详情仅影响当前浏览器；发送和审批应用于你的全部客户端。",
