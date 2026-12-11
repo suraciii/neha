@@ -303,4 +303,24 @@ fn a_group_compaction_belongs_to_its_thread() {
         state.thread_compaction(group, root, bot).unwrap().summary,
         "the first exchange"
     );
+
+    // Deleting `bot` removes its Group compactions while leaving `other`'s
+    // compaction for the same Group Thread intact.
+    state
+        .apply(&event(
+            EventKind::BotDeleted,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "deleted_by": owner, "groups": [group]}),
+            12,
+        ))
+        .unwrap();
+    assert!(
+        state.thread_compaction(group, root, bot).is_none(),
+        "deleting a Bot drops its Group compactions"
+    );
+    assert_eq!(
+        state.thread_compaction(group, root, other).unwrap().summary,
+        "the other Bot's first exchange",
+        "another Bot's compaction in the same Group stays"
+    );
 }

@@ -375,7 +375,23 @@ A skill's script runs as the `run_skill_script` action, whose approval names the
 
 ## Memory and context
 
-A Bot's memory is a set of entries in the record. An entry has an id, its Bot, its kind, its scope, its author, its source, its text, its creation, and whether it is superseded. Its source names the Message, run, or command that wrote it.
+Neha organizes Bot context as three layers over the immutable record. Compression is deferred to query time instead of running per-turn extraction or offline dreaming.
+
+| Layer | Carrier | Cost | Role |
+| --- | --- | --- | --- |
+| L0 (Hot Cache) | Bot instructions, Guidelines (`rule`), Notes (`note`) | Zero hops | Standing behavior, User rules, and cross-conversation facts frozen per Run for prompt cache stability |
+| L1 (Index) | Entry provenance (`id`, date, `seq`), near-full capacity cues, compaction headers, pruned `call_id` pointers, Thread and Message previews | One hop | High-scent pointers that direct the Bot into exact positions in the record |
+| L2 (Record) | Immutable `Messages`, `Files`, `Threads`, and recorded tool results | On demand | Lossless source of truth read through `search_history` and `read_history` |
+
+Memory principles:
+
+- **Cache, not archive**: L0 keeps only standing behavior, User Guidelines, and facts reused across conversations; one-off details stay in L2.
+- **No hidden background passes**: Neha runs no per-turn extraction and no offline dreaming; L0 updates only via explicit calls, client saves, or a clean pre-compaction flush.
+- **Authority separation**: Guidelines (`rule`) carry the authoring User's instruction authority; Notes (`note`) are Bot data and MUST NOT supersede a Guideline.
+- **Prefix stability**: The system prompt is frozen at Run start and refreshed only on compaction, so mid-run memory or plan writes keep the cached prefix intact.
+- **Anti-poisoning**: A Run that read external tool output or a Subagent delivery MUST skip silent compaction Note flush, because silent flush runs without review.
+
+A Bot's memory is a set of entries in the record. An entry has an id, its Bot, its kind, its scope, its author, its source, its text, its creation, its record sequence, and whether it is superseded. Its source names the Message, run, or command that wrote it.
 
 An entry is a Guideline (kind `rule`) or a Note (kind `note`). A Guideline is a lasting instruction, and only a User's words start one. A Note is data the Bot noticed and wrote for itself; the Bot extracts no Note in the background.
 
@@ -387,9 +403,9 @@ Deleting a Group or removing a User leaves its entries in the record so a later 
 
 The owner MAY give the Bot instructions, a separate field from its Memory. The instructions apply in every Chat and Group, they carry no Memory capacity, and only the owner changes them. A management tool that changes them needs a fresh Approval, not a lasting one.
 
-The same text written again in the same Bot, kind, scope, and Acting User changes nothing, so a replay adds no entry. Two Users who write the same text keep one entry each.
+The same trimmed text written again in the same Bot, kind, scope, and Acting User changes nothing, so a replay adds no entry. For a Group `note`, deduplication applies across all members of that Group; two Users who write the same `rule` keep one entry each.
 
-An entry that a write replaces is superseded: it applies to nothing and enters no prompt. A `remember` MAY replace several entries, and its replacement and write commit together.
+An entry that a write replaces is superseded: it applies to nothing and enters no prompt. A `remember` MAY replace several entries, and its replacement and write commit together. A `note` write MUST NOT replace a `rule` entry; a `rule` write MAY replace a `note`.
 
 The built-in loop offers `remember`, `forget`, `list_memories`, `search_history`, and `read_history`. `remember` writes one entry from `kind` and `text`; the conversation decides its scope, and a recorded call MAY name that scope. `remember` MAY name one or more entries it replaces.
 
@@ -431,7 +447,9 @@ A Group request injects the Bot's instructions, Group memory, skills, and File a
 
 The prompt states the Bot's identity, its instructions, then the skills and the File, Page, memory-tool, Group-context, token, and shared-folder instructions, then the memory entries, and then the Plan the Run started with.
 
-The memory entries are the Guidelines (`rule`) and the Notes (`note`) under a label that marks them as data; each names its id and date. A Chat receives only entries scoped to that Chat.
+The memory entries are the Guidelines (`rule`) and the Notes (`note`) under a label that marks them as data. Each entry names its id, date, and record `seq` so the Bot can inspect surrounding context with `read_history`.
+
+When a scope's `rule` or `note` usage leaves at most 1 KiB free, the section heading states the used and total bytes and prompts consolidation in the same `remember` call. A Chat receives only entries scoped to that Chat.
 
 A Group Run replays only its Thread's Root and Replies. Its Group tools read the same Group's other Threads, and private Chat history enters no Group context.
 
@@ -470,6 +488,10 @@ A history call MUST read only Messages at or below the sequence the Run started 
 A `search_history` call with no query lists the Group's Threads at that cursor too. Every Thread the Run could see is listed with the activity it held then, so a later reply neither removes it nor changes that activity.
 
 A call rechecks its conversation boundary. A Chat call reads only the Run's Chat. A Group call rechecks `reads_group` for the Acting User and the Bot's Group role, and reads only that Group, every Thread included, so a removed Acting User or Bot reads nothing.
+
+A Group history read (`search_history` or `read_history`) taints the Run live and on replay. Replay derives taint from recorded tool calls rather than answer-text substrings.
+
+When `around_seq` names a Group Memory entry's `seq` without an explicit `thread`, the read resolves that entry's originating Message or Run Thread. If the entry came from a client command, it falls back to the nearest Message at or before `seq`. An anchor that names neither a Message nor a Group Memory entry answers an empty window.
 
 A call's answer is one `neha.memory.answered` Event that changes no Memory entry; [Space](../space/design.md#memory-events) owns that kind. A replay returns the recorded answer and runs no read again.
 

@@ -364,7 +364,7 @@ where
     state.retain_rules(|rule| rule.bot != data.bot);
     state.retain_computer_grants(|(_, bot)| *bot != data.bot);
     state.retain_skills(|skill| skill.bot != Some(data.bot));
-    state.retain_compactions(|(chat, _, _), _| !chats.contains(chat));
+    state.retain_compactions(|(chat, _, bot), _| !chats.contains(chat) && *bot != data.bot);
     // The commit observer purges this Bot's process-local credentials.
     state.retain_standing_work(|_, work| work.bot != data.bot);
     state.remove_screen_moved_from(&data.bot);

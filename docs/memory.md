@@ -11,7 +11,7 @@ A Bot keeps what it learns as Memory entries. Each Memory entry is either a **Gu
 | Guideline | `rule` | A lasting instruction | A User's words in a Chat or Group |
 | Note | `note` | What the Bot noticed, kept as data | The Bot |
 
-Only a User's words start a Guideline (`rule`): the Bot never starts one on its own. The Bot writes a Note (`note`) when it decides to keep something, and it can merge or remove its own Notes. When you ask the Bot to remember something in a Chat or Group, the entry it keeps is a Guideline.
+Only a User's words start a Guideline (`rule`): the Bot never starts one on its own, and a Note (`note`) write never replaces a Guideline. The Bot writes a Note (`note`) when it decides to keep something, and it can merge or remove its own Notes. When you ask the Bot to remember something in a Chat or Group, the entry it keeps is a Guideline.
 
 A Guideline's author is the User whose words gave it, and a Note's author is the Bot. An entry's source names the Message, Run, or command that wrote it.
 
@@ -19,7 +19,7 @@ The Bot reads a Guideline as an instruction and a Note as data. Ask it to rememb
 
 A credential does not belong in Memory: the Bot refuses to keep a private key or an API key and points you to the [Vault](vault.md), which stores the value and delivers it to the Bot's actions. Saving an entry yourself from the details panel or the CLI is not refused.
 
-Neha does no background pass over a Chat to extract memory. The Bot writes an entry during a run, or you save one from the details panel or the CLI, and it reads the entries that apply each time it works, so a new entry takes effect on the next request.
+Neha does no per-turn background extraction and no offline dreaming pass over your Chats. Memory acts as a small cache of lasting rules and cross-conversation facts: the Bot writes entries during a run, you can save them from the details panel or CLI, and full history stays searchable on demand.
 
 Memory belongs to the Bot, not to a Chat. It stays with the Bot when the owner [moves it](computer.md#moving-a-bot) to another Local Computer.
 
@@ -49,7 +49,7 @@ A Bot's memory holds at most 4 KiB of Guideline (`rule`) text and 16 KiB of Note
 
 A write that passes a limit changes nothing, and the Bot says that its memory is full. To keep something when a kind is full, the Bot can remove or replace entries of that kind in the same request. A request that still passes the limit changes nothing. Clear an entry in the Bot's details panel or from the CLI to make room.
 
-The same text written again for the same Bot, kind, scope, and acting User changes nothing; a retry adds no second entry. Two Users who write the same text keep one entry each.
+The same trimmed text written again for the same Bot, kind, scope, and acting User changes nothing; a retry adds no second entry. In a Group, duplicate identical Notes (`note`) fold into one across members, while two Users who write the same Guideline (`rule`) keep one entry each.
 
 ## Long Chats and Groups
 
@@ -65,7 +65,7 @@ The tools read only the conversation the Run works in: no other Chat or Group, t
 
 `neha chat read <chat>` prints the Chat's Messages oldest first. Where the compacted part ends, it prints a marker that says earlier Messages were compacted, and it prints no summary. `neha search <query>` finds the same Messages from your side; [Search](quickstart.md#search-the-record) covers it.
 
-Compaction does not remove memory. The Bot's Guidelines and Notes stay, and a Guideline still applies after its Chat is compacted. Before it compacts, the Bot can write Notes for what it has not written down yet.
+Compaction does not remove memory. The Bot's Guidelines and Notes stay, and a Guideline still applies after its Chat is compacted. Before a clean Run compacts, the Bot can write Notes for lasting facts it has not written down yet; a Run that read external tool output or a Subagent delivery skips that silent flush so untrusted text never enters memory without review.
 
 The Bot compacts when its Chat or Group needs it, and you take no step for it.
 

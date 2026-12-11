@@ -139,12 +139,18 @@ The owner MAY set the Bot's instructions in its details. The instructions apply 
 
 ## Memory
 
-A Bot keeps what it learns as Memory entries of two kinds: Guidelines and Notes.
+A Bot's Memory is a small cache over the immutable record: it holds lasting instructions and cross-conversation facts while full conversation wording stays searchable in [History](#history).
+
+Each Memory entry is one of two kinds: a Guideline or a Note.
 
 | Kind | What it is | What starts it |
 | --- | --- | --- |
 | Guideline (`rule`) | A lasting instruction | A User's words, never the Bot on its own |
 | Note (`note`) | What the Bot noticed, kept as data | The Bot acting for a User, with its memory tool or a client save |
+
+A Bot's Note write MUST NOT replace or remove a User's Guideline. A User's Guideline write MAY replace a Note to promote it.
+
+Neha runs no per-turn background extraction and no offline dreaming pass. Memory changes only through explicit conversation writes, client saves, or a clean Run's pre-compaction Note flush.
 
 The Chat or Group decides the scope: the owner's own Chat keeps an owner entry, a Chat entry belongs to that Chat's User, and a Group entry belongs to the Group.
 
@@ -172,7 +178,7 @@ A template copy carries the Bot's instructions and `owner` Guidelines that still
 
 Memory has no on or off switch.
 
-As a Chat or Group grows past what the Model can hold, the Bot summarizes its older parts. The Bot MAY search and read those parts; [History](#history) covers it. Guidelines live in memory and stay.
+As a Chat or Group grows past what the Model can hold, the Bot summarizes its older parts. The Bot MAY search and read those parts; [History](#history) covers it. Guidelines live in memory and stay, and a Run that read external tool output or a Subagent delivery writes no silent compaction Notes.
 
 ## History
 
@@ -386,7 +392,9 @@ Auto review considers an MCP write no lasting Allow covers and a Space managemen
 
 Auto review with no configured review Model MUST behave as Standard.
 
-A Run is tainted once it reads text it did not write. That covers a server's tool answer, shell output, a file read, a skill's script, a screen or app snapshot, a Canvas read, a Subagent delivery, and another person's Message in a Group. The record rebuilds the taint, so a restart never launders a tainted Run.
+A Run is tainted once it reads text it did not write. That covers external tool output (server tools, shell, file reads, skill scripts, screen or app snapshots), Subagent deliveries, Canvas reads, Group history reads, and another person's Message in a Group.
+
+The record rebuilds the taint, so a restart never launders a tainted Run.
 
 A tainted Run MUST have a Standing Work creation or update approved before it runs, in every approval mode. Under Auto review or Minimal prompts a configured review Model judges it in every Run, and an allow runs it; any other answer keeps a card.
 

@@ -254,14 +254,23 @@ pub(crate) async fn compact_history(
     // that wrote notes leaves the notes in the record and the run with its
     // original history: the loop does not flush the same cut again.
     log.attempted.store(true, Ordering::SeqCst);
-    // The silent turn writes notes first, so the summary can count on them.
-    log.write_notes(
-        compactor,
-        &history,
-        &offered.tools,
-        &offered.mcp.prompt_catalog(),
-    )
-    .await;
+    let externally_tainted = state.read().map_or(true, |state| {
+        state
+            .runs
+            .get(&pending.run)
+            .is_none_or(|run| super::auto_review::run_externally_tainted(&state, run))
+    });
+    // The silent turn writes notes first when the Run has not read untrusted
+    // external tool output, so the summary can count on them.
+    if !externally_tainted {
+        log.write_notes(
+            compactor,
+            &history,
+            &offered.tools,
+            &offered.mcp.prompt_catalog(),
+        )
+        .await;
+    }
     let Some(summary) = compactor.summarize(&plan.span).await else {
         return (history, history_cursors);
     };
@@ -1967,6 +1976,12 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     // A resumed Run rebuilds its taint from the record, so a restart cannot
     // launder a Run that already read untrusted text.
     let tainted = super::auto_review::starting_taint(store, state, pending.run).await;
+    let externally_tainted = state.read().map_or(true, |state| {
+        state
+            .runs
+            .get(&pending.run)
+            .is_none_or(|run| super::auto_review::run_externally_tainted(&state, run))
+    });
     let trusted_mcp_servers = std::collections::HashSet::new();
     let mut recorder = RunRecorder {
         log: log.clone(),
@@ -1983,6 +1998,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         trusted_mcp_servers_loaded: false,
         meter: review_meter,
         tainted,
+        externally_tainted,
         frozen_instruction: None,
         instruction_refresh: false,
     };

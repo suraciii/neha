@@ -1083,6 +1083,10 @@ pub(crate) enum ProjectionMutation {
     ApprovalBotDelete {
         bot_id: Id,
     },
+    /// Removes every Compaction row of a deleted Bot (Chats and Groups alike).
+    CompactionBotDelete {
+        bot_id: Id,
+    },
     /// Removes every Compaction row of a Conversation a cascade removed.
     CompactionScopeDelete {
         chat_id: Id,
@@ -1167,6 +1171,7 @@ impl ProjectionMutation {
                 | Self::MessageScopeDelete { .. }
                 | Self::GroupThreadsDelete { .. }
                 | Self::ApprovalBotDelete { .. }
+                | Self::CompactionBotDelete { .. }
                 | Self::CompactionScopeDelete { .. }
                 | Self::ThreadDelete(_)
                 | Self::FileDelete(_)
@@ -1205,6 +1210,10 @@ impl ProjectionMutation {
             },
             Self::ApprovalBotDelete { bot_id } => ProjectionRowKey {
                 table: ProjectionTable::Approvals,
+                parts: vec![ProjectionKey::Reconcile(format!("bot:{bot_id}"))],
+            },
+            Self::CompactionBotDelete { bot_id } => ProjectionRowKey {
+                table: ProjectionTable::Compactions,
                 parts: vec![ProjectionKey::Reconcile(format!("bot:{bot_id}"))],
             },
             Self::CompactionScopeDelete { chat_id } => ProjectionRowKey {
