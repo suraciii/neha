@@ -400,6 +400,21 @@ where
     Ok(())
 }
 
+/// Why one account may not answer an Approval, when it may not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ApprovalRefusal {
+    /// Refused: the Approval is in a Chat and the account is not its acting
+    /// User.
+    NotActing,
+    /// Refused: the Approval is in a Group and the account lacks `Post`.
+    NotWriter,
+    /// Refused: a Space management Approval belongs to the acting User or the
+    /// Bot's owner.
+    ManagementOnly,
+    /// Refused: the account cannot reach the Conversation or its Bot.
+    Unreachable,
+}
+
 impl State {
     /// Returns whether a Bot's first Local use for a User on one Computer was
     /// allowed.
@@ -435,6 +450,48 @@ impl State {
                 call.tool == tool && call.server == server && &call.arguments == arguments
             })
         })
+    }
+
+    /// Returns why one account may not answer an Approval, when it may not.
+    ///
+    /// This is the one authoritative answerability rule: `approval_decide`
+    /// maps a refusal to the error it has always reported, `approval_list`
+    /// filters its Chat cards with it, and `attention_list` offers only the
+    /// approvals it admits. A Chat Approval belongs to its acting User; a
+    /// Group Approval to a `Post` member, except a Space management Approval,
+    /// which only the acting User or the Bot's owner answers. Every answer
+    /// also needs the account's current access to the Conversation and its
+    /// Bot, so an access or membership change closes a card the record still
+    /// lists.
+    pub(crate) fn approval_refusal(
+        &self,
+        view: &ApprovalView,
+        account: Id,
+    ) -> Option<ApprovalRefusal> {
+        let management = view.reason == ApprovalReason::SpaceManagement;
+        let group = self.groups.contains_key(&view.chat);
+        if group {
+            if management {
+                if !self.may_answer_space_management(view.bot, view.acting, account) {
+                    return Some(ApprovalRefusal::ManagementOnly);
+                }
+            } else if !self
+                .group_role(view.chat, account)
+                .is_some_and(|role| role.includes(GroupRole::Post))
+            {
+                return Some(ApprovalRefusal::NotWriter);
+            }
+        } else if view.acting != account {
+            return Some(ApprovalRefusal::NotActing);
+        }
+        if management {
+            if !self.may_answer_space_management(view.bot, view.acting, account) {
+                return Some(ApprovalRefusal::Unreachable);
+            }
+        } else if !self.can_act_in_conversation(view.chat, view.bot, account) {
+            return Some(ApprovalRefusal::Unreachable);
+        }
+        None
     }
 
     /// Returns whether a run's User already allowed a screen action in it.
@@ -492,49 +549,51 @@ impl State {
         self.approvals
             .iter()
             .filter(|view| view.chat == conversation)
-            .filter(|view| {
-                self.runs.get(&view.run).is_some_and(|run| {
-                    run.status == RunStatus::Waiting && run.approval == Some(view.approval)
-                })
-            })
-            .map(|view| ApprovalAudienceView {
-                approval: view.approval,
-                conversation,
-                thread: self
-                    .runs
-                    .get(&view.run)
-                    .map(|run| self.run_thread_id(run).unwrap_or(run.message)),
-                bot: view.bot,
-                computer: view.computer,
-                subagent_title: view.subagent_title.clone(),
-                action: view.action,
-                tool: view.tool.clone(),
-                server: view.server,
-                arguments: Some(view.arguments.clone()),
-                summary: view.summary.clone(),
-                reason: view.reason,
-                review_reason: view.review_reason.clone(),
-                cautions: view.cautions.clone(),
-                lasting_scope: view.lasting_scope.clone(),
-                cwd: view.cwd.clone(),
-                waiting_on: view.acting,
-                decided: view.decided,
-                expires_at: view.expires_at,
-                expired: view.expired,
-                can_answer: (if view.reason == ApprovalReason::SpaceManagement {
-                    self.may_answer_space_management(view.bot, view.acting, account)
-                } else if self.groups.contains_key(&conversation) {
-                    self.group_role(conversation, account)
-                        .is_some_and(|role| role.includes(GroupRole::Post))
-                } else {
-                    view.acting == account
-                }) && view.decided.is_none()
-                    && !view.expired
-                    && self.runs.get(&view.run).is_some_and(|run| {
-                        run.status == RunStatus::Waiting && run.approval == Some(view.approval)
-                    }),
-            })
+            .filter_map(|view| self.approval_audience(view, account))
             .collect()
+    }
+
+    /// Returns the bounded projection of one Approval whose Run still waits.
+    ///
+    /// `can_answer` is decided by [`State::approval_refusal`], the one rule the
+    /// answering command, `approval_list`, and `attention_list` share. A
+    /// reader who cannot act in the Conversation or whose access to the Bot
+    /// changed reads the card without an answer.
+    #[must_use]
+    pub(crate) fn approval_audience(
+        &self,
+        view: &ApprovalView,
+        account: Id,
+    ) -> Option<ApprovalAudienceView> {
+        let run = self.runs.get(&view.run)?;
+        if run.status != RunStatus::Waiting || run.approval != Some(view.approval) {
+            return None;
+        }
+        Some(ApprovalAudienceView {
+            approval: view.approval,
+            conversation: view.chat,
+            thread: Some(self.run_thread_id(run).unwrap_or(run.message)),
+            bot: view.bot,
+            computer: view.computer,
+            subagent_title: view.subagent_title.clone(),
+            action: view.action,
+            tool: view.tool.clone(),
+            server: view.server,
+            arguments: Some(view.arguments.clone()),
+            summary: view.summary.clone(),
+            reason: view.reason,
+            review_reason: view.review_reason.clone(),
+            cautions: view.cautions.clone(),
+            lasting_scope: view.lasting_scope.clone(),
+            cwd: view.cwd.clone(),
+            waiting_on: view.acting,
+            decided: view.decided,
+            expires_at: view.expires_at,
+            expired: view.expired,
+            can_answer: self.approval_refusal(view, account).is_none()
+                && view.decided.is_none()
+                && !view.expired,
+        })
     }
 
     /// Returns the rules of one Bot.

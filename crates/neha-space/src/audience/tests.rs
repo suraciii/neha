@@ -622,7 +622,9 @@ fn reference_rule(kind: EventKind) -> Kind {
         EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired => {
             Kind::ApprovalStream
         }
-        EventKind::QuestionDecided | EventKind::QuestionExpired => Kind::QuestionTerminal,
+        EventKind::QuestionRequested | EventKind::QuestionDecided | EventKind::QuestionExpired => {
+            Kind::QuestionReaders
+        }
         EventKind::MemoryAdded | EventKind::MemoryAnswered | EventKind::RuleAdded => {
             Kind::BotRestricted
         }
@@ -652,7 +654,6 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::VaultUsed
         | EventKind::VaultUpdated
         | EventKind::ScreenControl
-        | EventKind::QuestionRequested
         | EventKind::StandingWorkAdded
         | EventKind::StandingWorkUpdated
         | EventKind::StandingWorkRemoved

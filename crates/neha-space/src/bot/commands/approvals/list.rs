@@ -14,7 +14,9 @@ pub(crate) fn approval_cards_in(
         .approvals_visible_in(group, account)
         .into_iter()
         .map(|audience| {
-            if audience.waiting_on == account {
+            // A full card is answerable: a reader who lost access reads the
+            // bounded projection instead, where `can_answer` says so.
+            if audience.waiting_on == account && audience.can_answer {
                 state
                     .approval(audience.approval)
                     .map(|view| {

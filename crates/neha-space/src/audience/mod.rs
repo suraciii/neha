@@ -225,8 +225,8 @@ pub(crate) enum Kind {
     ConversationStream,
     /// An Approval follows its Conversation, redacted for non-actors.
     ApprovalStream,
-    /// A terminal Question reaches its Conversation's readers.
-    QuestionTerminal,
+    /// A Question or its terminal outcome reaches its Conversation's readers.
+    QuestionReaders,
     /// A Run's own stream: the Acting User, while the Conversation is readable.
     RunStream,
     /// Page content follows the Page's own ACL.
@@ -321,7 +321,9 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired => {
             Kind::ApprovalStream
         }
-        EventKind::QuestionDecided | EventKind::QuestionExpired => Kind::QuestionTerminal,
+        EventKind::QuestionRequested | EventKind::QuestionDecided | EventKind::QuestionExpired => {
+            Kind::QuestionReaders
+        }
         EventKind::MemoryAdded | EventKind::MemoryAnswered | EventKind::RuleAdded => {
             Kind::BotRestricted
         }
@@ -353,7 +355,6 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         | EventKind::VaultUsed
         | EventKind::VaultUpdated
         | EventKind::ScreenControl
-        | EventKind::QuestionRequested
         | EventKind::StandingWorkAdded
         | EventKind::StandingWorkUpdated
         | EventKind::StandingWorkRemoved
@@ -1469,7 +1470,7 @@ pub(crate) fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool 
             // reveal a Run's work through a readable Chat.
             gates(account, event, view)
         }
-        Kind::QuestionTerminal => conversation_of_event(event, view).is_some_and(|conversation| {
+        Kind::QuestionReaders => conversation_of_event(event, view).is_some_and(|conversation| {
             if view.known_groups.contains(&conversation) {
                 view.readable_groups.contains(&conversation)
             } else {
@@ -1595,7 +1596,7 @@ fn gates(account: Id, event: &Event, view: &Visibility) -> bool {
     if view.readable_chats_known
         && !matches!(
             event.kind,
-            EventKind::QuestionDecided | EventKind::QuestionExpired
+            EventKind::QuestionRequested | EventKind::QuestionDecided | EventKind::QuestionExpired
         )
         && let Some(run) = event_id(event, "run")
         && !view.readable_runs.contains(&run)

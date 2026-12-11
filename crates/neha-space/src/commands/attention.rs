@@ -6,7 +6,7 @@
 //! an item as soon as the record applies it.
 //!
 //! Permission rules stay owned where they already live: Approvals use
-//! [`State::approvals_visible_in`] and [`State::approvals_for`], Questions use
+//! [`State::approval_refusal`] and [`State::approval_audience`], Questions use
 //! [`State::question_refusal`], credential requests use
 //! [`State::credential_refusal`] beside [`State::vault_requests_for`], and
 //! takeover requests use [`State::takeover_refusal`]. This module only joins
@@ -44,43 +44,43 @@ pub(crate) fn attention_list(state: &State, account: Id) -> AttentionListResult 
 }
 
 /// Adds every answerable Approval in a Chat and in a readable Group.
+///
+/// One pass over the record's approvals keeps the projection linear in their
+/// number; `approval_audience` and `approval_refusal` are the same authority
+/// `approval_decide` and `approval_list` read, so a card the account may no
+/// longer answer (lost Bot access, a removed Group Bot, a lowered role) never
+/// enters the list.
 fn approvals(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
-    // A Chat keeps its one User's Approval, and an own Group Approval arrives
-    // here too; `approval_list` reads the same set. The Group scan below keeps
-    // only Group Conversations, so the two loops never duplicate a card.
-    for view in state.approvals_for(account, None) {
-        if !state.chats.contains_key(&view.chat) {
+    for view in &state.approvals {
+        let group = state.groups.contains_key(&view.chat);
+        if !group && !state.chats.contains_key(&view.chat) {
             continue;
         }
-        if view.expired || view.decided.is_some() {
+        if group && state.reads_group(view.chat, account).is_none() {
             continue;
         }
+        let Some(audience) = state.approval_audience(view, account) else {
+            continue;
+        };
+        if !audience.can_answer {
+            continue;
+        }
+        let card = if !group || view.acting == account {
+            let mut view = view.clone();
+            view.thread = audience.thread;
+            ApprovalCard::Full(full_card(&view))
+        } else {
+            ApprovalCard::Audience(audience)
+        };
         items.push(approval_item(
             view,
-            ApprovalCard::Full(full_card(view)),
-            AttentionConversationKind::Chat,
-        ));
-    }
-    for group in &state.group_order {
-        if state.reads_group(*group, account).is_none() {
-            continue;
-        }
-        for audience in state.approvals_visible_in(*group, account) {
-            if !audience.can_answer {
-                continue;
-            }
-            let Some(view) = state.approval(audience.approval) else {
-                continue;
-            };
-            let card = if audience.waiting_on == account {
-                let mut view = view.clone();
-                view.thread = audience.thread;
-                ApprovalCard::Full(full_card(&view))
+            card,
+            if group {
+                AttentionConversationKind::Group
             } else {
-                ApprovalCard::Audience(audience.clone())
-            };
-            items.push(approval_item(view, card, AttentionConversationKind::Group));
-        }
+                AttentionConversationKind::Chat
+            },
+        ));
     }
 }
 
@@ -167,6 +167,9 @@ fn takeovers(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
         let Some(wait) = &run.waiting else {
             continue;
         };
+        if run.status != RunStatus::Waiting {
+            continue;
+        }
         if wait.reason != RunWaitReason::Takeover || wait.answer == Some(TakeoverAnswer::NotNow) {
             continue;
         }
@@ -312,7 +315,7 @@ fn created_at(id: Id) -> Timestamp {
 
 #[cfg(test)]
 mod tests {
-    use neha::record::{Author, Event, EventKind, KIND_VERSION};
+    use neha::record::{Author, Event, EventKind, KIND_VERSION, RunStatus};
     use neha::seq::Seq;
 
     use super::*;
@@ -452,10 +455,16 @@ mod tests {
         }
 
         fn apply(&mut self, kind: EventKind, author: Author, data: serde_json::Value) {
-            let acting = match author {
-                Author::Bot(_) => self.owner,
-                Author::User(_) => self.owner,
-            };
+            self.apply_acted(kind, author, self.owner, data);
+        }
+
+        fn apply_acted(
+            &mut self,
+            kind: EventKind,
+            author: Author,
+            acting: Id,
+            data: serde_json::Value,
+        ) {
             self.state
                 .apply(&acted_event(kind, author, acting, data, self.seq))
                 .unwrap();
@@ -602,6 +611,11 @@ mod tests {
         let items = fixture.items(fixture.owner);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].kind, AttentionKind::Takeover);
+        // A Run that is no longer Waiting cannot be answered, whatever its
+        // last recorded wait says.
+        fixture.state.runs.get_mut(&fixture.run).unwrap().status = RunStatus::Running;
+        assert!(fixture.ids(fixture.owner).is_empty(), "not waiting");
+        fixture.state.runs.get_mut(&fixture.run).unwrap().status = RunStatus::Waiting;
         assert_eq!(items[0].id, takeover);
         assert_eq!(items[0].waiting_on, fixture.owner);
         assert!(items[0].wait.is_some());
@@ -619,5 +633,168 @@ mod tests {
             }),
         );
         assert!(fixture.ids(fixture.owner).is_empty(), "declined");
+    }
+    /// The approval JSON one Run asks with, at the step every fixture uses.
+    fn approval_json(chat: Id, bot: Id, acting: Id, run: Id, computer: Id) -> serde_json::Value {
+        serde_json::json!({
+            "approval": Id::new(),
+            "run": run,
+            "bot": bot,
+            "computer": computer,
+            "chat": chat,
+            "acting": acting,
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "call-1",
+            "tool": "shell",
+            "arguments": {"command": "true"},
+            "summary": "shell: true",
+            "reason": "rule",
+            "rule": null,
+            "lasting_scope": null,
+            "cautions": [],
+        })
+    }
+
+    fn run_started_data(chat: Id, bot: Id, run: Id) -> serde_json::Value {
+        serde_json::json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": Id::new(),
+            "message": Id::new(),
+        })
+    }
+
+    #[test]
+    fn losing_bot_access_drops_a_chat_approval_while_its_run_still_waits() {
+        let mut fixture = Fixture::new();
+        // The owner shares the Bot with the second User, who opens their own
+        // Chat and starts a Run there.
+        fixture.apply(
+            EventKind::BotAccessChanged,
+            Author::User(fixture.owner),
+            serde_json::json!({"bot": fixture.bot,
+                "access": {"kind": "named", "users": [fixture.other]}}),
+        );
+        let other_chat = Id::new();
+        let other_run = Id::new();
+        fixture.apply(
+            EventKind::ChatCreated,
+            Author::User(fixture.other),
+            serde_json::json!({"chat": other_chat, "owner": fixture.other, "bot": fixture.bot}),
+        );
+        fixture.apply_acted(
+            EventKind::RunStarted,
+            Author::Bot(fixture.bot),
+            fixture.other,
+            run_started_data(other_chat, fixture.bot, other_run),
+        );
+        let approval = approval_json(
+            other_chat,
+            fixture.bot,
+            fixture.other,
+            other_run,
+            fixture.computer,
+        );
+        let approval_id = Id::new();
+        let mut approval = approval;
+        approval["approval"] = json_id_value(approval_id);
+        fixture.apply_acted(
+            EventKind::ApprovalRequested,
+            Author::Bot(fixture.bot),
+            fixture.other,
+            approval,
+        );
+        assert_eq!(fixture.ids(fixture.other), vec![approval_id]);
+
+        // Revoking the share closes the answer without ending the Run.
+        fixture.apply(
+            EventKind::BotAccessChanged,
+            Author::User(fixture.owner),
+            serde_json::json!({"bot": fixture.bot, "access": {"kind": "owner_only"}}),
+        );
+        assert_eq!(
+            fixture.state.runs.get(&other_run).map(|run| run.status),
+            Some(RunStatus::Waiting),
+            "the Run still waits; only access changed"
+        );
+        assert!(
+            fixture.ids(fixture.other).is_empty(),
+            "an approval the account can no longer answer leaves the list"
+        );
+    }
+
+    #[test]
+    fn removing_the_group_bot_drops_group_waits_while_their_runs_still_wait() {
+        let mut fixture = Fixture::new();
+        let group = Id::new();
+        fixture.apply(
+            EventKind::GroupCreated,
+            Author::User(fixture.owner),
+            serde_json::json!({"group": group, "owner": fixture.owner, "name": "Work"}),
+        );
+        fixture.apply(
+            EventKind::GroupGrantSet,
+            Author::User(fixture.owner),
+            serde_json::json!({"group": group,
+                "principal": {"kind": "bot", "id": fixture.bot},
+                "role": "post"}),
+        );
+        fixture.apply(
+            EventKind::GroupGrantSet,
+            Author::User(fixture.owner),
+            serde_json::json!({"group": group,
+                "principal": {"kind": "user", "id": fixture.other},
+                "role": "post"}),
+        );
+        let run = Id::new();
+        fixture.apply_acted(
+            EventKind::RunStarted,
+            Author::Bot(fixture.bot),
+            fixture.other,
+            run_started_data(group, fixture.bot, run),
+        );
+        let approval_id = Id::new();
+        let mut approval = approval_json(group, fixture.bot, fixture.other, run, fixture.computer);
+        approval["approval"] = json_id_value(approval_id);
+        fixture.apply_acted(
+            EventKind::ApprovalRequested,
+            Author::Bot(fixture.bot),
+            fixture.other,
+            approval,
+        );
+        assert_eq!(fixture.ids(fixture.other), vec![approval_id]);
+        assert_eq!(fixture.ids(fixture.owner), vec![approval_id]);
+
+        // The event-only removal a Group grant change makes. The command also
+        // ends the Bot's Runs; this proves the list itself reads the grant.
+        fixture.apply(
+            EventKind::GroupGrantRevoked,
+            Author::User(fixture.owner),
+            serde_json::json!({"group": group, "principal": {"kind": "bot", "id": fixture.bot}}),
+        );
+        assert_eq!(
+            fixture.state.runs.get(&run).map(|run| run.status),
+            Some(RunStatus::Waiting),
+            "the Run still waits; only the Bot's grant changed"
+        );
+        assert!(fixture.ids(fixture.other).is_empty());
+        assert!(fixture.ids(fixture.owner).is_empty());
+
+        // Granting it again restores the wait.
+        fixture.apply(
+            EventKind::GroupGrantSet,
+            Author::User(fixture.owner),
+            serde_json::json!({"group": group,
+                "principal": {"kind": "bot", "id": fixture.bot},
+                "role": "post"}),
+        );
+        assert_eq!(fixture.ids(fixture.other), vec![approval_id]);
+    }
+
+    fn json_id_value(id: Id) -> serde_json::Value {
+        serde_json::to_value(id).unwrap()
     }
 }
