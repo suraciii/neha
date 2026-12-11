@@ -354,7 +354,12 @@ async fn the_credentials_offered_at_request_must_hold() {
             json!({"email": "next@example.com", "password": PASSWORD}),
         )
         .await;
-    refusal(missing, StatusCode::BAD_REQUEST, "invalid_email_code").await;
+    refusal(
+        missing,
+        StatusCode::BAD_REQUEST,
+        "invalid_authenticator_code",
+    )
+    .await;
 
     let wrong_code = fixture
         .post(
@@ -364,7 +369,12 @@ async fn the_credentials_offered_at_request_must_hold() {
             json!({"email": "next@example.com", "password": PASSWORD, "totp": "12345"}),
         )
         .await;
-    refusal(wrong_code, StatusCode::BAD_REQUEST, "invalid_email_code").await;
+    refusal(
+        wrong_code,
+        StatusCode::BAD_REQUEST,
+        "invalid_authenticator_code",
+    )
+    .await;
 
     // Both factors hold, so a deployment without email delivery moves the
     // address at once even though the Account was never verified.
@@ -396,7 +406,12 @@ async fn the_credentials_offered_at_request_must_hold() {
             }),
         )
         .await;
-    refusal(reused, StatusCode::BAD_REQUEST, "invalid_email_code").await;
+    refusal(
+        reused,
+        StatusCode::BAD_REQUEST,
+        "invalid_authenticator_code",
+    )
+    .await;
 
     // The five attempts above consumed the Account's bounded budget, so the
     // next request is refused before any proof work.

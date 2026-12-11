@@ -883,6 +883,9 @@ pub enum HostingError {
     /// The current password offered for a credential change does not match.
     #[error("the current password is not correct")]
     InvalidCurrentPassword,
+    /// The Authenticator code offered for an Account change is missing, wrong, or already used.
+    #[error("the authenticator code is not correct")]
+    InvalidAuthenticatorCode,
     /// The requested email address belongs to another Account.
     #[error("that email is already registered")]
     EmailTaken,

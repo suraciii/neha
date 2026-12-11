@@ -462,6 +462,11 @@ impl From<HostingError> for HostApiError {
             }
             HostingError::PasswordTooShort => Self::password_too_short(),
             HostingError::InvalidCurrentPassword => Self::invalid_current_password(),
+            HostingError::InvalidAuthenticatorCode => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid_authenticator_code",
+                message: "the authenticator code is not correct".to_owned(),
+            },
             HostingError::Host(super::HostError::InvalidEmail) => Self::invalid_email(),
             HostingError::Host(super::HostError::InvalidUsername(message)) => {
                 Self::invalid_username(message)

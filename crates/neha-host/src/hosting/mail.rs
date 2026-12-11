@@ -42,13 +42,20 @@ pub(crate) fn build_http_client() -> reqwest::Result<reqwest::Client> {
 /// Why one delivery attempt sequence failed.
 pub(crate) enum MailFailure {
     /// No answered reply arrived: DNS, connect, TLS, timeout, or local setup.
-    Transport(String),
+    Transport {
+        /// A one-line diagnostic.
+        detail: String,
+        /// Whether retrying the same message could succeed.
+        transient: bool,
+    },
     /// The gateway answered a non-2xx status, or the relay a negative reply.
     Status {
         /// The answered HTTP status or SMTP reply code.
         status: u16,
         /// A one-line diagnostic, with the status repeated for self-contained logs.
         detail: String,
+        /// Whether the protocol treats this status as transient (HTTP 5xx, SMTP 4xx).
+        transient: bool,
     },
 }
 
@@ -56,7 +63,7 @@ impl MailFailure {
     /// The answered status or reply code, or `None` when none arrived.
     pub(crate) fn status(&self) -> Option<u16> {
         match self {
-            Self::Transport(_) => None,
+            Self::Transport { .. } => None,
             Self::Status { status, .. } => Some(*status),
         }
     }
@@ -64,15 +71,14 @@ impl MailFailure {
     /// The diagnostic fit for a log line or an Operator's test answer.
     pub(crate) fn detail(&self) -> &str {
         match self {
-            Self::Transport(detail) | Self::Status { detail, .. } => detail,
+            Self::Transport { detail, .. } | Self::Status { detail, .. } => detail,
         }
     }
 
     /// Returns whether retrying the same message could succeed.
     fn is_transient(&self) -> bool {
         match self {
-            Self::Transport(_) => true,
-            Self::Status { status, .. } => (500..=599).contains(status),
+            Self::Transport { transient, .. } | Self::Status { transient, .. } => *transient,
         }
     }
 }
@@ -116,9 +122,10 @@ impl std::error::Error for MailTestError {}
 
 /// Delivers one rendered message and retries a transient failure once.
 ///
-/// A transport failure or a 5xx answer is retried once after a short delay; a
-/// 3xx or 4xx answer is terminal. The caller owns logging, so the same failure
-/// is recorded exactly once whichever path raised it.
+/// A network transport failure or a transient protocol reply (HTTP 5xx, SMTP
+/// 4xx) is retried once after a short delay; terminal replies (HTTP 3xx/4xx,
+/// SMTP 5xx) and local setup errors are not retried. The caller owns logging,
+/// so the same failure is recorded exactly once whichever path raised it.
 pub(crate) async fn deliver(
     http: &reqwest::Client,
     mailer: &super::Mailer,
@@ -177,19 +184,21 @@ async fn deliver_http(
             Some(MailFailure::Status {
                 status,
                 detail: truncate_detail(&detail),
+                transient: (500..=599).contains(&status),
             })
         }
-        Err(error) => Some(MailFailure::Transport(clean_detail(
-            &error.without_url().to_string(),
-        ))),
+        Err(error) => Some(MailFailure::Transport {
+            detail: clean_detail(&error.without_url().to_string()),
+            transient: true,
+        }),
     }
 }
 
 /// Sends one rendered message through the parsed relay.
 ///
-/// A relay reply keeps the gateway's shape: a 5xx answer is retried once, a 4xx
-/// answer is terminal under the deployment's retry rule, and a connection,
-/// DNS, or TLS error is a transport failure. Building the transport and the
+/// Follows RFC 5321 retry semantics: a transient 4xx deferral or a connection,
+/// DNS, or TLS failure is retried once; a permanent 5xx rejection or local
+/// message/transport setup error is terminal. Building the transport and the
 /// message first keeps a configuration error out of the wire conversation.
 async fn deliver_smtp(
     relay: &SmtpUrl,
@@ -199,11 +208,21 @@ async fn deliver_smtp(
 ) -> Option<MailFailure> {
     let envelope = match smtp_message(from, to, message) {
         Ok(envelope) => envelope,
-        Err(detail) => return Some(MailFailure::Transport(detail)),
+        Err(detail) => {
+            return Some(MailFailure::Transport {
+                detail,
+                transient: false,
+            });
+        }
     };
     let transport = match smtp_transport(relay) {
         Ok(transport) => transport,
-        Err(detail) => return Some(MailFailure::Transport(detail)),
+        Err(detail) => {
+            return Some(MailFailure::Transport {
+                detail,
+                transient: false,
+            });
+        }
     };
     let result = transport.send(envelope).await;
     // One delivery owns its transport: close the pooled connection so the relay
@@ -288,20 +307,21 @@ fn smtp_tls_parameters(host: &str) -> Result<TlsParameters, String> {
 /// credentials, or the recipient.
 fn smtp_failure(error: &SmtpError) -> MailFailure {
     let Some(code) = error.status() else {
-        return MailFailure::Transport(format!(
-            "the mail relay could not be reached ({})",
-            smtp_failure_class(error)
-        ));
+        return MailFailure::Transport {
+            detail: format!(
+                "the mail relay could not be reached ({})",
+                smtp_failure_class(error)
+            ),
+            transient: true,
+        };
     };
     let status = u16::from(code);
-    let outcome = if error.is_transient() {
-        "deferred"
-    } else {
-        "rejected"
-    };
+    let transient = error.is_transient();
+    let outcome = if transient { "deferred" } else { "rejected" };
     MailFailure::Status {
         status,
         detail: format!("mail relay {outcome} the message with SMTP {status}"),
+        transient,
     }
 }
 

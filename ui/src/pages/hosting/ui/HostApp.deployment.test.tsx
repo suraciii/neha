@@ -111,6 +111,7 @@ function mockHostApi(options: {
   consumed?: boolean;
   emailVerification?: boolean;
   initialCredit?: boolean;
+  emailVerificationRequestFailures?: number;
   emailVerificationFailures?: number;
   passwordRequestStatus?: number;
   passwordResetGate?: Promise<void>;
@@ -253,6 +254,7 @@ function mockHostApi(options: {
   > = {};
   let members = options.spaceMembers ?? [];
   let spaceInvitations = options.spaceInvitations ?? [];
+  let emailVerificationRequestFailures = options.emailVerificationRequestFailures ?? 0;
   let emailVerificationFailures = options.emailVerificationFailures ?? 0;
   const spaceInviteAcceptStatuses = [...(options.spaceInviteAcceptStatuses ?? [])];
   const spaceLeaveImpactStatuses = [...(options.spaceLeaveImpactStatuses ?? [])];
@@ -271,7 +273,16 @@ function mockHostApi(options: {
       });
     }
     if (path === "/api/host/login") return answer(options.loginAccount);
-    if (path === "/api/host/email/verify/request") return answer({ sent: true });
+    if (path === "/api/host/email/verify/request") {
+      if (emailVerificationRequestFailures > 0) {
+        emailVerificationRequestFailures -= 1;
+        return new Response(
+          JSON.stringify({ code: "invalid_argument", message: "the email could not be sent" }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
+      return answer({ sent: true });
+    }
     if (path === "/api/host/email/verify") {
       if (emailVerificationFailures > 0) {
         emailVerificationFailures -= 1;
@@ -1697,6 +1708,36 @@ describe("HostApp email verification", () => {
     expect(view.container.textContent).toContain(
       "Verify your email to reset your password and claim your initial Deployment credit.",
     );
+  });
+
+  it("does not start the verification cooldown when sending the code fails", async () => {
+    const fetchSpy = mockHostApi({
+      account: unverified,
+      quota: 1,
+      emailVerification: true,
+      emailVerificationRequestFailures: 1,
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Verify your email" })).toBeTruthy(),
+    );
+    const send = required(buttonByText(view.container, "Send code"), "the Send code action");
+    flush(() => fireEvent.click(send));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("The code could not be sent. Try again."),
+    );
+
+    const retry = required(buttonByText(view.container, "Send code"), "the Send code retry action");
+    expect(retry.disabled).toBe(false);
+    flush(() => fireEvent.click(retry));
+    await waitFor(() =>
+      expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeTruthy(),
+    );
+    expect(
+      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/email/verify/request")
+        .length,
+    ).toBe(2);
   });
 
   it("reminds an unverified Operator to verify the email on the admin page", async () => {

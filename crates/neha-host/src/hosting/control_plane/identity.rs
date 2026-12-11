@@ -1340,7 +1340,7 @@ impl ControlPlane {
             self.confirm_current_password(account.id, password).await?;
         }
         if self.has_authenticator(account.id).await? {
-            let totp = totp.ok_or_else(Self::invalid_email_code)?;
+            let totp = totp.ok_or(HostingError::InvalidAuthenticatorCode)?;
             self.confirm_authenticator_step(account.id, totp).await?;
         }
         // Only a caller who passed every factor learns who owns the address.
