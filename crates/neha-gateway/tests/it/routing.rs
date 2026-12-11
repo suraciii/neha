@@ -1,8 +1,10 @@
 //! Routing, signing, replay, cache, and cold-Space behavior through real TCP.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -10,9 +12,15 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::Response;
+use futures_util::StreamExt as _;
 use neha::cluster::GatewaySignature;
 use neha::id::Id;
 use neha_gateway::{ClusterSnapshot, SpacePlacement};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::protocol::{Message as ClientMessage, Role};
 
 use crate::support::*;
 
@@ -159,20 +167,39 @@ async fn a_forged_owner_address_is_never_contacted() {
             .into_response()
     }))
     .await;
-    let snapshot = snapshot(
+    let new_requests = Arc::new(Mutex::new(Vec::new()));
+    let new_state = Arc::clone(&new_requests);
+    let new_owner = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&new_state);
+        async move {
+            record(&state, request).await;
+            (StatusCode::OK, "new owner")
+        }
+    }))
+    .await;
+    let id: Id = SPACE.parse().unwrap();
+    let initial = snapshot(
         vec![node(owner.addr, false)],
-        vec![placement(SPACE.parse().unwrap(), Some(owner.addr))],
+        vec![placement(id, Some(owner.addr))],
     );
-    let (gateway, _directory, _roots) = gateway(vec![], snapshot).await;
+    let (gateway, directory, _roots) = gateway(vec![], initial).await;
+    gateway.set_misdirected_refresh_cooldown_for_test(Duration::ZERO);
+    // The owner has already lost the Space, so it answers before the routing
+    // snapshot catches up. The forged address is never a live Pod.
+    directory.set(snapshot(
+        vec![node(owner.addr, false), node(new_owner.addr, false)],
+        vec![placement(id, Some(new_owner.addr))],
+    ));
     let response = reqwest::Client::new()
         .get(format!("http://{}/api/me", gateway.addr))
         .header("host", "space.neha.example")
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
-    assert!(response.headers().get(OWNER_HEADER).is_none());
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "new owner");
     assert!(evil_requests.lock().unwrap().is_empty());
+    assert_eq!(new_requests.lock().unwrap().len(), 1);
     gateway.shutdown().await;
 }
 
@@ -763,7 +790,7 @@ async fn a_connection_retry_keeps_the_single_421_retry() {
     assert_eq!(
         directory.reads(),
         reads + 1,
-        "the 421 path must not refresh"
+        "a 421 naming a live Pod is the zero-read fast path"
     );
     assert_eq!(middle_requests.lock().unwrap().len(), 1);
     assert_eq!(final_requests.lock().unwrap().len(), 1);
@@ -778,27 +805,42 @@ async fn a_connection_retry_does_not_replay_a_forged_421_owner() {
         let state = Arc::clone(&final_state);
         async move {
             record(&state, request).await;
-            StatusCode::OK
+            (StatusCode::OK, "final owner")
         }
-    }))
-    .await;
-    let middle = server(Router::new().fallback(|request: Request<Body>| async move {
-        let _ = request;
-        misdirected("127.0.0.1:9")
     }))
     .await;
     let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead_addr = dead.local_addr().unwrap();
     drop(dead);
-    let id = SPACE.parse().unwrap();
-    let nodes = vec![
-        node(dead_addr, false),
-        node(middle.addr, false),
-        node(final_owner.addr, false),
-    ];
-    let initial = snapshot(nodes.clone(), vec![placement(id, Some(dead_addr))]);
+    let id: Id = SPACE.parse().unwrap();
+    let initial = snapshot(
+        vec![node(dead_addr, false)],
+        vec![placement(id, Some(dead_addr))],
+    );
     let (gateway, directory, _roots) = gateway(Vec::new(), initial).await;
-    directory.set(snapshot(nodes, vec![placement(id, Some(middle.addr))]));
+    gateway.set_misdirected_refresh_cooldown_for_test(Duration::ZERO);
+
+    // The Pod that answers the replayed request has already lost the Space and
+    // reports a forged owner; the directory knows the real new owner.
+    let directory_for_middle = Arc::clone(&directory);
+    let replacement = snapshot(
+        vec![node(final_owner.addr, false)],
+        vec![placement(id, Some(final_owner.addr))],
+    );
+    let middle = server(Router::new().fallback(move |request: Request<Body>| {
+        let directory = Arc::clone(&directory_for_middle);
+        let replacement = replacement.clone();
+        async move {
+            let _ = request;
+            directory.set(replacement);
+            misdirected("127.0.0.1:9")
+        }
+    }))
+    .await;
+    directory.set(snapshot(
+        vec![node(middle.addr, false)],
+        vec![placement(id, Some(middle.addr))],
+    ));
     let reads = directory.reads();
 
     let response = reqwest::Client::new()
@@ -807,13 +849,18 @@ async fn a_connection_retry_does_not_replay_a_forged_421_owner() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "final owner");
     assert_eq!(
         directory.reads(),
-        reads + 1,
-        "the 421 path must not refresh"
+        reads + 2,
+        "one read re-routes the dead owner, one read resolves the forged 421"
     );
-    assert!(final_requests.lock().unwrap().is_empty());
+    {
+        let requests = final_requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].target, "/api/me");
+    }
     gateway.shutdown().await;
 }
 
@@ -1468,4 +1515,451 @@ async fn active_streaming_uploads_and_responses_outlive_the_response_header_time
     assert_eq!(download.status(), StatusCode::OK);
     assert_eq!(download.text().await.unwrap(), "chunk-".repeat(9));
     gateway.shutdown().await;
+}
+
+/// A Space handover makes every request to the old Pod misdirect. The Gateway
+/// shares one directory read across the storm and reroutes each request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_misdirected_storm_shares_one_refresh_and_keeps_rerouting() {
+    let stale_requests = Arc::new(AtomicUsize::new(0));
+    let stale_state = Arc::clone(&stale_requests);
+    let stale = server(Router::new().fallback(move |request: Request<Body>| {
+        let requests = Arc::clone(&stale_state);
+        async move {
+            let _ = request;
+            requests.fetch_add(1, Ordering::SeqCst);
+            StatusCode::MISDIRECTED_REQUEST.into_response()
+        }
+    }))
+    .await;
+    let live_requests = Arc::new(Mutex::new(Vec::new()));
+    let live_state = Arc::clone(&live_requests);
+    let live = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&live_state);
+        async move {
+            let recorded = record(&state, request).await;
+            if recorded.target.ends_with("/wake") {
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                (StatusCode::OK, "live").into_response()
+            }
+        }
+    }))
+    .await;
+    let id: Id = SPACE.parse().unwrap();
+    let initial = snapshot(
+        vec![node(stale.addr, false), node(live.addr, false)],
+        vec![placement(id, Some(stale.addr))],
+    );
+    let (gateway, directory, _roots) = gateway(vec![], initial).await;
+    gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
+    let reads = directory.reads();
+    let client = reqwest::Client::new();
+
+    let responses = futures_util::future::join_all((0..4).map(|_| {
+        client
+            .get(format!("http://{}/api/me", gateway.addr))
+            .header("host", "space.neha.example")
+            .send()
+    }))
+    .await;
+    for response in responses {
+        let response = response.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), "live");
+    }
+
+    assert_eq!(
+        stale_requests.load(Ordering::SeqCst),
+        4,
+        "every request reached the stale owner first"
+    );
+    assert_eq!(
+        directory.reads(),
+        reads + 1,
+        "a 421 storm shares one directory read"
+    );
+    gateway.shutdown().await;
+}
+
+/// A draining Pod answers a cold wake with `421`; the Gateway wakes another
+/// node and forwards the request there instead of failing it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_wake_that_misdirects_retries_another_node() {
+    let first_selected = Arc::new(AtomicBool::new(false));
+    let second_selected = Arc::new(AtomicBool::new(false));
+    let first_state = Arc::clone(&first_selected);
+    let first = server(Router::new().fallback(move |request: Request<Body>| {
+        let selected = Arc::clone(&first_state);
+        async move {
+            if request.uri().path().ends_with("/wake") && selected.load(Ordering::SeqCst) {
+                StatusCode::MISDIRECTED_REQUEST.into_response()
+            } else {
+                (StatusCode::OK, "first space").into_response()
+            }
+        }
+    }))
+    .await;
+    let second_state = Arc::clone(&second_selected);
+    let second = server(Router::new().fallback(move |request: Request<Body>| {
+        let selected = Arc::clone(&second_state);
+        async move {
+            if request.uri().path().ends_with("/wake") && selected.load(Ordering::SeqCst) {
+                StatusCode::MISDIRECTED_REQUEST.into_response()
+            } else {
+                (StatusCode::OK, "second space").into_response()
+            }
+        }
+    }))
+    .await;
+    let nodes = vec![node(first.addr, false), node(second.addr, false)];
+    let selected = neha_gateway::rendezvous::select(SPACE, &nodes)
+        .unwrap()
+        .addr;
+    if selected == first.addr {
+        first_selected.store(true, Ordering::SeqCst);
+    } else {
+        second_selected.store(true, Ordering::SeqCst);
+    }
+    let id: Id = SPACE.parse().unwrap();
+    let (gateway, _directory, _roots) =
+        gateway(vec![], snapshot(nodes, vec![placement(id, None)])).await;
+
+    let response = reqwest::Client::new()
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let expected = if selected == first.addr {
+        "second space"
+    } else {
+        "first space"
+    };
+    assert_eq!(response.text().await.unwrap(), expected);
+    gateway.shutdown().await;
+}
+
+/// A Host Pod roll leaves its old address refusing connections for a moment.
+/// A bodyless, idempotent root request must be retried once; a request with a
+/// body must fail at once instead of being replayed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_connect_failure_retries_only_a_replayable_request() {
+    let root = server(Router::new().fallback(|| async { "root" })).await;
+    let root_addr: SocketAddr = root.addr;
+    let (gateway, _directory, mut roots) =
+        gateway(vec![root], snapshot(Vec::new(), Vec::new())).await;
+    // Stop the Host listener and wait until its address refuses connections.
+    drop(roots.remove(0));
+    let reservation = loop {
+        match TcpListener::bind(root_addr).await {
+            Ok(listener) => break listener,
+            Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
+        }
+    };
+    drop(reservation);
+
+    gateway.set_root_connect_retry_delay_for_test(Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    let status = reqwest::Client::new()
+        .get(format!("http://{}/", gateway.addr))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(
+        started.elapsed() >= Duration::from_millis(250),
+        "a refused root connection must wait for the one connect retry"
+    );
+
+    // A body means the first attempt may have reached the Host: never replay.
+    gateway.set_root_connect_retry_delay_for_test(Duration::from_secs(10));
+    let started = std::time::Instant::now();
+    let status = reqwest::Client::new()
+        .post(format!("http://{}/api/host", gateway.addr))
+        .header("host", DOMAIN)
+        .body("payload")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "a request with a body must not be replayed"
+    );
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn readyz_reports_draining_while_healthz_stays_ok() {
+    let (gateway, _directory, _roots) = gateway(vec![], snapshot(Vec::new(), Vec::new())).await;
+    let client = reqwest::Client::new();
+    let gateway_addr = gateway.addr;
+    let ready = move |path: &'static str| {
+        let client = client.clone();
+        async move {
+            client
+                .get(format!("http://{gateway_addr}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    assert_eq!(ready("/readyz").await, StatusCode::OK);
+    gateway.begin_draining_for_test();
+    assert_eq!(
+        ready("/readyz").await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a draining Gateway must fail its readiness probe"
+    );
+    assert_eq!(
+        ready("/healthz").await,
+        StatusCode::OK,
+        "the liveness probe keeps answering while draining"
+    );
+    gateway.shutdown().await;
+}
+
+/// Shutting the Gateway down must tell every tunnelled client to reconnect to
+/// the replacement with the standard `1012` code before the listener exits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_websocket_tunnel_receives_1012_on_shutdown() {
+    let backend = server(Router::new().route(
+        "/api/socket",
+        axum::routing::get(|websocket: axum::extract::WebSocketUpgrade| async move {
+            websocket.on_upgrade(|mut socket| async move {
+                // Stay silent and open so the close frame is the first frame.
+                while socket.recv().await.is_some() {}
+            })
+        }),
+    ))
+    .await;
+    let id: Id = SPACE.parse().unwrap();
+    let initial = snapshot(
+        vec![node(backend.addr, false)],
+        vec![placement(id, Some(backend.addr))],
+    );
+    let (gateway, _directory, _roots) = gateway(vec![], initial).await;
+    let mut websocket = raw_websocket(gateway.addr).await;
+    let shutdown = tokio::spawn(async move { gateway.shutdown().await });
+
+    let message = tokio::time::timeout(Duration::from_secs(5), websocket.next())
+        .await
+        .expect("shutdown closes the tunnel")
+        .expect("the tunnel stays readable until the close frame")
+        .expect("the close frame is valid");
+    match message {
+        ClientMessage::Close(Some(frame)) => {
+            assert_eq!(u16::from(frame.code), 1012, "Service Restart close code");
+        }
+        other => panic!("expected a 1012 close frame, got {other:?}"),
+    }
+    shutdown.await.unwrap();
+}
+
+/// The `1012` close frame may only start a fresh WebSocket frame: a tunnel
+/// that shuts down while the Space is mid-frame must forward the rest of that
+/// frame before closing, or the client reads the close bytes as payload.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shutdown_close_waits_for_the_frame_in_flight() {
+    // A valid unmasked text frame ("hello world") delivered in two TCP writes.
+    let frame = [
+        0x81_u8, 0x0B, b'h', b'e', b'l', b'l', b'o', b' ', b'w', b'o', b'r', b'l', b'd',
+    ];
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_addr = listener.local_addr().unwrap();
+    let (first_part_sent, first_part) = tokio::sync::oneshot::channel();
+    let release = Arc::new(Notify::new());
+    let release_backend = Arc::clone(&release);
+    let backend = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_http_headers(&mut socket).await;
+        socket
+            .write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        socket.write_all(&frame[..6]).await.unwrap();
+        socket.flush().await.unwrap();
+        first_part_sent.send(()).unwrap();
+        release_backend.notified().await;
+        socket.write_all(&frame[6..]).await.unwrap();
+        socket.flush().await.unwrap();
+        // Stay open until the Gateway drops the tunnel.
+        let mut buffer = [0_u8; 64];
+        let _ = socket.read(&mut buffer).await;
+    });
+    let id: Id = SPACE.parse().unwrap();
+    let initial = snapshot(
+        vec![node(backend_addr, false)],
+        vec![placement(id, Some(backend_addr))],
+    );
+    let (gateway, _directory, _roots) = gateway(vec![], initial).await;
+    let mut client = websocket_handshake(gateway.addr).await;
+
+    let mut first = [0_u8; 6];
+    client.read_exact(&mut first).await.unwrap();
+    assert_eq!(
+        first,
+        frame[..6],
+        "the Gateway forwards the frame header and its first payload bytes"
+    );
+    first_part.await.unwrap();
+
+    let gateway_addr = gateway.addr;
+    let shutdown = tokio::spawn(async move { gateway.shutdown().await });
+    // Wait until the listener stopped accepting, then give the tunnel shutdown
+    // time to reach the tunnel task before the frame's second half arrives.
+    loop {
+        if tokio::net::TcpStream::connect(gateway_addr).await.is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    release.notify_one();
+
+    let mut rest = [0_u8; 7];
+    client.read_exact(&mut rest).await.unwrap();
+    assert_eq!(
+        rest,
+        frame[6..],
+        "the in-flight frame completes before the tunnel closes"
+    );
+    let mut close = [0_u8; 4];
+    client.read_exact(&mut close).await.unwrap();
+    assert_eq!(
+        close,
+        [0x88, 0x02, 0x03, 0xF4],
+        "the tunnel ends with a 1012 close frame at a frame boundary"
+    );
+    shutdown.await.unwrap();
+    backend.abort();
+}
+
+/// A directory whose startup read succeeds and every later read fails.
+struct FailingDirectory {
+    snapshot: ClusterSnapshot,
+    reads: AtomicUsize,
+}
+
+impl neha_gateway::ClusterDirectory for FailingDirectory {
+    fn snapshot(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<ClusterSnapshot, neha_gateway::DirectoryError>>
+    {
+        let read = self.reads.fetch_add(1, Ordering::SeqCst);
+        let snapshot = self.snapshot.clone();
+        Box::pin(async move {
+            if read == 0 {
+                Ok(snapshot)
+            } else {
+                Err(neha_gateway::DirectoryError(
+                    "the routing directory is unavailable".to_owned(),
+                ))
+            }
+        })
+    }
+}
+
+/// A failed `421` refresh must be shared by every concurrent caller: otherwise
+/// a handover storm retries a failing directory once per request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_directory_refresh_is_shared_by_concurrent_421s() {
+    let stale = server(Router::new().fallback(|request: Request<Body>| async move {
+        let _ = request;
+        StatusCode::MISDIRECTED_REQUEST.into_response()
+    }))
+    .await;
+    let id: Id = SPACE.parse().unwrap();
+    let directory = Arc::new(FailingDirectory {
+        snapshot: snapshot(
+            vec![node(stale.addr, false)],
+            vec![placement(id, Some(stale.addr))],
+        ),
+        reads: AtomicUsize::new(0),
+    });
+    let config = neha_gateway::Config {
+        domain: DOMAIN.to_owned(),
+        root_upstreams: Vec::new(),
+        single_space_address: None,
+        secret: SECRET.to_vec(),
+        trusted_proxies: Vec::new(),
+        connect_timeout: Duration::from_millis(750),
+        response_header_timeout: Duration::from_secs(30),
+        refresh_interval: Duration::from_secs(300),
+        websocket_idle_timeout: Duration::from_secs(300),
+        unknown_rate_limit: 2,
+        unknown_rate_window: Duration::from_secs(10),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = neha_gateway::serve_with_directory(config, listener, directory.clone())
+        .await
+        .unwrap();
+    gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
+    let reads = directory.reads.load(Ordering::SeqCst);
+    assert_eq!(reads, 1, "the Gateway starts from one successful read");
+
+    let client = reqwest::Client::new();
+    let responses = futures_util::future::join_all((0..4).map(|_| {
+        client
+            .get(format!("http://{}/api/me", gateway.addr))
+            .header("host", "space.neha.example")
+            .send()
+    }))
+    .await;
+    for response in responses {
+        assert_eq!(response.unwrap().status(), StatusCode::BAD_GATEWAY);
+    }
+    assert_eq!(
+        directory.reads.load(Ordering::SeqCst),
+        reads + 1,
+        "every 421 inside the cooldown shares the one failed refresh"
+    );
+    gateway.shutdown().await;
+}
+
+async fn read_http_headers(stream: &mut tokio::net::TcpStream) {
+    let mut request = Vec::new();
+    loop {
+        let mut byte = [0_u8; 1];
+        stream.read_exact(&mut byte).await.unwrap();
+        request.push(byte[0]);
+        if request.ends_with(b"\r\n\r\n") {
+            return;
+        }
+        assert!(request.len() < 16 * 1024, "the upgrade request is bounded");
+    }
+}
+
+async fn websocket_handshake(addr: SocketAddr) -> tokio::net::TcpStream {
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let request = "GET /api/socket HTTP/1.1\r\nHost: space.neha.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    loop {
+        let mut byte = [0_u8; 1];
+        stream.read_exact(&mut byte).await.unwrap();
+        response.push(byte[0]);
+        if response.ends_with(b"\r\n\r\n") {
+            break;
+        }
+        assert!(
+            response.len() < 16 * 1024,
+            "the upgrade headers are bounded"
+        );
+    }
+    assert!(response.starts_with(b"HTTP/1.1 101"), "{response:?}");
+    stream
+}
+
+async fn raw_websocket(addr: SocketAddr) -> WebSocketStream<tokio::net::TcpStream> {
+    let stream = websocket_handshake(addr).await;
+    WebSocketStream::from_raw_socket(stream, Role::Client, None).await
 }

@@ -1248,7 +1248,14 @@ async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
         if stop {
             hosting.stop_space_runtime(space_id).await;
         } else {
-            hosting.drain_space(space_id).await;
+            hosting
+                .drain_space(
+                    space_id,
+                    Some(super::super::runtime::SpaceDrain::restart(
+                        Duration::from_millis(50),
+                    )),
+                )
+                .await;
         }
         assert!(
             !hosting.spaces.lock().await.contains_key(&space_id),

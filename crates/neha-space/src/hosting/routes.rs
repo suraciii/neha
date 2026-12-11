@@ -35,7 +35,7 @@ use super::{
 pub(super) fn router(hosting: Arc<ControlPlane>) -> Router {
     let router = Router::new()
         .route("/healthz", get(health))
-        .route("/readyz", get(health))
+        .route("/readyz", get(ready))
         .route("/api/host/config", get(config))
         .route("/api/host/login", post(login))
         .route("/api/host/login/totp", post(login_totp))
@@ -175,8 +175,19 @@ pub(super) fn router(hosting: Arc<ControlPlane>) -> Router {
     router.with_state(hosting)
 }
 
+/// Liveness stays `ok` while draining: the process is still running.
 async fn health() -> &'static str {
     "ok"
+}
+
+/// Readiness answers `503` from the first stop request on, so the Service
+/// removes this Pod before its Spaces release their leases.
+async fn ready(State(hosting): State<Arc<ControlPlane>>) -> Response {
+    if hosting.is_shutting_down() {
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
+    } else {
+        "ok".into_response()
+    }
 }
 
 async fn hosting_metrics(headers: HeaderMap) -> Response {

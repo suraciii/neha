@@ -214,6 +214,8 @@ async fn the_real_gateway_process_routes_retries_and_rejects_forged_owners() {
     assert_eq!(request_count(&counts, "new"), 2);
 
     // A forged Owner address is not in cluster_nodes and is never contacted.
+    // The Gateway clears the stale owner, refreshes the directory once, and
+    // reroutes to a legitimate Pod instead of passing the forgery through.
     let status = client
         .get(format!("http://{gateway_addr}/api/me"))
         .header("host", "evilprobe.neha.example")
@@ -221,7 +223,7 @@ async fn the_real_gateway_process_routes_retries_and_rejects_forged_owners() {
         .await
         .unwrap()
         .status();
-    assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(request_count(&counts, "evil"), 0);
 
     // The retry itself may answer 421; the Gateway does not retry a second time.

@@ -152,7 +152,11 @@ impl Supervisor {
         })
     }
 
-    /// Starts a Worker, adopting a matching Pod or recreating a mismatched one.
+    /// Starts a Worker, adopting a running Pod or recreating a stopped one.
+    ///
+    /// A running Pod is adopted even when its image predates the requested
+    /// `NEHA_WORKER_IMAGE`: the Worker keeps its live state until it idle-stops
+    /// or is reset, and the next cold start uses the new image.
     pub async fn start_worker(
         &self,
         computer: &str,
@@ -279,6 +283,7 @@ impl Supervisor {
             Some(pod) => {
                 validate_pod_owner(&pod, computer, actual_space.as_deref())?;
                 if pod_takeoverable(&pod, &image) && pod_uses_pvc(&pod, &pvc_name(computer)) {
+                    log_pod_takeover(&pod, computer, &image);
                     return Ok(());
                 }
                 self.delete_pod_and_wait(
@@ -324,6 +329,7 @@ impl Supervisor {
                 if pod_takeoverable(&existing, &image)
                     && pod_uses_pvc(&existing, &pvc_name(computer))
                 {
+                    log_pod_takeover(&existing, computer, &image);
                     self.clear_pvc_intent(computer, &pvc, START_INTENT_ANNOTATION)
                         .await?;
                     Ok(())
@@ -2664,15 +2670,45 @@ fn pod_image(pod: &Pod) -> Option<String> {
         .and_then(|container| container.image.clone())
 }
 
+/// Whether an observed Worker Pod may be adopted instead of recreated.
+///
+/// A Pod already on the requested image is adopted as before. A Pod from a
+/// previous image is adopted only while it is `Running`: recreating a live
+/// Worker would destroy in-flight work, but a `Pending` Pod (for example one
+/// stuck in `ImagePullBackOff`) must be replaced so a new `NEHA_WORKER_IMAGE`
+/// can take effect. Terminating and terminal Pods are always replaced.
 fn pod_takeoverable(pod: &Pod, image: &str) -> bool {
     pod.metadata.deletion_timestamp.is_none()
-        && pod_image(pod).as_deref() == Some(image)
-        && !matches!(
-            pod.status
-                .as_ref()
-                .and_then(|status| status.phase.as_deref()),
-            Some("Succeeded" | "Failed")
-        )
+        && !pod_is_terminal(pod)
+        && (pod_image(pod).as_deref() == Some(image) || pod_is_running(pod))
+}
+
+fn pod_is_running(pod: &Pod) -> bool {
+    matches!(
+        pod.status
+            .as_ref()
+            .and_then(|status| status.phase.as_deref()),
+        Some("Running")
+    )
+}
+
+/// Records the one case where an adopted Pod's image is not the requested one.
+fn log_pod_takeover(pod: &Pod, computer: &str, requested_image: &str) {
+    let Some(running_image) = pod_image(pod) else {
+        return;
+    };
+    if running_image == requested_image {
+        return;
+    }
+    tracing::info!(
+        target: "neha::supervisor",
+        event = "supervisor.worker.takeover",
+        worker = %computer,
+        pod = %pod.name_any(),
+        running_image = %running_image,
+        requested_image = %requested_image,
+        "adopting a running Worker Pod from a previous image"
+    );
 }
 
 fn pod_uses_pvc(pod: &Pod, claim_name: &str) -> bool {

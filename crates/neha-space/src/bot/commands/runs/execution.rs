@@ -302,6 +302,11 @@ pub(crate) async fn finish_quiet_run(
     if let Some(reason) = log.draining_refusal() {
         return finish_quiet_terminal(store, state, &pending, runs, false, &reason).await;
     }
+    // A Pod handing the Space to a new owner dispatches no Action here: the
+    // quiet check stops at its safe point and its new owner resumes it.
+    if log.pod_draining() {
+        return Ok(Finished::Draining);
+    }
     let action = approval
         .as_ref()
         .map(|approval| approval.action)
@@ -330,21 +335,28 @@ pub(crate) async fn finish_quiet_run(
             )
             .await;
         }
-        recorder
-            .authorized_action(action, &call)
-            .await
-            .map_err(quiet_error)?
+        match recorder.authorized_action(action, &call).await {
+            Ok(authorization) => authorization,
+            Err(LoopError::Draining) => return Ok(Finished::Draining),
+            Err(error) => return Err(quiet_error(error)),
+        }
     } else {
-        recorder
-            .approve(1, &call, action, &[], false)
-            .await
-            .map_err(quiet_error)?
+        match recorder.approve(1, &call, action, &[], false).await {
+            Ok(authorization) => authorization,
+            Err(LoopError::Draining) => return Ok(Finished::Draining),
+            Err(error) => return Err(quiet_error(error)),
+        }
     };
     let mut refused = None;
     match authorization {
         neha_loop::Authorization::Wait(_) => return Ok(Finished::Waiting),
         neha_loop::Authorization::Refuse(reason) => refused = Some(reason),
         neha_loop::Authorization::Allow(_) => {}
+    }
+    // The approval gate can wait on Auto review or the record. A drain that
+    // landed meanwhile starts no Action.
+    if log.pod_draining() {
+        return Ok(Finished::Draining);
     }
     if let Some(budget) = log.budget_exceeded() {
         return finish_quiet_terminal(store, state, &pending, runs, false, &budget.message()).await;
@@ -364,6 +376,7 @@ pub(crate) async fn finish_quiet_run(
         .await
     {
         Ok(()) => {}
+        Err(LoopError::Draining) => return Ok(Finished::Draining),
         Err(LoopError::Refused(reason)) => {
             return finish_quiet_terminal(store, state, &pending, runs, false, &reason).await;
         }
@@ -593,14 +606,22 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         },
         history_cursors: history_cursors.clone(),
     };
-    let budget = || match log.draining_refusal() {
-        // A drained Computer pays for no more Model work: the compaction
-        // before the first step ends the Run with the drain reason instead.
-        Some(reason) => Err(reason),
-        None => match log.budget_exceeded() {
-            Some(budget) => Err(budget.message()),
-            None => Ok(()),
-        },
+    let budget = || {
+        // The Pod is handing this Run to a new owner: the compaction before
+        // the first step pays for no Model work. The Run's own loop turns the
+        // refusal into a clean drain stop.
+        if log.pod_draining() {
+            return Err("the Pod is draining".to_owned());
+        }
+        match log.draining_refusal() {
+            // A drained Computer pays for no more Model work: the compaction
+            // before the first step ends the Run with the drain reason instead.
+            Some(reason) => Err(reason),
+            None => match log.budget_exceeded() {
+                Some(budget) => Err(budget.message()),
+                None => Ok(()),
+            },
+        }
     };
     let meter = build_run_usage_meter(deps, &pending);
     let cache_key = cache_key_for_run(state, pending.run);

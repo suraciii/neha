@@ -310,6 +310,14 @@ impl<'a> RunLog<'a> {
         self.plane.is_closed()
     }
 
+    /// Returns whether the owning Pod began handing this Space to another owner.
+    ///
+    /// A drain is not a close: the Run stops at its next safe point and keeps
+    /// its place in the record instead of failing or being cancelled.
+    pub(crate) fn pod_draining(&self) -> bool {
+        self.plane.runs.draining()
+    }
+
     /// The Task event that follows a Run into or out of a person's wait.
     async fn task_wait_draft(
         &self,
@@ -428,6 +436,22 @@ impl<'a> RunLog<'a> {
     /// Appends the events of the run and streams them to subscribers.
     pub(crate) async fn append(&self, drafts: Vec<EventDraft>) -> Result<(), LoopError> {
         self.record_with_vault(drafts, Vec::new()).await
+    }
+
+    /// Appends one Action's start under the Bot's gate.
+    ///
+    /// The drain check runs after the gate is held: a drain that begins while
+    /// the append waits for the gate must not record an Action that the Pod
+    /// will not run. Returning [`LoopError::Draining`] leaves the Run Running
+    /// for its new owner, which replays this call.
+    async fn append_action_started(&self, drafts: Vec<EventDraft>) -> Result<(), LoopError> {
+        let command = Id::new();
+        let request = AppendRequest::new(command, format!("run.record:{command}"), drafts);
+        let _gate = self.runs().gate(self.bot).await;
+        if self.pod_draining() {
+            return Err(LoopError::Draining);
+        }
+        self.record_locked(request).await
     }
 
     /// Appends events at one explicit time.
@@ -1054,7 +1078,7 @@ async fn approve_mcp(
                 Some(&server_name),
                 &call.arguments,
             )
-            .await;
+            .await?;
             if decision.allows() {
                 // The review ran off the state read before the call. A User
                 // who added an Ask rule or changed the mode meanwhile wins
@@ -1295,6 +1319,10 @@ impl Recorder for RunRecorder<'_> {
                 .get(&self.log.run)
                 .is_some_and(|run| run.status.is_active())
         })
+    }
+
+    async fn draining(&mut self) -> bool {
+        self.log.pod_draining()
     }
 
     async fn budget_exceeded(&mut self) -> Option<BudgetExceeded> {
@@ -1642,6 +1670,12 @@ impl Recorder for RunRecorder<'_> {
             ),
             None => None,
         };
+        // A drain that interrupted the claim (or began during another wait)
+        // must not record a card: the next owner asks once. Returning here
+        // leaves the Run Running with no ApprovalRequested event.
+        if self.log.pod_draining() {
+            return Err(LoopError::Draining);
+        }
         let plan = match self.log.state().read() {
             Ok(state) => match approval::plan_approval(&state, &self.log, call) {
                 Ok(plan) => plan,
@@ -1833,6 +1867,12 @@ impl Recorder for RunRecorder<'_> {
                 "the acting User is no longer a Member of this Space".to_owned(),
             ));
         }
+        // The membership check can wait. A drain that began meanwhile must not
+        // record an Action that will not run: the reply stays recorded and the
+        // new owner replays this call.
+        if self.log.pod_draining() {
+            return Err(LoopError::Draining);
+        }
         let script = dispatched.script.as_ref();
         // A server's tool is recorded by the server's identifier and the
         // tool's original name, never by the name the Model sees.
@@ -1853,7 +1893,7 @@ impl Recorder for RunRecorder<'_> {
         }
         self.identities.insert(action, (tool.clone(), server));
         self.log
-            .append(vec![self.log.bot_draft(
+            .append_action_started(vec![self.log.bot_draft(
                 EventKind::ActionStarted,
                 json!({
                     "run": self.log.run,
@@ -2164,7 +2204,7 @@ impl Recorder for RunRecorder<'_> {
             None,
             &call.arguments,
         )
-        .await;
+        .await?;
         if decision.allows() {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
@@ -2687,7 +2727,7 @@ impl RunRecorder<'_> {
             None,
             &call.arguments,
         )
-        .await;
+        .await?;
         if decision.allows() {
             return Ok(None);
         }
@@ -2995,7 +3035,7 @@ impl RunRecorder<'_> {
                 None,
                 &call.arguments,
             )
-            .await;
+            .await?;
             if decision.allows() {
                 let stale = self.log.state().read().map_or(true, |state| {
                     state.approval_mode(self.log.acting) != neha::record::ApprovalMode::Auto
@@ -4383,6 +4423,92 @@ fn subagent_latest_run_from<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_drain_while_the_bot_gate_is_held_refuses_the_action_start() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use neha::record::{Author, EventDraft, EventKind};
+
+        use super::{PromptParts, RunLog};
+        use crate::commands::fixtures::TestSpace;
+        use crate::state::AccessView;
+
+        let space = TestSpace::open().await;
+        let run = crate::commands::fixtures::run_view(None);
+        let (bot, chat, acting, run_id) = (run.bot, run.chat, run.acting, run.id);
+        space
+            .state
+            .write()
+            .expect("the Space state")
+            .runs
+            .insert(run_id, run);
+        let log = RunLog {
+            plane: space.plane.as_ref(),
+            deps: space.deps(),
+            bot,
+            acting,
+            run: run_id,
+            chat,
+            cwd: None,
+            access: AccessView {
+                full_access: false,
+                grants: Vec::new(),
+                read_grants: Vec::new(),
+                cwd_writable: false,
+            },
+            cards: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            attempted: Arc::new(AtomicBool::new(false)),
+            parts: PromptParts {
+                bot_name: "Test Bot".to_owned(),
+                bot,
+                chat,
+                run: run_id,
+                acting,
+                skills: String::new(),
+                prerequisite_previews: std::collections::HashMap::new(),
+                runtime: space.plane.runtime.clone(),
+            },
+            history_cursors: Vec::new(),
+        };
+
+        // Hold the Bot's gate while the Action start waits for it, begin the
+        // drain, then release the gate: the start must be refused under it.
+        let gate = space.plane.runs.gate(bot).await;
+        let draft = EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            serde_json::json!({"run": run_id}),
+        )
+        .acting(acting);
+        let mut append = Box::pin(log.append_action_started(vec![draft]));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut append)
+                .await
+                .is_err(),
+            "the Action start waits for the Bot gate"
+        );
+
+        space.plane.runs.begin_drain();
+        drop(gate);
+
+        let error = append
+            .await
+            .expect_err("a drain while the gate is held refuses the Action start");
+        assert!(matches!(error, super::LoopError::Draining), "{error:?}");
+        assert!(
+            space
+                .state
+                .read()
+                .expect("the Space state")
+                .runs
+                .get(&run_id)
+                .is_some_and(|run| run.actions.is_empty()),
+            "no ActionStarted reached the record"
+        );
+    }
+
     #[test]
     fn finish_run_builds_one_decodable_terminal_event() {
         use neha::record::Author;

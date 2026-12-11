@@ -15,6 +15,7 @@
 use neha::id::Id;
 use neha::record::{ApprovalMode, Author};
 use neha::surface::ProviderProtocol;
+use neha_loop::LoopError;
 use serde_json::Value;
 
 use crate::bot::run::RunDeps;
@@ -357,13 +358,18 @@ pub(crate) async fn review_call(
     tool: &str,
     server: Option<&str>,
     arguments: &Value,
-) -> ReviewDecision {
+) -> Result<ReviewDecision, LoopError> {
+    // A Pod handing this Space to a new owner starts no review request: the
+    // approval path stops cleanly and the new owner reviews the same call.
+    if log.pod_draining() {
+        return Err(LoopError::Draining);
+    }
     let ask = ReviewDecision::Ask { reason: None };
     let Some(scrubber) = scrubber else {
-        return ask;
+        return Ok(ask);
     };
     let Some((message, bot_name, bot_role)) = review_context(log).await else {
-        return ask;
+        return Ok(ask);
     };
     let masked = mask_sensitive(arguments);
     let arguments = serde_json::to_string(&masked).unwrap_or_else(|_| arguments.to_string());
@@ -372,10 +378,10 @@ pub(crate) async fn review_call(
         .review_texts(vec![message, bot_name, bot_role, arguments])
         .await
     else {
-        return ask;
+        return Ok(ask);
     };
     let [message, bot_name, bot_role, arguments] = texts.as_slice() else {
-        return ask;
+        return Ok(ask);
     };
     // Scrub the full text first: clipping a secret before the Vault lookup can
     // leave almost all of it in the review request.
@@ -416,17 +422,31 @@ pub(crate) async fn review_call(
             target.model.pricing.clone(),
         )
     });
+    // The review is one Model attempt: a drain that began while the request
+    // was being built refuses it before the Provider call, and the approval
+    // path turns that refusal into a clean stop.
+    let runs = log.runs();
+    let draining = || {
+        if runs.draining() {
+            Err("the Pod is draining".to_owned())
+        } else {
+            Ok(())
+        }
+    };
     let call = deps.model.chat_with_controls(
         request,
-        None,
+        Some(&draining),
         review_meter
             .as_deref()
             .map(|meter| meter as &dyn crate::billing::UsageMeter),
     );
 
     match tokio::time::timeout(timeout, call).await {
-        Ok(Ok(reply)) => parse_verdict(&reply.text),
-        _ => ask,
+        Ok(Ok(reply)) => Ok(parse_verdict(&reply.text)),
+        // A drain that landed during the attempt is a handoff, not a reviewer
+        // failure: stop cleanly instead of asking through a card.
+        _ if log.pod_draining() => Err(LoopError::Draining),
+        _ => Ok(ask),
     }
 }
 

@@ -8,11 +8,15 @@ spec:
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: 1
+      # A full surge replaces every old Space Pod before any is removed, so a
+      # client always finds a ready Owner and no Space replica is unavailable.
+      maxSurge: "100%"
       maxUnavailable: 0
   template:
     spec:
-      terminationGracePeriodSeconds: 60
+      # The drain waits for the current single Model attempt or Action (at most
+      # 120s), then releases the Space and closes sockets with 1012.
+      terminationGracePeriodSeconds: 150
       containers:
         - name: space
           args: ["--role", "space"]
@@ -24,10 +28,16 @@ spec:
             httpGet: null
             tcpSocket:
               port: http
+            periodSeconds: 2
+            failureThreshold: 1
           livenessProbe:
             httpGet: null
             tcpSocket:
               port: http
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sleep", "5"]
           env:
             - name: NEHA_DEPLOYMENT_MODE
               value: cluster

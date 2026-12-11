@@ -150,6 +150,9 @@ pub enum Finished {
     /// A final answer raced a steer: the reply is recorded, the Run did not
     /// end, and the caller continues at the next step to read the Message.
     SteersPending,
+    /// The Pod began draining at a safe point: the Run keeps its place in the
+    /// record and its new owner resumes it. No cancel or failure was written.
+    Draining,
 }
 
 /// The deterministic cache-affinity key one Run's Conversation sends.
@@ -523,6 +526,10 @@ pub(crate) async fn finish_completion(
         RunOutcome::Cancelled => {
             runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
             return Ok(Finished::Cancelled);
+        }
+        RunOutcome::Draining => {
+            runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+            return Ok(Finished::Draining);
         }
     };
     // The end is recorded under the Bot's gate: a stop that recorded its end
@@ -1916,16 +1923,24 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     let protocol = provider_protocol(&pending.provider)?;
     let provider_id = pending.provider.id.to_string();
     let cache_key = cache_key_for_run(state, pending.run);
-    let budget = || match log.draining_refusal() {
-        // Hosted Compute may have drained this Run's Computer since the last
-        // step. The next Provider attempt would be paid for on a Worker that
-        // is going away, so the Run ends before the request instead.
-        Some(reason) => Err(reason),
-        None => match log.budget_exceeded() {
-            Some(budget) => Err(budget.message()),
-            None if log.is_closed() => Err("the Space is closed".to_owned()),
-            None => Ok(()),
-        },
+    let budget = || {
+        // The Pod is handing this Run to a new owner: no Provider attempt
+        // starts or retries here. The loop reports the refusal as a clean
+        // drain stop, so this guard never ends the Run.
+        if log.pod_draining() {
+            return Err("the Pod is draining".to_owned());
+        }
+        match log.draining_refusal() {
+            // Hosted Compute may have drained this Run's Computer since the
+            // last step. The next Provider attempt would be paid for on a
+            // Worker that is going away, so the Run ends before the request.
+            Some(reason) => Err(reason),
+            None => match log.budget_exceeded() {
+                Some(budget) => Err(budget.message()),
+                None if log.is_closed() => Err("the Space is closed".to_owned()),
+                None => Ok(()),
+            },
+        }
     };
     let mut space_model = SpaceModel::new(
         model,
@@ -2028,6 +2043,13 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                 runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
                 return Ok(Finished::Cancelled);
             }
+            // The Pod is draining: the Model attempt or Action that already
+            // ran stays in the record, nothing else starts, and the Run keeps
+            // Running for its new owner instead of failing here.
+            Ok(RunOutcome::Draining) => {
+                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+                return Ok(Finished::Draining);
+            }
             Ok(RunOutcome::StandingAside { reason, skipped }) => {
                 // The run's step is recorded as far as it got: the action it
                 // stood before has no record, so the resume meets it as new
@@ -2064,6 +2086,13 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
             Err(LoopError::Cancelled) => {
                 runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
                 return Ok(Finished::Cancelled);
+            }
+            // An approval path (Auto review or a first-use claim) saw the Pod
+            // draining before the Action started: nothing was recorded, and
+            // the Run stays resumable for its new owner.
+            Err(LoopError::Draining) => {
+                runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
+                return Ok(Finished::Draining);
             }
             Err(error) => RunOutcome::Reply {
                 text: format!("I could not finish the run: {error}"),

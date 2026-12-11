@@ -154,9 +154,33 @@ impl SpaceLease {
             self.inner.fencing_token,
         )
         .await?;
+        self.mark_released();
+        Ok(())
+    }
+
+    /// Releases this owner inside the caller's transaction.
+    ///
+    /// The caller commits this release and its checkpoint in one transaction,
+    /// so a crash leaves both or neither. It must call [`Self::mark_released`]
+    /// only after that commit.
+    pub(crate) async fn release_in_transaction(
+        &self,
+        transaction: &mut PgConnection,
+    ) -> Result<(), StoreError> {
+        self.assert_live()?;
+        release_row_in(
+            transaction,
+            self.inner.space_id,
+            self.inner.owner_pod_id,
+            self.inner.fencing_token,
+        )
+        .await
+    }
+
+    /// Records that a transaction released this lease and committed.
+    pub(crate) fn mark_released(&self) {
         self.inner.released.store(true, Ordering::SeqCst);
         crate::metrics::install().cluster_lease_released();
-        Ok(())
     }
 
     /// Suppresses the Drop safety net when a test simulates process death.
@@ -174,6 +198,18 @@ async fn release_row(
     fencing_token: i64,
 ) -> Result<(), StoreError> {
     let mut transaction = control_pool.begin().await?;
+    release_row_in(&mut transaction, space_id, owner_pod_id, fencing_token).await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+/// Writes one lease release inside the caller's transaction.
+async fn release_row_in(
+    transaction: &mut PgConnection,
+    space_id: Id,
+    owner_pod_id: Uuid,
+    fencing_token: i64,
+) -> Result<(), StoreError> {
     let held: Option<i64> = space_query_scalar(
         space_id,
         "SELECT 1 FROM space_leases \
@@ -196,7 +232,6 @@ async fn release_row(
     .bind(fencing_token)
     .execute(&mut *transaction)
     .await?;
-    transaction.commit().await?;
     Ok(())
 }
 

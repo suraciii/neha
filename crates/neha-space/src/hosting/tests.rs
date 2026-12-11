@@ -2410,3 +2410,158 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
     );
     supervisor_task.abort();
 }
+
+/// A Pod drain keeps the Space it still serves answering, releases it with a
+/// bare `421`, and moves its sockets with the standard `1012`.
+#[tokio::test]
+async fn a_drained_space_serves_until_release_then_answers_421_and_closes_sockets_with_1012() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
+
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let (space_host, space_cookie) = fixture.open_space(&root_cookie, "Drain Handoff").await;
+    let address = space_host
+        .strip_suffix(&format!(".{DOMAIN}"))
+        .expect("a Space host")
+        .to_owned();
+    let space = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .space_by_address(&address)
+        .await
+        .expect("the directory lookup")
+        .expect("the Space row");
+    let mut socket = authenticated_space_socket(&fixture, &space_host, &space_cookie).await;
+
+    // The Pod begins its drain. A Space it still holds keeps serving, so the
+    // client's next request sees no error at all, while readiness drains.
+    fixture._running.hosting.cp.begin_shutdown();
+    assert_eq!(
+        fixture.get("/healthz", &space_host, None).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        fixture.get("/readyz", DOMAIN, None).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    // Releasing the Space is the last client-visible step: a bare 421 (no new
+    // Owner is known yet) and a standard 1012 on the socket.
+    fixture
+        ._running
+        .hosting
+        .drain_space(
+            space.id,
+            Some(super::runtime::SpaceDrain::restart(Duration::from_millis(
+                50,
+            ))),
+        )
+        .await;
+    let released = fixture.get("/healthz", &space_host, None).await;
+    assert_eq!(released.status(), StatusCode::MISDIRECTED_REQUEST);
+    assert!(released.headers().get("x-neha-owner-addr").is_none());
+    let close = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => break frame,
+                Some(Ok(_)) => {}
+                other => panic!("the Space socket ended without a close frame: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("a close frame within ten seconds");
+    assert_eq!(close.code, WsCloseCode::Restart);
+    // Liveness still reports the process; only readiness drains.
+    assert_eq!(
+        fixture.get("/healthz", DOMAIN, None).await.status(),
+        StatusCode::OK
+    );
+}
+
+/// A stop drains in-flight HTTP: the listener waits for a request it already
+/// accepted instead of aborting it.
+#[tokio::test]
+async fn a_shutdown_finishes_an_in_flight_http_request() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let Fixture {
+        _directory,
+        _running,
+        base,
+        client,
+    } = Fixture::start().await;
+    let address = base
+        .strip_prefix("http://")
+        .expect("the fixture serves HTTP")
+        .to_owned();
+    // A request whose body is still on its way holds the handler: the JSON
+    // extractor waits for the whole body before the handler runs.
+    let body = r#"{"email":"owner@example.com","password":"wrong horse"}"#;
+    let mut stream = tokio::net::TcpStream::connect(&address)
+        .await
+        .expect("a loopback connection");
+    let headers = format!(
+        "POST /api/host/login HTTP/1.1\r\nHost: {DOMAIN}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    stream
+        .write_all(headers.as_bytes())
+        .await
+        .expect("the request headers");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let shutdown = tokio::spawn(async move { _running.shutdown().await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !shutdown.is_finished(),
+        "the stop aborted the request it had already accepted"
+    );
+    stream
+        .write_all(body.as_bytes())
+        .await
+        .expect("the request body");
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response))
+        .await
+        .expect("the in-flight request finishes")
+        .expect("the response");
+    assert!(
+        response.starts_with(b"HTTP/1.1"),
+        "the accepted request got an HTTP answer: {}",
+        String::from_utf8_lossy(&response)
+    );
+    tokio::time::timeout(Duration::from_secs(6), shutdown)
+        .await
+        .expect("the listener stops after the request finished")
+        .expect("the stop task");
+    drop(_directory);
+    let _ = client;
+}
+
+/// A Space creation that races a stop must not publish its runtime after
+/// shutdown snapshotted the serving map.
+#[tokio::test]
+async fn a_stop_refuses_a_late_space_creation() {
+    let fixture = Fixture::start_multi().await;
+    let hosting = Arc::clone(&fixture._running.hosting);
+    let owner = hosting
+        .cp
+        .store
+        .create_account("creator@example.com", "Creator", "unused", false, 10)
+        .await
+        .expect("an account");
+    hosting.cp.begin_shutdown();
+    assert!(
+        hosting
+            .create_space(&owner, "Late Creation", None)
+            .await
+            .is_err()
+    );
+    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.opening.lock().await.is_empty());
+}

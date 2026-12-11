@@ -463,7 +463,7 @@ for name, role in (("neha-host", "host"), ("neha-space", "space")):
     assert "NEHA_MASTER_KEY" not in settings
 single_space = one(cluster_single, "Deployment", "neha-space", "neha-system")
 assert single_space["spec"]["strategy"]["rollingUpdate"] == {
-    "maxSurge": 1,
+    "maxSurge": "100%",
     "maxUnavailable": 0,
 }
 single_ingress = one(cluster_single, "Ingress", "neha-gateway", "neha-system")

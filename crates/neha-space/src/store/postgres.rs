@@ -1878,6 +1878,28 @@ impl PostgresStore {
         seq: Seq,
         next_wakeup_at: Option<Timestamp>,
     ) -> Result<(), StoreError> {
+        self.close_projected_with(seq, next_wakeup_at, false).await
+    }
+
+    /// Checkpoints and releases the writer lease in one transaction.
+    ///
+    /// A drain handoff commits the due-now wakeup and the lease release
+    /// together: a crash leaves both or neither, so a new owner never waits
+    /// out the lease expiry with the wakeup already published.
+    pub(crate) async fn close_projected_releasing_lease(
+        &self,
+        seq: Seq,
+        next_wakeup_at: Option<Timestamp>,
+    ) -> Result<(), StoreError> {
+        self.close_projected_with(seq, next_wakeup_at, true).await
+    }
+
+    async fn close_projected_with(
+        &self,
+        seq: Seq,
+        next_wakeup_at: Option<Timestamp>,
+        release_lease: bool,
+    ) -> Result<(), StoreError> {
         if self.closed.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -1911,6 +1933,9 @@ impl PostgresStore {
             }
         }
         cluster::write_next_wakeup(&mut transaction, self.space_id, next_wakeup_at).await?;
+        if release_lease {
+            self.lease.release_in_transaction(&mut transaction).await?;
+        }
         if let Err(error) = transaction.commit().await {
             *self
                 .last_persisted_wakeup
@@ -1922,7 +1947,50 @@ impl PostgresStore {
             .last_persisted_wakeup
             .lock()
             .expect("wakeup cache lock") = Some(next_wakeup_at);
-        self.close_without_checkpoint_locked().await
+        if release_lease {
+            self.lease.mark_released();
+            self.closed.store(true, Ordering::SeqCst);
+            Ok(())
+        } else {
+            self.close_without_checkpoint_locked().await
+        }
+    }
+
+    /// Writes a due-now wakeup and releases the writer lease in one transaction.
+    ///
+    /// Used when the projection-verifying checkpoint failed: the old owner is
+    /// still going away, so the next owner must not wait for the lease expiry
+    /// or miss the wake. The projection continuity check is skipped because it
+    /// is exactly what failed; a new owner rebuilds the projection.
+    pub(crate) async fn settle_handoff(&self, now: Timestamp) -> Result<(), StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let mut transaction = self.pool.begin().await?;
+        cluster::write_next_wakeup(&mut transaction, self.space_id, Some(now)).await?;
+        // A checkpoint that failed after closing the store already released the
+        // lease. There is nothing left to release, but the due-now wakeup must
+        // still commit, so an absent lease is not an error here.
+        let released = match self.lease.release_in_transaction(&mut transaction).await {
+            Ok(()) => true,
+            Err(StoreError::AlreadyOwned) => false,
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = transaction.commit().await {
+            *self
+                .last_persisted_wakeup
+                .lock()
+                .expect("wakeup cache lock") = None;
+            return Err(error.into());
+        }
+        *self
+            .last_persisted_wakeup
+            .lock()
+            .expect("wakeup cache lock") = Some(Some(now));
+        if released {
+            self.lease.mark_released();
+        }
+        self.closed.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
     async fn close_without_checkpoint_locked(&self) -> Result<(), StoreError> {
@@ -6802,6 +6870,18 @@ impl RecordBackend for PostgresStore {
         Box::pin(self.close_projected(seq, next_wakeup_at))
     }
 
+    fn close_projected_releasing_lease<'a>(
+        &'a self,
+        seq: Seq,
+        next_wakeup_at: Option<Timestamp>,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(self.close_projected_releasing_lease(seq, next_wakeup_at))
+    }
+
+    fn settle_handoff(&self, now: Timestamp) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(self.settle_handoff(now))
+    }
+
     #[cfg(feature = "test-support")]
     fn release(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.lease.release())
@@ -6851,12 +6931,15 @@ mod tests {
     use neha::seq::Seq;
     use serde_json::json;
     use tokio::sync::Notify;
+    use uuid::Uuid;
 
     use super::*;
     use crate::postgres::lease::{
         expire_lease_for_test, fencing_token_for_test, stop_heartbeat_for_test,
     };
-    use crate::postgres::{space_query, space_raw_query, test_admin_pool, test_pool};
+    use crate::postgres::{
+        space_query, space_query_scalar, space_raw_query, test_admin_pool, test_pool,
+    };
 
     async fn insert_standing_seed(
         pool: &PgPool,
@@ -7740,6 +7823,186 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(lease.0.is_none(), "passivation releases the writer lease");
+    }
+
+    #[tokio::test]
+    async fn a_drain_checkpoint_commits_the_due_now_wakeup_and_lease_release_together() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL drain checkpoint test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let record = crate::store::Store::open_postgres((*pool).clone(), space)
+            .await
+            .unwrap();
+        let due = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+
+        record
+            .close_projected_releasing_lease(Seq::ZERO, Some(due))
+            .await
+            .unwrap();
+
+        let wake: Option<i64> =
+            space_query_scalar(space, "SELECT next_due_at FROM space_next_wakeups")
+                .fetch_optional(&*pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            wake,
+            Some(due.as_microseconds()),
+            "the due-now wakeup commits with the release"
+        );
+        let owner: Option<Uuid> =
+            space_query_scalar(space, "SELECT owner_pod_id FROM space_leases")
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+        assert!(
+            owner.is_none(),
+            "the handoff lease is released in the same transaction"
+        );
+        let draining: bool = space_query_scalar(space, "SELECT draining FROM space_leases")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        assert!(draining, "the released lease is marked draining");
+    }
+
+    #[tokio::test]
+    async fn a_failed_drain_release_rolls_back_the_due_now_wakeup() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL drain rollback test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let record = crate::store::Store::open_postgres((*pool).clone(), space)
+            .await
+            .unwrap();
+        // Steal the lease so the release check fails inside the checkpoint
+        // transaction, after the wakeup write.
+        space_query(space, "UPDATE space_leases SET owner_pod_id = NULL")
+            .execute(&*pool)
+            .await
+            .unwrap();
+        let due = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+
+        let error = record
+            .close_projected_releasing_lease(Seq::ZERO, Some(due))
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(error, StoreError::AlreadyOwned),
+            "a lost lease refuses the release: {error:?}"
+        );
+        let wake: Option<i64> =
+            space_query_scalar(space, "SELECT next_due_at FROM space_next_wakeups")
+                .fetch_optional(&*pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            wake, None,
+            "the wakeup rolls back with the failed release, so neither lands"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_checkpoint_settles_the_due_now_wakeup_and_release_together() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL drain settle test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let record = crate::store::Store::open_postgres((*pool).clone(), space)
+            .await
+            .unwrap();
+        let due = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        // A cursor that does not match the record fails the projection check.
+        let mismatched = Seq::from_i64(99).unwrap();
+        let error = record
+            .close_projected_releasing_lease(mismatched, Some(due))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, StoreError::FatalProjection(_)),
+            "the checkpoint refuses the mismatch: {error:?}"
+        );
+
+        // The settle path skips the check that failed and commits the wakeup
+        // and the lease release in one transaction.
+        record.settle_handoff(due).await.unwrap();
+
+        let wake: Option<i64> =
+            space_query_scalar(space, "SELECT next_due_at FROM space_next_wakeups")
+                .fetch_optional(&*pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            wake,
+            Some(due.as_microseconds()),
+            "the settle writes the due-now wakeup"
+        );
+        let owner: Option<Uuid> =
+            space_query_scalar(space, "SELECT owner_pod_id FROM space_leases")
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+        assert!(owner.is_none(), "the settle releases the lease");
+        let draining: bool = space_query_scalar(space, "SELECT draining FROM space_leases")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        assert!(draining, "the released lease is marked draining");
+    }
+
+    #[tokio::test]
+    async fn a_settle_after_the_store_closed_still_writes_the_due_now_wakeup() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL drain settle-after-close test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let record = crate::store::Store::open_postgres((*pool).clone(), space)
+            .await
+            .unwrap();
+        // An ordinary checkpoint closes the store and releases the lease. A
+        // drain failure discovered afterwards must still publish the wakeup:
+        // the settle cannot treat the already-released lease as "nothing to do".
+        record.close_projected(Seq::ZERO, None).await.unwrap();
+        let due = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+
+        record.settle_handoff(due).await.unwrap();
+
+        let wake: Option<i64> =
+            space_query_scalar(space, "SELECT next_due_at FROM space_next_wakeups")
+                .fetch_optional(&*pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            wake,
+            Some(due.as_microseconds()),
+            "the settle writes the wakeup even after the lease was released"
+        );
+        let owner: Option<Uuid> =
+            space_query_scalar(space, "SELECT owner_pod_id FROM space_leases")
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+        assert!(owner.is_none(), "the lease stays released");
+        let draining: bool = space_query_scalar(space, "SELECT draining FROM space_leases")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        assert!(draining, "the released lease is marked draining");
     }
 
     #[tokio::test]

@@ -868,6 +868,10 @@ impl SupervisorClient {
     /// pull of the 1.83 GB Worker image takes minutes, so retrying four times
     /// inside one request only burns the caller's pass. It returns after the
     /// first attempt and the manager asks again on its next interval.
+    ///
+    /// A refused connection is a transient failure too: recreating the
+    /// Supervisor process leaves a window with no endpoint, and the same
+    /// bounded backoff hides it from the caller.
     async fn send(
         &self,
         operation: &str,
@@ -878,10 +882,20 @@ impl SupervisorClient {
             let request = request
                 .try_clone()
                 .ok_or_else(|| "the Supervisor request cannot be retried".to_owned())?;
-            let response = request
-                .send()
-                .await
-                .map_err(|error| supervisor_failure(operation, &error))?;
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(error) if error.is_connect() && attempt < SUPERVISOR_ATTEMPTS => {
+                    tracing::debug!(
+                        operation,
+                        attempt,
+                        "the Supervisor connection was refused; retrying"
+                    );
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(SUPERVISOR_RETRY_MAX);
+                    continue;
+                }
+                Err(error) => return Err(supervisor_failure(operation, &error)),
+            };
             let status = response.status();
             if !matches!(
                 status,
@@ -3604,6 +3618,36 @@ mod tests {
             runtime.pull_failure(computer),
             None,
             "a pull in progress is not a failure"
+        );
+    }
+
+    /// A Supervisor roll recreates the process, leaving no endpoint for a few
+    /// seconds. A refused connection must take the same bounded retry as the
+    /// transient statuses instead of failing the caller's operation outright.
+    #[tokio::test]
+    async fn a_refused_supervisor_connection_takes_the_transient_retry() {
+        let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = reserved.local_addr().unwrap();
+        drop(reserved);
+        let config = WorkerConfig::for_test(
+            format!("http://{address}"),
+            "secret",
+            false,
+            Duration::from_secs(1),
+        );
+        let client = SupervisorClient::new(&config).unwrap();
+
+        let started = Instant::now();
+        let request = client.client.get(format!("{}/v1/workers", client.base));
+        let error = match client.send("start", request).await {
+            Ok(_) => panic!("a refused connection must not answer the request"),
+            Err(error) => error,
+        };
+
+        assert!(error.contains("could not connect"), "{error}");
+        assert!(
+            started.elapsed() >= Duration::from_millis(175),
+            "a refused connection must take the 25/50/100 ms retry backoff"
         );
     }
 
