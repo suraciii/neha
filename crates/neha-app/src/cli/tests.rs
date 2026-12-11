@@ -1442,6 +1442,8 @@ fn an_expired_approval_decision_is_an_error() {
             rule: None,
             overridden: None,
             grant: None,
+            scope: None,
+            read_grant: None,
         };
         let error = approval_decision_line(&answer, allow, approval).unwrap_err();
         assert!(

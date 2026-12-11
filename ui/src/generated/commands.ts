@@ -184,7 +184,15 @@ overridden?: string,
 /**
  * The folder a lasting grant covers.
  */
-grant?: string, };
+grant?: string, 
+/**
+ * What an Always allow covers, when the answer records a scope.
+ */
+scope?: ApprovalScope, 
+/**
+ * The folder a lasting read grant covers.
+ */
+read_grant?: string, };
 
 /**
  * What an Approval answer decided.
@@ -1240,9 +1248,9 @@ server: string,
  */
 name: string, 
 /**
- * Its address.
+ * Its address; null for a stdio server.
  */
-url: string, 
+url: string | null, 
 /**
  * Its scope.
  */
@@ -2254,8 +2262,11 @@ default_model: string | null,
 owner?: string, 
 /**
  * Where the refreshed data came from.
+ *
+ * A refresh recorded before the source was part of the answer replays
+ * without it; absent means the source is unknown.
  */
-refreshed_from: string, };
+refreshed_from?: string, };
 
 /**
  * The result of one Provider probe.
@@ -2322,7 +2333,7 @@ base_url: string,
 /**
  * The Models it offers.
  */
-models: Array<PreviewModel>, 
+models: Array<RecordedModel>, 
 /**
  * The default Model it names.
  */
@@ -2562,7 +2573,20 @@ server: string | null,
 /**
  * The server's name, when the Space can find it.
  */
-server_name?: string | null, };
+server_name?: string | null, 
+/**
+ * Whether the answer to a first screen use wrote this rule, when the
+ * answer replays the whole recorded rule.
+ */
+screen?: boolean, 
+/**
+ * The Local Computer an app-control consent covers, when it names one.
+ */
+app_computer?: string, 
+/**
+ * The cursor of the recorded rule, when the answer replays it.
+ */
+seq?: string, };
 
 /**
  * The rule a `rule_remove` removed.
@@ -3177,8 +3201,11 @@ chat: string,
 run: string, 
 /**
  * When that Run started, when it has.
+ *
+ * Every answer names the field, and `--json` keeps the explicit `null`
+ * the wire carries for a Run that has not started.
  */
-started_at?: string | null, 
+started_at: string | null, 
 /**
  * The failure, when it failed. Only its Acting User reads it.
  */
@@ -3342,13 +3369,13 @@ request: string,
  */
 run: string, 
 /**
- * The User who declined it.
+ * The User whose command it was.
  */
 user: string, 
 /**
- * The expiry marker, absent when the request was declined.
+ * Always `expired`.
  */
-status?: VaultExpiredStatus, } | { 
+status: VaultExpiredStatus, } | { 
 /**
  * The request.
  */
@@ -3358,13 +3385,13 @@ request: string,
  */
 run: string, 
 /**
- * The User whose command it was.
+ * The User who declined it.
  */
 user: string, 
 /**
- * Always `expired`.
+ * The expiry marker, absent when the request was declined.
  */
-status: VaultExpiredStatus, };
+status?: VaultExpiredStatus, };
 
 /**
  * One Vault entry as a listing names it.

@@ -1225,7 +1225,16 @@ pub(super) async fn provider_refresh(
         ));
     }
     let models: Vec<Value> = entries.into_iter().map(|(_, data)| data).collect();
-    let mut outcome = append_models_updated(
+    // A refresh names where its data came from: `Discover` asked the endpoint;
+    // `Catalog` and `Named` re-read local metadata only. The source is part of
+    // the recorded answer, so a replayed refresh states it too rather than
+    // claiming a network refresh every time or losing the field entirely.
+    let refreshed_from = match mode {
+        ProviderDiscoveryMode::Discover => "endpoint",
+        ProviderDiscoveryMode::Catalog => "catalog",
+        ProviderDiscoveryMode::Named => "named",
+    };
+    append_models_updated(
         context,
         account,
         command_id,
@@ -1234,17 +1243,9 @@ pub(super) async fn provider_refresh(
         view.owner,
         models,
         default_id,
+        Some(refreshed_from),
     )
-    .await?;
-    // A refresh names where its data came from: `Discover` asked the endpoint;
-    // `Catalog` and `Named` re-read local metadata only. The client's note says
-    // which one happened rather than claiming a network refresh every time.
-    outcome.result["refreshed_from"] = json!(match mode {
-        ProviderDiscoveryMode::Discover => "endpoint",
-        ProviderDiscoveryMode::Catalog => "catalog",
-        ProviderDiscoveryMode::Named => "named",
-    });
-    Ok(outcome)
+    .await
 }
 
 fn refresh_named(
@@ -1989,6 +1990,7 @@ async fn edit_model(
             provider_view.owner,
             models,
             default_model.map(|id| json!(id)),
+            None,
         )
         .await;
     }
@@ -2125,6 +2127,7 @@ async fn edit_model(
         provider_view.owner,
         models,
         default_model.map(|id| json!(id)),
+        None,
     )
     .await
 }
@@ -2749,6 +2752,7 @@ async fn append_models_updated(
     owner: Option<Id>,
     models: Vec<Value>,
     default_model: Option<Value>,
+    refreshed_from: Option<&str>,
 ) -> Result<Outcome, ApiError> {
     let mut data = json!({
         "provider": provider,
@@ -2766,6 +2770,9 @@ async fn append_models_updated(
     });
     if let Some(owner) = owner {
         result["owner"] = json!(owner);
+    }
+    if let Some(refreshed_from) = refreshed_from {
+        result["refreshed_from"] = json!(refreshed_from);
     }
     let _commit = context.locks.provider_commit().await;
     let appended = append(

@@ -14,7 +14,7 @@ use neha_space::catalog::{CatalogRefresh, CatalogStatus};
 use neha_space::commands::responses::{
     CatalogPreview, CatalogVendor, ModelDefaultResult, ModelSetEnabledResult, PreviewModel,
     ProviderEditResult, ProviderKeyResult, ProviderModelsUpdatedResult, ProviderPreviewResult,
-    ProviderRefreshResult, ProviderTestResult, ProviderWriteResult, RecordedModel, SpaceSettings,
+    ProviderRefreshResult, ProviderTestResult, ProviderWriteResult, SpaceSettings,
 };
 use neha_space::state::{ModelView, ProviderView};
 
@@ -642,12 +642,7 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
             let model = resolve_model(&credential, &model).await?;
             let result: ModelDefaultResult =
                 client::command_typed(&credential, CommandCall::ModelDefault { model }).await?;
-            let selected =
-                response_model(&result, model).context("no default Model in the answer")?;
-            println!(
-                "The default Model is now {model} ({}).",
-                visible_text(&selected.name)
-            );
+            println!("{}", model_default_line(&result)?);
         }
         ModelCommand::Enable { models } => set_models_enabled(&credential, &models, true).await?,
         ModelCommand::Disable { models } => set_models_enabled(&credential, &models, false).await?,
@@ -878,11 +873,36 @@ async fn resolve_model(credential: &Credential, reference: &str) -> Result<Id> {
     }
 }
 
-/// Finds one Model in a default-Model answer.
-fn response_model(result: &ModelDefaultResult, model: Id) -> Option<&RecordedModel> {
+/// The line `neha model default` prints for one answer.
+///
+/// A Space answer lists the Provider's Models, so the new default's name comes
+/// from the answer itself. A Deployment answer names only its Provider and
+/// scope: the Model's name lives in the Operator's catalog, which a Space's
+/// answer does not repeat.
+fn model_default_line(result: &ModelDefaultResult) -> Result<String> {
     match result {
-        ModelDefaultResult::Space { models, .. } => models.iter().find(|view| view.id == model),
-        ModelDefaultResult::Deployment { .. } => None,
+        ModelDefaultResult::Space {
+            models,
+            default_model,
+            ..
+        } => {
+            let selected = models
+                .iter()
+                .find(|view| view.id == *default_model)
+                .context("no default Model in the answer")?;
+            Ok(format!(
+                "The default Model is now {default_model} ({}).",
+                visible_text(&selected.name)
+            ))
+        }
+        ModelDefaultResult::Deployment {
+            provider,
+            default_model,
+            scope,
+        } => Ok(format!(
+            "The default Model is now {default_model} ({} Provider {provider}).",
+            scope.as_str()
+        )),
     }
 }
 
@@ -1451,10 +1471,13 @@ fn provider_key_optional() -> Option<String> {
 mod tests {
     use super::parse_override_field;
     use super::provider_add_overrides;
-    use super::{model_markers, provider_edit, provider_row, provider_state_edit};
+    use super::{
+        model_default_line, model_markers, provider_edit, provider_row, provider_state_edit,
+    };
     use neha::id::Id;
     use neha::surface::{ModelOverrideField, ModelOverrides, ProviderProtocol, ThinkingOverride};
     use neha::usage::ProviderScope;
+    use neha_space::commands::responses::{ModelDefaultResult, RecordedModel};
     use neha_space::state::{ModelView, ProviderView};
 
     /// One Provider whose owner and scope can disagree, as a Deployment
@@ -1551,6 +1574,71 @@ mod tests {
             assert_eq!(parse_override_field(name).unwrap(), field);
         }
         assert!(parse_override_field("context-limit").is_err());
+    }
+
+    /// One recorded Model as a Provider write answer lists it.
+    fn recorded_model(id: Id, name: &str) -> RecordedModel {
+        RecordedModel {
+            id,
+            name: name.to_owned(),
+            context_limit: 64_000,
+            max_output: 8_000,
+            reads_images: false,
+            thinks: false,
+            tools: true,
+            thinking: None,
+            thinking_levels: Vec::new(),
+            source: None,
+            overrides: None,
+            display_name: None,
+            status: None,
+            release_date: None,
+            metadata_unavailable: None,
+            field_sources: None,
+            pricing: None,
+        }
+    }
+
+    #[test]
+    fn a_deployment_default_model_answer_reports_its_provider_and_scope() {
+        let provider = Id::new();
+        let model = Id::new();
+        // The wire a Space sends when a Deployment Model becomes the default:
+        // it names no Model list, so the printed line cannot read a name.
+        let answer: ModelDefaultResult = serde_json::from_value(serde_json::json!({
+            "provider": provider,
+            "default_model": model,
+            "scope": "deployment",
+        }))
+        .expect("a Deployment default Model answer");
+        let line = model_default_line(&answer).expect("the Deployment answer prints a line");
+        assert!(line.contains(&model.to_string()), "{line}");
+        assert!(line.contains(&provider.to_string()), "{line}");
+        assert!(line.contains("deployment Provider"), "{line}");
+    }
+
+    #[test]
+    fn a_space_default_model_answer_names_the_recorded_model() {
+        let provider = Id::new();
+        let model = Id::new();
+        let answer = ModelDefaultResult::Space {
+            provider,
+            models: vec![recorded_model(model, "alpha")],
+            default_model: model,
+        };
+        assert_eq!(
+            model_default_line(&answer).unwrap(),
+            format!("The default Model is now {model} (alpha).")
+        );
+
+        // An answer that does not list the new default is an error rather than
+        // a line that guesses the Model's name.
+        let missing = ModelDefaultResult::Space {
+            provider,
+            models: Vec::new(),
+            default_model: model,
+        };
+        assert!(model_default_line(&missing).is_err());
     }
 
     #[test]
