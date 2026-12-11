@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-pub use neha::usage::Usage;
+pub use neha::usage::{ProviderScope, Usage};
 
 mod anthropic;
 pub mod catalog;
@@ -199,6 +199,9 @@ pub struct ChatRequest<'a> {
     pub model: &'a str,
     /// The Provider's identifier, so native state can be matched to it.
     pub provider: &'a str,
+    /// Whether this call targets an Operator-configured Deployment Provider or
+    /// a tenant-configured Space/Personal Provider.
+    pub provider_scope: ProviderScope,
     /// The Messages, oldest first.
     pub messages: Vec<ChatMessage>,
     /// The tools the Model may call.
@@ -272,32 +275,44 @@ impl Default for RetryPolicy {
 /// A client for Model providers.
 pub struct ModelClient {
     http: Arc<reqwest::Client>,
+    deployment_http: Arc<reqwest::Client>,
     policy: RetryPolicy,
     security: crate::config::SecurityPolicy,
+}
+
+fn base_http_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(60))
+        .timeout(MODEL_ATTEMPT_TIMEOUT)
 }
 
 impl ModelClient {
     /// Builds the client under the deployment's egress policy.
     pub fn new(security: crate::config::SecurityPolicy) -> Result<Self, ModelError> {
-        let mut builder = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(60))
-            .timeout(MODEL_ATTEMPT_TIMEOUT);
-        if !security.allow_private_endpoints && !private_endpoints_for_test() {
-            builder = builder
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .dns_resolver(Arc::new(crate::net::EgressResolver {
-                    allow_loopback: false,
-                }));
-        }
-        let http = Arc::new(builder.build().map_err(|error| ModelError::Transport {
+        let map_build_error = |error: reqwest::Error| ModelError::Transport {
             kind: TransportKind::Other,
             detail: error.to_string(),
-        })?);
+        };
+        let unrestricted = private_endpoints_for_test()
+            || (security.allow_private_endpoints && security.outbound_proxy.is_none());
+        let (http, deployment_http) = if unrestricted {
+            let pool = Arc::new(base_http_builder().build().map_err(map_build_error)?);
+            (Arc::clone(&pool), pool)
+        } else {
+            let tenant_pool = Arc::new(
+                crate::net::apply_outbound_policy(base_http_builder(), &security, false)
+                    .map_err(map_build_error)?
+                    .build()
+                    .map_err(map_build_error)?,
+            );
+            let deployment_pool = Arc::new(base_http_builder().build().map_err(map_build_error)?);
+            (tenant_pool, deployment_pool)
+        };
 
         Ok(Self {
             http,
+            deployment_http,
             policy: RetryPolicy::default(),
             security,
         })
@@ -309,15 +324,34 @@ impl ModelClient {
         &self.http
     }
 
-    /// Opens one Provider request after checking an address literal.
+    /// Opens one Space-scoped Provider request after checking an address literal.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn post(&self, url: &str) -> Result<reqwest::RequestBuilder, ModelError> {
+        self.post_for_scope(url, ProviderScope::Space)
+    }
+
+    /// Opens one Provider request under the egress policy for `scope`.
+    ///
+    /// Operator-configured Deployment Providers use the trusted pool; Space
+    /// and Personal Providers enforce the tenant outbound policy.
+    pub(crate) fn post_for_scope(
+        &self,
+        url: &str,
+        scope: ProviderScope,
+    ) -> Result<reqwest::RequestBuilder, ModelError> {
         let parsed = reqwest::Url::parse(url).map_err(|_| ModelError::Transport {
             kind: TransportKind::Policy,
             detail: "the Provider address is not a valid URL".to_owned(),
         })?;
-        if !self.security.allow_private_endpoints
-            && !private_endpoints_for_test()
-            && !crate::net::destination_is_allowed(parsed.host_str().unwrap_or_default(), false)
+        if scope == ProviderScope::Deployment {
+            return Ok(self.deployment_http.post(url));
+        }
+        if !private_endpoints_for_test()
+            && !crate::net::endpoint_is_allowed(
+                &self.security,
+                parsed.host_str().unwrap_or_default(),
+                false,
+            )
         {
             return Err(ModelError::Transport {
                 kind: TransportKind::Policy,
@@ -712,6 +746,13 @@ async fn send(
 /// The classification is what a log and a `model.call` record show; the
 /// detail keeps the root cause instead of replacing it with a bare variant.
 fn transport_error(error: &reqwest::Error) -> ModelError {
+    if crate::net::find_policy_error(error).is_some() {
+        return ModelError::Transport {
+            kind: TransportKind::Policy,
+            detail: "the Provider address resolved to a non-public address blocked by the deployment's outbound policy"
+                .to_owned(),
+        };
+    }
     let causes = transport_causes(error);
     let kind = classify_transport(error.is_timeout(), &causes);
     // `reqwest`'s own message names the request URL, so it never reaches the
@@ -766,7 +807,10 @@ fn classify_transport(timeout: bool, causes: &[String]) -> TransportKind {
         return TransportKind::Timeout;
     }
     let lower = causes.join(" ").to_ascii_lowercase();
-    if lower.contains("no public address") || lower.contains("outbound policy") {
+    if lower.contains("no public address")
+        || lower.contains("no public or allowlisted address")
+        || lower.contains("outbound policy")
+    {
         TransportKind::Policy
     } else if lower.contains("timed out") || lower.contains("timeout") {
         TransportKind::Timeout
@@ -1426,7 +1470,15 @@ impl ModelError {
             self,
             Self::RateLimited { .. }
                 | Self::Server { .. }
-                | Self::Transport { .. }
+                | Self::Transport {
+                    kind: TransportKind::Dns
+                        | TransportKind::ConnectionRefused
+                        | TransportKind::Tls
+                        | TransportKind::Timeout
+                        | TransportKind::Stream
+                        | TransportKind::Other,
+                    ..
+                }
                 | Self::Empty { .. }
                 | Self::StreamEnded { .. }
                 | Self::ProviderStream {
@@ -1545,6 +1597,8 @@ impl ModelError {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use axum::Router;
     use axum::body::Body;
@@ -1556,8 +1610,9 @@ mod tests {
 
     use super::{
         ChatImage, ChatMessage, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError,
-        ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel, TransportKind, classify_transport,
-        map_status, says_input_too_long, transport_causes, transport_error,
+        ProviderProtocol, ProviderScope, RetryPolicy, Thinking, ThinkingApi, ThinkingLevel,
+        TransportKind, classify_transport, map_status, says_input_too_long, transport_causes,
+        transport_error,
     };
     use neha::surface::ThinkingOption;
 
@@ -1584,10 +1639,168 @@ mod tests {
         assert!(local.post("http://127.0.0.1:1/v1/chat").is_ok());
         assert!(matches!(
             strict.post("http://127.0.0.1:1/v1/chat"),
-            Err(ModelError::Transport { .. })
+            Err(ModelError::Transport {
+                kind: TransportKind::Policy,
+                ..
+            })
         ));
         assert!(local.post("https://api.example.com/v1/chat").is_ok());
         assert!(strict.post("https://api.example.com/v1/chat").is_ok());
+        // Operator-configured Deployment Providers are exempt from the tenant restriction.
+        assert!(
+            strict
+                .post_for_scope("http://127.0.0.1:1/v1/chat", ProviderScope::Deployment)
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn strict_policy_blocks_dns_to_private_without_retrying_or_leaking_ip() {
+        let mut strict = ModelClient::new(crate::config::SecurityPolicy {
+            allow_private_endpoints: false,
+            ..Default::default()
+        })
+        .unwrap();
+        strict.policy = RetryPolicy {
+            max_attempts: 5,
+            base_delay: Duration::from_secs(60),
+            max_delay: Duration::from_secs(60),
+            jitter: false,
+        };
+        let started = std::time::Instant::now();
+        let error = strict
+            .chat(request("http://localhost:1/v1", "sk-test"))
+            .await
+            .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "policy refusal must not retry: elapsed {:?}",
+            started.elapsed()
+        );
+        assert!(!error.retryable());
+        assert_eq!(error.transport_kind(), Some("policy"));
+        let text = error.to_string();
+        assert!(
+            text.contains("outbound policy"),
+            "expected clear policy message, got: {text}"
+        );
+        assert!(
+            !text.contains("127.0.0.1") && !text.contains("::1"),
+            "tenant-facing message must not expose resolved private IPs: {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn deployment_provider_and_allowlisted_host_reach_loopback_under_strict_policy() {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                event_stream(sse(&[
+                    json!({
+                        "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]
+                    }),
+                    json!({
+                        "choices": [],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+                    }),
+                ]))
+            }),
+        );
+        let (base, server) = provider(app).await;
+
+        let strict = ModelClient::new(crate::config::SecurityPolicy {
+            allow_private_endpoints: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut deployment_req = request(&base, "sk-operator");
+        deployment_req.provider_scope = ProviderScope::Deployment;
+        let reply = strict.chat(deployment_req).await.unwrap();
+        assert_eq!(reply.text, "ok");
+
+        // Space-scoped request against the same loopback literal stays blocked,
+        // unless allowlisted by CIDR.
+        let space_err = strict.chat(request(&base, "sk-space")).await.unwrap_err();
+        assert_eq!(space_err.transport_kind(), Some("policy"));
+
+        let allowlisted = ModelClient::new(crate::config::SecurityPolicy {
+            allow_private_endpoints: false,
+            outbound_allowlist: Arc::from(vec![
+                crate::net::OutboundAllowEntry::parse("127.0.0.0/8").unwrap(),
+            ]),
+            ..Default::default()
+        })
+        .unwrap();
+        let reply = allowlisted.chat(request(&base, "sk-space")).await.unwrap();
+        assert_eq!(reply.text, "ok");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn outbound_proxy_routes_tenant_requests_through_configured_proxy() {
+        let proxied_hits = Arc::new(AtomicUsize::new(0));
+        let hits = Arc::clone(&proxied_hits);
+        // Plain HTTP forward proxy receives the full absolute-form request URL.
+        let proxy_app = Router::new().fallback(move || {
+            let hits = Arc::clone(&hits);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                event_stream(sse(&[
+                    json!({
+                        "choices": [{"delta": {"content": "via-proxy"}, "finish_reason": "stop"}]
+                    }),
+                    json!({
+                        "choices": [],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+                    }),
+                ]))
+            }
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let proxy_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, proxy_app).await;
+        });
+
+        let direct_app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                event_stream(sse(&[
+                    json!({
+                        "choices": [{"delta": {"content": "direct-deployment"}, "finish_reason": "stop"}]
+                    }),
+                    json!({
+                        "choices": [],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+                    }),
+                ]))
+            }),
+        );
+        let (direct_base, direct_task) = provider(direct_app).await;
+
+        let client = ModelClient::new(crate::config::SecurityPolicy {
+            allow_private_endpoints: false,
+            outbound_proxy: Some(Arc::from(format!("http://{proxy_addr}"))),
+            ..Default::default()
+        })
+        .unwrap();
+        let reply = client
+            .chat(request("http://10.255.255.1:9999/v1", "sk-space"))
+            .await
+            .unwrap();
+        assert_eq!(reply.text, "via-proxy");
+        assert_eq!(proxied_hits.load(Ordering::SeqCst), 1);
+
+        // Operator Deployment Providers stay direct and bypass NEHA_OUTBOUND_PROXY.
+        let mut deployment_req = request(&direct_base, "sk-operator");
+        deployment_req.provider_scope = ProviderScope::Deployment;
+        let direct_reply = client.chat(deployment_req).await.unwrap();
+        assert_eq!(direct_reply.text, "direct-deployment");
+        assert_eq!(proxied_hits.load(Ordering::SeqCst), 1);
+
+        direct_task.abort();
+        proxy_task.abort();
     }
 
     pub(super) fn request(base_url: &str, api_key: &'static str) -> ChatRequest<'static> {
@@ -1598,6 +1811,7 @@ mod tests {
             api_key,
             model: "test-model",
             provider: "test-provider",
+            provider_scope: ProviderScope::Space,
             tools: Vec::new(),
             messages: vec![
                 ChatMessage::new(ChatRole::System, "be brief"),

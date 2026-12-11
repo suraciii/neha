@@ -188,6 +188,75 @@ fn hosted_single_space_requires_email_while_local_keeps_username_sign_in() {
 }
 
 #[test]
+fn outbound_proxy_and_allowlist_parsers_validate_values() {
+    assert_eq!(super::parse_outbound_proxy("").unwrap(), None);
+    assert_eq!(
+        super::parse_outbound_proxy("  http://ssrf-proxy:3128  ").unwrap(),
+        Some("http://ssrf-proxy:3128".to_owned())
+    );
+    assert_eq!(
+        super::parse_outbound_proxy("https://proxy.corp.internal:8443").unwrap(),
+        Some("https://proxy.corp.internal:8443".to_owned())
+    );
+    for bad in [
+        "socks5://127.0.0.1:1080",
+        "proxy.corp.internal:3128",
+        "http://proxy.corp.internal#frag",
+        "ftp://proxy.corp.internal",
+    ] {
+        assert!(
+            super::parse_outbound_proxy(bad).is_err(),
+            "{bad:?} must be rejected"
+        );
+    }
+
+    assert!(super::parse_outbound_allowlist("  ").unwrap().is_empty());
+    let entries = super::parse_outbound_allowlist(
+        "10.20.0.0/16, mcp.corp.internal, *.llm.internal, 198.18.0.0/15,",
+    )
+    .unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(super::parse_outbound_allowlist("10.0.0.0/99").is_err());
+    assert!(super::parse_outbound_allowlist("https://mcp.corp.internal").is_err());
+
+    // A non-empty allowlist narrows single-Space egress to fail-closed unless
+    // an explicit private-endpoint override widens it afterwards.
+    let single = super::DeploymentPolicy::resolve(
+        super::DeploymentMode::Standalone,
+        false,
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(single.security.allow_private_endpoints);
+    let empty_allowlist = single.clone().with_outbound_allowlist(Vec::new());
+    assert!(empty_allowlist.security.allow_private_endpoints);
+
+    let narrow = single
+        .clone()
+        .with_outbound_allowlist(entries.clone())
+        .with_private_endpoints(None);
+    assert!(!narrow.security.allow_private_endpoints);
+    assert!(crate::net::endpoint_is_allowed(
+        &narrow.security,
+        "10.20.1.5",
+        false
+    ));
+    assert!(!crate::net::endpoint_is_allowed(
+        &narrow.security,
+        "169.254.169.254",
+        false
+    ));
+
+    let explicit_open = single
+        .with_outbound_allowlist(entries)
+        .with_private_endpoints(Some(true));
+    assert!(explicit_open.security.allow_private_endpoints);
+}
+
+#[test]
 fn an_absent_file_is_the_local_store() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();

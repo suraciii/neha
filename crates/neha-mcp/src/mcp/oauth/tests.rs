@@ -530,8 +530,8 @@ async fn begin_carries_pkce_the_resource_the_state_and_the_scope() {
 async fn a_shared_pool_keeps_registrations_and_nonces_per_client() {
     let (base, fake) = serve(Fake::new).await;
     let security = crate::SecurityPolicy::default();
-    let http = Arc::new(super::build_http_client(security));
-    let first = OAuthClient::with_http(Arc::clone(&http), security);
+    let http = Arc::new(super::build_http_client(&security));
+    let first = OAuthClient::with_http(Arc::clone(&http), security.clone());
     let second = OAuthClient::with_http(Arc::clone(&http), security);
     assert!(Arc::ptr_eq(first.http_for_test(), second.http_for_test()));
 
@@ -1515,6 +1515,10 @@ fn the_registration_cache_keeps_a_bounded_number_of_clients() {
 
 #[test]
 fn a_strict_policy_refuses_private_ip_literals() {
+    let strict = crate::SecurityPolicy {
+        allow_private_endpoints: false,
+        ..crate::SecurityPolicy::default()
+    };
     for address in [
         "https://127.0.0.1/token",
         "https://169.254.169.254/latest/meta-data",
@@ -1522,28 +1526,57 @@ fn a_strict_policy_refuses_private_ip_literals() {
         "https://[::1]/mcp",
     ] {
         let url = reqwest::Url::parse(address).unwrap();
-        let error = super::require_secure_url(&url, "the MCP server URL", false).unwrap_err();
+        let error = super::require_secure_url(&url, "the MCP server URL", &strict).unwrap_err();
         assert!(
             matches!(error, OAuthError::Protocol(_)),
             "{address}: {error}"
         );
+        assert!(!super::endpoint_allowed(address, &strict), "{address}");
     }
+
+    let allowlisted = crate::SecurityPolicy {
+        allow_private_endpoints: false,
+        outbound_allowlist: Arc::from([crate::OutboundAllowEntry::parse("10.0.0.0/24").unwrap()]),
+        ..crate::SecurityPolicy::default()
+    };
+    assert!(super::endpoint_allowed(
+        "https://10.0.0.5/token",
+        &allowlisted
+    ));
+    assert!(!super::endpoint_allowed(
+        "https://169.254.169.254/token",
+        &allowlisted
+    ));
+
+    let proxied = crate::SecurityPolicy {
+        allow_private_endpoints: false,
+        outbound_proxy: Some(Arc::from("http://egress-proxy:3128")),
+        ..crate::SecurityPolicy::default()
+    };
+    assert!(super::endpoint_allowed("https://10.0.0.5/token", &proxied));
+    // Transport scheme rules still apply even when an outbound proxy is set.
+    assert!(!super::endpoint_allowed("http://10.0.0.5/token", &proxied));
 }
 
 #[test]
 fn a_strict_policy_allows_a_public_https_endpoint() {
-    assert!(super::Target::parse("https://mcp.example.com/mcp", false).is_ok());
+    let strict = crate::SecurityPolicy {
+        allow_private_endpoints: false,
+        ..crate::SecurityPolicy::default()
+    };
+    assert!(super::Target::parse("https://mcp.example.com/mcp", &strict).is_ok());
     let url = reqwest::Url::parse("https://mcp.example.com/mcp").unwrap();
-    assert!(super::require_secure_url(&url, "the MCP server URL", false).is_ok());
+    assert!(super::require_secure_url(&url, "the MCP server URL", &strict).is_ok());
 }
 
 #[test]
 fn allowing_private_endpoints_keeps_the_previous_reach() {
+    let permissive = crate::SecurityPolicy::default();
     let loopback = reqwest::Url::parse("https://127.0.0.1:8443/mcp").unwrap();
-    assert!(super::require_secure_url(&loopback, "the MCP server URL", true).is_ok());
+    assert!(super::require_secure_url(&loopback, "the MCP server URL", &permissive).is_ok());
     // The transport rule itself is unchanged: plain HTTP stays loopback-only.
     let public_http = reqwest::Url::parse("http://mcp.example.com/mcp").unwrap();
-    assert!(super::require_secure_url(&public_http, "the MCP server URL", true).is_err());
+    assert!(super::require_secure_url(&public_http, "the MCP server URL", &permissive).is_err());
 }
 
 #[tokio::test]

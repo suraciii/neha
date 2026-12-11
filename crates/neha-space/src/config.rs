@@ -10,6 +10,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use neha::id::Id;
@@ -19,6 +20,7 @@ use thiserror::Error;
 
 use crate::home::Home;
 use crate::kek;
+use crate::net::OutboundAllowEntry;
 
 /// The file a Space reads its configuration from.
 const CONFIG_FILE: &str = "config.toml";
@@ -210,6 +212,69 @@ pub fn private_endpoints_override_from_env() -> Result<Option<bool>, ConfigError
     }
 }
 
+/// Reads the optional `NEHA_OUTBOUND_PROXY` URL for tenant outbound HTTP traffic.
+pub fn outbound_proxy_from_env() -> Result<Option<String>, ConfigError> {
+    let Some(value) = std::env::var_os("NEHA_OUTBOUND_PROXY") else {
+        return Ok(None);
+    };
+    let value = value
+        .to_str()
+        .ok_or_else(|| ConfigError::Invalid("NEHA_OUTBOUND_PROXY is not UTF-8".to_owned()))?;
+    parse_outbound_proxy(value)
+}
+
+/// Parses one `NEHA_OUTBOUND_PROXY` value.
+pub(crate) fn parse_outbound_proxy(raw: &str) -> Result<Option<String>, ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| {
+        ConfigError::Invalid(
+            "NEHA_OUTBOUND_PROXY must be a valid http:// or https:// URL".to_owned(),
+        )
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.has_host()
+        || parsed.fragment().is_some()
+    {
+        return Err(ConfigError::Invalid(
+            "NEHA_OUTBOUND_PROXY must be an http:// or https:// URL with a host and no fragment"
+                .to_owned(),
+        ));
+    }
+    reqwest::Proxy::all(trimmed).map_err(|_| {
+        ConfigError::Invalid("NEHA_OUTBOUND_PROXY is not a valid proxy URL".to_owned())
+    })?;
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Reads the optional `NEHA_OUTBOUND_ALLOWLIST` list of CIDRs, IPs, and hostnames.
+pub fn outbound_allowlist_from_env() -> Result<Vec<OutboundAllowEntry>, ConfigError> {
+    let Some(value) = std::env::var_os("NEHA_OUTBOUND_ALLOWLIST") else {
+        return Ok(Vec::new());
+    };
+    let value = value
+        .to_str()
+        .ok_or_else(|| ConfigError::Invalid("NEHA_OUTBOUND_ALLOWLIST is not UTF-8".to_owned()))?;
+    parse_outbound_allowlist(value)
+}
+
+/// Parses one comma-separated `NEHA_OUTBOUND_ALLOWLIST` value.
+pub(crate) fn parse_outbound_allowlist(raw: &str) -> Result<Vec<OutboundAllowEntry>, ConfigError> {
+    let mut entries = Vec::new();
+    for item in raw.split(',') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed = OutboundAllowEntry::parse(trimmed)
+            .map_err(|detail| ConfigError::Invalid(format!("NEHA_OUTBOUND_ALLOWLIST: {detail}")))?;
+        entries.push(parsed);
+    }
+    Ok(entries)
+}
+
 /// What a deployment's client surface offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UxMode {
@@ -305,6 +370,8 @@ impl DeploymentPolicy {
                     require_email: true,
                     allow_stdio_mcp: false,
                     allow_private_endpoints: false,
+                    outbound_proxy: None,
+                    outbound_allowlist: Arc::from([]),
                 },
                 max_spaces,
             });
@@ -320,6 +387,8 @@ impl DeploymentPolicy {
                     && !containerized
                     && (deployment == DeploymentMode::Local || !worker_backed),
                 allow_private_endpoints: true,
+                outbound_proxy: None,
+                outbound_allowlist: Arc::from([]),
             },
             max_spaces: Some(1),
         })
@@ -331,6 +400,27 @@ impl DeploymentPolicy {
         if let Some(allow) = allow {
             self.security.allow_private_endpoints = allow;
         }
+        self
+    }
+
+    /// Routes tenant outbound requests through one dedicated HTTP(S) proxy.
+    #[must_use]
+    pub fn with_outbound_proxy(mut self, proxy: Option<String>) -> Self {
+        self.security.outbound_proxy = proxy.map(Arc::from);
+        self
+    }
+
+    /// Adds Operator-allowlisted CIDRs, IPs, and hostnames to the tenant egress policy.
+    ///
+    /// A non-empty allowlist switches private-endpoint filtering on (fail-closed)
+    /// so single-Space deployments refuse every other non-public range unless
+    /// `NEHA_ALLOW_PRIVATE_ENDPOINTS` explicitly overrides it afterwards.
+    #[must_use]
+    pub fn with_outbound_allowlist(mut self, entries: Vec<OutboundAllowEntry>) -> Self {
+        if !entries.is_empty() {
+            self.security.allow_private_endpoints = false;
+        }
+        self.security.outbound_allowlist = Arc::from(entries);
         self
     }
 }

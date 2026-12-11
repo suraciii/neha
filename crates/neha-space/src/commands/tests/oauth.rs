@@ -1746,7 +1746,7 @@ async fn a_signed_in_confidential_client_refreshes_with_its_own_secret() {
         &space.plane.secrets,
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
-        space.plane.config.policy.security,
+        space.plane.config.policy.security.clone(),
         server,
         admin.id,
     )
@@ -1757,7 +1757,7 @@ async fn a_signed_in_confidential_client_refreshes_with_its_own_secret() {
         &space.plane.oauth,
         server,
         admin.id,
-        space.plane.config.policy.security,
+        space.plane.config.policy.security.clone(),
         &space.plane.config.mcp.oauth_clients,
         &resolved,
     )

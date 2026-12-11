@@ -2616,7 +2616,7 @@ impl DeploymentRuntime {
             .expect("the local proxy policy");
         let mail_http = mail::build_http_client().expect("a mail client");
         let shared_transport =
-            Arc::new(SharedTransport::new(policy.security).expect("the shared HTTP pools"));
+            Arc::new(SharedTransport::new(policy.security.clone()).expect("the shared HTTP pools"));
         let auth_state = auth_state::local();
         let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
         let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
@@ -2624,7 +2624,7 @@ impl DeploymentRuntime {
         });
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
-        let security = policy.security;
+        let security = policy.security.clone();
         let env_default_space_quota = if matches!(policy.ux_mode, neha_space::config::UxMode::Multi)
         {
             1
@@ -2731,15 +2731,8 @@ impl DeploymentRuntime {
     ) -> Result<RunningHosting, HostingError> {
         let deployment = neha_space::config::DeploymentMode::from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
-        Self::start_with_role_for_deployment(
-            config,
-            listener,
-            role,
-            deployment,
-            private_roots,
-            None,
-        )
-        .await
+        Self::start_with_role_for_deployment(config, listener, role, deployment, private_roots)
+            .await
     }
 
     /// Starts a real Hosting listener with an explicit policy for tests.
@@ -2755,26 +2748,6 @@ impl DeploymentRuntime {
             Role::All,
             deployment,
             neha_space::config::PrivateRoots::default(),
-            None,
-        )
-        .await
-    }
-
-    /// Starts a real Hosting listener for tests that need to reach a loopback
-    /// endpoint despite the multi-Space egress policy.
-    #[cfg(test)]
-    pub(crate) async fn start_for_test_with_private_endpoints(
-        config: Config,
-        listener: TcpListener,
-        deployment: neha_space::config::DeploymentMode,
-    ) -> Result<RunningHosting, HostingError> {
-        Self::start_with_role_for_deployment(
-            config,
-            listener,
-            Role::All,
-            deployment,
-            neha_space::config::PrivateRoots::default(),
-            Some(true),
         )
         .await
     }
@@ -2785,7 +2758,6 @@ impl DeploymentRuntime {
         role: Role,
         deployment: neha_space::config::DeploymentMode,
         private_roots: neha_space::config::PrivateRoots,
-        private_endpoints: Option<bool>,
     ) -> Result<RunningHosting, HostingError> {
         reject_legacy_home(&config.root)?;
         let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
@@ -2880,11 +2852,12 @@ impl DeploymentRuntime {
             }
             _ => None,
         };
-        let private_endpoints_override = match private_endpoints {
-            Some(allowed) => Some(allowed),
-            None => neha_space::config::private_endpoints_override_from_env()
-                .map_err(|error| HostingError::Message(error.to_string()))?,
-        };
+        let private_endpoints_override = neha_space::config::private_endpoints_override_from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let outbound_proxy = neha_space::config::outbound_proxy_from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let outbound_allowlist = neha_space::config::outbound_allowlist_from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?;
         let env_registration_mode = crate::registration_mode_from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
         let env_default_space_quota = neha_space::config::default_space_quota_from_env()
@@ -2899,7 +2872,9 @@ impl DeploymentRuntime {
             max_spaces,
         )
         .map_err(|error| HostingError::Message(error.to_string()))?
-        .with_private_endpoints(private_endpoints_override);
+        .with_outbound_allowlist(outbound_allowlist)
+        .with_private_endpoints(private_endpoints_override)
+        .with_outbound_proxy(outbound_proxy);
         validate_cluster_single_origin_origin(deployment, config.multi_space, &origin)?;
         let max_spaces = if config.multi_space {
             max_spaces
@@ -2989,10 +2964,11 @@ impl DeploymentRuntime {
         let auth_state = auth_state::local();
         let mail_http = mail::build_http_client()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
-        let shared_transport =
-            Arc::new(SharedTransport::new(policy.security).map_err(|error| {
+        let shared_transport = Arc::new(SharedTransport::new(policy.security.clone()).map_err(
+            |error| {
                 HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
-            })?);
+            },
+        )?);
         let workers_disabled = neha_space::workers::workers_disabled_from_env();
         let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
         let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
@@ -3000,7 +2976,7 @@ impl DeploymentRuntime {
         });
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
-        let security = policy.security;
+        let security = policy.security.clone();
         let hosting = Arc::new(Self {
             cp: Arc::new(ControlPlane {
                 policy,
@@ -3232,10 +3208,11 @@ impl DeploymentRuntime {
         );
         let mail_http = mail::build_http_client()
             .map_err(|_| HostingError::Message("the email could not be sent".to_owned()))?;
-        let shared_transport =
-            Arc::new(SharedTransport::new(policy.security).map_err(|error| {
+        let shared_transport = Arc::new(SharedTransport::new(policy.security.clone()).map_err(
+            |error| {
                 HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
-            })?);
+            },
+        )?);
         let workers_disabled = neha_space::workers::workers_disabled_from_env();
         let auth_state = auth_state::postgres(pool.clone());
         let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
@@ -3244,7 +3221,7 @@ impl DeploymentRuntime {
         });
         let authenticators =
             crate::authenticator::Challenges::with_backend(Arc::clone(&auth_state), "host");
-        let security = policy.security;
+        let security = policy.security.clone();
         let env_default_space_quota = if matches!(policy.ux_mode, neha_space::config::UxMode::Multi)
         {
             1

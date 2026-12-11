@@ -580,7 +580,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         state,
         local_plugins,
         blobs,
-        plane.config.policy.security,
+        plane.config.policy.security.clone(),
         &plane.oauth,
         &plane.config.mcp.oauth_clients,
         secrets,
@@ -1057,7 +1057,7 @@ pub(crate) struct CommandMcp<'a> {
 
 impl RunMcpCapabilities for CommandMcp<'_> {
     fn security(&self) -> crate::config::SecurityPolicy {
-        self.security
+        self.security.clone()
     }
 
     fn oauth(&self) -> &crate::oauth::OAuthClient {
@@ -1078,7 +1078,7 @@ impl RunMcpCapabilities for CommandMcp<'_> {
             secrets,
             self.oauth,
             self.deployment,
-            self.security,
+            self.security.clone(),
             server,
             acting,
         ))
