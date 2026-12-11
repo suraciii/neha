@@ -1512,3 +1512,18 @@ fn a_usage_summary_request_omits_the_default_kind_family() {
         serde_json::json!("model")
     );
 }
+
+#[test]
+fn a_message_send_result_ignores_fields_a_later_release_adds() {
+    // A previous-release CLI reads this result through its own strict type;
+    // a Space one release ahead may widen it without failing that read.
+    let result: super::MessageSendResult = serde_json::from_value(serde_json::json!({
+        "message": Id::new(),
+        "sender": Id::new(),
+        "targets": [],
+        "future_field": "value",
+    }))
+    .expect("a later release's MessageSendResult field is ignored");
+
+    assert!(result.targets.is_empty());
+}

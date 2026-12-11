@@ -23,6 +23,27 @@ use crate::vault::{VaultBots, VaultKind};
 /// The protocol version this build speaks.
 pub const PROTOCOL_VERSION: u16 = 28;
 
+/// The oldest protocol version this build still accepts.
+///
+/// It names the oldest reader whose decoder accepts everything this build
+/// sends. A release advances it when it removes a field, changes one's
+/// meaning, or adds a closed-enum value an earlier reader cannot decode;
+/// version 28 added such values, so this build serves `28..=28`. The window
+/// widens in a later release once the previous reader is proven to read the
+/// current payloads. An additive server-to-client field does not move it.
+pub const MIN_PROTOCOL_VERSION: u16 = 28;
+
+/// Whether `version` falls inside the inclusive protocol window `min..=max`.
+///
+/// The bounds are arguments, not the compiled-in window, so a test can prove
+/// the mechanism accepts a wider or narrower window without claiming this
+/// build serves a version it cannot decode. Production callers pass
+/// [`MIN_PROTOCOL_VERSION`] and [`PROTOCOL_VERSION`].
+#[must_use]
+pub fn protocol_version_supported(version: u16, min: u16, max: u16) -> bool {
+    (min..=max).contains(&version)
+}
+
 /// The largest frame a client or the Space accepts.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
@@ -2406,7 +2427,6 @@ impl DispatchTarget {
 /// The immutable result of a Message send.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
-#[serde(deny_unknown_fields)]
 pub struct MessageSendResult {
     /// The recorded Message.
     pub message: Id,
@@ -3538,4 +3558,38 @@ pub struct SpaceQuotaMemberSet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub monthly_limit_micro_usd: Option<u64>,
+}
+
+#[cfg(test)]
+mod protocol_version_tests {
+    use super::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, protocol_version_supported};
+
+    #[test]
+    fn a_protocol_window_accepts_its_bounds_and_refuses_what_surrounds_them() {
+        // The bounds are arguments, so the mechanism stays proven for the
+        // wider window a later release ships once the previous reader can
+        // read its payloads.
+        assert!(protocol_version_supported(27, 27, 28));
+        assert!(protocol_version_supported(28, 27, 28));
+        assert!(!protocol_version_supported(26, 27, 28));
+        assert!(!protocol_version_supported(29, 27, 28));
+
+        // This build ships a closed window: version 28 added closed-enum
+        // values a 27 reader cannot decode, so 27 must not be accepted.
+        assert!(protocol_version_supported(
+            MIN_PROTOCOL_VERSION,
+            MIN_PROTOCOL_VERSION,
+            PROTOCOL_VERSION
+        ));
+        assert!(protocol_version_supported(
+            PROTOCOL_VERSION,
+            MIN_PROTOCOL_VERSION,
+            PROTOCOL_VERSION
+        ));
+        assert!(!protocol_version_supported(
+            MIN_PROTOCOL_VERSION - 1,
+            MIN_PROTOCOL_VERSION,
+            PROTOCOL_VERSION
+        ));
+    }
 }

@@ -75,7 +75,15 @@ A command is accepted when the Space holds it, committed when the record holds i
 
 ### Versions
 
-A caller MUST speak the Space's protocol version 28. The Space refuses another version and names both in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
+A caller MUST speak a protocol version in `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION`, which is 28 through 28. A Space MUST refuse every other version and name the window in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
+
+Version 28 added closed-enum values a 27 reader cannot decode: `ApprovalMode::Auto`, `UsageCallKind::Review`, and `ApprovalReason::Review`. The window therefore admits only this build's version. A later release widens it once the previous reader is proven to read the current payloads.
+
+A Space MUST answer `hello` in the caller's version: `ServerFrame::Hello.version` echoes the version the caller sent. A caller inside the window that asserts its own version therefore still reads the connection. Server-to-client payloads MAY gain fields, and a reader MUST ignore a field it does not know.
+
+A new variant of a closed enum the Space sends (`ServerFrame`, `ErrorCode`, `EventKind`, `DispatchTarget`, `HostFrame`) MUST be gated by a capability the caller declared, because a reader without that capability cannot decode an unknown variant.
+
+Removing a field or changing its meaning MUST keep the old form for one release before its removal advances `MIN_PROTOCOL_VERSION`.
 
 The Command surface carries none of these identity commands:
 
@@ -618,5 +626,5 @@ A real N-1 binary started after contract MUST be refused as too new. Expand and 
 
 ## Gaps
 
-- Version negotiation is not implemented: a Space refuses any caller that names another protocol version, so an updated client and an older Space cannot talk at all. Serving an older caller needs a negotiation path.
+- Version negotiation covers only the shipped window: a Space accepts `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION` and echoes the caller's version. Arbitrary or forward negotiation does not exist; a caller outside the window, including one release behind while it is closed, receives the upgrade refusal.
 - `host_config` is not implemented. Hosting reads its pairwise subject key from `host/host.key` or the `NEHA_HOST_KEY` Secret.
