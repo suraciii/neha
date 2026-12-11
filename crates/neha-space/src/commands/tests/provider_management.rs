@@ -7,14 +7,14 @@
 use neha::id::Id;
 use neha::seq::Seq;
 use neha::surface::{
-    ModelDeclaration, ModelOverrides, ModelSet, ProviderAdd, ProviderEdit, ProviderProtocol,
-    Thinking, ThinkingOverride,
+    ModelDeclaration, ModelOverrides, ModelSet, ModelSetEnabled, ProviderAdd, ProviderEdit,
+    ProviderProtocol, Thinking, ThinkingOverride,
 };
 
 use super::super::providers::try_load_deployment_catalog;
 use super::super::{
     CommandContext, effective_space_default_model_id, model_default, model_list, model_set,
-    provider_add, provider_edit, provider_list, provider_refresh,
+    model_set_enabled, provider_add, provider_edit, provider_list, provider_refresh,
 };
 use super::test_support::*;
 use crate::billing::StoredQuotaPolicy;
@@ -2277,4 +2277,118 @@ async fn a_provider_test_checks_saved_provider_permissions() {
     let error =
         error_of(crate::commands::provider_test(&space.context(), &member, saved(personal)).await);
     assert_eq!(error.code(), ErrorCode::Forbidden);
+}
+
+/// A Deployment directory that always answers with one fixed catalog.
+struct FixedDeploymentCatalog(DeploymentModelCatalog);
+
+impl crate::server::DelegatedModels for FixedDeploymentCatalog {
+    fn catalog(
+        &self,
+        _space_id: Id,
+    ) -> crate::server::BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+        let catalog = self.0.clone();
+        Box::pin(async move { Ok(catalog) })
+    }
+
+    fn resolve_runtime(
+        &self,
+        _space_id: Id,
+        _model_id: Id,
+    ) -> crate::server::BoxFuture<'_, Result<Option<crate::server::DeploymentModelRuntime>, String>>
+    {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn space_credit(
+        &self,
+        _space_id: Id,
+    ) -> crate::server::BoxFuture<'_, Result<Option<neha::surface::SpaceCreditSummary>, String>>
+    {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn record_debit(
+        &self,
+        _debit: crate::server::DeploymentUsageDebit,
+    ) -> crate::server::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn a_bulk_pause_may_pause_a_local_default_the_deployment_default_overrides() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let (provider, models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:deployment-overrides-local-default",
+        "http://127.0.0.1:9/v1",
+        &["fast", "slow"],
+    )
+    .await;
+    let local_default = models[0];
+    assert!(model_of(&space, local_default).is_default);
+
+    // The Deployment publishes its own default and this Space chose it. The
+    // local Model keeps its recorded default flag, but it is no longer the
+    // effective default, so pausing it cannot move the Space's default.
+    let recommended = Id::new();
+    let mut recommended_model = model_of(&space, local_default);
+    recommended_model.id = recommended;
+    recommended_model.provider = Id::new();
+    recommended_model.scope = neha::usage::ProviderScope::Deployment;
+    recommended_model.is_default = false;
+    recommended_model.overrides = None;
+    let catalog = DeploymentModelCatalog {
+        providers: Vec::new(),
+        models: vec![recommended_model],
+        default_model_id: Some(recommended),
+        funded: true,
+        ever_funded: true,
+    };
+    space
+        .plane
+        .store
+        .set_quota_policy(&StoredQuotaPolicy {
+            default_monthly_limit_micro_usd: None,
+            default_deployment_model: Some(recommended),
+            updated_at: 1,
+            updated_by: Some(admin.id),
+        })
+        .await
+        .unwrap();
+    let delegated: std::sync::Arc<dyn crate::server::DelegatedModels> =
+        std::sync::Arc::new(FixedDeploymentCatalog(catalog));
+    let context = CommandContext {
+        models: Some(&delegated),
+        ..space.context()
+    };
+
+    let outcome = model_set_enabled(
+        &context,
+        &admin,
+        Id::new(),
+        "model-set-enabled:deployment-overrides-local-default".to_owned(),
+        ModelSetEnabled {
+            provider,
+            models: vec![local_default],
+            enabled: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    // An implementation that consulted only the local `is_default` flag would
+    // skip the pause and report no update.
+    assert_eq!(outcome.result["skipped_default"], json!([]));
+    assert_eq!(outcome.result["updated"], json!(1));
+    assert_eq!(
+        model_of(&space, local_default)
+            .overrides
+            .and_then(|overrides| overrides.enabled),
+        Some(false),
+        "the shadowed local default may pause"
+    );
 }

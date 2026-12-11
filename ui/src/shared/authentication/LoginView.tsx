@@ -7,6 +7,7 @@ import AuthShell from "./AuthShell";
 import {
   clearFragment,
   entryError,
+  formatDeviceCode,
   identifierLabel,
   normalizeCode,
   openAnswer,
@@ -280,7 +281,7 @@ export default function LoginView(props: LoginViewProps) {
       <Show when={props.deviceCode}>
         {(code) => (
           <div class="banner auth__banner" role="status">
-            {t("device.signin.banner", { code: code() })}
+            {t("device.signin.banner", { code: formatDeviceCode(code()) })}
           </div>
         )}
       </Show>

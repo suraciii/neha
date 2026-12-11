@@ -101,12 +101,16 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     // main process decides whether the operating system may show it.
     notify: (payload) => {
       if (payload === null || typeof payload !== "object") return;
-      ipcRenderer.invoke(CHANNELS.spaceNotify, {
-        title: String(payload.title ?? ""),
-        body: String(payload.body ?? ""),
-        chat: String(payload.chat ?? ""),
-        message: payload.message == null ? null : String(payload.message),
-      });
+      ipcRenderer
+        .invoke(CHANNELS.spaceNotify, {
+          title: String(payload.title ?? ""),
+          body: String(payload.body ?? ""),
+          chat: String(payload.chat ?? ""),
+          message: payload.message == null ? null : String(payload.message),
+        })
+        // A page that is closing cannot act on a refused invoke, and an
+        // unhandled rejection would be noise rather than a notice.
+        .catch(() => {});
     },
     onNotificationOpen: (callback) => {
       const listener = (_event, target) => callback(target);

@@ -576,9 +576,9 @@ describe("App management", () => {
     const view = await openBots();
 
     expect(anyPanelText(view, "Approval rules")).toContain("Allow");
-    expect(anyPanelText(view, "Approval rules")).toContain("shell");
+    expect(anyPanelText(view, "Approval rules")).toContain("Shell command");
     // A rule that names no prefix covers every action of its tool.
-    expect(element(view, ".rows .row__meta").textContent).toBe("Every shell action");
+    expect(element(view, ".rows .row__meta").textContent).toBe("Every Shell command action");
 
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".row__remove")));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
@@ -600,7 +600,7 @@ describe("App management", () => {
       path_prefix: "/data",
       command_prefix: null,
     });
-    await waitFor(() => expect(element(view, ".rows .row__name").textContent).toBe("write_file"));
+    await waitFor(() => expect(element(view, ".rows .row__name").textContent).toBe("Write file"));
     expect(anyPanelText(view, "Approval rules")).toContain("Ask");
     expect(element(view, ".rows .row__meta").textContent).toContain("/data");
   });
@@ -625,8 +625,8 @@ describe("App management", () => {
         'skill "Weekly report" · script "report.sh"',
       ),
     );
-    expect(element(view, ".rows .row__name").textContent).toBe("run_skill_script");
-    expect(anyPanelText(view, "Approval rules")).not.toContain("Every run_skill_script action");
+    expect(element(view, ".rows .row__name").textContent).toBe("Skill script");
+    expect(anyPanelText(view, "Approval rules")).not.toContain("Every Skill script action");
   });
 
   it("keeps two servers' rules for the same tool apart", async () => {
@@ -2975,7 +2975,7 @@ describe("App management", () => {
     const view = await openBots();
 
     // The rules the Bot still holds are listed, and can be taken away.
-    expect(anyPanelText(view, "Approval rules")).toContain("shell");
+    expect(anyPanelText(view, "Approval rules")).toContain("Shell command");
 
     // The page says which rules a Hosted Computer takes, and offers no form
     // for the Computer-action rules it would refuse.
@@ -3332,7 +3332,7 @@ describe("App management", () => {
       { ...askRule(), rule: "rule2", bot: "b2", tool: "write_file", command_prefix: null },
     ];
     const view = await openBots();
-    expect(element(view, ".rows .row__name").textContent).toBe("shell");
+    expect(element(view, ".rows .row__name").textContent).toBe("Shell command");
 
     // The write goes out, and the read that would bring the rules back is held.
     space.holdRules("b1");
@@ -3344,14 +3344,14 @@ describe("App management", () => {
     await waitFor(() =>
       expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill"),
     );
-    expect(element(view, ".rows .row__name").textContent).toBe("write_file");
+    expect(element(view, ".rows .row__name").textContent).toBe("Write file");
 
     // The held read answers now. It belongs to the Bot the User left, so the
     // page it would write is gone.
     space.releaseRules();
     await drain();
     expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Quill");
-    expect(element(view, ".rows .row__name").textContent).toBe("write_file");
+    expect(element(view, ".rows .row__name").textContent).toBe("Write file");
     expect(anyPanelText(view, "Approval rules")).not.toContain("No rule is set.");
     await drain();
   });

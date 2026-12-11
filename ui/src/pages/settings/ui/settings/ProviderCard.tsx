@@ -56,9 +56,10 @@ export default function ProviderCard(props: {
   onRefresh: (provider: string) => Promise<ProviderRefreshOutcome>;
   onTest: (provider: string) => Promise<ProviderTestResult>;
   onTestProvider?: (input: {
-    baseUrl: string;
-    apiKey: string;
-    protocol: ProviderProtocol;
+    provider: string;
+    baseUrl?: string;
+    apiKey?: string;
+    protocol?: ProviderProtocol;
   }) => Promise<ProviderTestResult>;
   onEdit: (
     provider: string,
@@ -246,17 +247,21 @@ export default function ProviderCard(props: {
     setTesting(true);
     try {
       const key = editKey().trim();
-      const draft =
-        key !== "" ||
-        (custom() &&
-          (editBaseUrl().trim() !== props.provider.base_url ||
-            editProtocol() !== props.provider.protocol));
-      const result = draft
-        ? await (props.onTestProvider?.({
-            baseUrl: custom() ? editBaseUrl().trim() : props.provider.base_url,
-            apiKey: key,
-            protocol: custom() ? editProtocol() : (props.provider.protocol as ProviderProtocol),
-          }) ?? props.onTest(props.provider.id))
+      // The saved Provider names the address and protocol to fall back to and
+      // keeps its sealed key when this probe sends no draft one.
+      const result = props.onTestProvider
+        ? await props.onTestProvider({
+            provider: props.provider.id,
+            ...(custom() &&
+            editBaseUrl().trim() !== "" &&
+            editBaseUrl().trim() !== props.provider.base_url
+              ? { baseUrl: editBaseUrl().trim() }
+              : {}),
+            ...(custom() && editProtocol() !== props.provider.protocol
+              ? { protocol: editProtocol() }
+              : {}),
+            ...(key !== "" ? { apiKey: key } : {}),
+          })
         : await props.onTest(props.provider.id);
       setTestResult(result);
     } catch (reason) {
@@ -270,6 +275,7 @@ export default function ProviderCard(props: {
   function toggleAddModels() {
     const next = !addingModels();
     setAddingModels(next);
+    setEditing(false);
     if (next) {
       setNewModels("");
       setDiscovered([]);
@@ -652,8 +658,11 @@ export default function ProviderCard(props: {
                       class="link-btn"
                       type="button"
                       onClick={() => {
+                        // The suggestion changes one field of an already
+                        // initialized edit form, so opening it here never
+                        // leaves the name, protocol, or metadata blank.
+                        openEdit();
                         setEditBaseUrl(suggested());
-                        setEditing(true);
                       }}
                     >
                       {t("settings.providers.test.useSuggested", { url: suggested() })}
@@ -683,10 +692,7 @@ export default function ProviderCard(props: {
                 class="row-action"
                 type="button"
                 disabled={props.busy || saving()}
-                onClick={() => {
-                  setAddingModels((open) => !open);
-                  setEditing(false);
-                }}
+                onClick={toggleAddModels}
               >
                 <Icon name="plus" size="sm" />
                 {t("settings.providers.addModel")}

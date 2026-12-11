@@ -547,17 +547,19 @@ export function createSettings(deps: SettingsDeps) {
 
   // Tests the form's unsaved draft before it spends a key on a connection.
   async function testProviderDraft(input: {
-    baseUrl: string;
-    apiKey: string;
-    protocol: ProviderProtocol;
+    provider?: string;
+    baseUrl?: string;
+    apiKey?: string;
+    protocol?: ProviderProtocol;
     model?: string;
   }): Promise<ProviderTestResult> {
     return await commands.command(
       "provider_test",
       {
-        base_url: input.baseUrl,
-        protocol: input.protocol,
-        api_key: input.apiKey,
+        ...(input.provider ? { provider: input.provider } : {}),
+        ...(input.baseUrl ? { base_url: input.baseUrl } : {}),
+        ...(input.protocol ? { protocol: input.protocol } : {}),
+        ...(input.apiKey ? { api_key: input.apiKey } : {}),
         ...(input.model ? { model: input.model } : {}),
       },
       60_000,

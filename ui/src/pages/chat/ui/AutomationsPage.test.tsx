@@ -76,6 +76,32 @@ describe("AutomationsPage", () => {
     expect(onOpenBot).toHaveBeenCalledWith(bot);
   });
 
+  it("orders Automations under a Bot by their record cursor, not their text", async () => {
+    const { commands: transport } = commands((name) => {
+      if (name === "standing_work_list") {
+        return [
+          work({ work: "w10", name: "later", seq: "10" }),
+          work({ work: "w9", name: "earlier", seq: "9" }),
+        ];
+      }
+      if (name === "space_settings") return { standing_work_paused: false };
+      return {};
+    });
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot]}
+        onOpenBot={() => {}}
+        onBack={() => {}}
+      />
+    ));
+
+    await waitFor(() => expect(view.container.textContent).toContain("later"));
+    const text = view.container.textContent ?? "";
+    expect(text.indexOf("earlier")).toBeLessThan(text.indexOf("later"));
+  });
+
   it("shows a Group reader the row without the controls it cannot use", async () => {
     const { commands: transport } = commands((name) =>
       name === "standing_work_list"

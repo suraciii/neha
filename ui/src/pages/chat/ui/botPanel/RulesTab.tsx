@@ -2,6 +2,7 @@ import { type Accessor, createSignal, For, Show } from "solid-js";
 import type { Bot, MemoryEntry, MemoryKind, MemoryList, MemoryScope, Rule } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { toolDisplayName } from "@/shared/lib/toolNames";
 import Icon from "@/shared/ui/Icon";
 import type { MemorySave } from "../../model/botPage";
 import type { Draft } from "../../model/botPanel";
@@ -122,13 +123,15 @@ export default function RulesTab(props: RulesTabProps) {
       parts.push(
         t("bot.rules.scope.server", {
           server: rule.server_name ?? rule.server,
-          tool: rule.tool,
+          tool: toolDisplayName(rule.tool, true),
         }),
       );
     }
     if (rule.command_prefix) parts.push(t("approval.scope.shell", { prefix: rule.command_prefix }));
     if (rule.path_prefix) parts.push(t("approval.scope.files", { path: rule.path_prefix }));
-    return parts.length === 0 ? t("bot.rules.scope.all", { tool: rule.tool }) : parts.join(" · ");
+    return parts.length === 0
+      ? t("bot.rules.scope.all", { tool: toolDisplayName(rule.tool, rule.server != null) })
+      : parts.join(" · ");
   }
 
   // What a rule's Remove control names. A rule that covers one skill's script
@@ -143,14 +146,14 @@ export default function RulesTab(props: RulesTabProps) {
     if (rule.server) {
       return t("bot.rules.remove.server", {
         server: rule.server_name ?? rule.server,
-        tool: rule.tool,
+        tool: toolDisplayName(rule.tool, true),
       });
     }
     // A command or path rule is named by what it covers, not only by its tool:
     // two shell rules for different commands are two different rules.
     if (rule.command_prefix || rule.path_prefix)
       return t("bot.rules.remove", { tool: scope(rule) });
-    return t("bot.rules.remove", { tool: rule.tool });
+    return t("bot.rules.remove", { tool: toolDisplayName(rule.tool, rule.server != null) });
   }
 
   // The entries of one kind and scope, grouped by the Chat or Group they
@@ -208,7 +211,9 @@ export default function RulesTab(props: RulesTabProps) {
                       {t(`bot.rules.effect.${rule.effect}`)}
                     </span>
                     <span class="row__text">
-                      <span class="row__name mono">{rule.tool}</span>
+                      <span class="row__name mono">
+                        {toolDisplayName(rule.tool, rule.server != null)}
+                      </span>
                       <span class="row__meta">{scope(rule)}</span>
                     </span>
                     <button
@@ -265,7 +270,9 @@ export default function RulesTab(props: RulesTabProps) {
                       onChange={(event) => props.patch({ tool: event.currentTarget.value })}
                     >
                       <option value="">{t("bot.rules.tool.choose")}</option>
-                      <For each={TOOLS}>{(tool) => <option value={tool}>{tool}</option>}</For>
+                      <For each={TOOLS}>
+                        {(tool) => <option value={tool}>{toolDisplayName(tool)}</option>}
+                      </For>
                     </select>
                   </label>
                 </div>

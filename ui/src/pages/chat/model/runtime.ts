@@ -97,7 +97,7 @@ import { computerCanControl } from "./computer";
 import { isRequestAnswered, vaultRequested } from "./credentials";
 import type { GroupEventHost } from "./groupEvents";
 import { applyGroupBoardEvent } from "./groupEvents";
-import { preserveMessages, previewOf, readHandoff } from "./messages";
+import { preserveMessages, previewOf, readAutomation, readHandoff } from "./messages";
 import { createNotificationMutes } from "./notifications";
 import { isPageEvent } from "./pages";
 import { createPaneHandoff } from "./paneHandoff";
@@ -1846,8 +1846,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.run.finished") {
       const data = event.data;
       if (retiredField(data, "quiet", isBoolean) === true || event.acting !== accountId) return;
-      const reply = data.reply;
-      if (reply === null || notified.has(`run:${data.run}`)) return;
       const owner = runChats.get(data.run);
       if (owner === undefined) return;
       // The Run names the Bot that worked, wherever its Chat is: the reply of
@@ -1856,14 +1854,24 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // The finished event names no Chat; the page remembered it from the
       // queue event, so every mute scope the User saved still applies.
       if (muted(owner, bot)) return;
-      rememberNotice(`run:${data.run}`);
       const name = bot === null ? t("group.member") : botName(bot);
       const failed = data.status === "failed";
+      const key = `run:${data.run}`;
+      if (notified.has(key)) return;
+      // A failed Run may have no reply Message, so its finish event alone names
+      // the failure; an answer only opens a Message a successful Run wrote.
+      let message: string | null = null;
+      if (!failed) {
+        const reply = data.reply;
+        if (reply === null) return;
+        message = reply;
+      }
+      rememberNotice(key);
       showNativeNotification({
         title: name,
         body: t(failed ? "notify.native.failed" : "notify.native.finished", { name }),
         chat: owner,
-        message: reply,
+        message,
       });
       return;
     }
@@ -2182,6 +2190,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const shown = chat === activeId();
       const known = shown ? chatState.messages.find((message) => message.id === id) : undefined;
       const handoff = readHandoff(event.data.handoff);
+      const automation = readAutomation(event.data.automation);
       const replyTo = typeof event.data.reply_to === "string" ? event.data.reply_to : null;
       const replied = replyTo ? chatState.messages.find((message) => message.id === replyTo) : null;
       const runMessage = run
@@ -2219,6 +2228,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           reply_to: replyTo,
           ...(threadId ? { thread_id: threadId } : {}),
           ...(handoff ? { handoff } : {}),
+          ...(automation ? { automation } : {}),
           file: carried,
           ...(card ? { card } : {}),
         });

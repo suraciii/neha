@@ -1,6 +1,6 @@
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Commands, RunListItem } from "@/shared/api";
+import type { Bot, Commands, RunActivity, RunListItem } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { setRunDetailsEnabled } from "@/shared/lib/runDetails";
 import ActivityTab from "./ActivityTab";
@@ -33,7 +33,7 @@ function run(overrides: Partial<RunListItem> = {}): RunListItem {
   };
 }
 
-function renderTab(runs: RunListItem[]) {
+function renderTab(runs: RunListItem[], activity: RunActivity | null = null) {
   const command = vi.fn(async (name: string) =>
     name === "run_list" ? { runs, next_cursor: null } : ({} as never),
   );
@@ -43,7 +43,7 @@ function renderTab(runs: RunListItem[]) {
       commands={commands}
       status={() => "idle"}
       computer={() => null}
-      activity={() => null}
+      activity={() => activity}
       usage={() => usage}
       active
       botId={() => "b1"}
@@ -59,6 +59,31 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   setRunDetailsEnabled(false);
+});
+
+describe("ActivityTab tool names", () => {
+  it("names a built-in tool in the reader's language", () => {
+    const view = renderTab([], {
+      run: "r1",
+      step: 1,
+      actions: [
+        {
+          action: "a1",
+          step: 1,
+          tool: "automation_create",
+          status: "succeeded",
+          error: null,
+          image: null,
+        },
+      ],
+      plan: [],
+      files: [],
+      error: null,
+      usage: null,
+    });
+    expect(view.container.textContent).toContain("Create automation");
+    expect(view.container.textContent).not.toContain("automation_create");
+  });
 });
 
 describe("ActivityTab cost display", () => {

@@ -2061,7 +2061,8 @@ base_url?: string | null,
  */
 protocol?: ProviderProtocol | null, 
 /**
- * The draft key; a saved Provider reads its sealed key instead.
+ * The draft key; a saved Provider reads its sealed key unless this states
+ * a replacement.
  */
 api_key?: string, 
 /**

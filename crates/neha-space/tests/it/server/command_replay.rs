@@ -551,3 +551,68 @@ async fn a_recorded_command_answers_only_its_owner() {
     admin_socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_replay_keeps_the_recorded_refreshed_from() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
+            declarations: vec![ModelDeclaration {
+                name: "m1".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:1/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            default_model: Some("m1".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            personal: false,
+        }),
+    )
+    .await;
+    let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
+
+    // The same command id replays the recorded result instead of refreshing
+    // again. Its answer must still carry the source it was recorded with, in
+    // the shape the typed client reads.
+    let command_id = Id::new();
+    let first = command_wire(
+        &mut socket,
+        command_id,
+        CommandCall::ProviderRefresh { provider },
+    )
+    .await;
+    assert_eq!(first["refreshed_from"], json!("named"));
+    let replay = command_wire(
+        &mut socket,
+        command_id,
+        CommandCall::ProviderRefresh { provider },
+    )
+    .await;
+    assert_eq!(replay, first);
+
+    let typed: neha_space::commands::responses::ProviderRefreshResult =
+        serde_json::from_value(replay).expect("the replayed answer reads as the declared type");
+    assert_eq!(typed.provider, provider);
+    assert_eq!(typed.refreshed_from.as_deref(), Some("named"));
+
+    // A record written before this field became part of the answer still
+    // reads: the source is simply unknown.
+    let mut historical = first;
+    historical.as_object_mut().unwrap().remove("refreshed_from");
+    let historical: neha_space::commands::responses::ProviderRefreshResult =
+        serde_json::from_value(historical).expect("an older recorded answer still reads");
+    assert_eq!(historical.refreshed_from, None);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
