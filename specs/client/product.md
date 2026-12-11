@@ -186,10 +186,19 @@ The shell reports a Local Computer connected only after the pairing table, the
 saved Space's Local Computer flag, and the daemon all succeed. A failed
 transaction MUST roll the new pairing back and leave a retryable state.
 
-**This computer** MAY start the bundled Local Space's Local Computer only when
-the User selects the explicit Local Computer checkbox in the launcher. That
-daemon starts only after the local Space has a signed-in session. Chat remains
-usable when it cannot start.
+**This computer** starts the bundled Local Space and enables this computer's
+fenced Local Computer by default so its Bots can act on this machine out of the
+box. That daemon starts only after the local Space has a signed-in session. Chat
+remains usable when it cannot start.
+
+On first run (with no saved Spaces), the launcher shows two side-by-side
+choices: starting on **This computer** and connecting to an existing Space. It
+hides Remote Access until a Local Space exists, unless opened from the **Remote
+Access** menu.
+
+Once Spaces are saved, the launcher shows the Space list and an inline **Add a
+Space** form. When a Local Space is saved, one quiet row opens the dedicated
+**Remote access** view.
 
 A Hosted Space's Workspace is `<userData>/workspaces/<slug>`; the Local Space
 keeps `<userData>/workspace`. The roots are siblings, never nested, and no two
@@ -217,15 +226,13 @@ Removing a Space stops that Space's Local Computer and forgets only that
 Space's local pairing. An update install stops every Local Computer before it
 restarts.
 
-On macOS and Windows a Local Space starts no Hosted Computer in its own process. The launcher says that Local Computer is what lets the Space's Bots run commands and use files.
+On macOS and Windows a Local Space starts no Hosted Computer in its own process;
+this computer's fenced Local Computer is what lets the Space's Bots run commands
+and use files.
 
-**This computer** also offers **Use isolated Hosted Computers**, which stays off unless the User selects it. The app starts a local Supervisor only for a Local Space saved with that choice; [Computer](../computer/product.md#worker-backed-hosted-computers) owns what the Supervisor gives the Space.
-
-When the Supervisor cannot start, the app MUST NOT fail the Local Space or stay silent. It says so in a native dialog that offers to turn the choice off, and the Space runs without isolated Hosted Computers. The dialog names what happened:
-
-- No supported container engine was found on this computer.
-- This computer's Local Computer still works.
-- Isolated Hosted Computers need Docker, OrbStack, or Colima.
+The desktop app does not bundle or start a Docker Supervisor. Users who want
+isolated, worker-backed Hosted Computers deploy a Hosted Space (for example with
+Docker Compose or Kubernetes) and connect to it from the desktop app.
 
 ### macOS window and menu bar
 

@@ -64,7 +64,6 @@ const updater = require("./updater");
 const { hidesOnClose, quitsWhenAllWindowsClosed } = require("./lifecycle");
 const { buildMenuTemplate } = require("./menu");
 const { createTray } = require("./tray");
-const { createLocalSupervisor } = require("./local-supervisor");
 const { cliInvocation } = require("./cli-process");
 const { createSleepBlocker } = require("./power");
 const { probeRemoteAccess } = require("./remote-access");
@@ -131,11 +130,6 @@ ctx.localUrl = null;
 ctx.localListening = undefined;
 ctx.spaceStopTask = null;
 ctx.localRecoveryTask = null;
-// The saved choice asked for worker-backed Hosted Computers, but no local
-// Supervisor started. The Space then disables its Worker subsystem instead of
-// falling back to this computer's directories for Hosted Computers whose files
-// are in Docker volumes.
-ctx.isolatedSupervisorUnavailable = false;
 ctx.activeKey = null;
 ctx.pickerOpen = false;
 ctx.pickerAnchor = null;
@@ -179,9 +173,6 @@ ctx.sleepBlocker = createSleepBlocker({
   log: (message) => ctx.log?.(message),
 });
 
-// The Local Space's local Supervisor. It runs only while the saved choice asks
-// for isolated Hosted Computers, and stops through the same cleanup as the
-// Space and the Local Computer.
 ctx.catalogSync = null;
 ctx.lastCatalogSync = 0;
 ctx.stoppingAllFromMenu = false;
@@ -206,7 +197,7 @@ const lib = {
   refreshPairing, removePairing, spaceKey, startRemotePairing, stopComputerDaemon,
   workspaceSlug, ACTION_TARGET, STATUS_TARGET, ensureAgentDesktop, MANIFEST, logs, updater,
   hidesOnClose,
-  quitsWhenAllWindowsClosed, buildMenuTemplate, createTray, createLocalSupervisor, cliInvocation,
+  quitsWhenAllWindowsClosed, buildMenuTemplate, createTray, cliInvocation,
   process, fetch: globalThis.fetch, setTimeout: globalThis.setTimeout,
   clearTimeout: globalThis.clearTimeout, setInterval: globalThis.setInterval,
   clearInterval: globalThis.clearInterval, setImmediate: globalThis.setImmediate,
@@ -988,7 +979,7 @@ function installMenu() {
       checked: ctx.activeKey === selection.LOCAL_KEY,
       click: () => {
         ctx.showMainWindow();
-        void ctx.openLocalSpace(ctx.localComputerWanted(), ctx.isolatedComputersWanted()).catch((error) => {
+        void ctx.openLocalSpace(ctx.localComputerWanted()).catch((error) => {
           ctx.showLocalStartFailure(error);
           void ctx.showLauncher();
         });
@@ -1337,7 +1328,6 @@ function updaterLocalState() {
   const controllers = [...ctx.computerControllers.values()];
   return {
     spaceRunning: Boolean(ctx.server),
-    supervisorRunning: ctx.localSupervisor.isRunning(),
     computerRunning: controllers.some(
       (controller) =>
         controller.daemon ||
@@ -1359,7 +1349,6 @@ function fail(error) {
   ctx.desktopUpdater?.stop();
   void ctx.stopAllLocalComputers({ force: true });
   void ctx.stopSpace();
-  void ctx.localSupervisor.stop();
   app.exit(1);
 }
 
@@ -1367,7 +1356,6 @@ function hasLocalServices() {
   return Boolean(
     ctx.pairingSessions.size > 0 ||
     ctx.server ||
-    ctx.localSupervisor.isActive() ||
     [...ctx.computerControllers.values()].some(
       (controller) =>
         controller.daemon ||
@@ -1403,9 +1391,6 @@ function cleanup() {
     // conditional rollback; wait for it before this round is called done.
     await Promise.all([...ctx.pairingSessions].map((session) => session.done?.catch(() => {})));
     await ctx.stopSpace();
-    // The Space goes first: it is the one that holds Workers and the bridge
-    // registration. The Supervisor follows it.
-    await ctx.localSupervisor.stop();
   })();
   const task = running.then(() => {
     if (generation === ctx.cleanupGeneration && ctx.cleanupTask === task && !ctx.hasLocalServices()) {
@@ -1518,22 +1503,6 @@ if (globalThis.__nehaTestBridge) {
     });
   }
 }
-
-// The Local Space's local Supervisor. It runs only while the saved choice
-// asks for isolated Hosted Computers, and stops through the same cleanup as
-// the Space and the Local Computer.
-ctx.localSupervisor = createLocalSupervisor({
-  log: ctx.log,
-  platform: process.platform,
-  killTree: ctx.killTree,
-  relay: {
-    stdout: (line) => process.stdout.write(`[supervisor] ${line}\n`),
-    stderr: (chunk) => {
-      process.stderr.write(`[supervisor:err] ${chunk}`);
-      ctx.desktopLog.scope("supervisor").error(String(chunk).trimEnd());
-    },
-  },
-});
 
 // The lifecycle tests evaluate this file in a VM and reach the shell's
 // surface by name. The harness asks for the bridge; production exposes
@@ -1648,7 +1617,6 @@ if (!app.requestSingleInstanceLock()) {
       // launch retries it.
       void ctx.stopAllLocalComputers({ force: true });
       await ctx.stopSpace();
-      await ctx.localSupervisor.stop();
       await ctx.showLauncher();
     }
   }).catch(ctx.fail);

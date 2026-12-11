@@ -275,28 +275,20 @@ The shell MAY read the local Space's `HttpOnly` cookie from its own Electron
 session to ask the Space for a Local Computer ticket after sign-in. It sends the
 ticket to the bundled CLI over loopback. It MUST NOT expose the token to a page.
 
-### Local Supervisor
+### Trusted launcher bridge
 
 The trusted launcher's `nehaDesktop` bridge carries only these members. A Space page and a root page get none of them.
 
 | Member | What the trusted page gets |
 | --- | --- |
-| `chooseLocal(useLocalComputer, useIsolatedComputers)` | Starts the Local Space with the two saved choices. Each is `true` only when the page passes `true`; a page that omits the second keeps it off |
+| `chooseLocal(useLocalComputer)` | Starts the Local Space. Enables this machine's fenced Local Computer by default unless the caller passes `false` |
 | `connectRemote(url)` | Adds the Space at `url` to the saved list and opens it |
 | `platform` | The shell's `process.platform` |
 | `remoteAccess()` | The saved Remote Access configuration plus the Local Space's origin and running state |
 | `setRemoteAccess(config)` | Validates and saves the configuration, then restarts the Local Space when the change needs it; a refusal carries the User-facing message |
 | `testRemoteAccess(origin)` | Probes one external origin from the main process and reports the latency or the failure class |
 
-With `useIsolatedComputers` the shell MUST follow this order and no other:
-
-1. Start `neha supervisor` with `--bind 127.0.0.1:0` and a random Bearer token, and wait until its control API and its bridge each print their address.
-2. On Linux pass no `--bridge-bind`, so the Supervisor binds the Docker bridge gateway itself; elsewhere pass `--bridge-bind 127.0.0.1`. The shell MUST NOT pass a wildcard.
-3. Start the bundled Space with `NEHA_WORKER_SUPERVISOR_URL`, `NEHA_WORKER_SUPERVISOR_TOKEN`, `NEHA_BOT_SPACE_URL=http://host.docker.internal:<bridge_port>`, and `NEHA_BOT_HOST=localhost`. It MUST NOT set `NEHA_PUBLIC_URL` unless Remote access is on; when on, that variable names the external origin and MUST NOT replace the loopback bot URLs.
-4. After the Space prints `127.0.0.1:<space_port>`, send `PUT http://127.0.0.1:<sup_port>/v1/local-space` with the Bearer token and `{"url":"http://host.docker.internal:<bridge_port>","host":"localhost:<space_port>"}`; only `204` completes the handshake.
-5. On a Local Space stop, a quit, or an update install, stop the Space first and the Supervisor after it.
-
-A Supervisor that cannot start, or refuses the registration, leaves the Local Space running without one, and the shell MUST tell the User. The shell starts no Supervisor while the saved choice is off, and the token MUST NOT reach a page or a log.
+The desktop shell starts no local container Supervisor; isolated worker-backed Hosted Computers belong to server deployments. Legacy `isolatedComputers` fields in saved `desktop-space.json` files are ignored on read.
 
 ### Remote access
 

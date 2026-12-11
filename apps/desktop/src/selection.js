@@ -622,8 +622,6 @@ function readV2(body) {
   if (body.local && typeof body.local === "object") {
     model.local = {
       localComputer: body.local.localComputer === true,
-      // A file from before the isolated choice reads as off.
-      isolatedComputers: body.local.isolatedComputers === true,
     };
   }
   if (Array.isArray(body.remotes)) {
@@ -662,7 +660,7 @@ function readV2(body) {
 function fromV1(body) {
   const model = emptyModel();
   if (body.mode === "local") {
-    model.local = { localComputer: body.localComputer === true, isolatedComputers: false };
+    model.local = { localComputer: body.localComputer === true };
     model.last = LOCAL_KEY;
     return model;
   }
@@ -693,7 +691,6 @@ function serialize(model) {
   if (model.local) {
     body.local = {
       localComputer: model.local.localComputer === true,
-      isolatedComputers: model.local.isolatedComputers === true,
     };
   }
   body.remotes = model.remotes.map((entry) => ({
@@ -832,10 +829,6 @@ function mergeCatalog(model, root, spaces, { keep = [] } = {}) {
 
 /**
  * Records the one Local Space, or clears it when `local` is null.
- *
- * Both choices are written together: a Local Computer needs the User's
- * consent, and isolated Hosted Computers need a choice of their own, so a
- * caller never carries one of them over from the model by accident.
  */
 function withLocal(model, local) {
   if (!local) {
@@ -844,17 +837,10 @@ function withLocal(model, local) {
   return {
     ...model,
     local: {
-      localComputer: local.localComputer === true,
-      isolatedComputers: local.isolatedComputers === true,
+      localComputer: local.localComputer !== false,
     },
     last: LOCAL_KEY,
   };
-}
-
-/** Sets whether the Local Space runs isolated Hosted Computers through a local Supervisor. */
-function withIsolatedComputers(model, enabled) {
-  if (!model.local) return model;
-  return { ...model, local: { ...model.local, isolatedComputers: enabled === true } };
 }
 
 /** Renames one Space, or restores its host when the label is empty. */
@@ -1053,7 +1039,6 @@ module.exports = {
   validateRemoteAccess,
   withRemoteAccess,
   withLocal,
-  withIsolatedComputers,
   withRemote,
   withoutRemote,
   mergeCatalog,
