@@ -126,6 +126,7 @@ fn fixture() -> Fixture {
             {"member": {"kind": "user", "id": member}, "role": "manage"},
             {"member": {"kind": "user", "id": admin}, "role": "post"},
             {"member": {"kind": "user", "id": owner}, "role": "read"},
+            {"member": {"kind": "bot", "id": bot}, "role": "post", "added_by": owner},
         ],
     }))
     .unwrap();
@@ -622,7 +623,9 @@ fn reference_rule(kind: EventKind) -> Kind {
         EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired => {
             Kind::ApprovalStream
         }
-        EventKind::QuestionDecided | EventKind::QuestionExpired => Kind::QuestionTerminal,
+        EventKind::QuestionRequested | EventKind::QuestionDecided | EventKind::QuestionExpired => {
+            Kind::QuestionReaders
+        }
         EventKind::MemoryAdded | EventKind::MemoryAnswered | EventKind::RuleAdded => {
             Kind::BotRestricted
         }
@@ -652,7 +655,6 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::VaultUsed
         | EventKind::VaultUpdated
         | EventKind::ScreenControl
-        | EventKind::QuestionRequested
         | EventKind::StandingWorkAdded
         | EventKind::StandingWorkUpdated
         | EventKind::StandingWorkRemoved
@@ -1267,6 +1269,83 @@ fn a_group_approval_is_redacted_for_members_and_complete_for_the_actor() {
         json!("printf private")
     );
     assert!(changelog.data.get("conversation").is_none());
+}
+
+#[test]
+fn a_live_and_catch_up_approval_close_when_the_bot_leaves_the_group() {
+    let fixture = fixture();
+    let mut requested = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "bot": fixture.bot,
+            "computer": Id::new(),
+            "action": Id::new(),
+            "tool": "shell",
+            "arguments": {"command": "printf private"},
+            "summary": "shell: printf private",
+            "reason": "rule",
+            "cautions": [],
+            "acting": fixture.member,
+        }),
+    );
+    requested.acting = Some(fixture.member);
+    let capabilities = HashSet::new();
+    let live = |state: &State| {
+        Visibility::for_events(
+            &AudienceContext::Live {
+                state,
+                routing: None,
+            },
+            fixture.admin,
+            std::slice::from_ref(&requested),
+        )
+    };
+    let catch_up = |state: &State| {
+        Visibility::for_events(
+            &AudienceContext::CatchUp {
+                state,
+                authority: None,
+            },
+            fixture.admin,
+            std::slice::from_ref(&requested),
+        )
+    };
+
+    // A Post member sees the answer while the Bot holds the Group grant.
+    let shown = project_for_viewer(
+        fixture.admin,
+        requested.clone(),
+        &live(&fixture.state),
+        &capabilities,
+    )
+    .expect("a Group member reads the Approval");
+    assert_eq!(shown.data["can_answer"], json!(true));
+    let shown = project_for_viewer(
+        fixture.admin,
+        requested.clone(),
+        &catch_up(&fixture.state),
+        &capabilities,
+    )
+    .expect("catch-up reads the same Approval");
+    assert_eq!(shown.data["can_answer"], json!(true));
+
+    // Removing the Bot's grant closes the answer in both projections, exactly
+    // as State::approval_refusal does for the command path.
+    let mut revoked = fixture.state.clone();
+    revoked
+        .groups
+        .get_mut(&fixture.group)
+        .unwrap()
+        .members
+        .retain(|member| !matches!(member.member, neha::record::GroupMemberRef::Bot { .. }));
+    for view in [live(&revoked), catch_up(&revoked)] {
+        let shown = project_for_viewer(fixture.admin, requested.clone(), &view, &capabilities)
+            .expect("a Group reader still reads the bounded Approval");
+        assert_eq!(shown.data["can_answer"], json!(false));
+    }
 }
 
 #[test]

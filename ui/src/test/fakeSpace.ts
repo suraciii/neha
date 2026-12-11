@@ -7,6 +7,7 @@ import type {
   ActionStatus,
   Approval,
   ApprovalMode,
+  AttentionItem,
   BoardView,
   Bot,
   BotAccess,
@@ -2616,6 +2617,96 @@ export class FakeCommands {
           user: account.id,
           approval_mode: mode,
         } satisfies CommandResultMap["preference_approval_mode_set"];
+      }
+      case "attention_list": {
+        // The Space derives one list from live state; the fake answers the
+        // waiting items its fixtures hold.
+        const at = "2026-01-01T00:00:00.000Z";
+        const kindOf = (id: string): "group" | "chat" =>
+          space.groups.some((group) => group.id === id) ? "group" : "chat";
+        const items: AttentionItem[] = [];
+        for (const question of space.questions) {
+          if (question.decision || question.expired || question.closed === true) continue;
+          if (question.acting !== account.id) continue;
+          items.push({
+            kind: "question",
+            conversation: question.chat,
+            conversation_kind: kindOf(question.chat),
+            bot: question.bot,
+            run: question.run,
+            id: question.question,
+            created_at: at,
+            waiting_on: question.acting,
+            summary: question.input.text,
+            question: { ...question },
+          });
+        }
+        for (const approval of space.approvals) {
+          if (approval.decided != null || approval.expired === true) continue;
+          items.push({
+            kind: "approval",
+            conversation: approval.chat,
+            conversation_kind: kindOf(approval.chat),
+            bot: approval.bot,
+            run: approval.run,
+            id: approval.approval,
+            created_at: at,
+            waiting_on: approval.acting ?? account.id,
+            summary: approval.summary,
+            approval: { ...approval },
+          });
+        }
+        for (const card of space.groupApprovals) {
+          // A bounded projection names no Run, so the fake cannot place it as
+          // an answerable item; the App tests use the acting User's full card.
+          if ("conversation" in card) continue;
+          if (card.decided != null || card.expired === true) continue;
+          items.push({
+            kind: "approval",
+            conversation: card.chat,
+            conversation_kind: "group",
+            bot: card.bot,
+            run: card.run,
+            id: card.approval,
+            created_at: at,
+            waiting_on: card.acting ?? account.id,
+            summary: card.summary,
+            approval: { ...card },
+          });
+        }
+        for (const request of space.vaultRequests) {
+          if (request.saved || request.declined || request.expired === true) continue;
+          items.push({
+            kind: "credential",
+            conversation: request.chat,
+            conversation_kind: kindOf(request.chat),
+            bot: request.bot,
+            run: request.run,
+            id: request.request,
+            created_at: at,
+            waiting_on: account.id,
+            summary: request.label,
+            request: { ...request },
+          });
+        }
+        for (const [run, wait] of Object.entries(space.waiting)) {
+          if (!wait || wait.reason !== "takeover" || wait.answer === "not_now") continue;
+          const chat = space.chats.find((known) => space.activeRuns[known.id] === run);
+          if (!chat) continue;
+          items.push({
+            kind: "takeover",
+            conversation: chat.id,
+            conversation_kind: "chat",
+            bot: chat.bot,
+            run,
+            id: wait.request ?? run,
+            created_at: at,
+            waiting_on: account.id,
+            summary: wait.text ?? "Take over the screen",
+            wait: { ...wait },
+          });
+        }
+        return { items } satisfies CommandResultMap["attention_list"];
       }
       case "provider_list":
         return space.providers.map(providerEntry) satisfies CommandResultMap["provider_list"];

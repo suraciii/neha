@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::state::{
-    ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerView, PageView, RuleView,
-    StandingWorkView, UserView,
+    ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerView, PageView, QuestionView,
+    RuleView, RunWaitView, StandingWorkView, UserView,
 };
 
 /// Writes the command-to-result list through `$callback`.
@@ -145,6 +145,7 @@ macro_rules! with_command_results {
             "subagent_list" => $crate::commands::responses::SubagentListResult,
             "subagent_show" => $crate::commands::responses::SubagentShowResult,
             "subagent_stop" => $crate::commands::responses::SubagentStopResult,
+            "attention_list" => $crate::commands::responses::AttentionListResult,
             "approval_list" => ::std::vec::Vec<$crate::commands::responses::ApprovalCard>,
             "approval_decide" => $crate::commands::responses::ApprovalDecisionResult,
             "question_decide" => $crate::commands::responses::QuestionDecideResult,
@@ -1031,6 +1032,94 @@ pub enum ApprovalCard {
     Full(ApprovalCardFull),
     /// Another member's Approval, projected for the reader.
     Audience(ApprovalAudienceView),
+}
+
+/// One kind of request that waits for a User.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionKind {
+    /// An Approval that waits for an answer.
+    Approval,
+    /// A Question that waits for an answer or a skip.
+    Question,
+    /// A credential request that waits for a saved value or a decline.
+    Credential,
+    /// A screen takeover request that waits for an answer.
+    Takeover,
+}
+
+/// Whether a waiting request sits in a Chat or a Group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionConversationKind {
+    /// A private Chat.
+    Chat,
+    /// A Group.
+    Group,
+}
+
+/// One request that waits for the caller.
+///
+/// Exactly one payload field matches `kind`; the others are absent. The
+/// payloads are the same shapes the per-kind reads answer with, so one list
+/// hydrates a client's Approval, Question, credential-request, and screen-wait
+/// projections instead of joining several reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct AttentionItem {
+    /// What kind of request waits.
+    pub kind: AttentionKind,
+    /// The Chat or Group that holds it.
+    pub conversation: Id,
+    /// Whether `conversation` names a Chat or a Group.
+    pub conversation_kind: AttentionConversationKind,
+    /// The Bot that asks.
+    pub bot: Id,
+    /// The Run that waits.
+    pub run: Id,
+    /// The request's identity: an Approval, Question, credential request, or
+    /// takeover request. A takeover wait recorded before requests had an
+    /// identity names its Run instead.
+    pub id: Id,
+    /// When the request identifier was created.
+    ///
+    /// Identifiers are UUID version 7, so their time prefix is the request's
+    /// creation instant at millisecond precision.
+    pub created_at: Timestamp,
+    /// The User the request waits for.
+    pub waiting_on: Id,
+    /// The one-line text a reader shows for the request.
+    pub summary: String,
+    /// When an unattended request expires; absent for an attended one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub expires_at: Option<Timestamp>,
+    /// The Approval card, when `kind` is `approval`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub approval: Option<ApprovalCard>,
+    /// The Question, when `kind` is `question`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub question: Option<QuestionView>,
+    /// The credential request, when `kind` is `credential`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub request: Option<VaultRequest>,
+    /// The Run's wait, when `kind` is `takeover`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub wait: Option<RunWaitView>,
+}
+
+/// The answer of `attention_list`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct AttentionListResult {
+    /// Every request that waits for the caller, oldest first.
+    pub items: Vec<AttentionItem>,
 }
 
 /// What an Always allow would cover, as an old Space spells it.
@@ -3339,6 +3428,10 @@ mod tests {
                     result_type("subagent_stop").expect("the map answers subagent_stop");
                     "subagent_stop"
                 }
+                CommandCall::AttentionList => {
+                    result_type("attention_list").expect("the map answers attention_list");
+                    "attention_list"
+                }
                 CommandCall::ApprovalList { .. } => {
                     result_type("approval_list").expect("the map answers approval_list");
                     "approval_list"
@@ -3587,6 +3680,7 @@ mod tests {
             (&CommandCall::ConversationList, "conversation_list"),
             (&CommandCall::GroupList, "group_list"),
             (&CommandCall::BoardList, "board_list"),
+            (&CommandCall::AttentionList, "attention_list"),
             (&CommandCall::McpList, "mcp_list"),
             (&CommandCall::PluginList, "plugin_list"),
             (&CommandCall::UserList, "user_list"),

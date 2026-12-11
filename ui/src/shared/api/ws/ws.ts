@@ -95,6 +95,7 @@ const UNIT_COMMAND_NAMES = [
   "catalog_list",
   "catalog_status",
   "catalog_refresh",
+  "attention_list",
   "provider_list",
   "model_list",
   "computer_list",

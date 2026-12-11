@@ -692,7 +692,7 @@ subagent: string, } } | { "name": "subagent_stop", "args": {
 /**
  * The Subagent.
  */
-subagent: string, } } | { "name": "approval_list", "args": { 
+subagent: string, } } | { "name": "attention_list" } | { "name": "approval_list", "args": { 
 /**
  * Only this Chat's approvals, when named.
  */

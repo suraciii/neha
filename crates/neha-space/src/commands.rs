@@ -77,6 +77,7 @@ use neha_computer::LocalRuntime;
 
 mod accounts;
 mod admission;
+mod attention;
 mod billing;
 mod board;
 mod chats;
@@ -940,6 +941,9 @@ async fn execute_inner(
         CommandCall::RunList(arguments) => run_list(context, account, arguments).await,
         CommandCall::RunTrace(arguments) => run_trace(context, account, arguments).await,
         CommandCall::RunItemDetail(arguments) => run_item_detail(context, account, arguments).await,
+        CommandCall::AttentionList => read(context.state, |state| {
+            serde_json::to_value(attention::attention_list(state, account.id)).map_err(json_error)
+        }),
         CommandCall::ApprovalList { chat } => read(context.state, |state| {
             let mut shown = Vec::new();
             if chat.is_none_or(|id| state.chats.contains_key(&id)) {
@@ -948,6 +952,10 @@ async fn execute_inner(
                         .approvals_for(account.id, chat)
                         .into_iter()
                         .filter(|view| state.chats.contains_key(&view.chat))
+                        // A card the account may no longer answer (lost Bot
+                        // access) leaves the list instead of showing a
+                        // read-only Card whose answer would be refused.
+                        .filter(|view| state.approval_refusal(view, account.id).is_none())
                         .map(|view| serde_json::to_value(view).map_err(json_error))
                         .collect::<Result<Vec<_>, _>>()?,
                 );

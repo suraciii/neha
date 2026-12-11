@@ -17,7 +17,7 @@ use serde_json::json;
 use crate::conversation::drafts::MessageDraft;
 use crate::identity::Account;
 use crate::server::ApiError;
-use crate::state::RunStatus;
+use crate::state::{CredentialRefusal, RunStatus};
 use crate::store::VaultValueWrite;
 
 #[cfg(test)]
@@ -25,8 +25,8 @@ pub(super) use crate::vault::vault_entry_readable;
 pub(super) use crate::vault::{vault_list_json, vault_listing};
 
 use super::{
-    CommandContext, Outcome, append, append_with_vault, can_use_bot_or_not_found, known_usage,
-    recorded_outcome, replay_owned, store_error,
+    CommandContext, Outcome, append, append_with_vault, known_usage, recorded_outcome,
+    replay_owned, store_error,
 };
 
 /// Returns the refusal a Vault rule gives, in words a caller reads.
@@ -389,21 +389,16 @@ pub(super) async fn vault_submit(
             .get(&request)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such credential request"))?;
-        if request.acting != account.id {
-            return Err(ApiError::forbidden(
-                "only the User the Bot acts for answers a credential request",
-            ));
-        }
-        // In a Group, Group membership (`Post` + Bot membership) governs the
-        // Run rather than direct Bot sharing; in a Chat, direct Bot access
-        // still applies.
-        let allowed = if state.groups.contains_key(&request.chat) {
-            state.can_act_in_conversation(request.chat, request.bot, account.id)
-        } else {
-            state.can_use_bot(request.bot, account.id).is_some()
-        };
-        if !allowed {
-            return Err(ApiError::not_found("no such credential request"));
+        match state.credential_refusal(&request, account.id) {
+            None => {}
+            Some(CredentialRefusal::Acting) => {
+                return Err(ApiError::forbidden(
+                    "only the User the Bot acts for answers a credential request",
+                ));
+            }
+            Some(CredentialRefusal::Unreachable) => {
+                return Err(ApiError::not_found("no such credential request"));
+            }
         }
         if !request.pending() {
             return Err(ApiError::conflict(
@@ -619,25 +614,22 @@ pub(super) async fn vault_decline(
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such credential request"))?
     };
-    if request.acting != account.id {
-        return Err(ApiError::forbidden(
-            "only the User the Bot acts for answers a credential request",
-        ));
-    }
-    let group = {
+    {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let group = state.groups.contains_key(&request.chat);
-        if group && !state.can_act_in_conversation(request.chat, request.bot, account.id) {
-            return Err(ApiError::not_found("no such credential request"));
+        match state.credential_refusal(&request, account.id) {
+            None => {}
+            Some(CredentialRefusal::Acting) => {
+                return Err(ApiError::forbidden(
+                    "only the User the Bot acts for answers a credential request",
+                ));
+            }
+            Some(CredentialRefusal::Unreachable) => {
+                return Err(ApiError::not_found("no such credential request"));
+            }
         }
-        group
-    };
-    if !group {
-        // Taking the Bot's access away takes the right to answer for its Run.
-        can_use_bot_or_not_found(context, request.bot, account.id)?;
     }
     if !request.pending() {
         return Err(ApiError::conflict(

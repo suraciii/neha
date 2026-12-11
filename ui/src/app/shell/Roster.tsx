@@ -23,6 +23,7 @@ import type {
   Preview,
   User,
 } from "@/shared/api";
+import { isGroup } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
@@ -508,7 +509,11 @@ export default function Roster(props: RosterProps) {
   // credential request in the notification list makes its Chat wait even when
   // the Space's own projection has not caught up yet.
   function stateOf(chat: Chat | null, entry: AttentionEntry | undefined) {
-    if (chat === null) return botStateOf({});
+    if (chat === null) {
+      // A Bot with no private Chat can still wait in a Group: the authoritative
+      // entry, not the Chat's own status, is what the row reads.
+      return botStateOf(entry === undefined ? {} : { waiting: true, detail: entry.detail });
+    }
     const status = props.statuses[chat.id] ?? null;
     return botStateOf({
       status,
@@ -1090,9 +1095,19 @@ export default function Roster(props: RosterProps) {
                   const chat = () => chatOf(bot);
                   const entry = () => {
                     const known = chat();
-                    return known
-                      ? props.attention.find((candidate) => candidate.chat.id === known.id)
+                    const own = known
+                      ? props.attention.find((candidate) => candidate.conversation?.id === known.id)
                       : undefined;
+                    if (own) return own;
+                    // A request may wait in a Group this Bot works in. The
+                    // authoritative entry's bot names the row, so a Group
+                    // Question, credential request, or takeover still marks it.
+                    return props.attention.find(
+                      (candidate) =>
+                        candidate.bot === bot.id &&
+                        candidate.conversation !== null &&
+                        isGroup(candidate.conversation),
+                    );
                   };
                   const state = () => stateOf(chat(), entry());
                   const active = () =>

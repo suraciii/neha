@@ -340,7 +340,9 @@ export type Card = CardData;
 // The Space's projections are generated from Rust; re-export them here.
 export type { BoardView, TaskView };
 
-export type QuestionView = WireQuestionView & { closed?: boolean };
+export type QuestionView = WireQuestionView & {
+  closed?: boolean;
+};
 
 // Chat and Group are distinct Conversation kinds. The tag is optional because
 // the Chat and Group read commands answer the untagged view shapes.
@@ -471,35 +473,47 @@ export type AttentionEntry =
   | {
       kind: "question";
       question: QuestionView;
-      chat: ChatView;
+      conversation: Chat | Group | null;
+      bot: string | null;
       botName: string;
       detail: string;
+      // The User whose answer the request waits for, when the Space names one.
+      waitingOn?: string | null;
     }
   | {
       kind: "approval";
-      approval: Approval;
-      chat: ChatView;
+      approval: GroupApproval;
+      conversation: Chat | Group | null;
+      bot: string | null;
       botName: string;
       // What the approval asks for, in the record's words.
       detail: string;
+      // The User whose answer the request waits for, when the Space names one.
+      waitingOn?: string | null;
     }
   | {
       kind: "credential";
       request: VaultRequest;
-      chat: ChatView;
+      conversation: Chat | Group | null;
+      bot: string | null;
       botName: string;
       // What the request asks for, in the User's words.
       detail: string;
+      // The User whose answer the request waits for, when the Space names one.
+      waitingOn?: string | null;
     }
   | {
       kind: "takeover";
       // The Run that stands aside, and the wait that says why.
       run: string;
       wait: RunWaitView;
-      chat: ChatView;
+      conversation: Chat | Group | null;
+      bot: string | null;
       botName: string;
       // What the request needs, in the User's words.
       detail: string;
+      // The User whose answer the request waits for, when the Space names one.
+      waitingOn?: string | null;
     };
 
 // The resolved route a Group composer sends. Handwritten @names stay text; the
@@ -626,6 +640,10 @@ export type {
   ApprovalCard,
   ApprovalDecisionResult as Decision,
   ApprovalScopeDisplay,
+  AttentionConversationKind,
+  AttentionItem,
+  AttentionKind,
+  AttentionListResult,
   BotCreateResult,
   BotListEntry,
   BotMoveResult,

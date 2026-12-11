@@ -783,6 +783,12 @@ pub enum CommandCall {
         /// The Subagent.
         subagent: Id,
     },
+    /// Lists every request that waits for the caller across Chats and Groups.
+    ///
+    /// The answer is derived from live state: an Approval, Question, Credential
+    /// request, or screen takeover request leaves the list as soon as the
+    /// record settles it.
+    AttentionList,
     /// Lists the approvals the caller can answer.
     ApprovalList {
         /// Only this Chat's approvals, when named.

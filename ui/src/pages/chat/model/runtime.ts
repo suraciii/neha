@@ -5,6 +5,7 @@ import type {
   Approval,
   ApprovalAudienceView,
   ApprovalMode,
+  AttentionListResult,
   Bot,
   BotCreateResult,
   BotPicture,
@@ -137,7 +138,7 @@ import {
 } from "./selectors";
 import { isOlderSeq } from "./seq";
 import { createStandingWorkRuntime } from "./standingRuntime";
-import type { ChatState } from "./store";
+import type { AttentionIdentities, ChatState } from "./store";
 import {
   adoptChatCredentials,
   answerApproval,
@@ -496,7 +497,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // loading Chat; they must not hold the whole client on the Boot surface.
   let initialOpenReady: (() => void) | null = null;
   let vaultRequest = 0;
-  let vaultReadEpoch = 0;
   let vaultRequestsRevision = 0;
   const vaultRequestRevisions = new Map<string, number>();
   function beginInitialOpen(callback: () => void) {
@@ -1016,6 +1016,22 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       for (const [id, approval] of Object.entries(draft.pending)) {
         if (approval.chat === group) delete draft.pending[id];
       }
+      // The Conversation is gone: its Questions, credential requests, screen
+      // waits, and on-screen Cards stop counting even before calibration runs.
+      for (const [id, question] of Object.entries(draft.questions)) {
+        if (question.chat === group) delete draft.questions[id];
+      }
+      for (const [id, request] of Object.entries(draft.requests)) {
+        if (request.chat === group) delete draft.requests[id];
+      }
+      for (const run of runs) delete draft.waits[run];
+      for (const kind of ["questions", "approvals", "requests", "takeovers"] as const) {
+        for (const [id, conversation] of Object.entries(draft.attention[kind])) {
+          if (conversation === group) delete draft.attention[kind][id];
+        }
+      }
+      draft.credentials = draft.credentials.filter((card) => card.chat !== group);
+      draft.approvals = draft.approvals.filter((card) => card.chat !== group);
     });
     for (const run of runs) {
       subagentRuns.delete(run);
@@ -1527,33 +1543,44 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         if (session !== sessionGeneration) return;
       }
       let groups: Group[] = [];
+      let groupsRead = false;
       try {
         groups = await commands.command("group_list");
         if (session !== sessionGeneration) return;
         seedGroups(groups);
         updateChat({ groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)) });
+        groupsRead = true;
       } catch {
         // A failed Group read leaves the live membership events as the answer.
+        // Its emptiness is not the Space saying the User left every Group.
       }
       // A reset closes the socket and rejects its waiters; issuing the next
       // read here would reconnect the signed-out page before the stale-write
       // check below could stop it.
       if (session !== sessionGeneration) return;
-      let approvals: GroupApproval[];
+      // The read cannot answer for a request that landed while it was in
+      // flight. Only what the page held before the read is retired by it; an
+      // item a live event added meanwhile stays until a later read settles it.
+      const knownQuestions = new Set(Object.keys(chatState.questions));
+      const knownTakeovers = new Set(
+        Object.entries(chatState.waits)
+          .filter(([, wait]) => wait.reason === "takeover" && wait.answer !== "not_now")
+          .map(([run]) => run),
+      );
+      let attention: AttentionListResult;
       try {
-        // One read names every approval that waits for this User, in every
-        // Chat, so a late answer cannot bring an answered one back.
-        approvals = await commands.command("approval_list", {});
+        // One read names every request that waits for this User in every Chat
+        // and Group, so calibration hydrates one authoritative list instead of
+        // joining per-Conversation reads that miss the ones never opened.
+        attention = await commands.command("attention_list");
       } catch {
         // Without the Space's word the page keeps what its events tell it.
-        approvals = [];
         if (session !== sessionGeneration) return;
         if (activeConversation()) await refreshActive(activeConversation()!, runGeneration);
         return;
       }
       if (session !== sessionGeneration) return;
-      const answerable = approvals.filter((card): card is Approval => !isAudienceApproval(card));
-      rememberApprovalSeqs(setChatState, answerable);
+      const items = attention.items;
       // The Space's word about each Chat becomes part of the page's own
       // projection of Runs, so a Run the page never saw an event for still
       // counts: its Chat waits while it waits, and its end lands on the Chat it
@@ -1570,18 +1597,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         if (chat.status !== "working" && chat.status !== "waiting") continue;
         seedRun(setChatState, chat.id, run, chat.status === "waiting" ? "waiting" : "running");
         seeded.add(chat.id);
-      }
-      for (const approval of approvals) {
-        if (isAudienceApproval(approval)) {
-          continue;
-        }
-        if (settledRuns.has(approval.run)) continue;
-        noteRun(approval.run, approval.chat, approval.bot);
-        // A Subagent's wait belongs to its background line, not to the Chat's
-        // own state: the snapshot's background list already registered it.
-        if (isSubagentRun(approval.run)) continue;
-        seedRun(setChatState, approval.chat, approval.run, "waiting");
-        seeded.add(approval.chat);
       }
       // A Group snapshot names every Run it follows, including Runs whose
       // diagnostics belong to another member. They contribute to the Group's
@@ -1603,63 +1618,151 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           seeded.add(group.id);
         }
       }
-      // The Vault read names the entries the Settings section lists and the
-      // credential requests that still wait. A failed read leaves the page to
-      // its events, as a failed approvals read does.
-      const sentVaultRequest = ++vaultRequest;
-      const sentVaultEpoch = vaultReadEpoch;
-      const sentRequestRevisions = new Map(
-        Object.keys(chatState.requests).map((id) => [id, vaultRequestRevisions.get(id) ?? 0]),
-      );
-      updateSettings({ vaultStatus: "loading" });
-      const vault = await readVault();
-      // The sign-out closes the socket while this read is in flight; the answer
-      // about the old session must not put its approvals or requests back.
-      if (session !== sessionGeneration) return;
-      const currentVaultRead =
-        sentVaultRequest === vaultRequest && sentVaultEpoch === vaultReadEpoch;
-      if (vault && currentVaultRead) {
-        for (const request of vault.requests) {
-          if (settledRuns.has(request.run)) continue;
-          noteRun(request.run, request.chat);
-          if (isSubagentRun(request.run)) continue;
-          seedRun(setChatState, request.chat, request.run, "waiting");
-          seeded.add(request.chat);
+      // The one authoritative list hydrates every projection the attention
+      // entries, the waiting-Bot count, and the title read. Each item also
+      // places its Run, so a request in a Conversation the page never opened
+      // still shows its roster row waiting.
+      const fullCards: Approval[] = [];
+      const listedQuestions: QuestionView[] = [];
+      const listedRequests: VaultRequest[] = [];
+      const groupCards = new Map<string, GroupApproval[]>();
+      for (const item of items) {
+        if (item.approval) {
+          if ("chat" in item.approval) fullCards.push(item.approval);
+          if (item.conversation_kind === "group") {
+            const cards = groupCards.get(item.conversation) ?? [];
+            cards.push(item.approval);
+            groupCards.set(item.conversation, cards);
+          }
         }
+        if (item.question) listedQuestions.push(item.question);
+        if (item.request) listedRequests.push(item.request);
+        if (item.wait) {
+          if (settledRuns.has(item.run)) continue;
+          noteRun(item.run, item.conversation, item.bot);
+          if (!isSubagentRun(item.run)) {
+            seedRun(setChatState, item.conversation, item.run, "waiting");
+            seeded.add(item.conversation);
+          }
+          setWait(setChatState, item.run, item.wait);
+          continue;
+        }
+        if (settledRuns.has(item.run)) continue;
+        noteRun(item.run, item.conversation, item.bot);
+        // A Subagent's wait belongs to its background line, not to the Chat's
+        // own state: the snapshot's background list already registered it.
+        if (isSubagentRun(item.run)) continue;
+        seedRun(setChatState, item.conversation, item.run, "waiting");
+        seeded.add(item.conversation);
       }
+      rememberApprovalSeqs(setChatState, fullCards);
+      // The Space's answer is the authority: an Approval it no longer lists is
+      // answered, wherever the page last heard about it. A Group keeps the
+      // cards this page watched answer; the read only replaces the waiting
+      // ones. The listed Questions mark their answerability for the browser's
+      // own entry filter, and a Question no longer listed stops counting.
+      const listedQuestionIds = new Set(listedQuestions.map((question) => question.question));
+      const listedApprovalIds = new Set(
+        items.flatMap((item) => (item.approval ? [item.approval.approval] : [])),
+      );
+      const listedTakeoverRuns = new Set(items.flatMap((item) => (item.wait ? [item.run] : [])));
+      // The one answer replaces the whole identity table. An event that landed
+      // while the reads ran is replayed over this answer by the record feed,
+      // and its handler adds the identity the Space just sent.
+      const listedAttention: AttentionIdentities = {
+        questions: Object.fromEntries(listedQuestions.map((known) => [known.question, known.chat])),
+        approvals: Object.fromEntries(
+          items.flatMap((item) =>
+            item.approval ? [[item.approval.approval, item.conversation] as const] : [],
+          ),
+        ),
+        requests: Object.fromEntries(
+          listedRequests.map((request) => [request.request, request.chat]),
+        ),
+        takeovers: Object.fromEntries(
+          items.flatMap((item) => (item.wait ? [[item.run, item.conversation] as const] : [])),
+        ),
+      };
+      const groupIds = new Set(groups.map((group) => group.id));
+      // The Groups the answer names or the page already holds, so a failed
+      // Group read cannot empty the Cards and an item can rebuild one whose
+      // Card the page never saw.
+      const groupKeys = new Set([
+        ...groupIds,
+        ...Object.keys(chatState.groupApprovals),
+        ...groupCards.keys(),
+      ]);
       setChatState((draft) => {
-        // The Space's answer is the authority: an approval it no longer lists
-        // is answered, wherever the page last heard about it.
-        for (const [id] of Object.entries(draft.pending)) {
-          if (!answerable.some((known) => known.approval === id)) delete draft.pending[id];
+        draft.attention = listedAttention;
+        // Every pending Approval, not only the ones in the new Group list: a
+        // Group the page left while offline is gone from the list, and its old
+        // Card must not keep counting.
+        for (const id of Object.keys(draft.pending)) {
+          if (!listedApprovalIds.has(id)) delete draft.pending[id];
         }
-        for (const approval of answerable) draft.pending[approval.approval] = approval;
-        for (const group of groups) {
-          const listed = approvals.filter((card) => approvalConversation(card) === group.id);
-          draft.groupApprovals[group.id] = mergeGroupApprovals(
-            listed,
-            draft.groupApprovals[group.id] ?? [],
+        for (const approval of fullCards) draft.pending[approval.approval] = approval;
+        for (const id of groupKeys) {
+          const merged = mergeGroupApprovals(
+            groupCards.get(id) ?? [],
+            draft.groupApprovals[id] ?? [],
           );
+          const remaining = merged.filter(
+            (card) => !isWaitingApproval(card) || listedApprovalIds.has(card.approval),
+          );
+          // A Group the Space's new list no longer names, or one with no card
+          // left, keeps no projection at all. A failed Group read names no
+          // Group, so it leaves every Card where the attention answer put it.
+          if ((groupsRead && !groupIds.has(id)) || remaining.length === 0) {
+            delete draft.groupApprovals[id];
+          } else {
+            draft.groupApprovals[id] = remaining;
+          }
+        }
+        for (const [id, question] of Object.entries(draft.questions)) {
+          if (listedQuestionIds.has(id)) continue;
+          // A Question the record answered, closed, expired, or made
+          // unanswerable leaves the page's projection; one that landed while
+          // the read was in flight keeps its place.
+          if (
+            knownQuestions.has(id) &&
+            !question.decision &&
+            !question.expired &&
+            question.closed !== true
+          ) {
+            delete draft.questions[id];
+          }
+        }
+        draft.questions = mergeQuestions(listedQuestions, draft.questions);
+        // The Space's word about a screen wait is the authority: a takeover it
+        // no longer lists (answered, withdrawn, or no longer answerable) stops
+        // counting.
+        for (const [run, wait] of Object.entries(draft.waits)) {
+          if (wait.reason !== "takeover" || wait.answer === "not_now") continue;
+          if (knownTakeovers.has(run) && !listedTakeoverRuns.has(run)) delete draft.waits[run];
         }
       });
       applyApprovalEvents();
-      if (vault && currentVaultRead) {
-        adoptVault(vault);
-        // The Space's answer is the authority: a request it no longer lists is
-        // answered. What landed while the reads ran is replayed over it, so an
-        // ask the page already showed stays shown.
-        pruneCalibrationRequests(vault);
-        applyRequestEvents();
-        updateSettings({ vaultStatus: "ready" });
-      } else if (vault && sentVaultEpoch === vaultReadEpoch) {
-        // A newer ordinary refresh won the entry read, but calibration still
-        // retires requests that were already stale when its read began. A
-        // request the newer refresh added or reaffirmed keeps its revision.
-        pruneCalibrationRequests(vault, sentRequestRevisions);
-        applyRequestEvents();
-      } else if (!vault && currentVaultRead) {
-        updateSettings({ vaultStatus: "error" });
-      }
+      // Credential requests hydrate the same attention list: the Space names
+      // only the acting User's requests, even in a Group, so the map keeps the
+      // strict visibility the record gives them.
+      const sentRequestRevisions = new Map(
+        Object.keys(chatState.requests).map((id) => [id, vaultRequestRevisions.get(id) ?? 0]),
+      );
+      const waitingRequests = listedRequests.filter(
+        (request) => !isRequestAnswered(request) && !answeredRequests.has(request.request),
+      );
+      for (const request of waitingRequests) noteVaultRequest(request);
+      setChatState((draft) => {
+        for (const request of waitingRequests) draft.requests[request.request] = { ...request };
+      });
+      // The Space's answer is the authority: a request it no longer lists is
+      // answered. What landed while the read ran is replayed over it, so an ask
+      // the page already showed stays shown.
+      pruneCalibrationRequests(
+        waitingRequests.map((request) => request.request),
+        sentRequestRevisions,
+      );
+      applyRequestEvents();
       // The Chat on screen takes the Space's word about itself over the copy it
       // holds: the header, the badge and the composer read the same projection,
       // and the page follows the Run the Space names for it — the one that
@@ -1950,7 +2053,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
     const chat =
       "chat" in event.data && typeof event.data.chat === "string" ? event.data.chat : null;
-    if (applyGroupBoardEvent(groupEvents, event)) return;
+    if (applyGroupBoardEvent(groupEvents, event)) {
+      // A membership or grant change can take away (or grant) the right to
+      // answer what the Group holds: one debounced read of the authoritative
+      // list reconciles every attention projection.
+      if (
+        event.kind === "neha.group.grant_set" ||
+        event.kind === "neha.group.grant_revoked" ||
+        event.kind === "neha.group.member_added" ||
+        event.kind === "neha.group.member_removed" ||
+        event.kind === "neha.group.deleted"
+      ) {
+        queueAttentionRefresh();
+      }
+      return;
+    }
     if (event.kind === "neha.group.state_changed") {
       if (typeof event.data.group === "string") {
         void refreshGroups();
@@ -2061,6 +2178,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // A rename renames the Chat on screen too: its header names the Bot, so
       // it shows the new name without waiting for a read. A picture updates
       // the header, empty state, open details, and roster the same way.
+      // A Bot's sharing change can take away (or grant) the right to answer
+      // what waits for it, even while a Run keeps working.
+      if (event.kind === "neha.bot.access.changed") queueAttentionRefresh();
       const name = retiredField("name", isString);
       const bot = retiredField("bot", isString);
       const patch: Partial<Bot> = {};
@@ -2080,6 +2200,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.bot.deleted") {
+      // A deleted Bot takes every wait it asked for with it; the authoritative
+      // list retires what the page still derives.
+      queueAttentionRefresh();
       const bot = typeof event.data.bot === "string" ? event.data.bot : null;
       if (bot) void applyBotDeleted(bot);
       return;
@@ -2438,6 +2561,20 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.question.requested") {
       const question = questionRequested(event);
       if (!question) return;
+      // A Group Question's request reaches every reader, but only the acting
+      // User owns the Run it waits on. Another member shows the Card and asks
+      // the Space whether they may answer; it never follows someone else's
+      // Run or derives a Group role rule.
+      if (question.acting !== account()?.id) {
+        showQuestion(setChatState, question);
+        queueAttentionRefresh();
+        return;
+      }
+      // The acting User's own request is answerable now. The authoritative
+      // read confirms it (or withdraws it after a role or access change), and
+      // the placeholder Message.added frame does not have to carry a marker.
+      rememberAnswerable("questions", question.question, question.chat);
+      queueAttentionRefresh();
       if (!isSubagentRun(question.run) && isBackgroundRun(question.run)) {
         subagentRuns.add(question.run);
       }
@@ -2456,6 +2593,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const id = typeof event.data.question === "string" ? event.data.question : null;
       const decision = questionDecision(event.data.decision);
       if (!id || !decision || !run) return;
+      forgetAnswerable("questions", id);
       questionEvents.set(id, { seq: event.seq, decision });
       recordQuestion(setChatState, id, decision, event.seq);
       applyQuestionEvents();
@@ -2467,6 +2605,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.question.expired") {
       const id = typeof event.data.question === "string" ? event.data.question : null;
       if (!id || !run) return;
+      forgetAnswerable("questions", id);
       questionEvents.set(id, { seq: event.seq, expired: true });
       expireQuestion(setChatState, id, event.seq);
       applyQuestionEvents();
@@ -2481,6 +2620,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           ? event.data.conversation
           : null;
       if (!id) return;
+      forgetAnswerable("approvals", id);
       approvalEvents.set(id, { seq: event.seq, expired: true });
       expireApproval(setChatState, id, event.seq);
       applyApprovalEvents();
@@ -2502,6 +2642,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.credential.expired") {
       const id = typeof event.data.request === "string" ? event.data.request : null;
       if (!id) return;
+      forgetAnswerable("requests", id);
       requestEvents.set(id, { seq: event.seq, expired: true });
       expireRequest(setChatState, id, event.seq);
       applyRequestEvents();
@@ -2514,6 +2655,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const audience = approvalAudience(event);
       if (audience) {
         showGroupApproval(audience);
+        if (audience.can_answer === true) {
+          rememberAnswerable("approvals", audience.approval, audience.conversation);
+        }
         // The Group's Waiting projection is the Space's, not this page's: read
         // it again so the roster, the header, and the Thread summaries follow
         // the audience Card without the acting User's private read.
@@ -2537,6 +2681,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       // Every approval that waits is its own entry, wherever it runs.
       rememberAttention(setChatState, approval);
+      rememberAnswerable("approvals", approval.approval, approval.chat);
       if (isGroupConversation(approval.chat)) {
         showGroupApproval(approval);
         // Refresh the Group's approval list so the Space attaches the Thread
@@ -2556,6 +2701,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     if (event.kind === "neha.approval.decided") {
       const approval = typeof event.data.approval === "string" ? event.data.approval : null;
+      forgetAnswerable("approvals", approval);
       const audience = "conversation" in event.data ? event.data : null;
       const conversation =
         audience && typeof audience.conversation === "string" ? audience.conversation : null;
@@ -2589,6 +2735,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // not need the screen's own event to clear the Card.
     if (event.kind === "neha.run.resumed") {
       if (!run) return;
+      forgetAnswerable("takeovers", run);
       resumeScreenWait(run);
       return;
     }
@@ -2615,6 +2762,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (reason === null) return;
       if (event.data.answer === "not_now") {
         // The User declined: the Run continues without them.
+        forgetAnswerable("takeovers", run);
         resumeScreenWait(run);
         return;
       }
@@ -2628,6 +2776,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           ? { reason: "control", text: null, answer, request }
           : { reason: "takeover", text, answer, request };
       setWait(setChatState, run, wait);
+      // The Space's attention list decides whether this takeover request is
+      // answerable; the record event names it now, and the debounced read
+      // confirms or withdraws the identity.
+      if (reason === "takeover") rememberAnswerable("takeovers", run, owner);
+      else forgetAnswerable("takeovers", run);
+      if (reason === "takeover") queueAttentionRefresh();
       holdChatRun(owner, run, "waiting");
       if (activeId() === owner) {
         const current = chatState.activeChat;
@@ -2672,6 +2826,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // Every credential request that waits is its own entry, wherever it runs.
       noteVaultRequest(request);
       rememberRequest(setChatState, request);
+      rememberAnswerable("requests", request.request, request.chat);
       applyRequestEvents();
       if (subagent) {
         // A Subagent's own request still shows its Card where the User reads
@@ -2699,6 +2854,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         void refreshVault();
         return;
       }
+      forgetAnswerable("requests", request);
       requestEvents.set(request, { seq: event.seq, answer: "saved" });
       applyCredentialAnswer(request, "saved", null, event.seq);
       applyRequestEvents();
@@ -2708,6 +2864,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.vault.declined") {
       const request = typeof event.data.request === "string" ? event.data.request : null;
       if (request === null) return;
+      forgetAnswerable("requests", request);
       requestEvents.set(request, { seq: event.seq, answer: "declined" });
       applyCredentialAnswer(
         request,
@@ -2997,8 +3154,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vaultRequestRevisions.set(request.request, ++vaultRequestsRevision);
   }
 
-  function pruneCalibrationRequests(list: VaultList, sent?: Map<string, number>) {
-    const waiting = new Set(list.requests.map((request) => request.request));
+  function pruneCalibrationRequests(waitingRequests: string[], sent?: Map<string, number>) {
+    const waiting = new Set(waitingRequests);
     setChatState((draft) => {
       for (const [id] of Object.entries(draft.requests)) {
         if (waiting.has(id)) continue;
@@ -3137,8 +3294,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       resumeScreenWait(run);
       return;
     }
+    // The answer names the wait the Space still holds for this User, so it is
+    // answerable until a later read says otherwise.
     setWait(setChatState, run, waiting);
     const owner = runChats.get(run) ?? chatState.activeChat?.id ?? null;
+    if (waiting.reason === "takeover") rememberAnswerable("takeovers", run, owner ?? "");
+    else forgetAnswerable("takeovers", run);
     if (owner !== null) holdChatRun(owner, run, "waiting");
   }
 
@@ -3329,6 +3490,40 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
+  // Coalesces the authoritative attention reads a Group Question or an
+  // authority change asks for. The Space decides who may answer; the browser
+  // never derives a Group's role rule.
+  let attentionRefreshTimer: number | null = null;
+  function queueAttentionRefresh() {
+    if (attentionRefreshTimer !== null) return;
+    attentionRefreshTimer = window.setTimeout(() => {
+      attentionRefreshTimer = null;
+      // The read goes through the record feed so an event that lands while the
+      // reads run is replayed over their answer, and so one session's queued
+      // calibration cannot write into the next.
+      record().queueCalibrate();
+    }, 120);
+  }
+  function clearAttentionRefresh() {
+    if (attentionRefreshTimer === null) return;
+    window.clearTimeout(attentionRefreshTimer);
+    attentionRefreshTimer = null;
+  }
+  // The Space's authoritative identity for one request: calibration writes the
+  // whole table, a record event adds the one request the Space just sent, and
+  // an answer or expiry takes it away. Ordinary projection reads never touch it.
+  function rememberAnswerable(kind: keyof AttentionIdentities, id: string, conversation: string) {
+    setChatState((draft) => {
+      draft.attention[kind][id] = conversation;
+    });
+  }
+  function forgetAnswerable(kind: keyof AttentionIdentities, id: string | null) {
+    if (!id) return;
+    setChatState((draft) => {
+      delete draft.attention[kind][id];
+    });
+  }
+
   // Coalesces the record reads a burst of events asks for.
   function queueRefresh() {
     if (refreshTimer !== null) {
@@ -3470,7 +3665,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       conversationLoaded: false,
       files: {},
       approvals: [],
-      groupApprovals: group ? chatState.groupApprovals : {},
+      groupApprovals: chatState.groupApprovals,
       credentials: [],
       activeBot: null,
       activeComputer: null,
@@ -4818,6 +5013,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // timers the runtime owns.
   function resetSession(): void {
     record().resetSession();
+    clearAttentionRefresh();
     setProviderWriting(false);
     notifications.reset();
     presence.stop();
@@ -4826,7 +5022,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     sessionGeneration += 1;
     runGeneration += 1;
     vaultRequest += 1;
-    vaultReadEpoch += 1;
     vaultRequestRevisions.clear();
     vaultRequestsRevision = 0;
     followed = null;
@@ -4851,7 +5046,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function dispose(): void {
     presence.stop();
     vaultRequest += 1;
-    vaultReadEpoch += 1;
     vaultRequestRevisions.clear();
     vaultRequestsRevision = 0;
     runReads.clear();
@@ -4864,6 +5058,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       window.clearTimeout(refreshTimer);
       refreshTimer = null;
     }
+    clearAttentionRefresh();
     paneHandoff.dispose();
   }
 

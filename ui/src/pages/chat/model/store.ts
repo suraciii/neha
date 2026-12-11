@@ -35,6 +35,21 @@ import { emptyStandingWork, type StandingWorkState } from "./standing";
 // without reaching into the shell.
 export type ChatSetter = StoreSetter<ChatState>;
 
+// The identities the Space's attention_list last named for this session, by
+// kind: each id maps to the Conversation that holds it. Ordinary reads and
+// navigation never write this table; only an authoritative calibration
+// replaces it, and a request event adds the identity the Space just sent.
+export interface AttentionIdentities {
+  questions: Record<string, string>;
+  approvals: Record<string, string>;
+  requests: Record<string, string>;
+  takeovers: Record<string, string>;
+}
+
+export function emptyAttentionIdentities(): AttentionIdentities {
+  return { questions: {}, approvals: {}, requests: {}, takeovers: {} };
+}
+
 export interface ChatState {
   bots: Bot[];
   chats: Chat[];
@@ -102,6 +117,10 @@ export interface ChatState {
   // asked the User to take control. The record names each wait, so the page
   // can say why a Chat waits without reading it again.
   waits: Record<string, RunWait>;
+  // The requests the Space's attention list last named as answerable for this
+  // User. The selectors count from this table, not from a projection's
+  // placeholder fields, so a Conversation read cannot take a count away.
+  attention: AttentionIdentities;
   // The takeover request whose answer is on its way to the Space.
   takeover: TakeoverPending | null;
   // The Bot details panel: the Bot on screen, the Computer it works on, the
@@ -157,6 +176,7 @@ export function emptyChatState(): ChatState {
     answering: null,
     decidingQuestion: null,
     waits: {},
+    attention: emptyAttentionIdentities(),
     takeover: null,
     pageBot: null,
     pageComputer: null,

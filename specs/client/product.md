@@ -847,9 +847,19 @@ When the reason names the Model or Provider layer, the reader offers **Open Mode
 
 ## Needs attention
 
-The client has no Needs attention view. A waiting Question, Approval, or Credential request shows on the Bot's roster row and in the Chat header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
+The client has no Needs attention view, no attention icon, and no separate Inbox surface. A waiting Question, Approval, Credential request, or screen takeover request shows on the Bot's roster row and, for a Group wait, on that Group's roster row.
+
+It also shows in the Chat or Group header; [Messaging](../messaging/product.md#waiting) owns what waits and when the wait ends.
 
 When a Chat has both active work and a waiting request, the waiting state takes precedence over working across the roster row and Chat header.
+
+Opening the client calibrates one authoritative list from `attention_list`. A wait in a Chat or Group the reader has not opened therefore still counts: its roster row shows Waiting with the request's summary, even on the first paint after a reload. The list covers every kind — Approvals, Questions, Credential requests, and takeover requests — in Chats and in Groups.
+
+Only requests the User MAY answer are counted. In a Group, an Approval or Question counts for a member with `Post`, except a Space management Approval, which belongs only to the acting User or the Bot's owner. A Credential request counts only for the acting User and is never shown to another member, even in a Group.
+
+Every kind also needs the account's current access to the Conversation and its Bot. A lost `Post` role removes an ordinary Group Approval or Question; a Space management Approval keeps its own rule.
+
+The roster's waiting-Bot count derives from that same list. So do the desktop shell's count for an unopened Space and the window title's `({n})` prefix. One Bot with several waiting requests counts once, and an entry the page cannot place still counts because its Bot is behind it.
 
 ## Bots
 

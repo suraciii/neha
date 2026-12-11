@@ -1,7 +1,7 @@
 //! Answers one approval and records its consequences.
 
 use super::*;
-use crate::state::ApprovalView;
+use crate::state::{ApprovalRefusal, ApprovalView};
 use neha::record::ApprovalScope;
 
 /// Answers an approval the acting User is shown.
@@ -49,13 +49,12 @@ pub(crate) async fn approval_decide(
             projected
         }
     };
-    let management = view.reason == ApprovalReason::SpaceManagement;
     let group = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        answerable_group(&state, &view, account.id, management)?
+        answerable_group(&state, &view, account.id)?
     };
     if group && lasting {
         return Err(ApiError::invalid_argument(
@@ -114,7 +113,7 @@ pub(crate) async fn approval_decide(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        revalidate_under_locks(&state, &view, approval, account.id, management)?;
+        revalidate_under_locks(&state, &view, approval, account.id)?;
         crate::bot::expiry::due_request(
             &state,
             &context.expiry,
@@ -326,41 +325,20 @@ fn refuse_scoped_management_lasting(
 /// User the Bot acts for. The second pair of checks reads as missing rather
 /// than refused: a reader who cannot act in the Conversation never learns the
 /// approval exists.
-fn answerable_group(
-    state: &State,
-    view: &ApprovalView,
-    account: Id,
-    management: bool,
-) -> Result<bool, ApiError> {
-    let group = state.groups.contains_key(&view.chat);
-    if group {
-        if management {
-            if !state.may_answer_space_management(view.bot, view.acting, account) {
-                return Err(ApiError::forbidden(
-                    "only the acting User or the Bot's owner answers a Space management approval",
-                ));
-            }
-        } else if !state
-            .group_role(view.chat, account)
-            .is_some_and(|role| role.includes(GroupRole::Post))
-        {
-            return Err(ApiError::forbidden(
-                "only a Group writer answers an approval",
-            ));
-        }
-    } else if view.acting != account {
-        return Err(ApiError::forbidden(
+fn answerable_group(state: &State, view: &ApprovalView, account: Id) -> Result<bool, ApiError> {
+    match state.approval_refusal(view, account) {
+        None => Ok(state.groups.contains_key(&view.chat)),
+        Some(ApprovalRefusal::NotActing) => Err(ApiError::forbidden(
             "only the User the Bot acts for answers an approval",
-        ));
+        )),
+        Some(ApprovalRefusal::NotWriter) => Err(ApiError::forbidden(
+            "only a Group writer answers an approval",
+        )),
+        Some(ApprovalRefusal::ManagementOnly) => Err(ApiError::forbidden(
+            "only the acting User or the Bot's owner answers a Space management approval",
+        )),
+        Some(ApprovalRefusal::Unreachable) => Err(ApiError::not_found("no such Approval")),
     }
-    if management {
-        if !state.may_answer_space_management(view.bot, view.acting, account) {
-            return Err(ApiError::not_found("no such Approval"));
-        }
-    } else if !state.can_act_in_conversation(view.chat, view.bot, account) {
-        return Err(ApiError::not_found("no such Approval"));
-    }
-    Ok(group)
 }
 
 /// Refuses a lasting grant from anyone but the Bot's owner.
@@ -433,13 +411,8 @@ fn revalidate_under_locks(
     view: &ApprovalView,
     approval: Id,
     account: Id,
-    management: bool,
 ) -> Result<(), ApiError> {
-    if management {
-        if !state.may_answer_space_management(view.bot, view.acting, account) {
-            return Err(ApiError::not_found("no such Approval"));
-        }
-    } else if !state.can_act_in_conversation(view.chat, view.bot, account) {
+    if state.approval_refusal(view, account).is_some() {
         return Err(ApiError::not_found("no such Approval"));
     }
     let waits = state

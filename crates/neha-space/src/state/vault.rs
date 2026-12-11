@@ -411,6 +411,16 @@ where
     Ok(())
 }
 
+/// Why one account may not answer a credential request, when it may not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CredentialRefusal {
+    /// Refused: the request waits for another User; only its acting User
+    /// answers.
+    Acting,
+    /// Refused: the account cannot reach the Conversation or its Bot.
+    Unreachable,
+}
+
 impl State {
     /// Returns the Vault entries one User holds, in record order.
     #[must_use]
@@ -483,6 +493,28 @@ impl State {
         requests.sort_by_key(|view| view.seq);
 
         requests
+    }
+
+    /// Returns why one account may not answer a credential request.
+    ///
+    /// `vault_submit` and `vault_decline` map a refusal to the error they have
+    /// always reported, and the attention projection offers only the requests
+    /// this rule admits. A credential request belongs to the User the Bot acts
+    /// for, and even in a Group no other member reads it.
+    pub(crate) fn credential_refusal(
+        &self,
+        request: &VaultRequestView,
+        account: Id,
+    ) -> Option<CredentialRefusal> {
+        if request.acting != account {
+            return Some(CredentialRefusal::Acting);
+        }
+        let allowed = if self.groups.contains_key(&request.chat) {
+            self.can_act_in_conversation(request.chat, request.bot, account)
+        } else {
+            self.can_use_bot(request.bot, account).is_some()
+        };
+        (!allowed).then_some(CredentialRefusal::Unreachable)
     }
 
     /// Returns the credential request one run waits to resume from.

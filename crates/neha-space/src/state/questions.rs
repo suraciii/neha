@@ -290,3 +290,45 @@ impl State {
         views
     }
 }
+
+/// Why one account may not answer a Question, when it may not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuestionRefusal {
+    /// Refused: the Question is in a Group and the account lacks `Post`.
+    Writer,
+    /// Refused: the Question is in a Chat and the account is not its acting
+    /// User.
+    Acting,
+    /// Refused: the account cannot reach the Conversation or its Bot.
+    Unreachable,
+}
+
+impl State {
+    /// Returns why one account may not answer a Question, or `None` when it may.
+    ///
+    /// This is the one authoritative answerability rule: `question_decide`
+    /// maps a refusal to the error it has always reported, and the attention
+    /// projection filters open Questions with the same answer. A Question in a
+    /// Chat belongs to its acting User; a Question in a Group belongs to any
+    /// User with `Post` whose Grant still covers the Bot.
+    pub(crate) fn question_refusal(
+        &self,
+        question: &QuestionView,
+        account: Id,
+    ) -> Option<QuestionRefusal> {
+        if self.groups.contains_key(&question.chat) {
+            if !self
+                .group_role(question.chat, account)
+                .is_some_and(|role| role.includes(GroupRole::Post))
+            {
+                return Some(QuestionRefusal::Writer);
+            }
+        } else if question.acting != account {
+            return Some(QuestionRefusal::Acting);
+        }
+        if !self.can_act_in_conversation(question.chat, question.bot, account) {
+            return Some(QuestionRefusal::Unreachable);
+        }
+        None
+    }
+}
