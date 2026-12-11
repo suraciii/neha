@@ -1,0 +1,837 @@
+//! PostgreSQL Control Plane store and schema rollout tests.
+
+use std::sync::Arc;
+
+use crate::HOST_SCHEMA_VERSION;
+use crate::postgres::{
+    HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES, host_v11_schema_present, host_v12_schema_present,
+    initialize, test_admin_pool, test_pool, verify_schema_versions,
+};
+use neha::id::Id;
+use neha::time::Timestamp;
+use neha_space::postgres::{build_pool, space_query_scalar};
+use neha_space::test_support::postgres::{
+    purge_space_for_test, purge_tables_for_test, seed_space_secret_for_test,
+};
+use sqlx::postgres::PgConnectOptions;
+
+use crate::HostStore;
+
+#[tokio::test]
+async fn sqlite_and_postgres_host_schemas_agree_on_tables_and_indexes() {
+    use neha_space::postgres::schema::test_support::{
+        compare_tables, index_expressions, normalize_expression, postgres_indexes, postgres_tables,
+        sqlite_table_shape,
+    };
+    use std::collections::BTreeMap;
+    // Host tables use different names where a Space table took the plain
+    // name first. The six mappings below are the complete exception list.
+    let directory = tempfile::tempdir().unwrap();
+    let host = crate::store::sqlite::schema_snapshot(directory.path()).await;
+    let postgres_host_tables = postgres_tables(HOST_SCHEMA);
+    let mut host_index_statements: Vec<&str> = HOST_SCHEMA.to_vec();
+    host_index_statements.extend(HOST_V12_DIRECTORY_INDEXES);
+    let postgres_host_indexes = postgres_indexes(&host_index_statements);
+    const HOST_TABLE_RENAMES: [(&str, &str); 6] = [
+        ("host_accounts", "accounts"),
+        ("host_sessions", "sessions"),
+        ("host_spaces", "spaces"),
+        ("host_passkeys", "passkeys"),
+        ("host_authenticators", "authenticators"),
+        ("host_device_logins", "device_logins"),
+    ];
+    const PG_ONLY_HOST_TABLES: [&str; 3] = ["host_schema", "auth_state", "rate_limit_attempts"];
+    for table in PG_ONLY_HOST_TABLES {
+        assert!(
+            postgres_host_tables.contains_key(table),
+            "PostgreSQL must keep its server-local {table} table"
+        );
+    }
+    for (pg_name, pg) in &postgres_host_tables {
+        if PG_ONLY_HOST_TABLES.contains(&pg_name.as_str()) {
+            continue;
+        }
+        let sqlite_name = HOST_TABLE_RENAMES
+            .iter()
+            .find(|(name, _)| name == pg_name)
+            .map(|(_, sqlite_name)| *sqlite_name)
+            .unwrap_or(pg_name.as_str());
+        let rows = host
+            .tables
+            .get(sqlite_name)
+            .unwrap_or_else(|| panic!("SQLite is missing the Host table {sqlite_name}"));
+        let unique = host.unique.get(sqlite_name).cloned().unwrap_or_default();
+        let sqlite = sqlite_table_shape(rows, unique);
+        compare_tables(&format!("Host {sqlite_name}"), &sqlite, pg, false, &[]);
+    }
+    assert_eq!(
+        host.tables.len(),
+        postgres_host_tables.len() - PG_ONLY_HOST_TABLES.len(),
+        "every SQLite Host table is mapped from a PostgreSQL one"
+    );
+
+    const HOST_INDEX_RENAMES: [(&str, &str); 3] = [
+        ("host_accounts_username", "accounts_username"),
+        ("host_spaces_owner", "spaces_owner"),
+        ("host_device_logins_code_hash", "device_logins_code_hash"),
+    ];
+    const HOST_PG_ONLY_INDEXES: [(&str, &str); 1] = [(
+        "host_passkeys_account",
+        "the SQLite Host table scans its small passkey set instead",
+    )];
+    const HOST_EXPRESSION_INDEXES: [(&str, &str, &str); 1] = [(
+        "host_accounts_username",
+        "accounts_username",
+        "lower(username)",
+    )];
+    let mut host_sqlite_indexes = BTreeMap::new();
+    for (name, table, columns, predicate, sql, unique) in &host.indexes {
+        host_sqlite_indexes.insert(
+            name.clone(),
+            (
+                table.clone(),
+                columns.clone(),
+                predicate.clone(),
+                sql.clone(),
+                *unique,
+            ),
+        );
+    }
+    let mut matched_host_sqlite = std::collections::BTreeSet::new();
+    for (pg_name, pg) in &postgres_host_indexes {
+        if PG_ONLY_HOST_TABLES.contains(&pg.table.as_str()) {
+            continue;
+        }
+        let renamed = HOST_INDEX_RENAMES
+            .iter()
+            .find(|(name, _)| name == pg_name)
+            .map(|(_, sqlite_name)| *sqlite_name);
+        let sqlite_name = renamed.unwrap_or(pg_name.as_str());
+        let Some((table, columns, predicate, sql, unique)) = host_sqlite_indexes.get(sqlite_name)
+        else {
+            assert!(
+                HOST_PG_ONLY_INDEXES
+                    .iter()
+                    .any(|(name, _)| *name == pg_name.as_str()),
+                "PostgreSQL Host index {pg_name} has no SQLite counterpart"
+            );
+            continue;
+        };
+        matched_host_sqlite.insert(sqlite_name.to_owned());
+        let sqlite_table = HOST_TABLE_RENAMES
+            .iter()
+            .find(|(name, _)| *name == pg.table)
+            .map(|(_, sqlite_name)| *sqlite_name)
+            .unwrap_or(pg.table.as_str());
+        assert_eq!(sqlite_table, table, "{pg_name} table");
+        assert_eq!(&pg.predicate, predicate, "{pg_name} predicate");
+        assert_eq!(&pg.unique, unique, "{pg_name} uniqueness");
+        if let Some((_, _, expression)) = HOST_EXPRESSION_INDEXES
+            .iter()
+            .find(|(name, _, _)| *name == pg_name.as_str())
+        {
+            assert_eq!(
+                pg.columns,
+                vec![normalize_expression(expression)],
+                "{pg_name} expression key"
+            );
+            assert_eq!(
+                index_expressions(sql),
+                vec![normalize_expression(expression)],
+                "{sqlite_name} must index the complete expression {expression}: {sql}"
+            );
+        } else {
+            let sqlite_columns: Vec<String> = columns
+                .iter()
+                .map(|column| {
+                    column
+                        .clone()
+                        .unwrap_or_else(|| panic!("unexpected expression in {sql}"))
+                })
+                .collect();
+            assert_eq!(pg.columns, sqlite_columns, "{pg_name} columns");
+        }
+    }
+    let unmatched_host_sqlite: Vec<&String> = host_sqlite_indexes
+        .keys()
+        .filter(|name| !matched_host_sqlite.contains(name.as_str()))
+        .collect();
+    assert!(
+        unmatched_host_sqlite.is_empty(),
+        "SQLite-only Host indexes are not on a whitelist: {unmatched_host_sqlite:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_closed_space_can_be_purged_with_its_host_row() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL purge test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let space = Id::new();
+    let host = crate::HostStore::open_postgres((*pool).clone())
+        .await
+        .unwrap();
+    let account = host
+        .create_account("purge@example.com", "Purge", "hash", true, 1)
+        .await
+        .unwrap();
+    host.insert_space(space, "purge", "Purge", account.id)
+        .await
+        .unwrap();
+    host.activate_space(space).await.unwrap();
+    seed_space_secret_for_test(&pool, space, "worker:purge".to_owned(), vec![1, 2, 3])
+        .await
+        .unwrap();
+    let old = Timestamp::now().as_microseconds()
+        - i64::try_from(crate::SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX)
+        - 1;
+    host.delete_space(space, account.id, "Purge", old)
+        .await
+        .unwrap();
+
+    let token_before = neha_space::postgres::cluster::fencing_token_for_test(&pool, space)
+        .await
+        .unwrap();
+    purge_space_for_test(&pool, space).await.unwrap();
+    host.delete_space_row(space).await.unwrap();
+    assert!(host.space(space).await.unwrap().is_none());
+    for table in purge_tables_for_test() {
+        let count: i64 = space_query_scalar(space, &format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "{table} still has rows for the purged Space");
+    }
+    let tombstone = neha_space::postgres::cluster::lease_for_test(&pool, space)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tombstone.0, None);
+    assert_eq!(
+        tombstone.1,
+        i64::try_from(token_before).unwrap() + 1,
+        "purge advances the fencing token"
+    );
+    assert!(tombstone.2, "purge keeps the fencing tombstone");
+}
+
+#[tokio::test]
+async fn concurrent_space_reservations_have_one_quota_winner() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL quota race test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let host = Arc::new(
+        crate::HostStore::open_postgres((*pool).clone())
+            .await
+            .unwrap(),
+    );
+    let account = host
+        .create_account("quota@example.com", "Quota", "hash", true, 1)
+        .await
+        .unwrap();
+    let first_space = Id::new();
+    let second_space = Id::new();
+    let (first, second) = tokio::join!(
+        host.reserve_space(first_space, "first", "First", account.id, 1, None),
+        host.reserve_space(second_space, "second", "Second", account.id, 1, None)
+    );
+    assert_eq!(first.is_ok() as u8 + second.is_ok() as u8, 1);
+    assert!(
+        matches!(first, Err(crate::HostError::Quota))
+            || matches!(second, Err(crate::HostError::Quota))
+    );
+}
+
+#[tokio::test]
+async fn concurrent_space_reservations_obey_deployment_capacity() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL capacity race test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let host = Arc::new(
+        crate::HostStore::open_postgres((*pool).clone())
+            .await
+            .unwrap(),
+    );
+    let first_account = host
+        .create_account("capacity-a@example.com", "A", "hash", true, 5)
+        .await
+        .unwrap();
+    let second_account = host
+        .create_account("capacity-b@example.com", "B", "hash", true, 5)
+        .await
+        .unwrap();
+    let (first, second) = tokio::join!(
+        host.reserve_space(Id::new(), "capacity-a", "A", first_account.id, 5, Some(1)),
+        host.reserve_space(Id::new(), "capacity-b", "B", second_account.id, 5, Some(1))
+    );
+    assert_eq!(first.is_ok() as u8 + second.is_ok() as u8, 1);
+    assert!(
+        matches!(first, Err(crate::HostError::Capacity))
+            || matches!(second, Err(crate::HostError::Capacity))
+    );
+}
+
+#[tokio::test]
+async fn hosting_maintenance_has_one_cross_process_owner() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL maintenance test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let host = crate::HostStore::open_postgres((*pool).clone())
+        .await
+        .unwrap();
+    let first = host.try_maintenance_lock().await.unwrap().unwrap();
+    assert!(host.try_maintenance_lock().await.unwrap().is_none());
+    drop(first);
+    // Dropping the lease rolls its transaction back on the connection
+    // that held it. Another pooled connection can reach Postgres before
+    // that rollback lands, so the lock may still be visible for a
+    // moment: reacquiring eventually proves the lease ended.
+    let mut reacquired = None;
+    for _ in 0..200 {
+        if let Some(lock) = host.try_maintenance_lock().await.unwrap() {
+            reacquired = Some(lock);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        reacquired.is_some(),
+        "the maintenance lease is reacquirable after its owner ends"
+    );
+}
+
+#[tokio::test]
+async fn postgres_login_rechecks_the_password_under_the_account_lock() {
+    use sqlx::Connection as _;
+
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let store = HostStore::open_postgres((*pool).clone()).await.unwrap();
+    let options = url.parse::<PgConnectOptions>().unwrap().options([
+        ("search_path", format!("{_schema},public")),
+        ("lock_timeout", "100ms".to_owned()),
+        ("statement_timeout", "2s".to_owned()),
+    ]);
+    let blocked_pool = build_pool(&url, Some(options)).await.unwrap();
+    let blocked_store = HostStore::open_postgres(blocked_pool.clone())
+        .await
+        .unwrap();
+    let account = store
+        .create_account("race@example.com", "Race", "old-hash", false, 1)
+        .await
+        .unwrap();
+    let mut locker = (*pool).clone().acquire().await.unwrap();
+    let mut transaction = locker.begin().await.unwrap();
+    sqlx::query("SELECT password_hash FROM host_accounts WHERE id = $1 FOR UPDATE")
+        .bind(account.id.to_string())
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+    let blocked = blocked_store
+        .create_session_checked(account.id, "old-hash", None, "browser", "", &[12; 32])
+        .await
+        .unwrap_err();
+    match blocked {
+        crate::HostError::Database(sqlx::Error::Database(error)) => {
+            assert_eq!(error.code().as_deref(), Some("55P03"), "{error}");
+        }
+        other => panic!("the checked login must block on the Account lock: {other:?}"),
+    }
+    sqlx::query("UPDATE host_accounts SET password_hash = 'new-hash' WHERE id = $1")
+        .bind(account.id.to_string())
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    transaction.commit().await.unwrap();
+    let result = store
+        .create_session_checked(account.id, "old-hash", None, "browser", "", &[12; 32])
+        .await;
+    assert!(matches!(result, Err(crate::HostError::AccountDisabled)));
+    assert!(store.authenticate(&[12; 32]).await.unwrap().is_none());
+    blocked_pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
+    use sqlx::Connection as _;
+
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let store = HostStore::open_postgres((*pool).clone()).await.unwrap();
+    let account = store
+        .create_account("logout-race@example.com", "Race", "hash", false, 1)
+        .await
+        .unwrap();
+    let caller = store
+        .create_session(account.id, "browser", "", &[20; 32])
+        .await
+        .unwrap();
+    let other = store
+        .create_session(account.id, "cli", "Other", &[21; 32])
+        .await
+        .unwrap();
+    let space = Id::new();
+    store
+        .reserve_space(space, "logout-race", "Race", account.id, 1, None)
+        .await
+        .unwrap();
+    store.activate_space(space).await.unwrap();
+    store
+        .ensure_space_member(space, account.id, "owner")
+        .await
+        .unwrap();
+    store
+        .issue_space_session(space, account.id, caller.id)
+        .await
+        .unwrap();
+    store
+        .issue_space_session(space, account.id, other.id)
+        .await
+        .unwrap();
+
+    let mut locker = (*pool).clone().acquire().await.unwrap();
+    let mut transaction = locker.begin().await.unwrap();
+    sqlx::query("SELECT id FROM host_accounts WHERE id = $1 FOR UPDATE")
+        .bind(account.id.to_string())
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+    let revoke_pool = (*pool).clone();
+    let revoke = tokio::spawn(async move {
+        let store = HostStore::open_postgres(revoke_pool).await?;
+        store.revoke_all_for_caller(account.id, caller.id).await
+    });
+    let observation = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+                     WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid())",
+            )
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+            if blocked {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    if observation.is_err() {
+        let waiting: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT query, wait_event_type, wait_event FROM pg_stat_activity \
+                 WHERE wait_event_type IS NOT NULL AND pid <> pg_backend_pid()",
+        )
+        .fetch_all(&mut *transaction)
+        .await
+        .unwrap();
+        panic!(
+            "logout-all must wait for the Account lock; finished={}, waiting={waiting:?}",
+            revoke.is_finished()
+        );
+    }
+
+    let login_pool = (*pool).clone();
+    let login = tokio::spawn(async move {
+        let store = HostStore::open_postgres(login_pool).await?;
+        let session = store
+            .create_session_checked(account.id, "hash", None, "browser", "", &[22; 32])
+            .await?;
+        let token = store
+            .issue_space_session(space, account.id, session.id)
+            .await?;
+        Ok::<_, crate::HostError>((session.id, token))
+    });
+    transaction.commit().await.unwrap();
+    let revoked = tokio::time::timeout(std::time::Duration::from_secs(5), revoke)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let (survivor, token) = tokio::time::timeout(std::time::Duration::from_secs(5), login)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    for (_, session_id) in &revoked.credentials {
+        assert!(
+            revoked.sessions.contains(session_id),
+            "a notification named a root Session that survived"
+        );
+    }
+    let resolved = store.resolve_space_session(space, &token).await.unwrap();
+    if revoked.sessions.contains(&survivor) {
+        assert!(resolved.is_none());
+    } else {
+        assert_eq!(
+            resolved.map(|session| session.host_session_id),
+            Some(survivor)
+        );
+    }
+}
+
+#[tokio::test]
+async fn control_pool_survives_a_full_business_pool() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL control-pool test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let max = neha_space::postgres::pool_max_connections() as usize;
+    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let control_pool = neha_space::postgres::control_pool_from(&pool)
+        .await
+        .unwrap();
+    let first = Id::new();
+    let second = Id::new();
+    let node =
+        neha_space::postgres::cluster::ClusterNode::start(control_pool.clone(), "test".to_owned())
+            .await
+            .unwrap();
+    let first_lease =
+        neha_space::postgres::lease::SpaceLease::acquire(control_pool.clone(), first, node.clone())
+            .await
+            .unwrap();
+    let second_lease =
+        neha_space::postgres::lease::SpaceLease::acquire(control_pool.clone(), second, node)
+            .await
+            .unwrap();
+    let host = crate::HostStore::open_postgres_with_control((*pool).clone(), control_pool.clone())
+        .await
+        .unwrap();
+    let first_permit = neha_space::postgres::space_semaphore(first)
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let second_permit = neha_space::postgres::space_semaphore(second)
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let mut connections = vec![pool.acquire().await.unwrap(), pool.acquire().await.unwrap()];
+    while connections.len() < max {
+        connections.push(pool.acquire().await.unwrap());
+    }
+    let maintenance = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if let Some(lock) = host.try_maintenance_lock().await.unwrap() {
+                break lock;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("maintenance must not wait for the full business pool");
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            neha_space::postgres::lease::renew_for_test(&first_lease)
+                .await
+                .unwrap()
+                && neha_space::postgres::lease::renew_for_test(&second_lease)
+                    .await
+                    .unwrap()
+        })
+        .await
+        .expect("heartbeats must not wait for the full business pool")
+    );
+    drop(maintenance);
+    drop(connections);
+    drop((first_permit, second_permit));
+    first_lease.release().await.unwrap();
+    second_lease.release().await.unwrap();
+}
+
+#[tokio::test]
+async fn postgres_host_v11_baseline_requires_expand_and_preserves_rows() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = test_pool(&url).await.unwrap();
+    let admin = test_admin_pool(&url, &schema).await.unwrap();
+    let account_id = neha::id::Id::new().to_string();
+    let session_id = neha::id::Id::new().to_string();
+    let invitation_id = neha::id::Id::new().to_string();
+    let space_id = neha::id::Id::new().to_string();
+    let token_hash = [7_u8; 32];
+    let invitation_token = "a".repeat(43);
+    let invitation_hash = crate::store::hash_token(&invitation_token);
+    let now = neha::time::Timestamp::now().as_microseconds();
+    sqlx::query(
+        "INSERT INTO host_accounts \
+             (id, email, display_name, password_hash, is_operator, space_quota, status, \
+              email_verified, created_at) \
+             VALUES ($1, 'owner@example.com', 'Owner', 'hash', 1, 3, 'active', 1, $2)",
+    )
+    .bind(&account_id)
+    .bind(now)
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO host_sessions \
+             (id, token_hash, account_id, kind, name, created_at, last_seen) \
+             VALUES ($1, $2, $3, 'cli', 'Workstation', $4, $4)",
+    )
+    .bind(&session_id)
+    .bind(token_hash.as_slice())
+    .bind(&account_id)
+    .bind(now)
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO space_invitations \
+             (id, token_hash, space_id, created_by, created_at, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(&invitation_id)
+    .bind(invitation_hash.as_slice())
+    .bind(&space_id)
+    .bind(&account_id)
+    .bind(now - 1)
+    .bind(now + 60_000_000)
+    .execute(&admin)
+    .await
+    .unwrap();
+    for statement in [
+        "DROP TABLE IF EXISTS host_deployment_usage",
+        "DROP TABLE IF EXISTS host_space_credit_grants",
+        "DROP TABLE IF EXISTS host_account_initial_credits",
+        "DROP TABLE IF EXISTS host_space_credits",
+        "DROP TABLE IF EXISTS host_models",
+        "DROP TABLE IF EXISTS host_providers",
+        "DROP TABLE IF EXISTS host_deployment_config",
+        "DROP TABLE IF EXISTS host_device_logins",
+        "DROP TABLE IF EXISTS host_authenticators",
+        "DROP TABLE IF EXISTS host_passkeys",
+        "UPDATE host_schema SET version = 11, min_reader_version = 11",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+
+    let mut connection = admin.acquire().await.unwrap();
+    assert!(host_v11_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v12_schema_present(&mut connection).await.unwrap());
+    drop(connection);
+    let error = initialize(&admin).await.unwrap_err();
+    assert!(
+        error.to_string().contains("run migrate-schema --expand"),
+        "{error}"
+    );
+    let error = verify_schema_versions(&pool).await.unwrap_err();
+    assert!(
+        error.to_string().contains("run migrate-schema --expand"),
+        "{error}"
+    );
+
+    let mut connection = admin.acquire().await.unwrap();
+    crate::postgres::migrate_schema::expand(&mut connection)
+        .await
+        .unwrap();
+    let expanded: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+    assert_eq!(expanded, (11, 11));
+    // The production expand command grants newly added tables through
+    // NEHA_PG_RUNTIME_ROLE. This fixture connects directly as the owner
+    // without that environment setting, so grant its fixed runtime role
+    // the same privileges before opening the restricted pool.
+    sqlx::query(
+        "GRANT SELECT, INSERT, UPDATE, DELETE \
+             ON host_passkeys, host_authenticators, host_device_logins, \
+                host_deployment_config, host_providers, host_models, \
+                host_space_credits, host_account_initial_credits, \
+                host_space_credit_grants, host_deployment_usage TO neha_runtime",
+    )
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+    drop(connection);
+    verify_schema_versions(&pool).await.unwrap();
+    initialize(&admin).await.unwrap();
+    let host_after_start: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    let space_after_start: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(host_after_start, (11, 11));
+    assert_eq!(
+        space_after_start,
+        (
+            neha_space::schema::SCHEMA_VERSION,
+            neha_space::schema::SCHEMA_VERSION
+        )
+    );
+    initialize(&admin).await.unwrap();
+    let host_after_restart: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    let space_after_restart: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(host_after_restart, host_after_start);
+    assert_eq!(space_after_restart, space_after_start);
+
+    let host = crate::HostStore::open_postgres((*pool).clone())
+        .await
+        .unwrap();
+    assert_eq!(host.schema_version(), 11);
+    let account = host
+        .account(account_id.parse().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(account.email.as_deref(), Some("owner@example.com"));
+    assert_eq!(account.username, None);
+    let (_, session) = host.authenticate(&token_hash).await.unwrap().unwrap();
+    assert_eq!(session.id.to_string(), session_id);
+    assert_eq!(session.kind, "cli");
+    assert_eq!(session.name, "Workstation");
+    assert_eq!(session.passkey_id, None);
+    let invitation = host
+        .space_invitation(&invitation_token)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(invitation.id.to_string(), invitation_id);
+    assert_eq!(invitation.label, None);
+    host.create_local_account("local", "Local", "hash", false, 1)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_host_v10_with_v11_objects_expands_to_v12_without_advancing() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        return;
+    };
+    let (pool, schema) = test_pool(&url).await.unwrap();
+    let admin = test_admin_pool(&url, &schema).await.unwrap();
+    for statement in [
+        "DROP TABLE IF EXISTS host_deployment_usage",
+        "DROP TABLE IF EXISTS host_space_credit_grants",
+        "DROP TABLE IF EXISTS host_account_initial_credits",
+        "DROP TABLE IF EXISTS host_space_credits",
+        "DROP TABLE IF EXISTS host_models",
+        "DROP TABLE IF EXISTS host_providers",
+        "DROP TABLE IF EXISTS host_deployment_config",
+        "DROP TABLE IF EXISTS host_device_logins",
+        "DROP TABLE IF EXISTS host_authenticators",
+        "DROP TABLE IF EXISTS host_passkeys",
+        "UPDATE host_schema SET version = 10, min_reader_version = 10",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    let mut connection = admin.acquire().await.unwrap();
+    assert!(host_v11_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v12_schema_present(&mut connection).await.unwrap());
+    drop(connection);
+    assert!(initialize(&admin).await.is_err());
+    assert!(verify_schema_versions(&pool).await.is_err());
+
+    let mut connection = admin.acquire().await.unwrap();
+    crate::postgres::migrate_schema::expand(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "GRANT SELECT, INSERT, UPDATE, DELETE \
+             ON host_passkeys, host_authenticators, host_device_logins, \
+                host_deployment_config, host_providers, host_models, \
+                host_space_credits, host_account_initial_credits, \
+                host_space_credit_grants, host_deployment_usage TO neha_runtime",
+    )
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+    drop(connection);
+    verify_schema_versions(&pool).await.unwrap();
+    initialize(&admin).await.unwrap();
+    let versions: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(versions, (10, 10));
+    let host = crate::HostStore::open_postgres((*pool).clone())
+        .await
+        .unwrap();
+    assert_eq!(host.schema_version(), 10);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn postgres_v12_host_schema_converges_directory_watermark_and_subject_indexes_idempotently() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        return;
+    };
+    let (runtime, schema) = test_pool(&url).await.unwrap();
+    let admin = test_admin_pool(&url, &schema).await.unwrap();
+
+    // Simulate an existing v12 deployment before N5-3 PR 2 columns/indexes existed.
+    for stmt in [
+        "DROP INDEX IF EXISTS space_members_space_subject",
+        "DROP INDEX IF EXISTS space_members_subject",
+        "ALTER TABLE host_spaces DROP COLUMN IF EXISTS directory_synced_seq",
+        "ALTER TABLE space_members DROP COLUMN IF EXISTS subject",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(stmt))
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    let mut conn = admin.acquire().await.unwrap();
+    assert!(
+        !host_v12_schema_present(&mut conn).await.unwrap(),
+        "missing additive directory columns/indexes must fail the fast-path probe"
+    );
+    drop(conn);
+
+    initialize(&admin).await.unwrap();
+    let host_version: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(host_version, (HOST_SCHEMA_VERSION, HOST_SCHEMA_VERSION));
+    let mut conn = admin.acquire().await.unwrap();
+    assert!(host_v12_schema_present(&mut conn).await.unwrap());
+    drop(conn);
+
+    // Runtime role must open and query the upgraded v12 Host schema cleanly.
+    let store = crate::store::HostStore::open_postgres((*runtime).clone())
+        .await
+        .unwrap();
+    assert!(store.all_spaces().await.unwrap().is_empty());
+
+    admin.close().await;
+}

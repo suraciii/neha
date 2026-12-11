@@ -15,6 +15,7 @@ use neha::record::{Author, EventDraft, EventKind, McpTransport};
 use serde_json::{Value, json};
 
 use crate::blobs::Blobs;
+use crate::error::ApiError;
 use crate::identity::Account;
 use crate::local::LocalPluginRoot;
 use crate::mcp::{
@@ -22,7 +23,6 @@ use crate::mcp::{
 };
 use crate::plugins::{PackageExtraction, materialize_package, package_executable_paths};
 use crate::secrets::Secrets;
-use crate::server::ApiError;
 use crate::state::{McpOAuthClientSource, McpOAuthClientView, McpServerView};
 
 use super::{

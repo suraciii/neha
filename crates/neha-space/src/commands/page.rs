@@ -13,8 +13,8 @@ use neha::record::{
 use neha::surface::PageLibraryView;
 use serde_json::json;
 
+use crate::error::ApiError;
 use crate::identity::Account;
-use crate::server::ApiError;
 
 use super::{
     CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,

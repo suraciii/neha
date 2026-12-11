@@ -535,7 +535,7 @@ impl ProjectedStore {
         acting_user: Option<neha::id::Id>,
         since_micros: Option<i64>,
         exclude_personal: bool,
-    ) -> Result<Vec<crate::billing::UsageRecordRow>, StoreError> {
+    ) -> Result<Vec<crate::store::rows::UsageRecordRow>, StoreError> {
         self.inner
             .record
             .usage_records(acting_user, since_micros, exclude_personal)
@@ -569,15 +569,17 @@ impl ProjectedStore {
     pub(crate) async fn run_costs(
         &self,
         runs: &[neha::id::Id],
-    ) -> Result<std::collections::HashMap<neha::id::Id, crate::billing::RunCostTotals>, StoreError>
-    {
+    ) -> Result<
+        std::collections::HashMap<neha::id::Id, crate::store::rows::RunCostTotals>,
+        StoreError,
+    > {
         self.inner.record.run_costs(runs).await
     }
 
     /// Reads the Space's monthly Member quota policy and optional Deployment default.
     pub(crate) async fn quota_policy(
         &self,
-    ) -> Result<crate::billing::StoredQuotaPolicy, StoreError> {
+    ) -> Result<crate::store::rows::StoredQuotaPolicy, StoreError> {
         self.inner.record.quota_policy().await
     }
 
@@ -599,7 +601,7 @@ impl ProjectedStore {
     /// Lists all per-Member monthly quota overrides.
     pub(crate) async fn member_quotas(
         &self,
-    ) -> Result<Vec<crate::billing::StoredMemberQuota>, StoreError> {
+    ) -> Result<Vec<crate::store::rows::StoredMemberQuota>, StoreError> {
         self.inner.record.member_quotas().await
     }
 
@@ -672,7 +674,7 @@ impl ProjectedStoreInner {
             }
         }
         for run in finished_runs {
-            crate::vault::add_ephemeral_vault_deletes(&self.state, run, &mut request.vault_writes);
+            crate::commit::add_ephemeral_vault_deletes(&self.state, run, &mut request.vault_writes);
         }
         let preload_request = {
             let state = self

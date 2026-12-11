@@ -5,7 +5,7 @@
 //! depend on this trait rather than on either backend's representation.
 
 use crate::home::HomeLock;
-use crate::store::StoreError;
+use crate::store_error::StoreError;
 
 #[cfg(feature = "postgres")]
 use crate::postgres::lease::SpaceLease;

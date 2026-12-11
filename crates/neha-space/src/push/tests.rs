@@ -1900,7 +1900,7 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
     let directory = tempfile::tempdir().unwrap();
     let space = Id::new();
     let server = Arc::new(
-        SpaceServer::open_postgres_for_test(
+        crate::server::SpaceServer::open_postgres_for_test(
             Home::open(directory.path().join(space.to_string())).unwrap(),
             (*pool).clone(),
             control,
@@ -2070,7 +2070,16 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
         )
         .await
         .unwrap();
-    let push_task = spawn(server.clone(), cursor);
+    let push_task = spawn(
+        PushContext {
+            push: Arc::clone(&server.push),
+            store: Arc::clone(&server.store),
+            state: server.state.clone(),
+            events: server.events.clone(),
+            host: Arc::clone(&server) as Arc<dyn PushHost>,
+        },
+        cursor,
+    );
     tokio::time::timeout(std::time::Duration::from_secs(5), device)
         .await
         .expect("PostgreSQL catch-up delivered both finished Runs")

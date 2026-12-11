@@ -8,7 +8,7 @@ use sqlx::postgres::PgConnection;
 use super::{EntityChange, EntityMutation, RUN_TUPLE_KINDS};
 use crate::postgres::space_raw_query;
 use crate::projection::RunScope;
-use crate::store::StoreError;
+use crate::store_error::StoreError;
 
 const MAX_BATCH_ROWS: usize = 500;
 const MAX_BINDS: usize = 65_535;

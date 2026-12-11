@@ -18,7 +18,9 @@ use neha::record::{
 };
 use serde_json::{Value, json};
 
+use super::authority::{require_still_administers, still_administers};
 use crate::blobs::{Blobs, BlobsError};
+use crate::error::ApiError;
 use crate::home::Home;
 use crate::identity::Account;
 use crate::mcp::{HeaderClass, header_class};
@@ -30,8 +32,6 @@ use crate::plugins::{
     planned_package_root, read_authorized_directory, read_installed_package,
     repository_source_identity, validate,
 };
-use crate::server::ApiError;
-use crate::space::authority::{require_still_administers, still_administers};
 use crate::state::State;
 
 use super::mcp::recorded_working_directory;

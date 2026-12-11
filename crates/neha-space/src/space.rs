@@ -1,7 +1,5 @@
 //! The running Space and its background task lifecycle.
 
-pub(crate) mod authority;
-
 #[cfg(any(test, feature = "test-support"))]
 use std::future::Future;
 use std::net::SocketAddr;
@@ -294,8 +292,16 @@ impl OpeningSpace {
         cursor: Seq,
         halt: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<(), String> {
-        self.tasks
-            .track(crate::push::spawn(Arc::clone(&self.server), cursor));
+        self.tasks.track(crate::push::spawn(
+            crate::push::PushContext {
+                push: Arc::clone(&self.server.push),
+                store: Arc::clone(&self.server.store),
+                state: self.server.state.clone(),
+                events: self.server.events.clone(),
+                host: Arc::clone(&self.server) as Arc<dyn crate::push::PushHost>,
+            },
+            cursor,
+        ));
         self.tasks.track(
             crate::bot::expiry::spawn_with_halt(
                 Arc::clone(&self.server.plane),
@@ -745,7 +751,16 @@ impl Running {
         // Start after recovery so the follower catches up through the ordered store
         // and can notify the runs recovery just failed. `wake_all` runs after this
         // spawn, and the task's catch-up covers the window before its subscription.
-        tasks.track(crate::push::spawn(Arc::clone(&server), push_cursor));
+        tasks.track(crate::push::spawn(
+            crate::push::PushContext {
+                push: Arc::clone(&server.push),
+                store: Arc::clone(&server.store),
+                state: server.state.clone(),
+                events: server.events.clone(),
+                host: Arc::clone(&server) as Arc<dyn crate::push::PushHost>,
+            },
+            push_cursor,
+        ));
         let expiry_task = match crate::bot::expiry::spawn(
             Arc::clone(&server.plane),
             server.run_deps(),
