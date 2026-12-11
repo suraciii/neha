@@ -37,7 +37,7 @@ pub(super) struct Fence {
 }
 
 impl Fence {
-    fn command(policy: &Policy<'_>) -> io::Result<(Command, Self)> {
+    fn command(policy: &Policy<'_>, pty: Option<&Path>) -> io::Result<(Command, Self)> {
         let temporary = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
@@ -105,6 +105,19 @@ impl Fence {
             command.arg("-D").arg(argument);
             writeln!(profile, "({rule} (subpath (param \"{key}\")))")?;
         }
+        // A terminal session writes its terminal and reads the slave device,
+        // and the default write denial covers both. The exact slave path and
+        // `/dev/tty` are the only terminal paths a command needs.
+        if let Some(slave) = pty {
+            let mut argument = OsString::from("PTY_SLAVE=");
+            argument.push(slave);
+            command.arg("-D").arg(argument);
+            writeln!(
+                profile,
+                "(allow file-read* file-write* (literal (param \"PTY_SLAVE\")))\n\
+                 (allow file-write* (literal \"/dev/tty\"))"
+            )?;
+        }
         // The launchd sockets and an X11 socket live in shared temp
         // directories, so a subpath cannot name them: a regex can.
         writeln!(
@@ -131,6 +144,7 @@ pub(super) fn shell(
     runtime: &LocalRuntime,
     folder: &File,
     command: &str,
+    pty: Option<&Path>,
 ) -> io::Result<(tokio::process::Command, Fence)> {
     // Seatbelt authorizes paths. Refuse a stale cached root before translating
     // its descriptor to a policy, and skip grants that no longer pass the scan.
@@ -185,7 +199,7 @@ pub(super) fn shell(
         system_hidden: &runtime.system_hidden,
         protected: isolation.protected(),
     };
-    let (mut process, fence) = Fence::command(&policy)?;
+    let (mut process, fence) = Fence::command(&policy, pty)?;
     process.arg(command).current_dir(runtime.base());
     Ok((process.into(), fence))
 }
@@ -226,7 +240,7 @@ pub(super) fn probe_sandbox(system_hidden: &[PathBuf]) -> io::Result<()> {
         system_hidden: &system_hidden,
         protected: std::slice::from_ref(&protected),
     };
-    let (mut command, _fence) = Fence::command(&policy)?;
+    let (mut command, _fence) = Fence::command(&policy, None)?;
     let mut markers: Vec<PathBuf> = vec![protected_marker, home_marker];
     let mut kept = Vec::new();
     for path in &system_hidden {

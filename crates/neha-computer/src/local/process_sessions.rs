@@ -266,6 +266,8 @@ struct Session {
     run: String,
     command: String,
     pty: bool,
+    /// The process-group id a pipe session's interrupt signals.
+    #[cfg(unix)]
     pid: u32,
     state: Mutex<SessionState>,
     notify: Notify,
@@ -685,6 +687,7 @@ impl ProcessManager {
             run: request.run.to_owned(),
             command: request.command.to_owned(),
             pty,
+            #[cfg(unix)]
             pid: spawned.pid,
             state: Mutex::new(SessionState::default()),
             notify: Notify::new(),

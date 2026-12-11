@@ -2253,7 +2253,6 @@ pub struct PreparedSandboxProcess {
 /// One resumed Windows sandbox session: its streams, its input writer, its
 /// exit future, and the Job that owns its whole process tree.
 pub struct RunningSession {
-    pub pid: u32,
     /// The parent's write end of the session's standard input.
     pub stdin: Option<std::fs::File>,
     pub stdout: Option<super::process::BoxedRead>,
@@ -2554,7 +2553,6 @@ impl PreparedSandboxProcess {
                 .map_err(|error| std::io::Error::other(error.to_string()))?
         });
         RunningSession {
-            pid: self.pid,
             stdin,
             stdout,
             stderr,
