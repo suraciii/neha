@@ -112,6 +112,23 @@ A Chat Message send that queues a Run settles when the Message and its Run are r
 
 A command is accepted when the Space holds it, committed when the record holds it, and confirmed when its effect outside the Space is done. That effect is the run's place in the queue when the command starts a run. The Space reports each stage separately to the caller.
 
+### Reading what waits
+
+`attention_list` is a read-only command with no parameters. It answers `AttentionListResult { items: [AttentionItem] }`, the one authoritative list of requests that wait for the caller across every Chat and Group, ordered by `(created_at ASC, id ASC)`.
+
+An `AttentionItem` names the request `kind` (`approval`, `question`, `credential`, or `takeover`), its `conversation` and `conversation_kind` (`chat` or `group`), the `bot`, the waiting `run`, the request `id`, `created_at`, the `waiting_on` User, a one-line `summary`, and its optional `expires_at`.
+
+`created_at` is the request identifier's UUID version 7 creation instant. The payload field that matches `kind` is present: `approval` (the same full or bounded audience card `approval_list` answers), `question`, `request`, or `wait`.
+
+| Kind | What waits | Who reads it |
+| --- | --- | --- |
+| `approval` | An unanswered, unexpired Approval | The acting User in a Chat; any `Post` member in a Group, projected when they are not the acting User |
+| `question` | An open, unexpired, undecided Question | The acting User in a Chat; any `Post` member in a Group |
+| `credential` | An unanswered, unexpired credential request | Strictly the acting User, even in a Group |
+| `takeover` | A takeover request whose answer is not `Not now` | Strictly the acting User |
+
+The list is derived from live state and follows the access rules of the commands that answer each kind. This command adds no Event, table, or persisted state. An answer, skip, expiry, or Run end removes its item as soon as the record applies it, so a calibrating client that then follows Events reads the same set.
+
 ### Versions
 
 A caller MUST speak a protocol version in `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION`, which is 28 through 28. A Space MUST refuse every other version and name the window in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.

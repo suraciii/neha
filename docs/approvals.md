@@ -265,6 +265,22 @@ The reviewer sees only your original Message, the Bot's name and role, and the a
 
 Reviewing needs a Model call, so it adds latency to the calls it judges. A Run that reads no untrusted text and has nothing to review makes no review call.
 
+## See everything that waits
+
+One command lists every request that waits for you across the Space, in Chats and in Groups:
+
+```bash
+target/debug/neha attention
+```
+
+Each row names the request id, its kind (`approval`, `question`, `credential`, or `takeover`), the Bot, the Chat or Group, the waiting Run, and a one-line summary. Rows are oldest first. A request with an unattended expiry also shows the remaining minutes.
+
+`neha attention --json` prints the same answer as JSON, with each item's full payload (the Approval card, Question, credential request, or screen wait). It is the same list the browser client uses for its roster rows, the count on a Space that is not open, and the number in the window title, so the terminal and the browser agree on what waits.
+
+Only what you may answer appears: your own Chat requests, a Group Approval or Question when you have `Post`, and your own Credential and takeover requests in every Conversation. A Group member's Credential request is never shown to anyone else.
+
+The list is derived from the record's live state and records nothing. Answering, skipping, an expiry, or a stopped Run removes its row from the next read.
+
 ## Limits
 
 - The other actions that always ask, such as paying or filling a saved credential, are not available.

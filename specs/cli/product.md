@@ -729,6 +729,25 @@ The step and call index follow. An answered Question also prints its answer Mess
 
 At a terminal, `neha chat send` prints a waiting Question and says that a new `neha chat send` in the same Chat or Group answers it. It also prints the `neha question skip` command. Without a terminal, it prints the Run and Question ids and exits while the Run waits.
 
+## Attention
+
+`neha attention` lists every request that waits for the signed-in User in the selected Space: Approvals, Questions, Credential requests, and screen takeover requests, in Chats as well as Groups. It reads `attention_list`, the same authoritative projection the browser client uses for its roster rows, cross-Space count, and window title.
+
+Each row names the request id, its kind, the Bot, the Chat or Group, the waiting Run, and a one-line summary. Rows appear oldest first, ordered by `(created_at, id)`. A request with an unattended expiry also shows the remaining minutes.
+
+| Kind | What waits |
+| --- | --- |
+| `approval` | An Allow or Deny that resumes the Run |
+| `question` | An answer or a skip |
+| `credential` | A saved Vault value or a decline |
+| `takeover` | Take control or Not now |
+
+`neha attention --json` prints the typed `attention_list` answer as JSON, including each item's payload (the Approval card, Question, credential request, or Run wait), so a script reads the same shape the browser client receives.
+
+Only requests the User MAY answer appear. A Chat request belongs to its acting User; a Group Approval or Question appears for a member with `Post`; a Credential request and a takeover request stay private to the acting User even in a Group.
+
+The list is live: answering, skipping, an expiry, or a Run ending removes the item from the next read, and no command records attention state.
+
 ## Automations
 
 [Bot](../bot/product.md#automations) owns what an Automation does and who MAY manage it. The CLI lists and manages the same Automations as the Bot's details panel.
