@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, ChannelSummary, ChannelsResponse } from "@/shared/api";
+import type { Bot, ChannelAuthPoll, ChannelSummary, ChannelsResponse } from "@/shared/api";
 import { api } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
@@ -268,6 +268,41 @@ describe("the WeChat channel section", () => {
     await new Promise((done) => setTimeout(done, 0));
     flush();
     expect(view.container.textContent).toContain("Connected");
+  });
+
+  it("closes the dialog when a confirmation was already in flight at expiry", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+      vi.spyOn(api, "startChannelAuth").mockResolvedValue({
+        auth_id: "a1",
+        qrcode_content: "weixin://qr/a1",
+        expires_in: 300_000_000,
+      });
+      const answer = deferred<ChannelAuthPoll>();
+      vi.spyOn(api, "pollChannelAuth").mockReturnValue(answer.promise);
+      const view = renderSection();
+
+      await vi.advanceTimersByTimeAsync(0);
+      fireEvent.click(view.getByRole("button", { name: "Connect WeChat" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.body.textContent).toContain("Waiting for scan…");
+
+      // The 298s tick starts a request; the 300s tick expires the local code
+      // while that request is still on the wire.
+      await vi.advanceTimersByTimeAsync(298_000);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(document.body.textContent).toContain("The QR code expired. Refresh it to try again.");
+      expect(document.body.textContent).toContain("Refresh QR code");
+
+      answer.resolve({ status: "confirmed", connection: connected() });
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(document.body.textContent).not.toContain("The QR code expired.");
+      expect(view.container.textContent).toContain("Connected");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("blocks a disconnect while a new QR code is still being created", async () => {

@@ -78,13 +78,17 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
   // A section read must not overwrite a newer read or a write's answer.
   let readGeneration = 0;
 
-  function stopPolling() {
-    pollGeneration += 1;
-    pollInFlight = false;
+  function stopTimer() {
     if (pollTimer !== undefined) {
       clearInterval(pollTimer);
       pollTimer = undefined;
     }
+  }
+
+  function stopPolling() {
+    pollGeneration += 1;
+    pollInFlight = false;
+    stopTimer();
   }
 
   function closeScan() {
@@ -130,8 +134,11 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
     },
   );
 
+  // A local timeout only stops the next request. It keeps the current
+  // generation so a confirmation that was already in flight can still land:
+  // the phone may confirm at 4:59 while the answer arrives after 5:00.
   function expireScan() {
-    stopPolling();
+    stopTimer();
     setScan((current) =>
       current && current.status !== "confirmed" ? { ...current, status: "expired" } : current,
     );
@@ -148,10 +155,11 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
     try {
       const answer = await api.pollChannelAuth(id);
       if (!mounted || generation !== pollGeneration || scan()?.authId !== id) return;
+      // A valid answer clears the previous transient failure.
+      setActionError(null);
       if (answer.status === "confirmed") {
         stopPolling();
         setScan(null);
-        setActionError(null);
         if (answer.connection) {
           setConnection(answer.connection);
           setRead("ready");
@@ -167,8 +175,7 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
       // confirmation may still close the dialog; a late `wait` or `scanned`
       // must become expired instead of leaving a QR nobody polls.
       if (answer.status === "expired" || Date.now() >= deadline) {
-        stopPolling();
-        setScan((current) => (current ? { ...current, status: "expired" } : current));
+        expireScan();
         return;
       }
       setScan((current) => (current ? { ...current, status: answer.status } : current));
@@ -459,7 +466,7 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
           </Show>
         </Show>
 
-        <Show when={actionError()}>
+        <Show when={actionError() && !scan()}>
           {(message) => (
             <p class="field__error" role="alert">
               {message()}
