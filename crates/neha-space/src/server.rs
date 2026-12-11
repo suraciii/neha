@@ -2179,6 +2179,12 @@ pub mod test_support {
         crate::computer_link::pause_writer_for_test(computer)
     }
 
+    /// Installs a pause after a lazy runtime bound the Computer's channel and
+    /// before its caller re-checks the Run; returns (reached, release).
+    pub fn pause_after_bind_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        crate::computer_link::pause_after_bind_for_test(computer)
+    }
+
     /// Installs a pause after the sink buffers an Action but before its flush.
     pub fn pause_writer_after_feed_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
         crate::computer_link::pause_writer_after_feed_for_test(computer)

@@ -1699,6 +1699,18 @@ impl RunRuntime {
         }
     }
 
+    /// Binds this runtime's Computer before a caller re-checks the Run.
+    ///
+    /// A Managed Computer already runs in this process. A Remote one may bind
+    /// its channel lazily, so the checks that decide whether a frame may leave
+    /// run after this and name the machine that will receive it.
+    pub(crate) async fn bind(&self) -> Result<(), String> {
+        match self {
+            Self::Managed(_) => Ok(()),
+            Self::Remote(runtime) => runtime.bind().await,
+        }
+    }
+
     /// Serves one managed process call on this Computer.
     ///
     /// A managed Computer runs its sessions inside this process; a real one
