@@ -3,6 +3,7 @@ import { type Locale, type MessageKey, t } from "@/shared/i18n";
 // The official index states categories in English. Known categories read as
 // product labels; an index's own category keeps its words, only humanized.
 const CATEGORY_KEYS: Record<string, MessageKey> = {
+  communication: "browse.category.communication",
   "project-management": "browse.category.project-management",
   knowledge: "browse.category.knowledge",
   monitoring: "browse.category.monitoring",
@@ -15,6 +16,8 @@ const CATEGORY_KEYS: Record<string, MessageKey> = {
 const DESCRIPTION_KEYS: Record<string, MessageKey> = {
   context7: "package.description.context7",
   excalidraw: "package.description.excalidraw",
+  fastmail: "package.description.fastmail",
+  gmail: "package.description.gmail",
   linear: "package.description.linear",
   notion: "package.description.notion",
   sentry: "package.description.sentry",

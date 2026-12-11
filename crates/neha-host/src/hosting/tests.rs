@@ -60,6 +60,7 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
             require_email: false,
             allow_stdio_mcp: true,
             allow_private_endpoints: true,
+            ..SecurityPolicy::default()
         }
     );
 
@@ -452,20 +453,6 @@ impl Fixture {
         Self::start_with_options_and_multi(None, None, Storage::Local, true).await
     }
 
-    /// A multi-Space deployment whose egress policy admits a loopback Model
-    /// listing endpoint, so discovery runs end to end against a mock server.
-    async fn start_multi_allowing_private_endpoints() -> Self {
-        Self::start_with_options_and_multi_and_private(
-            None,
-            None,
-            Storage::Local,
-            true,
-            neha_space::config::DeploymentMode::Standalone,
-            true,
-        )
-        .await
-    }
-
     async fn start_with_options_and_multi(
         worker_config: Option<neha_space::workers::WorkerConfig>,
         mailer: Option<Mailer>,
@@ -488,25 +475,6 @@ impl Fixture {
         storage: Storage,
         multi_space: bool,
         deployment: neha_space::config::DeploymentMode,
-    ) -> Self {
-        Self::start_with_options_and_multi_and_private(
-            worker_config,
-            mailer,
-            storage,
-            multi_space,
-            deployment,
-            false,
-        )
-        .await
-    }
-
-    async fn start_with_options_and_multi_and_private(
-        worker_config: Option<neha_space::workers::WorkerConfig>,
-        mailer: Option<Mailer>,
-        storage: Storage,
-        multi_space: bool,
-        deployment: neha_space::config::DeploymentMode,
-        allow_private_endpoints: bool,
     ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
@@ -534,12 +502,9 @@ impl Fixture {
             worker_config,
             mailer,
         };
-        let running = if allow_private_endpoints {
-            Hosting::start_for_test_with_private_endpoints(config, listener, deployment).await
-        } else {
-            Hosting::start_for_test(config, listener, deployment).await
-        }
-        .expect("the deployment starts");
+        let running = Hosting::start_for_test(config, listener, deployment)
+            .await
+            .expect("the deployment starts");
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()

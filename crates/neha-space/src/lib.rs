@@ -127,8 +127,8 @@ pub use blobs::{Blobs, BlobsError};
 pub use config::{
     AddressMode, Config, ConfigError, DeploymentMode, DeploymentPolicy, PrivateRoots, S3Storage,
     SecurityPolicy, SpaceConfig, Storage, UxMode, default_space_quota_from_env,
-    private_endpoints_override_from_env, validate_startup_config,
-    validate_startup_config_with_resources,
+    outbound_allowlist_from_env, outbound_proxy_from_env, private_endpoints_override_from_env,
+    validate_startup_config, validate_startup_config_with_resources,
 };
 pub use deployment::invalidate_restored_credentials;
 pub use home::{
@@ -136,6 +136,7 @@ pub use home::{
 };
 pub use identity::{Account, Identity, IdentityError};
 pub use model::{ChatMessage, ChatReply, ChatRole, ModelClient, ModelError, Usage};
+pub use net::OutboundAllowEntry;
 pub use secrets::{Secrets, SecretsError};
 pub use server::{
     ServerError, SpaceServer, Startup, prepare_start, start, start_with_ui, start_with_ui_prepared,

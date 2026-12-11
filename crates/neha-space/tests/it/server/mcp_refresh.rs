@@ -17,25 +17,25 @@ use serde_json::{Value, json};
 use super::*;
 
 /// One fake remote server and the authorization server that issued its token.
-struct RefreshLandscape {
-    mcp_url: String,
-    issuer: String,
+pub(super) struct RefreshLandscape {
+    pub(super) mcp_url: String,
+    pub(super) issuer: String,
     /// The token requests the authorization server read, in arrival order.
     forms: Arc<Mutex<Vec<HashMap<String, String>>>>,
     /// The Authorization headers the MCP server read, in arrival order.
     authorizations: Arc<Mutex<Vec<String>>>,
     /// How many token requests arrived.
-    token_calls: Arc<AtomicUsize>,
+    pub(super) token_calls: Arc<AtomicUsize>,
     mcp_task: tokio::task::JoinHandle<()>,
     as_task: tokio::task::JoinHandle<()>,
 }
 
 impl RefreshLandscape {
-    fn token_forms(&self) -> Vec<HashMap<String, String>> {
+    pub(super) fn token_forms(&self) -> Vec<HashMap<String, String>> {
         self.forms.lock().unwrap().clone()
     }
 
-    fn authorizations(&self) -> Vec<String> {
+    pub(super) fn authorizations(&self) -> Vec<String> {
         self.authorizations.lock().unwrap().clone()
     }
 }
@@ -53,6 +53,14 @@ impl Drop for RefreshLandscape {
 /// With `revoke`, the token endpoint answers `invalid_grant` instead, the way a
 /// person revoking access at the provider does.
 async fn fake_refresh_landscape(revoke: bool) -> RefreshLandscape {
+    fake_refresh_landscape_with_tools(revoke, Vec::new()).await
+}
+
+/// Runs the same landscape with a tool catalog the MCP server answers.
+pub(super) async fn fake_refresh_landscape_with_tools(
+    revoke: bool,
+    tools: Vec<Value>,
+) -> RefreshLandscape {
     let mcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mcp_url = format!("http://{}", mcp_listener.local_addr().unwrap());
     let as_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -62,6 +70,7 @@ async fn fake_refresh_landscape(revoke: bool) -> RefreshLandscape {
     let token_calls = Arc::new(AtomicUsize::new(0));
     let challenge =
         format!("Bearer resource_metadata=\"{issuer}/.well-known/oauth-protected-resource\"");
+    let tools = Arc::new(tools);
 
     let seen = authorizations.clone();
     let mcp_app = Router::new().route(
@@ -69,6 +78,7 @@ async fn fake_refresh_landscape(revoke: bool) -> RefreshLandscape {
         post(move |headers: HeaderMap, body: Bytes| {
             let seen = seen.clone();
             let challenge = challenge.clone();
+            let tools = tools.clone();
             async move {
                 let authorization = headers
                     .get(AUTHORIZATION)
@@ -96,7 +106,11 @@ async fn fake_refresh_landscape(revoke: bool) -> RefreshLandscape {
                         "capabilities": {"tools": {}},
                         "serverInfo": {"name": "mail", "version": "1"},
                     }),
-                    _ => json!({"tools": []}),
+                    Some("tools/list") => json!({"tools": &*tools}),
+                    Some("tools/call") => {
+                        json!({"content": [{"type": "text", "text": "mail answer"}]})
+                    }
+                    _ => json!({}),
                 };
                 Response::builder()
                     .header(CONTENT_TYPE, "application/json")
@@ -229,7 +243,7 @@ async fn fake_refresh_landscape(revoke: bool) -> RefreshLandscape {
 }
 
 /// Stores an expiring OAuth credential in a server's Space slot.
-async fn store_expired_credential(
+pub(super) async fn store_expired_credential(
     running: &Running,
     server: Id,
     landscape: &RefreshLandscape,

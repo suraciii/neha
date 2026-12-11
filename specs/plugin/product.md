@@ -22,7 +22,7 @@ Neha embeds a read-only official Plugin index with the identifier `builtin://off
 
 An Operator MAY disable the built-in index with `[plugins] builtin_index = false`. Disabling it hides the built-in entries from discovery and leaves installed Plugins unchanged.
 
-The built-in index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Excalidraw, Linear, Notion, and Sentry.
+The built-in index contains official first-party remote Streamable HTTP MCP servers. Its initial entries are Context7, Excalidraw, Fastmail, Gmail, Linear, Notion, and Sentry.
 
 A built-in Plugin receives the same preview and validation as any other Plugin.
 

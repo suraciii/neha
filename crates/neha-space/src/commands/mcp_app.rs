@@ -307,7 +307,7 @@ async fn app_tools(
             context.secrets,
             context.oauth,
             &context.config.mcp.oauth_clients,
-            context.config.policy.security,
+            context.config.policy.security.clone(),
             view.server,
             account.id,
         )
@@ -340,7 +340,7 @@ async fn app_tools(
         view,
         &CommandMcp {
             blobs: context.blobs,
-            security: context.config.policy.security,
+            security: context.config.policy.security.clone(),
             oauth: context.oauth,
             deployment: &context.config.mcp.oauth_clients,
         },
@@ -393,7 +393,7 @@ async fn relay_call(
                         context.oauth,
                         view.server,
                         acting,
-                        context.config.policy.security,
+                        context.config.policy.security.clone(),
                         &context.config.mcp.oauth_clients,
                         credential,
                     )
@@ -447,7 +447,7 @@ async fn relay_resource(
                         context.oauth,
                         view.server,
                         acting,
-                        context.config.policy.security,
+                        context.config.policy.security.clone(),
                         &context.config.mcp.oauth_clients,
                         credential,
                     )
@@ -492,7 +492,7 @@ fn http_client(
     credential: Option<&str>,
 ) -> Result<McpClient, RelayFailure> {
     let url = view.url.as_deref().ok_or(RelayFailure::Unavailable)?;
-    McpClient::new(url, credential, context.config.policy.security)
+    McpClient::new(url, credential, context.config.policy.security.clone())
         .map(|client| client.with_headers(&view.headers))
         .map_err(|_| RelayFailure::Unavailable)
 }

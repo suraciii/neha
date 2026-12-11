@@ -301,7 +301,7 @@ pub(super) async fn mcp_tools(
         &view,
         &CommandMcp {
             blobs: context.blobs,
-            security: context.config.policy.security,
+            security: context.config.policy.security.clone(),
             oauth: context.oauth,
             deployment: &context.config.mcp.oauth_clients,
         },

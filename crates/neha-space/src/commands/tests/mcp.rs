@@ -702,7 +702,7 @@ async fn selected_credential(
         &space.plane.secrets,
         &space.plane.oauth,
         &space.plane.config.mcp.oauth_clients,
-        space.plane.config.policy.security,
+        space.plane.config.policy.security.clone(),
         server,
         user,
     )

@@ -181,6 +181,52 @@ describe("Plugins Discover", () => {
     expect(row(view, "reports")).toBeTruthy();
   });
 
+  it("lists a built-in mail Plugin under Communication and shows its Inbox Manager Skill", async () => {
+    const entry = indexEntry({
+      name: "fastmail",
+      version: "1.0.0",
+      description: "Triage your Fastmail inbox.",
+      category: "communication",
+      keywords: ["fastmail", "email", "inbox"],
+    });
+    space.browse.packages.push(entry);
+    space.indexPreviews["builtin://official fastmail"] = indexPreview(entry, {
+      description: "Triage your Fastmail inbox, draft replies, and send only after your approval.",
+      homepage: "https://www.fastmail.help/",
+      servers: [
+        {
+          server: null,
+          name: "Fastmail",
+          transport: "streamable-http",
+          url: "https://api.fastmail.com/mcp",
+          command: null,
+        },
+      ],
+      skills: [
+        {
+          skill: null,
+          name: "Inbox Manager",
+          description: "Triage a mailbox, summarize what matters, and draft replies.",
+        },
+      ],
+    });
+    const view = await boot();
+
+    const group = element<HTMLElement>(view, '[data-browse-category="communication"]');
+    expect(group.textContent).toContain("Communication");
+    expect(group.querySelector('[data-browse-name="fastmail"]')).toBeTruthy();
+
+    click(button(view, "Communication"));
+    expect(row(view, "fastmail")).toBeTruthy();
+    expect(view.container.querySelector('[data-browse-name="github"]')).toBeNull();
+
+    click(rowButton(row(view, "fastmail"), "fastmail"));
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    const detail = view.container.querySelector("[data-package-detail]");
+    expect(detail?.textContent).toContain("Inbox Manager");
+    expect(detail?.textContent).toContain("https://api.fastmail.com/mcp");
+  });
+
   it("previews a remote package before installing it, then continues to connection", async () => {
     const view = await boot();
 

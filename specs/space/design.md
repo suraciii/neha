@@ -92,7 +92,9 @@ One resolved `DeploymentPolicy` supplies each Deployment's `UxMode`, `AddressMod
 | `address_mode` | `AddressMode::SingleOrigin { default_address }` or `AddressMode::Subdomain { domain }` |
 | `security.require_email` | True for every Hosted Deployment and false for Local |
 | `security.allow_stdio_mcp` | Controls whether a Space starts a `stdio` MCP server |
-| `security.allow_private_endpoints` | Controls whether endpoint requests MAY reach private addresses; defaults to true for Local and single-Space, false for multi-Space, and MAY be overridden by `NEHA_ALLOW_PRIVATE_ENDPOINTS` |
+| `security.allow_private_endpoints` | Controls whether tenant endpoint requests MAY reach private addresses; defaults to true for Local and single-Space, false for multi-Space, and MAY be overridden by `NEHA_ALLOW_PRIVATE_ENDPOINTS` |
+| `security.outbound_proxy` | Optional HTTP(S) proxy (`NEHA_OUTBOUND_PROXY`) dedicated to tenant outbound requests; when set, tenant requests route through this proxy and delegate egress filtering to it while Operator Deployment Providers and system-internal pools stay direct |
+| `security.outbound_allowlist` | Optional CIDRs, IPs, and hostnames (`NEHA_OUTBOUND_ALLOWLIST`) admitted when `security.outbound_proxy` is unset; setting a non-empty allowlist narrows `security.allow_private_endpoints` to false unless `NEHA_ALLOW_PRIVATE_ENDPOINTS` explicitly overrides it |
 | `security.allow_process_master_key` | Always false; every Space owns one master key |
 | `max_spaces` | The Deployment's Space limit; single mode permits only its default Space |
 

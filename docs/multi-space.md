@@ -24,12 +24,30 @@ sees another Space's home. Production deployments must set
 process and are not a tenant security boundary.
 
 Hosted Spaces allow only remote HTTP MCP servers. A tenant cannot start a local
-subprocess MCP server on the Neha host. In multi-Space mode, Provider, MCP, and
-Plugin-index addresses resolve to public addresses only; loopback, private
-ranges, cloud metadata, environment proxies, and redirects are refused unless
-`NEHA_ALLOW_PRIVATE_ENDPOINTS=1` is explicitly set for a trusted internal
-network. A single-Space deployment allows private endpoints by default unless
-`NEHA_ALLOW_PRIVATE_ENDPOINTS=0` is set.
+subprocess MCP server on the Neha host. In multi-Space mode, tenant-configured
+Space Provider, Personal Provider, MCP, and Plugin-index addresses resolve to
+public addresses only; loopback, private ranges, cloud metadata, environment
+proxies, and redirects are refused by default. Operator-configured Deployment
+Providers are trusted infrastructure and may reach private or loopback gateways
+such as an internal Ollama, vLLM, or LiteLLM service.
+
+An operator has three ways to configure tenant outbound egress:
+
+- Set `NEHA_OUTBOUND_PROXY` to an `http://` or `https://` forward proxy (such as
+  Smokescreen or Squid) to route only tenant outbound traffic through that proxy
+  and delegate egress filtering to it. System-internal calls (Supervisor,
+  database, S3, and Deployment Providers) stay direct.
+- Set `NEHA_OUTBOUND_ALLOWLIST` to a comma-separated list of CIDRs, IPs,
+  hostnames, or `*.suffix` patterns (for example
+  `10.20.0.0/16,mcp.corp.internal,198.18.0.0/15`) to admit specific intranet
+  services or a fake-IP proxy range while keeping other private ranges and cloud
+  metadata blocked (in single-Space mode, a non-empty allowlist also switches
+  private-endpoint checks on unless `NEHA_ALLOW_PRIVATE_ENDPOINTS=1` is
+  explicitly set).
+- Set `NEHA_ALLOW_PRIVATE_ENDPOINTS=1` on a trusted internal network or
+  self-hosted machine behind a fake-IP proxy. A single-Space deployment allows
+  private endpoints by default unless `NEHA_ALLOW_PRIVATE_ENDPOINTS=0` or a
+  non-empty `NEHA_OUTBOUND_ALLOWLIST` is set.
 
 ## Turn it on
 
