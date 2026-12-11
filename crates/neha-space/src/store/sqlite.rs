@@ -4286,10 +4286,10 @@ async fn read_sqlite_subagents(
         conditions.push(format!("status IN ({ACTIVE_RUN_STATUSES})"));
     }
     let details = if query.active_only {
-        "subagent_title, NULL AS result, NULL AS error, 0 AS step_count, 0 AS plan_count"
+        "subagent_title, NULL AS result, NULL AS error, 0 AS step_count, 0 AS plan_count, tainted"
     } else {
         "subagent_title, result, error, json_array_length(steps_json) AS step_count, \
-         json_array_length(plan_json) AS plan_count"
+         json_array_length(plan_json) AS plan_count, tainted"
     };
     let table = if query.thread.is_some() {
         "proj_runs INDEXED BY proj_runs_subagent_thread"

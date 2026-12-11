@@ -1287,6 +1287,7 @@ pub mod test_support {
         let run = crate::state::RunView {
             result: None,
             delivered: false,
+            tainted: None,
             id,
             chat: neha::id::Id::new(),
             thread_id: None,

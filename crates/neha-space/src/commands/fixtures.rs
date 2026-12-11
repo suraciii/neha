@@ -708,6 +708,7 @@ pub(crate) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
     crate::state::RunView {
         result: None,
         delivered: false,
+        tainted: None,
         subagent: None,
         subagent_title: None,
         subagent_parent: None,

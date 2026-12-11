@@ -3821,7 +3821,6 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         trusted_mcp_servers: std::collections::HashSet::new(),
         trusted_mcp_servers_loaded: false,
         tainted: false,
-        externally_tainted: false,
         frozen_instruction: None,
         instruction_refresh: false,
     };
@@ -3866,13 +3865,13 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
     let view = state.runs.get(&run).unwrap();
     assert_eq!(view.actions[0].image.as_deref(), Some(digest.as_str()));
     assert!(
-        recorder.externally_tainted,
-        "a finished shell action marks the live Recorder externally tainted"
+        recorder.tainted,
+        "a finished shell action marks the live Recorder tainted"
     );
 }
 
 #[tokio::test]
-async fn an_externally_tainted_run_skips_silent_compaction_flush_and_keeps_summary() {
+async fn a_tainted_run_skips_silent_compaction_flush_and_keeps_summary() {
     use neha_loop::Recorder as _;
     use neha_loop::model::Message as LoopMessage;
 
@@ -3945,7 +3944,6 @@ async fn an_externally_tainted_run_skips_silent_compaction_flush_and_keeps_summa
     recorder.compactor.base_url = base_url;
     recorder.compactor.protocol = neha::surface::ProviderProtocol::ChatCompletions;
     recorder.tainted = true;
-    recorder.externally_tainted = true;
 
     let messages = vec![
         LoopMessage::system("system"),
@@ -3959,7 +3957,7 @@ async fn an_externally_tainted_run_skips_silent_compaction_flush_and_keeps_summa
     assert_eq!(
         bodies.len(),
         1,
-        "externally tainted Run must skip silent note flush and send only the summary call"
+        "a tainted Run must skip silent note flush and send only the summary call"
     );
     assert!(
         bodies[0]["messages"][0]["content"]

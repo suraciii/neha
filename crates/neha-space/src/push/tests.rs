@@ -135,6 +135,7 @@ fn state() -> (State, Id, Id, Id, Id) {
             thread_id: None,
             result: None,
             delivered: false,
+            tainted: None,
             subagent: None,
             subagent_title: None,
             subagent_parent: None,

@@ -899,7 +899,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v41_expand_refuses_v38_and_installs_missing_objects_on_v39() {
+    async fn postgres_v43_expand_refuses_v40_and_installs_missing_objects_on_v41() {
         let Some(url) = test_database_url() else {
             eprintln!("skipping PostgreSQL v37/v38 expand: NEHA_TEST_DATABASE_URL is not set");
             return;
@@ -966,7 +966,7 @@ mod tests {
                 .fetch_one(&mut *transaction)
                 .await
                 .unwrap();
-            assert!(present, "expand did not install {table} on v39");
+            assert!(present, "expand did not install {table} on v41");
         }
         transaction.commit().await.unwrap();
         verify_schema_versions(&admin).await.unwrap();

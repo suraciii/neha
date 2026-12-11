@@ -124,6 +124,7 @@ fn run(id: Id) -> RunView {
         input: None,
         result: None,
         delivered: false,
+        tainted: None,
         seq: seq(1),
         started: Some(seq(2)),
         started_at: Some(Timestamp::UNIX_EPOCH),

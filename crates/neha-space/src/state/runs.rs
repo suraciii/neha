@@ -101,6 +101,7 @@ where
             input: data.input,
             result: None,
             delivered: false,
+            tainted: None,
             seq: event.seq,
             started: None,
             started_at: None,
@@ -189,6 +190,7 @@ where
                 input: None,
                 result: None,
                 delivered: false,
+                tainted: None,
                 seq: event.seq,
                 started: Some(event.seq),
                 started_at: Some(event.at),
@@ -302,6 +304,9 @@ where
     let run = required(state.run_mut(&data.run), "a finished run must have started")?;
     waits::transition(run, WaitTransition::Finish(data.status))?;
     run.reply = data.reply;
+    // The end persists the taint its recorder reached. A record written before
+    // the field existed keeps `None`, which a reader treats as tainted.
+    run.tainted = data.tainted;
     run.usage = projected_usage;
     run.usage_seq = event.seq;
     run.finished_at = Some(event.at);

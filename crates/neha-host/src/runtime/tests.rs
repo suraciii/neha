@@ -536,6 +536,7 @@ async fn a_handoff_checkpoints_removes_closes_and_wakes_in_that_order() {
         let run = neha_space::state::RunView {
             result: None,
             delivered: false,
+            tainted: None,
             subagent: None,
             subagent_title: None,
             subagent_parent: None,
@@ -731,6 +732,7 @@ async fn a_standalone_restart_drain_never_fires_a_gateway_wake_even_with_gateway
         let run = neha_space::state::RunView {
             result: None,
             delivered: false,
+            tainted: None,
             subagent: None,
             subagent_title: None,
             subagent_parent: None,

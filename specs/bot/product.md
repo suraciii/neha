@@ -633,7 +633,6 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 - A management tool does not yet manage or route to Boards (`space_list_boards`, `space_read_board`, `space_create_board`, `space_update_board`, `space_delete_board`, `space_route_to_board`), attach Skills, or attach MCP servers.
 - Board-scoped Memory (`board`) is not yet implemented; only `owner`, `user`, and `group` scopes exist today.
 - Board Task Runs do not yet allow spawning Subagents; Task settlement currently requires no active child lane.
-- Space-internal Member Messages, Group history, and Canvas reads currently still taint a Run; narrowing taint strictly to external untrusted inputs is not yet implemented.
 - The Bot's details panel does not show approvals yet.
 - An independent reviewer of approvals is not yet specified.
 - A template shared across Spaces is not yet specified.

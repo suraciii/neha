@@ -251,7 +251,7 @@ A Space with no `review_model`, or one whose Model or Provider key is unavailabl
 
 ### Tainted Runs
 
-A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, a Subagent's delivery or detail read, or another person's Message in a Group. The record rebuilds the taint after a Space restart, so a restart never launders a tainted Run.
+A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, or a tainted Subagent's delivery or detail read. Because a Space is a trusted circle of Members, reading a Member's Message, Group or Board history, or Canvas does not taint the Run. The record rebuilds the taint after a Space restart, so a restart never launders a tainted Run.
 
 A tainted Standing Work creation or update never runs silently, whatever approval mode you chose. Under Auto review or Minimal prompts the configured review Model judges it in every Run, and an allow runs it; any other answer keeps a Review card. Standard asks you even when the Space names a reviewer, and a Space with no usable reviewer raises the same Review card.
 

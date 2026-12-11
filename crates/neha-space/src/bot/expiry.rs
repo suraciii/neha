@@ -801,6 +801,7 @@ mod tests {
         let run = RunView {
             result: None,
             delivered: false,
+            tainted: None,
             subagent: None,
             subagent_title: None,
             subagent_parent: None,
@@ -859,6 +860,7 @@ mod tests {
         RunView {
             result: None,
             delivered: false,
+            tainted: None,
             subagent: None,
             subagent_title: None,
             subagent_parent: None,

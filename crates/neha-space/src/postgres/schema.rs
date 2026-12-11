@@ -160,7 +160,7 @@ const V37_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS proj_files_chat_seq ON proj_files(space_id, chat_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_files_author_seq ON proj_files(space_id, author, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_files_sha256 ON proj_files(space_id, sha256)",
-    "CREATE TABLE IF NOT EXISTS proj_runs (space_id UUID NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, standing_command TEXT, standing_interval BIGINT, standing_generation BIGINT, standing_manual INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, started_at BIGINT, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(space_id, run_id))",
+    "CREATE TABLE IF NOT EXISTS proj_runs (space_id UUID NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, standing_scheduled_at BIGINT, standing_command TEXT, standing_interval BIGINT, standing_generation BIGINT, standing_manual INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, started_at BIGINT, started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, access_json TEXT, usage_uncached_input BIGINT NOT NULL, usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, tainted INTEGER, PRIMARY KEY(space_id, run_id))",
     "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(space_id, bot_id, started_at)",
     "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq ON proj_runs(space_id, standing_work_id, seq DESC)",
     "CREATE INDEX IF NOT EXISTS proj_runs_chat_seq ON proj_runs(space_id, chat_id, seq DESC)",
@@ -275,13 +275,16 @@ const V37_EVENT_INDEX: &str =
 const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_chat_file_seq ON proj_messages(space_id, chat_id, file_id, seq) WHERE file_id IS NOT NULL";
 
 /// Additive columns applied to an already expanded schema 37 database.
-const V37_RUN_COLUMN_SCHEMA: [(&str, &str); 6] = [
+const V37_RUN_COLUMN_SCHEMA: [(&str, &str); 7] = [
     ("subagent", "TEXT"),
     ("subagent_title", "TEXT"),
     ("subagent_parent", "TEXT"),
     ("input", "TEXT"),
     ("result", "TEXT"),
     ("delivered", "INTEGER NOT NULL DEFAULT 0"),
+    // The durable taint flag a finished Run carries. A Run that ended before
+    // the column existed keeps NULL, and a reader treats that end as tainted.
+    ("tainted", "INTEGER"),
 ];
 
 /// Additive Watcher identity columns kept in the expanded v38 contract.
@@ -918,7 +921,7 @@ async fn reset_stale_manifest_markers(
     let mut stale = Vec::new();
     if !file_scopes_present {
         // Manifest 3 promised the File-scope table; manifests 4 through the
-        // current 16 promise every additive projection, so none can certify a
+        // current 17 promise every additive projection, so none can certify a
         // missing one.
         stale.push("'3'");
         stale.push("'4'");
@@ -934,11 +937,12 @@ async fn reset_stale_manifest_markers(
         stale.push("'14'");
         stale.push("'15'");
         stale.push("'16'");
+        stale.push("'17'");
     }
     if !message_cursors_present {
         for version in [
             "'4'", "'5'", "'6'", "'7'", "'8'", "'9'", "'10'", "'11'", "'12'", "'13'", "'14'",
-            "'15'", "'16'",
+            "'15'", "'16'", "'17'",
         ] {
             if !stale.contains(&version) {
                 stale.push(version);
@@ -2758,6 +2762,7 @@ mod tests {
             "subagent_parent",
             "subagent_title",
             "subagent",
+            "tainted",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE proj_runs DROP COLUMN IF EXISTS {column}"
@@ -2807,6 +2812,7 @@ mod tests {
             ("standing_interval", "bigint", "YES", None),
             ("standing_generation", "bigint", "YES", None),
             ("standing_manual", "integer", "NO", Some("0")),
+            ("tainted", "integer", "YES", None),
         ] {
             let shape: (String, String, Option<String>) = sqlx::query_as(
                 "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
@@ -2842,6 +2848,86 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION);
         transaction.commit().await.unwrap();
         drop(connection);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_upgrade_keeps_a_legacy_run_end_without_a_taint() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        use sqlx::Connection as _;
+
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        // Simulate the previous baseline: no taint column yet.
+        sqlx::query("ALTER TABLE proj_runs DROP COLUMN tainted")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        // A Run ended before the column existed.
+        let space = neha::id::Id::new();
+        crate::postgres::space_raw_query(
+            space,
+            "INSERT INTO proj_runs (\
+             space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
+             quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
+             usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+             steps_json, actions_json, plan_json\
+             ) VALUES ($1, 'run', 'chat', 'bot', 'acting', 'command', 'message', 'user', 0, \
+             'succeeded', 1, 1, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+        )
+        .bind(*space.as_uuid())
+        .execute(&*pool)
+        .await
+        .unwrap();
+
+        let mut transaction = connection.begin().await.unwrap();
+        super::upgrade_space_tables_in_tx(&mut transaction)
+            .await
+            .unwrap();
+        // A second expand is idempotent.
+        super::upgrade_space_tables_in_tx(&mut transaction)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        let shape: (String, String, Option<String>) = sqlx::query_as(
+            "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'proj_runs' \
+               AND column_name = 'tainted'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(shape, ("integer".to_owned(), "YES".to_owned(), None));
+        let tainted: Option<i64> = crate::postgres::space_raw_query_scalar(
+            space,
+            "SELECT tainted FROM proj_runs WHERE space_id = $1 AND run_id = 'run'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            tainted, None,
+            "an end written before the column existed fails closed to tainted"
+        );
+        let version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(
+            version, 42,
+            "an existing baseline keeps its physical version"
+        );
         pool.close().await;
     }
 

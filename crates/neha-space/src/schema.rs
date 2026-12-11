@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::search::normalize_search_character;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 42;
+pub const SCHEMA_VERSION: i64 = 43;
 
 /// The dead Space-local identity tables retired by schema 39.
 ///
@@ -412,7 +412,7 @@ pub(crate) const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
          steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, \
          waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, \
          input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, \
-         PRIMARY KEY (run_id))",
+         tainted INTEGER, PRIMARY KEY (run_id))",
     "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(bot_id, started_at)",
     "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq \
       ON proj_runs(standing_work_id, seq DESC)",
@@ -753,6 +753,12 @@ const VERSION_FORTY_TWO_STATEMENTS: [&str; 9] = [
     "CREATE UNIQUE INDEX IF NOT EXISTS channel_approval_tags_tag \
       ON channel_approval_tags(connection_id, tag)",
 ];
+
+/// Version 43 records whether each finished Run read external untrusted text.
+///
+/// The column is added by [`ensure_v43_tainted_column`], which both a fresh
+/// database and an upgraded one pass through, so the migration list is empty.
+const VERSION_FORTY_THREE_STATEMENTS: [&str; 0] = [];
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -803,6 +809,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FORTY_STATEMENTS,
     &VERSION_FORTY_ONE_STATEMENTS,
     &VERSION_FORTY_TWO_STATEMENTS,
+    &VERSION_FORTY_THREE_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -931,6 +938,9 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     // before the column existed; a replay names the Run's Computer.
     ensure_v41_action_column(connection).await?;
     ensure_v42_tables(connection).await?;
+    // A database created before version 43 keeps NULL for a Run that ended
+    // before the column existed; a reader treats that end as tainted.
+    ensure_v43_tainted_column(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -1085,6 +1095,28 @@ async fn ensure_v41_action_column(connection: &mut SqliteConnection) -> Result<(
     Ok(())
 }
 
+/// Adds the durable taint flag to a Run table created before version 43.
+async fn ensure_v43_tainted_column(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !columns.iter().any(|column| column == "tainted") {
+        sqlx::query("ALTER TABLE proj_runs ADD COLUMN tainted INTEGER")
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Creates the schema 38 File-scope projection on an already expanded database.
 ///
 /// A database created before this table existed keeps a projection marker that
@@ -1115,7 +1147,7 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
         "DELETE FROM meta WHERE key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
          AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16'))",
+                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17'))",
     )
     .execute(&mut *connection)
     .await?;
@@ -1149,7 +1181,7 @@ async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result
             "DELETE FROM meta WHERE key IN \
              ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
              AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16'))",
+                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17'))",
         )
         .execute(&mut *connection)
         .await?;

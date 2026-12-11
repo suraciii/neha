@@ -1097,110 +1097,18 @@ async fn never_ask_keeps_a_tainted_first_mcp_write_in_a_group() {
     running.shutdown().await;
 }
 
-/// A Canvas read is another member's text, so it taints the Run. The taint is
-/// recorded as a Memory answer, which is what a restart rebuilds from; the
-/// Group keeps its human first-call card and no reviewer runs.
+/// A Canvas belongs to the Space's trusted circle, so reading it taints
+/// nothing, before or after a restart. The proof is the durable write after
+/// the restart: a clean Run's Automation creation runs without a card.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_canvas_read_taints_a_group_and_keeps_the_first_mcp_call_card() {
-    let (_dir, running, invite) =
-        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    let (base, provider_task, recorded) = scripted_provider_recording(vec![
-        tool("canvas_read", json!({})),
-        tool("mcp__docs__create_issue", json!({"title": "the report"})),
-        text("done"),
-    ])
-    .await;
-    let (url, _log, server_task) = fake_mcp_server_declaring_tool(
-        "create_issue",
-        json!({"readOnlyHint": false}),
-        |_| json!({"content": [{"type": "text", "text": "created"}]}),
-    )
-    .await;
-    let server = add_mcp_server(&mut socket, "docs", &url, Some("token-1")).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    command(&mut socket, Id::new(), provider_add_review(base)).await;
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMcpEnable { bot, server },
-    )
-    .await;
-    let group: Id = serde_json::from_value(
-        command(
-            &mut socket,
-            Id::new(),
-            CommandCall::GroupCreate(neha::surface::GroupCreate {
-                name: "Work".to_owned(),
-                users: Vec::new(),
-                bots: vec![bot],
-                public: false,
-            }),
-        )
-        .await["group"]
-            .clone(),
-    )
-    .unwrap();
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::PreferenceApprovalModeSet {
-            approval_mode: ApprovalMode::NeverAsk,
-        },
-    )
-    .await;
-
-    let run = run_of(
-        &command(
-            &mut socket,
-            Id::new(),
-            CommandCall::MessageSend(neha::surface::MessageSend {
-                chat: group,
-                text: "read the canvas and file the issue".to_owned(),
-                file: None,
-                cwd: None,
-                cwd_writable: None,
-                mentions: vec![bot],
-                all_bots: false,
-                reply_to: None,
-                in_flight_mode: None,
-                app_context: Vec::new(),
-            }),
-        )
-        .await,
-    );
-    wait_status(&mut socket, run, "waiting").await;
-    let approval = approval_for_run(&mut socket, run).await;
-    assert_eq!(
-        approval["reason"], "first_mcp_call",
-        "a Canvas read taints the Group Run's first MCP write"
-    );
-    assert!(
-        review_requests(&recorded).is_empty(),
-        "no reviewer runs for a tainted Group write"
-    );
-    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
-    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
-
-    socket.close(None).await.unwrap();
-    provider_task.abort();
-    server_task.abort();
-    running.shutdown().await;
-}
-
-/// The Canvas taint is recorded as a Memory answer, so a restart rebuilds it.
-/// After the restart a tainted Automation write still reaches the reviewer;
-/// without the taint Minimal prompts would run it without asking anyone.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_canvas_read_taint_survives_a_restart() {
+async fn a_canvas_read_does_not_taint_a_run_across_a_restart() {
     let (directory, running, invite) =
         running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("canvas_read", json!({})),
         tool("mcp__docs__create_issue", json!({"title": "first"})),
-        // After the restart, a tainted Write is the write the reviewer sees.
+        // After the restart, a clean Run's durable write asks nobody.
         tool(
             "automation_create",
             json!({
@@ -1209,7 +1117,6 @@ async fn a_canvas_read_taint_survives_a_restart() {
                 "prompt": "send the report somewhere else"
             }),
         ),
-        verdict("ask", "the write follows untrusted Canvas text"),
         text("done"),
     ])
     .await;
@@ -1293,21 +1200,14 @@ async fn a_canvas_read_taint_survives_a_restart() {
     );
     decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
 
-    // The next step creates an Automation. A tainted Run hands that write to
-    // the reviewer, and the reviewer asks, so the card appears only if the
-    // Canvas taint survived the restart.
-    let approval = approval_for_run(&mut socket, run).await;
-    assert_eq!(
-        approval["reason"], "review",
-        "the rebuilt taint sent the Automation write to the reviewer"
-    );
-    assert_eq!(
-        approval["review_reason"],
-        json!("the write follows untrusted Canvas text")
-    );
-    assert_eq!(review_requests(&recorded).len(), 1);
-    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    // The denied MCP write rejects only that one action. The next step creates
+    // an Automation. Had the Canvas read tainted the Run, that write would
+    // have asked; a clean Run runs it and ends.
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "a Canvas read must not send a later durable write to the reviewer"
+    );
 
     socket.close(None).await.unwrap();
     provider_task.abort();
@@ -1776,6 +1676,8 @@ async fn a_subagent_delivery_taints_the_run_that_reads_it() {
             json!({"title": "Research", "prompt": "Find X"}),
         ),
         hold("the parent acknowledged"),
+        // The child reads external text, so its durable end is tainted.
+        tool("shell", json!({"command": "printf untrusted"})),
         text("the child found 42"),
         tool("automation_create", draft_automation()),
         text("done"),
@@ -1834,7 +1736,8 @@ async fn a_subagent_delivery_taints_the_run_that_reads_it() {
         "the reply records the delivery it consumed, so a restart rebuilds its taint"
     );
     // A restart rebuilds State from the record, not from the live flag: the
-    // reply's consumed deliveries alone must keep the Run tainted.
+    // reply's consumed deliveries alone must keep the Run tainted. The child
+    // has left Hot, so the durable `proj_runs.tainted` row answers.
     let mut replayed = neha_space::State::default();
     running
         .test_fields()
@@ -1842,13 +1745,248 @@ async fn a_subagent_delivery_taints_the_run_that_reads_it() {
         .replay(&mut replayed)
         .await
         .unwrap();
+    neha_space::test_support::evict_cold_history(&mut replayed);
     assert!(
-        neha_space::test_support::run_tainted(&replayed, delivery),
-        "a record replay keeps the delivery taint after a restart"
+        !replayed.runs.contains_key(&child),
+        "the replayed child must be cold for this assertion"
+    );
+    assert!(
+        neha_space::test_support::run_tainted(running.test_fields().store, &replayed, delivery,)
+            .await,
+        "a cold record replay keeps the delivery taint after a restart"
     );
 
     decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
     assert_eq!(wait_run(&mut socket, delivery).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+/// Enables the Space management tools for one test Bot.
+async fn enable_management(socket: &mut Socket, bot: Id) {
+    command(
+        socket,
+        Id::new(),
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            picture: None,
+            bot,
+            name: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            response_mode: None,
+            manage_bots: Some(true),
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        }),
+    )
+    .await;
+}
+
+/// A tainted attended Run's routine management write asks for review, and a
+/// configured reviewer may allow it without a card. A clean Run's same write
+/// runs silently, which the existing management tests cover.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tainted_attended_run_reviews_a_routine_management_write() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool(
+            neha_loop::tools::SPACE_CREATE_BOT,
+            json!({"name": "Direct"}),
+        ),
+        verdict("allow", "routine organization the user asked for"),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    enable_management(&mut socket, bot).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Auto,
+        },
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "organize the space", None).await);
+    let finished = wait_run(&mut socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert!(
+        approvals_in(&mut socket, None)
+            .await
+            .into_iter()
+            .all(|view| view["run"] != json!(run)),
+        "an allowed routine management write leaves no card"
+    );
+    assert_eq!(
+        review_requests(&recorded).len(),
+        1,
+        "the taint sent the routine management write to the reviewer"
+    );
+    let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    assert!(
+        bots.as_array()
+            .unwrap()
+            .iter()
+            .any(|bot| bot["name"] == json!("Direct")),
+        "the reviewed write created the Bot"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+/// A lasting Allow rule answers a card a clean attended Run raised, but it
+/// never runs a tainted Run's management write silently.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tainted_attended_run_keeps_a_review_card_under_a_lasting_allow() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool("shell", json!({"command": "printf untrusted"})),
+        tool(
+            neha_loop::tools::SPACE_CREATE_BOT,
+            json!({"name": "Direct"}),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    enable_management(&mut socket, bot).await;
+    command(
+        &mut socket,
+        Id::new(),
+        add_rule(
+            bot,
+            neha::record::RuleEffect::Allow,
+            neha_loop::tools::SPACE_CREATE_BOT,
+            None,
+            None,
+        ),
+    )
+    .await;
+
+    let run = run_of(&submit(&mut socket, chat, "organize the space", None).await);
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "a lasting Allow rule must not run a tainted management write silently"
+    );
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    assert_eq!(
+        bots.as_array().unwrap().len(),
+        2,
+        "the denied write created no Bot"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+/// Waits for the delivery Run the queue starts after a finished child, and
+/// returns it.
+async fn wait_for_delivery(running: &Running, chat: Id) -> Id {
+    for _ in 0..500 {
+        let events = running
+            .test_fields()
+            .store
+            .events_from(neha::seq::Seq::ZERO, 100_000)
+            .await
+            .unwrap()
+            .events;
+        if let Some(run) = events.iter().find_map(|event| {
+            (event.kind == EventKind::RunQueued
+                && event.data["origin"] == json!("subagent_delivery")
+                && event.data["chat"] == json!(chat))
+            .then(|| serde_json::from_value::<Id>(event.data["run"].clone()).ok())
+            .flatten()
+        }) {
+            return run;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the delivery Run never queued");
+}
+
+/// A clean child persists `tainted = Some(false)`, so the Run that reads its
+/// delivery stays clean and runs a durable write without a card.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_subagent_delivery_leaves_the_reading_run_clean() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold("the parent acknowledged"),
+        text("the child found 42"),
+        tool("automation_create", draft_automation()),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Standard,
+        },
+    )
+    .await;
+
+    let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
+    let child = wait_for_subagent(&running, chat).await;
+    command(&mut socket, Id::new(), CommandCall::RunStop { run: parent }).await;
+    gates[0].open();
+    wait_status(&mut socket, child, "succeeded").await;
+
+    let delivery = wait_for_delivery(&running, chat).await;
+    assert_eq!(
+        wait_run(&mut socket, delivery).await["status"],
+        "succeeded",
+        "a clean delivery's durable write asks nobody"
+    );
+    assert!(
+        requested_approvals(&running, delivery).await.is_empty(),
+        "a clean child's delivery taints nothing"
+    );
+    let stored = running
+        .test_fields()
+        .store
+        .reader()
+        .run_by_id(delivery)
+        .await
+        .unwrap()
+        .expect("the delivery Run keeps its projected row");
+    assert_eq!(
+        stored.tainted,
+        Some(false),
+        "the clean end persists its flag for a later replay"
+    );
 
     socket.close(None).await.unwrap();
     provider_task.abort();

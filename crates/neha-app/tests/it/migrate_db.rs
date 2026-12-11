@@ -1060,7 +1060,7 @@ async fn a_pre_hosted_compute_v12_host_source_migrates_with_billing_defaults() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_forty_one_source_skips_retired_identity_tables_and_copies_v38_data() {
+async fn a_version_forty_two_source_skips_retired_identity_tables_and_copies_v38_data() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1105,8 +1105,8 @@ async fn a_version_forty_one_source_skips_retired_identity_tables_and_copies_v38
         "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) VALUES ('acc', x'06', 1, 0, 1)",
         "CREATE TABLE passkeys (credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT)",
         "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')",
-        "PRAGMA user_version = 41",
-        "UPDATE meta SET value = '41' WHERE key = 'min_reader_version'",
+        "PRAGMA user_version = 42",
+        "UPDATE meta SET value = '42' WHERE key = 'min_reader_version'",
     ] {
         sqlx::query(statement).execute(&mut source).await.unwrap();
     }
@@ -1136,7 +1136,7 @@ async fn a_version_forty_one_source_skips_retired_identity_tables_and_copies_v38
     assert!(report.contains("run_metadata: 1 -> 1"), "{report}");
     assert!(
         report.contains("compute_usage_records: 0 -> 0"),
-        "a v41 source starts the schema 42 ledger empty: {report}"
+        "a migrated source starts the compute ledger empty: {report}"
     );
     for retired in [
         "sessions",
@@ -1159,10 +1159,10 @@ async fn a_version_forty_one_source_skips_retired_identity_tables_and_copies_v38
         .fetch_one(&target.admin)
         .await
         .unwrap();
-        assert!(count > 0, "trusted v41 source left {table} empty");
+        assert!(count > 0, "trusted v42 source left {table} empty");
         assert!(
             report.contains(&format!("{table}: {count} -> {count}")),
-            "trusted v41 source should copy {table} directly rather than rebuild: {report}"
+            "trusted v42 source should copy {table} directly rather than rebuild: {report}"
         );
     }
     assert!(
@@ -1185,7 +1185,7 @@ async fn a_version_forty_one_source_skips_retired_identity_tables_and_copies_v38
             .unwrap();
         assert!(
             !present,
-            "fresh v42 PostgreSQL target must not create retired {table}"
+            "a fresh PostgreSQL target must not create retired {table}"
         );
     }
     let marker: String =
@@ -1208,7 +1208,7 @@ async fn a_pre_contract_target_with_retired_identity_rows_fails_closed() {
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     initialize_target(&target, &directory.path().join("credential.json"));
-    sqlx::query("UPDATE neha_schema SET version = 41, min_reader_version = 41")
+    sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
         .execute(&target.admin)
         .await
         .unwrap();
@@ -1281,7 +1281,11 @@ async fn a_version_thirty_seven_source_is_refused_before_any_target_write() {
     let refused = migrate(&target, &seed.root, false, false, &[]);
     assert!(!refused.status.success());
     assert!(
-        stderr(&refused).contains("is not the supported baseline 41 or 42"),
+        stderr(&refused).contains(&format!(
+            "is not the supported baseline {} or {}",
+            neha_space::SCHEMA_VERSION - 1,
+            neha_space::SCHEMA_VERSION
+        )),
         "{}",
         stderr(&refused)
     );
@@ -1293,7 +1297,7 @@ async fn a_version_thirty_seven_source_is_refused_before_any_target_write() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expanded_v41_target_keeps_matching_minimum_reader_versions() {
+async fn an_expanded_v42_target_keeps_matching_minimum_reader_versions() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1301,7 +1305,7 @@ async fn an_expanded_v41_target_keeps_matching_minimum_reader_versions() {
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     initialize_target(&target, &directory.path().join("credential.json"));
-    sqlx::query("UPDATE neha_schema SET version = 41, min_reader_version = 41")
+    sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
         .execute(&target.admin)
         .await
         .unwrap();
@@ -1320,7 +1324,7 @@ async fn an_expanded_v41_target_keeps_matching_minimum_reader_versions() {
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(minimum, "41");
+    assert_eq!(minimum, "42");
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
 }
@@ -1367,7 +1371,7 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
                     .unwrap();
             }
             "missing-v37" => {
-                sqlx::query("UPDATE neha_schema SET version = 41, min_reader_version = 41")
+                sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
                     .execute(&target.admin)
                     .await
                     .unwrap();
@@ -1381,7 +1385,7 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
                 }
             }
             "missing-v38" => {
-                sqlx::query("UPDATE neha_schema SET version = 41, min_reader_version = 41")
+                sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
                     .execute(&target.admin)
                     .await
                     .unwrap();
@@ -1395,7 +1399,7 @@ async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
                 }
             }
             "missing-v40" => {
-                sqlx::query("UPDATE neha_schema SET version = 41, min_reader_version = 41")
+                sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
                     .execute(&target.admin)
                     .await
                     .unwrap();

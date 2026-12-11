@@ -523,6 +523,7 @@ fn run_row(
         input: run.input.clone(),
         result: run.result.clone(),
         delivered: i64::from(run.delivered),
+        tainted: run.tainted.map(i64::from),
     })
 }
 

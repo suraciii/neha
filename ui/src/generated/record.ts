@@ -2610,7 +2610,16 @@ usage: Usage | null,
 /**
  * The failure.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * Whether the Run read text it did not write.
+ *
+ * `false` is a Run that read only the Conversation itself, `true` one
+ * that read external untrusted text, and a missing value a record written
+ * before the field existed. A reader treats a missing value as tainted,
+ * so an old end can never launder a Run.
+ */
+tainted: boolean | null, };
 
 /**
  * Where a run came from.

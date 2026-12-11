@@ -257,6 +257,8 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
             json!({"title": "Research", "prompt": "Find X"}),
         ),
         text("the parent acknowledged"),
+        // The child reads external text, so its detail read taints the parent.
+        tool("shell", json!({"command": "printf untrusted"})),
         text("the child found 42"),
         text("the delivery was noted"),
         tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
@@ -286,7 +288,7 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
     wait_status(&mut socket, child, "succeeded").await;
     assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
     wait_delivered(&running, child).await;
-    script.lock().unwrap()[4] = tool(
+    script.lock().unwrap()[5] = tool(
         neha_loop::tools::SUBAGENT_LIST,
         json!({"subagent": subagent}),
     );
@@ -319,7 +321,8 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
         .await
         .unwrap();
     assert!(
-        neha_space::test_support::run_tainted(&replayed, tainted),
+        neha_space::test_support::run_tainted(running.test_fields().store, &replayed, tainted,)
+            .await,
         "a record replay keeps the Subagent-detail taint after a restart"
     );
 
@@ -371,6 +374,8 @@ async fn pause_before_subagent_list(detail: bool) -> PausedList {
             json!({"title": "Research", "prompt": "Find X"}),
         ),
         text("the parent acknowledged"),
+        // The child reads external text, so its detail read taints the parent.
+        tool("shell", json!({"command": "printf untrusted"})),
         text("the child found 42"),
         text("the delivery was noted"),
         tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
@@ -400,7 +405,7 @@ async fn pause_before_subagent_list(detail: bool) -> PausedList {
     } else {
         json!({})
     };
-    script.lock().unwrap()[4] = tool(neha_loop::tools::SUBAGENT_LIST, arguments);
+    script.lock().unwrap()[5] = tool(neha_loop::tools::SUBAGENT_LIST, arguments);
 
     // The Model reply is recorded before the list runs; the pause is the
     // crash window the answer and its taint must survive.
@@ -476,7 +481,7 @@ async fn a_restart_before_a_subagent_detail_answer_keeps_the_parent_tainted() {
         .await
         .unwrap();
     assert!(
-        neha_space::test_support::run_tainted(&replayed, run),
+        neha_space::test_support::run_tainted(restarted.test_fields().store, &replayed, run).await,
         "the replayed record alone marks the Run tainted"
     );
 

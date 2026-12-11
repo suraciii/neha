@@ -3543,10 +3543,10 @@ async fn read_postgres_subagents(
     }
     let details = if query.active_only {
         "subagent_title, NULL::TEXT AS result, NULL::TEXT AS error, 0::BIGINT AS step_count, \
-         0::BIGINT AS plan_count"
+         0::BIGINT AS plan_count, tainted::BIGINT AS tainted"
     } else {
         "subagent_title, result, error, jsonb_array_length(steps_json::jsonb)::BIGINT AS step_count, \
-         jsonb_array_length(plan_json::jsonb)::BIGINT AS plan_count"
+         jsonb_array_length(plan_json::jsonb)::BIGINT AS plan_count, tainted::BIGINT AS tainted"
     };
     let order = if query.thread.is_none() || limit.is_some() {
         " ORDER BY seq DESC, run_id DESC"
@@ -7906,6 +7906,7 @@ mod tests {
             input: None,
             result: None,
             delivered: 0,
+            tainted: None,
         };
         let mut connection = pool.acquire().await.unwrap();
         let mut transaction = connection.begin().await.unwrap();

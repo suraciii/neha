@@ -1455,6 +1455,15 @@ actions: Array<ActionView>,
  */
 plan: Array<PlanEntry>, 
 /**
+ * Whether the Run read text it did not write.
+ *
+ * It is rebuilt from the record, so a restart cannot launder a tainted
+ * Run: `false` is clean, and a missing value (a Run that has not
+ * finished, or a record written before the field existed) is treated as
+ * tainted.
+ */
+tainted: boolean | null, 
+/**
  * Why the run stands aside, when it does.
  *
  * It is a wait of the live state rather than authority: a run with no

@@ -1579,7 +1579,7 @@ pub(crate) const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, c
 pub(crate) const FILE_COLUMNS: &str =
     "file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq";
 pub(crate) const TASK_COLUMNS: &str = "task_id, group_id, root_message_id, thread_id, owner_id, assignee_id, state, active_run_id, claimed_by_id, created, changed_seq, tags_json, needs_json";
-pub(crate) const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered";
+pub(crate) const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, tainted";
 pub(crate) const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_json, server_id, computer_id, skill_id, script, script_sha256, finished, status, output, shell_json, truncated, omitted_bytes, error, image_sha256";
 pub(crate) const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
 pub(crate) const PAGE_VERSION_COLUMNS: &str = "page_id, version, media_type, size, sha256, at, seq";
@@ -1593,7 +1593,7 @@ pub(crate) const PG_MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run
 #[cfg(feature = "postgres")]
 pub(crate) const PG_THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count::BIGINT AS reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
 #[cfg(feature = "postgres")]
-pub(crate) const PG_RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet::BIGINT AS quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual::BIGINT AS standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable::BIGINT AS cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered::BIGINT AS delivered";
+pub(crate) const PG_RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet::BIGINT AS quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual::BIGINT AS standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable::BIGINT AS cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered::BIGINT AS delivered, tainted::BIGINT AS tainted";
 #[cfg(feature = "postgres")]
 pub(crate) const PG_ACTION_COLUMNS: &str = "action_id, run_id, step::BIGINT AS step, seq, tool, arguments_json, server_id, computer_id, skill_id, script, script_sha256, finished::BIGINT AS finished, status, output, shell_json, truncated::BIGINT AS truncated, omitted_bytes, error, image_sha256";
 #[cfg(feature = "postgres")]
@@ -1823,6 +1823,7 @@ pub(crate) struct SubagentRun {
     pub(crate) error: Option<String>,
     pub(crate) steps: u32,
     pub(crate) plan: u32,
+    pub(crate) tainted: Option<bool>,
 }
 
 /// One consistent Subagent history read.
@@ -1884,6 +1885,7 @@ pub(crate) struct SubagentReadRow {
     pub(crate) error: Option<String>,
     pub(crate) step_count: i64,
     pub(crate) plan_count: i64,
+    pub(crate) tainted: Option<i64>,
 }
 
 macro_rules! impl_projection_row {
@@ -1983,7 +1985,8 @@ impl_projection_row!(
     result,
     error,
     step_count,
-    plan_count
+    plan_count,
+    tainted
 );
 #[cfg(feature = "postgres")]
 impl_projection_row!(
@@ -2002,7 +2005,8 @@ impl_projection_row!(
     result,
     error,
     step_count,
-    plan_count
+    plan_count,
+    tainted
 );
 
 impl SubagentReadRow {
@@ -2022,6 +2026,7 @@ impl SubagentReadRow {
             error: self.error,
             steps: count(self.step_count)?,
             plan: count(self.plan_count)?,
+            tainted: self.tainted.map(boolean).transpose()?,
         })
     }
 }
@@ -2250,7 +2255,8 @@ impl_projection_row!(
     subagent_parent,
     input,
     result,
-    delivered
+    delivered,
+    tainted
 );
 #[cfg(feature = "postgres")]
 impl_projection_row!(
@@ -2299,7 +2305,8 @@ impl_projection_row!(
     subagent_parent,
     input,
     result,
-    delivered
+    delivered,
+    tainted
 );
 impl_projection_row!(
     ActionRow,
@@ -3092,6 +3099,7 @@ impl RunRow {
             once_read_grant: None,
             computer: optional_id(self.computer_id)?,
             access: optional_json(self.access_json)?,
+            tainted: self.tainted.map(boolean).transpose()?,
             steps: json::<Vec<StepDto>>(&self.steps_json)?
                 .into_iter()
                 .map(StepView::from)

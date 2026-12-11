@@ -407,6 +407,7 @@ pub(crate) fn stop_end_events(
         None,
         usage,
         None,
+        run.tainted,
     ));
     // A historical command that still settles with its run settles with the
     // stopped outcome, so a client that waits for it reads how the run ended.
