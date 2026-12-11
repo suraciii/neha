@@ -1094,7 +1094,7 @@ async fn listing_server(listing: Value) -> (String, tokio::task::JoinHandle<()>)
 
 #[tokio::test]
 async fn deployment_provider_preview_lists_models_without_persisting() {
-    let fixture = Fixture::start_multi_allowing_private_endpoints().await;
+    let fixture = Fixture::start_multi().await;
     let root_cookie = fixture.set_up().await;
     let (_member, member_cookie) = fixture.account_cookie("previewer@example.com", 1).await;
     let (base_url, listing_task) = listing_server(json!({
@@ -1271,7 +1271,7 @@ async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
 
 #[tokio::test]
 async fn deployment_provider_add_keeps_only_selected_discovered_models() {
-    let fixture = Fixture::start_multi_allowing_private_endpoints().await;
+    let fixture = Fixture::start_multi().await;
     let root_cookie = fixture.set_up().await;
     let (base_url, listing_task) = listing_server(json!({
         "data": [

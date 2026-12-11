@@ -579,7 +579,7 @@ pub(super) async fn read_index_package(
     // index that answered a moment ago is the index an install reads.
     let (document, _) = context
         .plugin_indexes
-        .document(index, false, context.config.policy.security)
+        .document(index, false, context.config.policy.security.clone())
         .await
         .map_err(ApiError::invalid_argument)?;
     let Some(entry) = document
@@ -604,7 +604,7 @@ pub(super) async fn read_index_package(
     let bytes = crate::package_index::fetch_index_archive(
         &archive,
         &entry.sha256,
-        context.config.policy.security,
+        context.config.policy.security.clone(),
     )
     .await
     .map_err(ApiError::invalid_argument)?;
@@ -2012,7 +2012,7 @@ pub(super) async fn plugin_browse(
         &installed,
         context.config.plugins.builtin_index,
         refresh,
-        context.config.policy.security,
+        context.config.policy.security.clone(),
     )
     .await;
     // A browse answer rides one command frame like a package page. Drop a

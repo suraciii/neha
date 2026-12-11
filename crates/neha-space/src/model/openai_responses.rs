@@ -36,7 +36,10 @@ pub(super) async fn openai_responses(
             include_disabled_tools,
         );
         match send_response(
-            client.post(&url)?.bearer_auth(request.api_key).json(&body),
+            client
+                .post_for_scope(&url, request.provider_scope)?
+                .bearer_auth(request.api_key)
+                .json(&body),
             request,
         )
         .await

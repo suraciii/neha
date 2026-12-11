@@ -2024,6 +2024,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         protocol,
         pending.model.thinking.clone(),
     )
+    .with_provider_scope(pending.provider.scope)
     .with_reads_images(pending.model.reads_images)
     .with_budget_guard(&budget)
     .with_cache_key(cache_key.clone());

@@ -75,7 +75,7 @@ A Deployment Operator configures a client for every Space in
 
 ```toml
 [[mcp.oauth_clients]]
-url = "https://gmailmcp.googleapis.com/mcp/v1"
+url = "https://gmailmcp.googleapis.com/mcp/v1self"
 client_id = "…apps.googleusercontent.com"
 client_secret_env = "NEHA_OAUTH_GMAIL_CLIENT_SECRET"
 scopes = "https://www.googleapis.com/auth/gmail.readonly"

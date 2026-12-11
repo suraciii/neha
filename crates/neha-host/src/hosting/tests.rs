@@ -59,6 +59,7 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
             require_email: false,
             allow_stdio_mcp: true,
             allow_private_endpoints: true,
+            ..SecurityPolicy::default()
         }
     );
 
@@ -451,20 +452,6 @@ impl Fixture {
         Self::start_with_options_and_multi(None, None, Storage::Local, true).await
     }
 
-    /// A multi-Space deployment whose egress policy admits a loopback Model
-    /// listing endpoint, so discovery runs end to end against a mock server.
-    async fn start_multi_allowing_private_endpoints() -> Self {
-        Self::start_with_options_and_multi_and_private(
-            None,
-            None,
-            Storage::Local,
-            true,
-            neha_space::config::DeploymentMode::Standalone,
-            true,
-        )
-        .await
-    }
-
     async fn start_with_options_and_multi(
         worker_config: Option<neha_space::workers::WorkerConfig>,
         mailer: Option<Mailer>,
@@ -487,25 +474,6 @@ impl Fixture {
         storage: Storage,
         multi_space: bool,
         deployment: neha_space::config::DeploymentMode,
-    ) -> Self {
-        Self::start_with_options_and_multi_and_private(
-            worker_config,
-            mailer,
-            storage,
-            multi_space,
-            deployment,
-            false,
-        )
-        .await
-    }
-
-    async fn start_with_options_and_multi_and_private(
-        worker_config: Option<neha_space::workers::WorkerConfig>,
-        mailer: Option<Mailer>,
-        storage: Storage,
-        multi_space: bool,
-        deployment: neha_space::config::DeploymentMode,
-        allow_private_endpoints: bool,
     ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
@@ -533,12 +501,9 @@ impl Fixture {
             worker_config,
             mailer,
         };
-        let running = if allow_private_endpoints {
-            Hosting::start_for_test_with_private_endpoints(config, listener, deployment).await
-        } else {
-            Hosting::start_for_test(config, listener, deployment).await
-        }
-        .expect("the deployment starts");
+        let running = Hosting::start_for_test(config, listener, deployment)
+            .await
+            .expect("the deployment starts");
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -2765,4 +2730,117 @@ async fn a_stop_refuses_a_late_space_creation() {
     );
     assert!(hosting.spaces.lock().await.is_empty());
     assert!(hosting.opening.lock().await.is_empty());
+}
+
+/// A WebSocket command arriving after `store.drain()` during a Pod drain must
+/// NOT receive `ServerFrame::Error(Unavailable)`: the socket holds off until
+/// the drain closes with `1012` so `ws.ts` replays it transparently on the new
+/// Owner with the same `command_id`.
+#[tokio::test]
+async fn a_draining_space_closes_with_1012_without_sending_unavailable_to_a_command_after_store_drain()
+ {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
+
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let (space_host, space_cookie) = fixture.open_space(&root_cookie, "Drain Cmd").await;
+    let address = space_host
+        .strip_suffix(&format!(".{DOMAIN}"))
+        .expect("a Space host")
+        .to_owned();
+    let space = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .space_by_address(&address)
+        .await
+        .expect("the directory lookup")
+        .expect("the Space row");
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space.id)
+        .cloned()
+        .expect("the serving runtime");
+    let mut socket = authenticated_space_socket(&fixture, &space_host, &space_cookie).await;
+
+    // Enter the drain checkpoint window: pod_draining() is true and the store
+    // has closed admission, while `server.close()` has not run yet.
+    runtime.enter_draining_store_closed_for_test().await;
+
+    let command_id = Id::new();
+    let frame = serde_json::to_string(&ClientFrame::Command {
+        id: command_id,
+        command: CommandCall::SpaceUpdate {
+            welcome_bot: false,
+            standing_work_paused: false,
+            allow_personal_providers: None,
+        },
+    })
+    .expect("command frame JSON");
+    socket
+        .send(Message::Text(frame.into()))
+        .await
+        .expect("send command during drain window");
+
+    // Simulate the end of `checkpoint_for_drain`: release and close the Space.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    runtime.close();
+
+    let close = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(frame) = serde_json::from_str::<ServerFrame>(text.as_str()) {
+                        assert!(
+                            !matches!(frame, ServerFrame::Error { id: Some(_), .. }),
+                            "a draining Space must never reject an in-window command with Error: {frame:?}"
+                        );
+                    }
+                }
+                Some(Ok(Message::Close(Some(frame)))) => break frame,
+                other => panic!("expected 1012 close frame, got: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("a 1012 close frame within five seconds");
+    assert_eq!(close.code, WsCloseCode::Restart);
+}
+
+/// `RunningHosting::shutdown()` flushes `1012` to accepted WebSockets before
+/// returning, so exiting the process never drops the close frame before TCP.
+#[tokio::test]
+async fn a_shutdown_flushes_1012_to_accepted_sockets_before_returning() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
+
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let (space_host, space_cookie) = fixture.open_space(&root_cookie, "Flush 1012").await;
+    let mut socket = authenticated_space_socket(&fixture, &space_host, &space_cookie).await;
+
+    let Fixture {
+        _directory,
+        _running,
+        ..
+    } = fixture;
+    _running.shutdown().await;
+
+    let close = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => break frame,
+                Some(Ok(_)) => {}
+                other => panic!("expected flushed 1012 close frame after shutdown, got: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("1012 close frame was already flushed before shutdown returned");
+    assert_eq!(close.code, WsCloseCode::Restart);
+    drop(_directory);
 }

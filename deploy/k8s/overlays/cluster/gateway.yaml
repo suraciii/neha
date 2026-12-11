@@ -86,8 +86,8 @@ spec:
             httpGet:
               path: /readyz
               port: http
-            # /readyz answers 503 while the Gateway drains, so a terminating
-            # Pod leaves the Service endpoints before its listener closes.
+            # /readyz answers 503 once SIGTERM begins draining (or if the
+            # routing snapshot expires), so readiness reflects drain state.
             periodSeconds: 2
             failureThreshold: 1
           livenessProbe:
@@ -97,7 +97,9 @@ spec:
           lifecycle:
             preStop:
               exec:
-                # Let the readiness change reach the dataplane before shutdown.
+                # Kubernetes removes the Terminating Pod from Service
+                # EndpointSlices when termination starts; wait for kube-proxy
+                # and ingress dataplanes to observe that before SIGTERM arrives.
                 command: ["/bin/sleep", "5"]
           resources:
             requests:

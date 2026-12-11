@@ -163,10 +163,10 @@ spec:
 
    ```bash
    kubectl apply -k deploy/k8s/overlays/cluster
-   kubectl -n neha-system rollout status deployment/neha-gateway
-   kubectl -n neha-system rollout status deployment/neha-host
-   kubectl -n neha-system rollout status deployment/neha-space
-   kubectl -n neha-system rollout status deployment/neha-supervisor
+   kubectl -n neha-system rollout status deployment/neha-gateway --timeout=300s
+   kubectl -n neha-system rollout status deployment/neha-host --timeout=300s
+   kubectl -n neha-system rollout status deployment/neha-space --timeout=600s
+   kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
    ```
 
 6. Complete setup at the root domain. A single-Space Cluster prints a one-time
@@ -197,24 +197,20 @@ Roll out in the same expand-then-apply order:
 
 1. Apply the namespaces, Secrets, NetworkPolicies, and expand Job exactly as
    for the multi-Space overlay. The Host schema is unchanged by this mode.
-2. Apply the single-Space overlay and wait for every Deployment. The single
-   Origin couples the shell to the default Space Owner, so roll the Space before
-   the Supervisor and Host. Pause those three Deployments before the apply,
-   then resume them in order:
+2. Apply the single-Space overlay and wait for every Deployment:
 
    ```bash
-   kubectl -n neha-system rollout pause deployment/neha-supervisor
-   kubectl -n neha-system rollout pause deployment/neha-host
-   kubectl -n neha-system rollout pause deployment/neha-gateway
    kubectl apply -k deploy/k8s/overlays/cluster-single
-   kubectl -n neha-system rollout status deployment/neha-space --timeout=300s
-   kubectl -n neha-system rollout resume deployment/neha-supervisor
+   kubectl -n neha-system rollout status deployment/neha-space --timeout=600s
    kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
-   kubectl -n neha-system rollout resume deployment/neha-host
    kubectl -n neha-system rollout status deployment/neha-host --timeout=300s
-   kubectl -n neha-system rollout resume deployment/neha-gateway
    kubectl -n neha-system rollout status deployment/neha-gateway --timeout=300s
    ```
+
+   For later upgrades of an already running Single-Space Cluster, use the
+   pause-and-resume order in [Roll out a release](#roll-out-a-release) (with
+   `deploy/k8s/overlays/cluster-single`) so the Space rolls before the
+   Supervisor, Host, and Gateway.
 
 3. Read the one-time setup URL from a Host Pod's startup log, or read the
    `neha-operator-token` Secret and open `https://<domain>/setup#<token>`.
@@ -420,7 +416,7 @@ start the new image before the expand Job commits.
    kubectl -n neha-system rollout pause deployment/neha-host
    kubectl -n neha-system rollout pause deployment/neha-gateway
    kubectl apply -k deploy/k8s/overlays/cluster
-   kubectl -n neha-system rollout status deployment/neha-space --timeout=300s
+   kubectl -n neha-system rollout status deployment/neha-space --timeout=600s
    kubectl -n neha-system rollout resume deployment/neha-supervisor
    kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
    kubectl -n neha-system rollout resume deployment/neha-host
@@ -503,8 +499,9 @@ resume from their cursor, and a queued or resumed Run wakes on the new Owner.
 The Kind exercise puts the Unattended Run in a second Space with no browser
 subscription and no HTTP sampler; that client-free Space is what exercises the
 fire-and-forget wake and the indexed wakeup fallback. Its Model harness records
-every request, so the gate can require two foreground and three unattended
-Model requests per round and reject a repeated answered request body.
+every request, so the gate enforces exact foreground, edge-rollout, and
+unattended Model request counts per round and rejects any repeated answered
+request body.
 The Space Pod template sets `terminationGracePeriodSeconds: 150` and a five
 second `preStop` sleep for that handover. The `maxUnavailable: 0` rolling update
 with `maxSurge: 100%` keeps a ready Owner throughout.
@@ -514,11 +511,12 @@ large cluster, lower `maxSurge` to `25%`-`50%` when the surge would exceed
 PostgreSQL `max_connections`: every Space replica holds a connection pool, so
 count the new Pods against the database limit. Keep `maxUnavailable: 0`.
 
-Gateway and Host answer `/readyz` with `503` while they drain, and their
-readiness probe polls every two seconds with one allowed failure, so a
-terminating Pod leaves Service endpoints before its listener closes. `/healthz`
-keeps answering while draining. Their five second `preStop` sleep lets the
-dataplane observe the endpoint change before shutdown starts.
+When Kubernetes terminates a Gateway or Host Pod, it marks the Pod `Terminating`
+and removes it from Service `EndpointSlice`s before sending `SIGTERM`; the
+five-second `preStop` sleep gives kube-proxy and ingress dataplanes time to
+observe that removal before shutdown starts. Once `SIGTERM` arrives, `/readyz`
+answers `503` while in-flight requests drain (polled every two seconds with one
+allowed failure), while `/healthz` keeps answering `200`.
 
 `cluster-single` serves the client shell from the Host and routes Space traffic
 to the default Owner. Roll the Space first, then the Supervisor (with the new
@@ -557,7 +555,7 @@ A graceful drain can release the lease before expiry. Reviewed Kind drains took
 about 0.8–2.0 seconds; a drain that cannot release the Owner still falls back
 to the killed-Owner path above. Committed Events and Files survive. A client
 replays from its last cursor. An interrupted Run resumes inside its Step at the
-last completed tool index (D-SR1), not at the next Step.
+last completed tool index, not at the next Step.
 
 Space readiness uses a TCP probe because the Space role has no global HTTP
 health route before a Space exists. The probe proves only that the listener is
@@ -603,9 +601,13 @@ Also monitor pending Worker Pods and PVCs, reset Jobs, stale
 
 Read the Owner from `space_leases`, then confirm that Pod appears in
 `cluster_nodes` with a fresh heartbeat. A `421` names the current Owner in
-`X-Neha-Owner-Addr`. The Gateway validates that address against active nodes
-before it caches or retries it. Do not add the address to a static upstream
-list.
+`X-Neha-Owner-Addr` when another Pod already owns the Space, or omits that
+header (a bare `421`) when the Space was just released or is still cold. The
+Gateway validates a named address against active nodes before it caches or
+retries it; on a bare or unknown-owner `421`, it clears its cached owner,
+refreshes the routing directory once (cooldown-limited per Space and answering
+Pod, single-flight), and routes to the refreshed Owner or wakes a non-draining
+Pod via rendezvous hashing. Do not add Pod addresses to a static upstream list.
 
 ### A lease does not move
 
@@ -718,8 +720,10 @@ pnpm --dir ui run build
 deploy/k8s/chaos.sh
 ```
 
-The exercise requires the built browser client because it samples the real
-`/assets/*` files; without `ui/dist` the script stops before the cluster work.
+The exercise builds `neha`, `neha-worker`, and `neha-supervisor-k8s` from the
+current checkout and requires the built browser client (`ui/dist`) because it
+samples the real `/assets/*` files; without `ui/dist` the script stops before
+the cluster work.
 The Kind script writes command output, a Pod timeline, WebSocket and HTTP
 samples, lease and Model-request evidence, and the measured takeover interval
 to the evidence directory. It filters session headers and other credentials

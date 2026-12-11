@@ -38,7 +38,7 @@ Deleting the Primary Bot drops the pointer, and the first Bot the User owns beco
 
 The roster pins the Primary Bot first, the client opens its Chat when it has no other target, and a CLI command that names no Bot uses it. [Client](../client/product.md#the-chat-list) and [CLI](../cli/product.md#chat) cover each surface.
 
-## Managing Bots and Groups
+## Managing Bots, Groups, and Boards
 
 A Bot has a `manage_bots` capability. It is off by default, the initial Neha Bot starts with it on, and a Bot created by a management tool starts with it off. Only the Bot's owner MAY change it with `neha bot set <bot> --manage-bots on|off`.
 
@@ -51,6 +51,8 @@ The Space offers these tools only for a Run that passes both conditions:
 | `space_list_bots` | Read | Metadata for the owner's Bots: identity, name, owner, Primary and management flags, Computer and online state, Model, thinking, instructions, access, enabled Skills and MCP servers, and Run status |
 | `space_list_computers` | Read | The owner's Computers and their online state |
 | `space_list_groups` | Read | Groups the owner MAY read, with members, roles, and Bot subscriptions |
+| `space_list_boards` | Read | Active and archived Boards the owner MAY read, with Task counts, blocked counts, and claimants |
+| `space_read_board` | Read | One readable Board's Canvas summary, Tasks, and recent Outputs |
 | `space_list_capabilities` | Read | Available Models, enabled Skills, and MCP servers |
 | `space_create_bot` | Write | Creates an owned Bot on the Default Computer, or on a Computer the owner names, with `manage_bots` off |
 | `space_update_bot` | Write | Changes an owned Bot's name, Model, thinking level, or instructions |
@@ -61,20 +63,34 @@ The Space offers these tools only for a Run that passes both conditions:
 | `space_set_group_grant` | Write | Sets a User, Bot, or Everyone role in a Group the owner manages |
 | `space_revoke_group_grant` | Write | Revokes a User, Bot, or Everyone role in a Group the owner manages |
 | `space_subscribe_group_bot` | Write | Sets a Group Bot's `mentions` or `new_threads` subscription |
+| `space_create_board` | Write | Creates a solo or shared Board with optional initial Bots, Canvas, and Tasks |
+| `space_update_board` | Write | Changes a Board's name, claimants, Grants, or archive state where the owner has `Manage` |
+| `space_delete_board` | Write | Deletes a Board owned by the Acting User |
+| `space_route_to_board` | Write | Routes a note into a Board's Canvas or creates a Task on a Board where the owner has `Post` |
 
-The read tools need no Approval. They return metadata only: they never return another Bot's private Chat Messages or `note` and `user` Memory. A Bot's instructions are part of the permitted metadata.
+The read tools need no Approval. They never return another User's private Chat Messages or private `note` and `user` Memory. A Bot's instructions and Boards the owner MAY read are permitted.
 
-Every write uses the ordinary Approval gate on Hosted and Local Computers. The card names the Bot or Group and the intended change. A Deny rejects that one action and writes no management event; the Run continues.
+Every write uses the ordinary Approval gate on Hosted and Local Computers. The card names the Bot, Group, or Board and the intended change. A Deny rejects that one action and writes no management event; the Run continues.
 
-In an attended private Chat, creating a Bot or a Group, subscribing a Bot, changing a Bot's name, Model, or thinking level, and adding or removing the User's own Bots run without asking.
+In an attended private Chat, a clean Run's reversible management writes run without asking:
 
-In an attended Group, every management write asks unless a lasting Allow rule the User wrote already covers it. In a Run the User did not start, every management write asks, or lets a configured Auto review judge a routine one.
+- Creating a Bot, Group, or solo Board, or subscribing or managing the owner's Bots.
+- Changing a Bot's name, Model, or thinking level.
+- Archiving an owned Board or routing a note or Task to a Board.
 
-Deleting a Bot, changing its instructions, changing a Group grant, and adding or removing another person to a Group always require one Allow. The Space refuses a lasting answer for those actions.
+A tainted Run MUST review Space management writes—including creating, archiving, or routing to a Board—before they run, using Auto review when configured or raising a Review card.
 
-A card an Ask rule raises MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group still cannot create a lasting Approval rule.
+In an attended Group or Board, every management write asks unless a lasting Allow rule the User wrote already covers it. In a Run the User did not start, every management write asks, or lets a configured Auto review judge a routine one.
 
-No management tool changes `manage_bots`, sharing, file access, a Computer, enabled Skills, or MCP servers. The owner changes those settings directly. This boundary prevents a Bot from granting itself or a new Bot management authority.
+These management writes always require a fresh single Allow, and the Space refuses a lasting answer for them:
+
+- Deleting a Bot or Board.
+- Changing a Bot's instructions.
+- Changing a Group or Board Grant, or adding or removing another User on a Group or Board.
+
+A card an Ask rule raises MAY offer Always allow, which covers later calls of that management tool; an Approval in a Group or Board still cannot create a lasting Approval rule.
+
+No management tool changes `manage_bots`, Bot Access, file access, a Computer, enabled Skills, or MCP servers. The owner changes those settings directly. This boundary prevents a Bot from granting itself or a new Bot management authority.
 
 The system prompt adds a short management guide only when the Run offers these tools. It states that writes ask for Approval and that the tools expose no private Chat or Memory content.
 
@@ -105,7 +121,7 @@ The owner also sets the Bot as their Primary Bot there; [Primary Bot](#primary-b
 
 The Computer tab shows what the Bot can reach on its Computer: the granted folders and full access. The Rules & memory tab shows the Ask and Allow rules and the Memory entries. [Computer](../computer/product.md#what-a-bot-can-do) owns folders and full access, [asking before an action](#asking-before-an-action) owns Approval rules, and [memory](#memory) owns Memory entries.
 
-The owner chooses the Bot's Model and thinking level, and clears each back to the Space's default. Only a private Bot (`owner_only` and in no Group) MAY choose a Personal Model.
+The owner chooses the Bot's Model and thinking level, and clears each back to the Space's default. Only a private Bot (`owner_only` access, in no Group, and on no shared Board) MAY choose a Personal Model.
 
 A clear and a choice for the same field in one change are refused, so the result never depends on their order. [Model](../model/product.md) covers connecting Providers and choosing a Model.
 
@@ -121,7 +137,7 @@ A move to a Computer that does not serve the access the Bot carries is refused, 
 
 ## Pages
 
-A Bot authors Pages in the Chat or Group it works in through its shell CLI. The Page's owner is the User the run acts for, and the Bot remains its only author. A Page created in a Group defaults to Group access.
+A Bot authors Pages in the Chat, Group, or Board Thread it works in through its shell CLI. The Page's owner is the User the run acts for, and the Bot remains its only author. A Page created in a Group defaults to Group access, and one created in a Board defaults to Board access.
 
 [Library](../library/product.md#pages) owns creation, versions, sharing, and deletion, and [CLI](../cli/product.md#pages) owns the commands.
 
@@ -135,7 +151,7 @@ A Page shared to a User who cannot use the Bot stays reachable from its Page Car
 
 ## Instructions
 
-The owner MAY set the Bot's instructions in its details. The instructions apply in every Chat and Group, carry no Memory capacity, and only the owner changes them. A management tool that changes them asks for a fresh Allow each time.
+The owner MAY set the Bot's instructions in its details. The instructions apply in every Chat, Group, and Board, carry no Memory capacity, and only the owner changes them. A management tool that changes them asks for a fresh Allow each time.
 
 ## Memory
 
@@ -152,19 +168,20 @@ A Bot's Note write MUST NOT replace or remove a User's Guideline. A User's Guide
 
 Neha runs no per-turn background extraction and no offline dreaming pass. Memory changes only through explicit conversation writes, client saves, or a clean Run's pre-compaction Note flush.
 
-The Chat or Group decides the scope: the owner's own Chat keeps an owner entry, a Chat entry belongs to that Chat's User, and a Group entry belongs to the Group.
+The Chat, Group, or Board decides the scope: the owner's own Chat keeps an owner entry, another User's Chat keeps a user entry, a Group keeps a group entry, and a Board keeps a board entry.
 
 | Scope | Applies in | Who reads it | Who clears it |
 | --- | --- | --- | --- |
 | Owner | The owner's own Chat | The owner | The owner |
 | User | One other User's Chat | That User | That User, and the owner |
 | Group | The Group where it was learned | Every User with Group `Read` | Its author, and the owner |
+| Board | The Board where it was learned | Every User with Board `Read` | Its author, and the owner |
 
-When a User asks a Bot to remember something, it keeps the entry at the scope of that Chat or Group. A User can ask what the Bot remembers. The Bot answers from the entries that apply to that request, and it deletes an entry when the User who can clear it asks.
+When a User asks a Bot to remember something, it keeps the entry at the scope of that Chat, Group, or Board. A User can ask what the Bot remembers. The Bot answers from the entries that apply to that request, and it deletes an entry when the User who can clear it asks.
 
 The owner can audit every entry's scope, author, and source without reading a User entry's content. A User sees and clears the entries that are theirs, including the Notes (`note`) the Bot wrote while acting for that User.
 
-The Bot merges or removes its own Notes (`note`). In a Group, that includes a Note another member's turn wrote when the Acting User MAY post.
+The Bot merges or removes its own Notes (`note`). In a Group or Board, that includes a Note another member's turn wrote when the Acting User MAY post.
 
 Each `(Bot, scope, scope_id)` holds at most 4 KiB of Guideline (`rule`) text and 16 KiB of Note (`note`) text, counted in UTF-8 bytes, because one request injects one scope.
 
@@ -174,26 +191,26 @@ The memory tool refuses to keep a private-key block or a high-confidence API-key
 
 A clean Run's memory write needs no Approval, and no Ask or Allow rule covers it.
 
-A template copy carries the Bot's instructions and `owner` Guidelines that still apply, and no `note`, `user`, or `group` entry.
+A template copy carries the Bot's instructions and `owner` Guidelines that still apply, and no `note`, `user`, `group`, or `board` entry.
 
 Memory has no on or off switch.
 
-As a Chat or Group grows past what the Model can hold, the Bot summarizes its older parts. The Bot MAY search and read those parts; [History](#history) covers it. Guidelines live in memory and stay, and a Run that read external tool output or a Subagent delivery writes no silent compaction Notes.
+As a Chat, Group, or Board Thread grows past what the Model can hold, the Bot summarizes its older parts. The Bot MAY search and read those parts; [History](#history) covers it. Guidelines live in memory and stay, and a Run that read external tool output or a Subagent delivery carrying it writes no silent compaction Notes.
 
 ## History
 
-A Bot MAY consult the history of the conversation it works in: the current Chat, or the Group across its Threads. It MAY also read back the original text of a tool result the Run recorded. Such a read changes nothing on the Computer and needs no Approval.
+A Bot MAY consult the history of the conversation it works in: the current Chat, or the Group or Board across its Threads. It MAY also read back the original text of a tool result the Run recorded. Such a read changes nothing on the Computer and needs no Approval.
 
 The record keeps every Message, including the ones a summary replaces in the context. A Bot MAY read that earlier text, exact wording and all.
 
-A Chat's history stays in that Chat. A Group's history stays in that Group, and a Bot MAY search every Thread of it. Another Chat or Group, the Vault, and another Bot's Memory stay unreadable.
+A Chat's history stays in that Chat. A Group's or Board's history stays in that Group or Board, and a Bot MAY search every Thread of it. Another Chat, Group, or Board, the Vault, and another Bot's Memory stay unreadable.
 
-| Lookup | In a Group | In a Chat |
+| Lookup | In a Group or Board | In a Chat |
 | --- | --- | --- |
 | With search words, a Thread, or an author | Matching Messages from that Thread or any Thread | Matching Messages of that Chat |
-| With no search words, no Thread, and no author | The Group's recent Threads, most recently active first | The Chat's recent Messages |
+| With no search words, no Thread, and no author | The Group's or Board's recent Threads, most recently active first | The Chat's recent Messages |
 
-A Group call rechecks that the Acting User still reads the Group. After that User is removed, the call reads nothing and fails closed.
+A Group or Board call rechecks that the Acting User still reads that Group or Board. After that User is removed, the call reads nothing and fails closed.
 
 A read stops at the Messages the record held when its Run started. Messages recorded later stay outside the Run's view.
 
@@ -211,6 +228,8 @@ The Bot then writes a draft skill: when to use it, what it needs, its steps, how
 
 After a task with several steps, a User can ask the Bot to save the process as a skill; it becomes a draft the same way. On a Bot shared with other Users, a draft caused by one of them waits for the owner.
 
+Skills are how a Bot drives specialist tools and coding agents on its Computer, such as `pi` or Codex. Domain workflows—including git worktree isolation, session resumption, and verification loops—live in Skills rather than fixed Kernel tools.
+
 ## The screen
 
 A Bot on a worker-backed Hosted Computer has a screen of its own, and the built-in `screenshot` and `screen_act` tools work it. `screenshot` returns a picture; `screen_act` batches click, type, key, scroll, and wait actions in order. A Bot types text its keyboard map cannot produce and presses one key or a chord.
@@ -223,11 +242,11 @@ A Bot can ask its Acting User to take control with `request_takeover`, naming th
 
 ## Messages to other Bots
 
-In a Group, a Bot MAY send an ordinary addressed Message to another Bot member through its run token's Message endpoint. The Space queues the target Bot for the same Acting User.
+In a Group or Board Thread, a Bot MAY send an ordinary addressed Message to another Bot member through its run token's Message endpoint. The Space queues the target Bot for the same Acting User.
 
 The source Bot MAY then end its stage silently; the Space does not stop the source Run for it.
 
-The send is available only in a Group. It can address the source Bot, but not a Bot outside the Group or a User. The chain it forms follows the limits [Board](../board/product.md#handoffs) states.
+The send is available in a Group or Board Thread. It can address the source Bot, but not a Bot outside that Group or Board, or a User. The chain it forms follows the limits [Board](../board/product.md#handoffs) states.
 
 A Bot's screen belongs to its Computer, not to the User: another Bot on the same Computer shares its machine user and can reach its display. The Computer is the security boundary; the screen card governs the actions the record shows, not the machine user's reach.
 
@@ -287,11 +306,13 @@ A run that waits for a User's screen control or Control request answer is waitin
 
 When work fails, the Bot says so as a Message, and the work is done.
 
-A Bot asks for information, a decision, or an approval in the Chat or Group where the request was made.
+A Bot asks for information, a decision, or an approval in the Chat, Group, or Board Thread where the request was made.
 
 ## Subagents
 
-A Bot MAY spawn a Subagent from a Run in a Chat or Group Thread. A Board Task Run does not spawn one: its Task would settle before the Subagent finished. A Subagent is a child session the Bot delegates to; it works in the background while the Chat stays responsive.
+A Bot MAY spawn a Subagent from a Run in a Chat, a Group Thread, or a Board Task Thread. A Subagent is a child session the Bot delegates to; it works concurrently in an isolated context while keeping the parent Conversation calm and responsive.
+
+When a Board Task Run spawns a Subagent, the Task stays `claimed` until all of its Subagents finish and deliver their results to the parent Run. Stopping or canceling that Task stops its active Subagents.
 
 A Subagent acts for the same Bot and Acting User and inherits their authority. It has no identity, Chat, Memory, or roster entry of its own, and the User does not talk to it. The parent Bot is the only voice the User hears.
 
@@ -299,17 +320,17 @@ A Subagent works in an isolated context: it starts with only the delegated reque
 
 The parent Bot MAY continue a Subagent with `subagent_send`. The follow-up joins the Subagent's next turn; a working Subagent finishes its current Run first. The Subagent reads its earlier answers, so a follow-up continues the same work without handing it the Chat.
 
-It MAY read a File the Chat or Group holds. It cannot post a Message, File, or Page, hand work to another Bot, ask the User, request Screen control, write Memory or Automations, manage Bots, or use the screen tools. It writes deliverables to the shared Workspace and names their paths in its answer.
+It MAY read a File the Chat, Group, or Board holds. It cannot post a Message, File, or Page, hand work to another Bot, ask the User, request Screen control, write Memory or Automations, manage Bots, or use the screen tools. It writes deliverables to the shared Workspace and names their paths in its answer.
 
 A Subagent's answer is returned to the parent Bot, never posted to the Chat. A finished Subagent wakes the parent once.
 
-When several finish before the parent's next turn, the parent reads them together. The parent decides what, if anything, the User sees. The Subagent's Run is an [Unattended Run](../../CONTEXT.md), so its Approval expires after the unattended-request period.
+When several finish before the parent's next turn, the parent reads them together, and the parent decides what the User sees. A Chat or Group Subagent Run is an [Unattended Run](../../CONTEXT.md), so its Approval expires after the unattended-request period; a Board Task Subagent follows the Board Task's no-unattended-expiry rule.
 
 A Bot MAY run up to 4 Subagents at once. A spawn over the limit waits in the queue. A Subagent MUST NOT spawn another.
 
-A Subagent Run has a 30-minute wall-clock limit and a 100-Action limit, whichever is stricter than the Space's global Run limits. A Chat or Group MAY wake its parent automatically up to 8 times between two User Messages; after that, a finished Subagent waits for the User's next Message.
+A Subagent Run has a 30-minute wall-clock limit and a 100-Action limit, whichever is stricter than the Space's global Run limits. A Chat, Group, or Board Task Thread MAY deliver Subagent results automatically up to 8 times between two User Messages, or per Task Run until a User Message resets the count.
 
-Stop on the Chat stops the main Run only. The parent Bot MAY stop one Subagent; the Subagent's Run ends and the Chat stays responsive.
+Stop on a Chat or Group stops the main Run only; stopping or canceling a Board Task stops its active Subagents. The parent Bot MAY stop one Subagent; the Subagent's Run ends and the parent stays responsive.
 
 ## Plan
 
@@ -356,7 +377,7 @@ Every other MCP tool asks until the User allows it for good. An Always allow cov
 
 On a Local Computer, a skill's script asks before its first run for the Acting User and that script, whatever Bot runs it.
 
-In a Chat, only the User the Bot acts for answers the approval. In a Group, any User with `Post` or `Manage` can answer, and Allow covers one action. An Always allow also covers later actions of that kind in a Chat.
+In a Chat, only the User the Bot acts for answers the approval. In a Group or Board, any User with `Post` or `Manage` can answer, and Allow covers one action. An Always allow also covers later actions of that kind in a Chat.
 
 A folder grant is the owner's: a User the Bot is shared with allows one action at a time, and only the owner makes the lasting grant it asks about.
 
@@ -388,15 +409,17 @@ A User MAY choose Auto review. The Space then asks the configured review Model w
 
 A review that allows the call runs it and writes no card. A review that asks, fails, times out, or cannot reach a Space Model keeps the card.
 
-Auto review considers an MCP write no lasting Allow covers and a Space management write in an Unattended Run. It MUST NOT allow the first use of a Local Computer, app control, a folder Grant, deleting a Bot, changing a Bot's instructions, changing a Group grant, or adding or removing a human in a Group. Those always ask.
+Auto review considers an MCP write no lasting Allow covers and a Space management write in an Unattended Run or a tainted Run.
+
+Auto review MUST NOT allow the first use of a Local Computer, app control, a folder Grant, deleting a Bot or Board, or changing a Bot's instructions. It also MUST NOT allow changing a Group or Board Grant, or adding or removing a User on a Group or Board; those always ask.
 
 Auto review with no configured review Model MUST behave as Standard.
 
-A Run is tainted once it reads text it did not write. That covers external tool output (server tools, shell, file reads, skill scripts, screen or app snapshots), Subagent deliveries or detail reads, Canvas reads, Group history reads, and another person's Message in a Group.
+A Run is tainted once it reads external untrusted text: external MCP server tool answers, shell output, file reads, skill scripts, screen or app snapshots, or Subagent deliveries carrying them. Because a Space is a trusted circle of Members, reading another Space Member's Message, Group history, or Canvas in a Group or Board does not taint the Run.
 
 The record rebuilds the taint, so a restart never launders a tainted Run.
 
-A tainted Run MUST have a Standing Work creation or update approved before it runs, in every approval mode. Under Auto review or Minimal prompts a configured review Model judges it in every Run, and an allow runs it; any other answer keeps a card.
+A tainted Run MUST have an Automation creation or update or a Space management write approved before it runs, in every approval mode. Under Auto review or Minimal prompts a configured review Model judges routine ones, and an allow runs them; any other answer keeps a card.
 
 Standard, and any mode without a usable review Model, MUST raise a Review card for the User. Standard asks the User even when a review Model is configured.
 
@@ -404,13 +427,13 @@ A tainted Run's memory write MUST be reviewed under Auto review with a configure
 
 A tainted Run's MCP call no lasting Allow covers MUST be reviewed under Auto review. Under Minimal prompts, it reaches a configured review Model only in an attended private Chat: an allow runs it, and any other answer keeps a card.
 
-Under Minimal prompts, in a Group or an unattended Run, that tainted MCP write MUST keep its human card and MUST NOT reach a review Model. Minimal prompts never turns a mandatory first-call confirmation into an automatic allow.
+Under Minimal prompts, in a Group, a Board, or an unattended Run, that tainted MCP write MUST keep its human card and MUST NOT reach a review Model. Minimal prompts never turns a mandatory first-call confirmation into an automatic allow.
 
 The review MUST read only the User's original Message, the Bot's name and role, and the call's scrubbed arguments. It MUST NOT read a tool result, a file, or another Message.
 
 Credential-like free text in the arguments MUST be masked before the review reads it: an authorization header's value, a URL's embedded user and password, a private-key block, and a high-confidence API-key prefix. The request MUST wrap the User's Message in a boundary the Message cannot forge.
 
-An Automation review reads the Standing Work's User-authored prompt as the original request. A deleted Standing Work whose creator cannot be verified MUST fail closed.
+An Automation review reads the Automation's User-authored prompt as the original request. A deleted Automation whose creator cannot be verified MUST fail closed.
 
 A review that asks about a durable write MUST raise a Review card. Allow runs that one write, and Deny records the refusal as its result.
 
@@ -420,15 +443,15 @@ A Deny rejects that one action. The Bot receives a result saying the User denied
 
 A later call in the same run that repeats the denied action is refused without asking again.
 
-A request from a run a User's Message started has no time limit. By default, a request from a run no User started expires after 30 minutes; the Space's Operator sets the period in the Space's configuration. A Board Task's Question, Approval, or Credential request has no unattended-request expiry.
+A request from a run a User's Message started has no time limit. By default, a request from a run no User started expires after 30 minutes; the Space's Operator sets the period in the Space's configuration. A Board Task's Question, Approval (including a child Subagent's Approval), or Credential request has no unattended-request expiry.
 
 The Bot does not run an expired action. It receives `expired` as that tool call's result, and the run continues. The Bot says that the action expired.
 
-A request also ends when the User leaves the Chat or Group, the Computer is revoked, or the run is cancelled.
+A request also ends when the User leaves the Chat, Group, or Board, the Computer is revoked, or the run is cancelled.
 
 ## Questions
 
-A Bot MAY ask a Question within a Run. The Bot writes one Message with a `question` Card in the Chat or Group where the Run works.
+A Bot MAY ask a Question within a Run. The Bot writes one Message with a `question` Card in the Chat, Group, or Board Thread where the Run works.
 
 | Part | Rule |
 | --- | --- |
@@ -436,7 +459,7 @@ A Bot MAY ask a Question within a Run. The Bot writes one Message with a `questi
 | Options | Optional; two through six choices |
 | Supporting text | Optional |
 
-In a Chat, only the Acting User MAY answer. In a Group, any User with `Post` or `Manage` MAY answer. An answer becomes one User Message in that Chat or Group.
+In a Chat, only the Acting User MAY answer. In a Group or Board, any User with `Post` or `Manage` MAY answer. An answer becomes one User Message in that Chat, Group, or Board Thread.
 
 | Answer | What the Message carries |
 | --- | --- |
@@ -448,7 +471,7 @@ The Card's Send control submits the same answer.
 
 Skip answers `skipped` and writes no Message.
 
-In a Chat, a new Message from the Acting User also answers the open Question instead of queuing a new Run. In a Group, a Message from any User who can answer also settles it.
+In a Chat, a new Message from the Acting User also answers the open Question instead of queuing a new Run. In a Group or Board Thread, a Message from any User who can answer also settles it.
 
 The answer is recorded even when the Run cannot resume; the resumed Run then fails and says why.
 
@@ -488,7 +511,7 @@ Minimal prompts skips the first use of a Local Computer and of a skill's script 
 
 It never skips the first use of an app or app control, a folder grant, or an Ask rule the User wrote. It keeps the other boundaries and every management write in a Run no User started.
 
-A Group or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its Standing Work creation or update and an MCP write no lasting Allow covers.
+A Group, Board, or unattended Run keeps its first use and first MCP write, and a tainted Run keeps its Automation, Space management, and uncovered MCP writes reviewed.
 
 ## Credentials
 
@@ -512,9 +535,9 @@ The secret values go to the Vault and never appear in the Chat, the record, or w
 
 The owner deletes a Bot. Its Chats, its memory, and its details go with it. Its screen sessions end.
 
-Its Messages in Groups stay, showing the Bot's name as deleted. Files the Bot left on its Computer stay where they are.
+Its Messages in Groups and Boards stay, showing the Bot's name as deleted. Files the Bot left on its Computer stay where they are.
 
-Deletion stops the Bot's queued, running, and waiting Runs and ends their Approval requests. Pages authored by the Bot for its owner are deleted and their shares revoked; Pages another User owns through the shared Bot are archived read-only and keep their access. Files in its private Chats become invisible; Files in Groups stay with the Group.
+Deletion stops the Bot's queued, running, and waiting Runs and ends their Approval requests. Pages authored by the Bot for its owner are deleted and unshared; Pages another User owns through the shared Bot become archived read-only and keep their access. Files in private Chats turn invisible; Group and Board Files stay there.
 
 ## Automations
 
@@ -599,7 +622,7 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 
 | A copy carries | A copy leaves behind |
 | --- | --- |
-| Name and picture | Its `note`, `user`, and `group` entries |
+| Name and picture | Its `note`, `user`, `group`, and `board` entries |
 | The Bot's instructions and `owner` Guidelines that still apply | Its Chats |
 | The skills the Bot itself wrote | Its Computer and credentials |
 | | Its Automations |
@@ -607,7 +630,10 @@ The owner shares a Bot as a template: a link that admits any User of the Space t
 ## Gaps
 
 - Cancelling an approval is not yet available.
-- A management tool does not attach Skills or MCP servers or name a Board; the owner changes those directly.
+- A management tool does not yet manage or route to Boards (`space_list_boards`, `space_read_board`, `space_create_board`, `space_update_board`, `space_delete_board`, `space_route_to_board`), attach Skills, or attach MCP servers.
+- Board-scoped Memory (`board`) is not yet implemented; only `owner`, `user`, and `group` scopes exist today.
+- Board Task Runs do not yet allow spawning Subagents; Task settlement currently requires no active child lane.
+- Space-internal Member Messages, Group history, and Canvas reads currently still taint a Run; narrowing taint strictly to external untrusted inputs is not yet implemented.
 - The Bot's details panel does not show approvals yet.
 - An independent reviewer of approvals is not yet specified.
 - A template shared across Spaces is not yet specified.

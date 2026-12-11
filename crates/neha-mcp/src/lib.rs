@@ -15,4 +15,4 @@ pub mod skills;
 pub mod stdio;
 pub mod telemetry;
 
-pub use net::SecurityPolicy;
+pub use net::{OutboundAllowEntry, SecurityPolicy};

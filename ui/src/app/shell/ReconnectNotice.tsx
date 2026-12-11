@@ -24,7 +24,7 @@ export default function ReconnectNotice(props: { commands: Commands }) {
   }
 
   function wait(): void {
-    if (timer !== null) return;
+    if (visible() || timer !== null) return;
     timer = window.setTimeout(() => {
       timer = null;
       setVisible(true);
@@ -41,6 +41,7 @@ export default function ReconnectNotice(props: { commands: Commands }) {
       commands.onConnectionState = onConnectionState;
       // The page may mount while the connection is already down.
       if (!commands.isConnected()) wait();
+      else hide();
       return () => {
         clearTimer();
         if (commands.onConnectionState === onConnectionState) commands.onConnectionState = null;

@@ -679,7 +679,6 @@ impl PlanState {
 /// One entry of a plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
-#[serde(deny_unknown_fields)]
 pub struct PlanEntry {
     /// The line's title, as the Bot wrote it.
     pub title: String,

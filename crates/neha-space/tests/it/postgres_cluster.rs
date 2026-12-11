@@ -660,7 +660,6 @@ async fn a_cold_space_keeps_its_due_wakeup_for_the_elected_scanner() {
     pg_test::expire_pod_for_test(&fixture.pool, pod)
         .await
         .unwrap();
-    let second = fixture.second().await;
     let _scanner_serial = SCANNER_TEST_LOCK.lock().await;
     let mut scanner = pg_test::try_wake_scanner_lock(&fixture.pool)
         .await
@@ -671,6 +670,19 @@ async fn a_cold_space_keeps_its_due_wakeup_for_the_elected_scanner() {
         .unwrap();
     scanner.commit().await.unwrap();
     assert_eq!(due_spaces, vec![fixture.space]);
+
+    // Once a live successor claims the Space, the scanner skips it instead of
+    // spamming wake requests to an already-owned Space.
+    let second = fixture.second().await;
+    let mut scanner = pg_test::try_wake_scanner_lock(&fixture.pool)
+        .await
+        .unwrap()
+        .unwrap();
+    let due_while_owned = pg_test::due_wakeups_in(&mut scanner, &[fixture.space])
+        .await
+        .unwrap();
+    scanner.commit().await.unwrap();
+    assert!(due_while_owned.is_empty());
     server_test::wake_runtime_for_test(&second);
 }
 
@@ -778,6 +790,17 @@ async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
     pg_test::expire_pod_for_test(&pool, pod).await.unwrap();
     drop(first);
 
+    let _scanner_serial = SCANNER_TEST_LOCK.lock().await;
+    let mut scanner = pg_test::try_wake_scanner_lock(&pool)
+        .await
+        .unwrap()
+        .unwrap();
+    let due_spaces = pg_test::due_wakeups_in(&mut scanner, &[space])
+        .await
+        .unwrap();
+    scanner.commit().await.unwrap();
+    assert_eq!(due_spaces, vec![space]);
+
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let second = Arc::new(
         server_test::open_postgres_with_clock(
@@ -790,16 +813,15 @@ async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
         .await
         .unwrap(),
     );
-    let _scanner_serial = SCANNER_TEST_LOCK.lock().await;
     let mut scanner = pg_test::try_wake_scanner_lock(&pool)
         .await
         .unwrap()
         .unwrap();
-    let due_spaces = pg_test::due_wakeups_in(&mut scanner, &[space])
+    let due_while_owned = pg_test::due_wakeups_in(&mut scanner, &[space])
         .await
         .unwrap();
     scanner.commit().await.unwrap();
-    assert_eq!(due_spaces, vec![space]);
+    assert!(due_while_owned.is_empty());
 
     let standing = server_test::spawn_standing_for_test(Arc::clone(&second))
         .await

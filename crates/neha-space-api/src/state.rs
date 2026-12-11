@@ -1538,7 +1538,6 @@ impl QuestionView {
 /// A Standing Work item as a client reads it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
-#[serde(deny_unknown_fields)]
 pub struct StandingWorkView {
     /// The Standing Work identifier.
     pub work: Id,
@@ -1594,7 +1593,6 @@ pub struct StandingWorkView {
 /// One Standing Work occurrence in history.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
-#[serde(deny_unknown_fields)]
 pub struct StandingWorkFireView {
     /// The original scheduled instant.
     pub scheduled_at: Timestamp,

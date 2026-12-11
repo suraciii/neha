@@ -100,5 +100,10 @@ impl Stop {
                 std::process::exit(130);
             }
         }
+
+        // Never return normally if the signal stream closed or failed: callers
+        // race this future against graceful shutdown in `tokio::select!`, and
+        // returning would cancel shutdown instead of letting it finish.
+        std::future::pending::<()>().await;
     }
 }

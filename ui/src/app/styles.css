@@ -3,16 +3,17 @@
 @import "./shell/shell.css";
 
 @layer shell {
-  /* The reconnect notice floats above the page but under every dialog: it is
-     polite news, not a surface that interrupts what the User opened. */
+  /* The reconnect notice floats below the page header and under every dialog:
+     it is polite news that clears header controls and the bottom composer, and
+     never interrupts what the User opened. */
   .reconnect-notice {
     position: fixed;
-    bottom: calc(20px + var(--safe-bottom));
+    top: calc(var(--h-head-page) + var(--sp-3) + var(--safe-top));
     left: 50%;
     z-index: var(--z-overlay);
     transform: translateX(-50%);
     max-width: calc(100vw - 2 * var(--sp-4));
-    padding: 10px var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
     border: 1px solid var(--attention-line);
     border-radius: var(--r-md);
     background: var(--raised);

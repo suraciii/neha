@@ -244,11 +244,13 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         // A Hosted single-Space deployment drains for one Model attempt. A
         // user who presses Ctrl-C again during that wait means "stop now":
         // exit 130 at once instead of making them wait the drain out.
-        tracing::info!(
-            target: "neha::space",
-            event = "space.stop.force_hint",
-            "press Ctrl-C again to stop without waiting for the drain"
-        );
+        if reason == signals::StopReason::CtrlC {
+            tracing::info!(
+                target: "neha::space",
+                event = "space.stop.force_hint",
+                "press Ctrl-C again to stop without waiting for the drain"
+            );
+        }
         tokio::select! {
             _ = stop.force_on_second_interrupt() => {}
             () = running.shutdown() => {}

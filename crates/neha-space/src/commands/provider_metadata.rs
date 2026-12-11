@@ -581,7 +581,8 @@ async fn discover_for_plan(
     } else {
         std::time::Duration::from_secs(15)
     };
-    match discover_models_with_timeout(base_url, api_key, protocol, security, timeout).await {
+    match discover_models_with_timeout(base_url, api_key, protocol, security.clone(), timeout).await
+    {
         Ok(models) => Ok((models, None)),
         Err(DiscoveryError::HttpStatus(404))
             if preview
@@ -733,7 +734,7 @@ async fn vendor_plan(
             &base_url,
             &input.api_key,
             protocol,
-            context.config.policy.security,
+            context.config.policy.security.clone(),
             input.preview,
         )
         .await
@@ -848,7 +849,7 @@ async fn custom_plan(
             &input.base_url,
             &input.api_key,
             input.protocol,
-            context.config.policy.security,
+            context.config.policy.security.clone(),
             input.preview,
         )
         .await
@@ -1346,7 +1347,7 @@ pub(super) async fn provider_refresh(
                 &view.base_url,
                 &api_key,
                 protocol,
-                context.config.policy.security,
+                context.config.policy.security.clone(),
             )
             .await
             .map_err(discovery_error)?;
@@ -2009,7 +2010,7 @@ pub(super) async fn edit_provider_models(
                 &provider.base_url,
                 &key,
                 protocol,
-                context.config.policy.security,
+                context.config.policy.security.clone(),
             )
             .await
             .ok(),
@@ -2460,7 +2461,7 @@ async fn discovered_base(
         &provider.base_url,
         &api_key,
         protocol,
-        context.config.policy.security,
+        context.config.policy.security.clone(),
     )
     .await
     .ok()?
@@ -2794,7 +2795,7 @@ pub(super) async fn provider_test(
         &base_url,
         &api_key,
         protocol,
-        context.config.policy.security,
+        context.config.policy.security.clone(),
         std::time::Duration::from_secs(10),
     )
     .await;
@@ -2818,7 +2819,7 @@ pub(super) async fn provider_test(
                     &suggested,
                     &api_key,
                     protocol,
-                    context.config.policy.security,
+                    context.config.policy.security.clone(),
                     std::time::Duration::from_secs(10),
                 )
                 .await;

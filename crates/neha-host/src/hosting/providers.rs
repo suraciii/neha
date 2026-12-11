@@ -7,7 +7,6 @@ use neha::id::Id;
 use neha::time::Timestamp;
 
 use neha_space::model::{discover_models, discover_models_with_timeout};
-use neha_space::net::destination_is_allowed;
 
 use super::seam::{DeploymentCatalog, ResolvedDeploymentModel};
 use super::store::{
@@ -37,22 +36,18 @@ impl ControlPlane {
                 "invalid Deployment Provider base_url {base_url:?}; provide an http or https URL"
             ))
         })?;
-        let Some(host) = parsed.host_str() else {
+        if parsed.host_str().is_none() {
             return Err(HostingError::Message(format!(
                 "invalid Deployment Provider base_url {base_url:?}; provide an http or https URL"
             )));
-        };
+        }
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(HostingError::Message(format!(
                 "invalid Deployment Provider base_url {base_url:?}; provide an http or https URL"
             )));
         }
-        if !self.policy.security.allow_private_endpoints && !destination_is_allowed(host, false) {
-            return Err(HostingError::Message(
-                "Deployment Provider base_url cannot target private or loopback network addresses"
-                    .to_owned(),
-            ));
-        }
+        // Deployment Providers are Operator-configured infrastructure, so they
+        // are exempt from the tenant private-endpoint egress restriction.
         Ok(())
     }
 
@@ -274,10 +269,14 @@ impl ControlPlane {
                 .unwrap_or_else(|| base_url.clone());
 
             let models = if discover {
-                let mut discovered =
-                    discover_models(&base_url, &request.api_key, protocol, self.policy.security)
-                        .await
-                        .map_err(|error| HostingError::Message(error.to_string()))?;
+                let mut discovered = discover_models(
+                    &base_url,
+                    &request.api_key,
+                    protocol,
+                    self.policy.security.trusted_operator(),
+                )
+                .await
+                .map_err(|error| HostingError::Message(error.to_string()))?;
                 if let Some(selected) = selected_models.as_deref() {
                     if selected.is_empty() {
                         return Err(HostingError::Message(
@@ -505,7 +504,7 @@ impl ControlPlane {
             &base_url,
             api_key.trim(),
             protocol,
-            self.policy.security,
+            self.policy.security.trusted_operator(),
             std::time::Duration::from_secs(10),
         )
         .await

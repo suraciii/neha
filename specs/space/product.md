@@ -75,10 +75,16 @@ The deployment's resolved security policy decides which endpoint classes its Spa
 | --- | --- | --- | --- |
 | Email required | No | Yes | Yes |
 | `stdio` MCP | Allowed | Allowed only outside containers and Cluster | Refused |
-| Private endpoints | Allowed | Allowed (configurable via `NEHA_ALLOW_PRIVATE_ENDPOINTS`) | Refused by default (configurable via `NEHA_ALLOW_PRIVATE_ENDPOINTS`) |
+| Private endpoints | Allowed | Allowed (configurable via `NEHA_ALLOW_PRIVATE_ENDPOINTS`, `NEHA_OUTBOUND_ALLOWLIST`, or `NEHA_OUTBOUND_PROXY`) | Refused by default for Space endpoints (configurable via `NEHA_ALLOW_PRIVATE_ENDPOINTS`, `NEHA_OUTBOUND_ALLOWLIST`, or `NEHA_OUTBOUND_PROXY`) |
 | Process master key | Refused | Refused | Refused |
 
-Where private endpoints are allowed, an Operator MAY tighten that policy. A Space MUST enforce the resolved policy for Provider, MCP, and Plugin-index requests, including redirects.
+Where private endpoints are allowed, an Operator MAY tighten that policy. A Space MUST enforce the resolved policy for tenant-configured Provider, MCP, and Plugin-index requests, including redirects. Operator-configured Deployment Providers are infrastructure endpoints and MUST NOT be blocked by the tenant private-endpoint restriction.
+
+When `NEHA_OUTBOUND_PROXY` is set, tenant outbound requests MUST route through that HTTP(S) proxy and delegate egress filtering to it. System-internal traffic MUST NOT route through `NEHA_OUTBOUND_PROXY`.
+
+When `NEHA_OUTBOUND_ALLOWLIST` is set without `NEHA_OUTBOUND_PROXY`, matching CIDRs, IPs, exact hostnames, and `*.suffix` hostnames MUST be permitted while other non-public addresses stay refused unless `NEHA_ALLOW_PRIVATE_ENDPOINTS=1` explicitly overrides private-endpoint filtering.
+
+A policy refusal MUST fail immediately without retry and MUST NOT expose resolved private IP addresses to Space Users.
 
 The Supervisor MUST bind each Worker to its Space's identifier and mount only that Space's Workspace.
 
@@ -114,7 +120,7 @@ Closing the desktop app's window keeps its Local Space running in the background
 
 A User joins a Space with a Space invitation. [Identity](../identity/product.md) covers Space invitations, Accounts, and sign-in; [Client](../client/product.md#settings) owns their Settings placement.
 
-A connected client shows the User's Bots, Chats, and Groups, the same on every client.
+A connected client shows the User's Bots, Chats, Groups, and Boards, the same on every client.
 
 ## Who can read the record
 
@@ -160,8 +166,8 @@ Every Run has a wall-clock limit and an Action limit. The Space's `[limits]` con
 | Wall-clock time | Subagent Run | 30 minutes |
 | Actions | Subagent Run | 100 |
 | Nested Subagents | Subagent | 1 |
-| Automatic Subagent wake-ups | Each User Message | 8 |
-| Consecutive automatic Handoffs | Each Group Thread | 8 |
+| Automatic Subagent wake-ups | Each User Message (or Board Task Run) | 8 |
+| Consecutive automatic Handoffs | Each Group or Board Thread | 8 |
 
 At either per-Run limit, the Run stops before its next Action. The source Conversation states which limit applied, the observed value, and the configured limit. Other Runs continue.
 
@@ -205,7 +211,7 @@ A Space decides whether to deliver each Notification. It applies the User's mute
 
    Leaving ends the Member's access and sessions at once, keeps authored history, cancels active and queued Runs before cleanup, and disposes of the Member's Bots, Automations, Vault entries, personal MCP credentials, and Computers. Shared Pages move to the Space Owner as read-only; Groups choose an in-Group successor. Rejoining requires a new Space invitation.
 
-- A shared Page keeps its People, Space, or Group audience after it moves to the Space Owner; only `read_only` changes. A Page another User owns through a shared Bot is archived read-only instead of being deleted with that Bot.
+- A shared Page keeps its People, Space, Group, or Board audience after it moves to the Space Owner; only `read_only` changes. A Page another User owns through a shared Bot is archived read-only instead of being deleted with that Bot.
 - Space-side cleanup is idempotent. If it cannot finish, the Host answers `503 cleanup_pending`; clients treat that as a successful leave.
 
   Cleanup retries when the Space opens and in the background. A new Space invitation returns `409 membership_cleanup_pending` until the previous cleanup finishes.

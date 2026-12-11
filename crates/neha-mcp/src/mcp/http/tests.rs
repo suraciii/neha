@@ -739,7 +739,7 @@ fn a_strict_policy_refuses_a_loopback_server_url() {
         ..Default::default()
     };
     assert!(matches!(
-        McpClient::new("http://127.0.0.1:8080/mcp", None, strict),
+        McpClient::new("http://127.0.0.1:8080/mcp", None, strict.clone()),
         Err(McpError::Protocol(_))
     ));
     assert!(McpClient::new("https://example.com/mcp", None, strict).is_ok());

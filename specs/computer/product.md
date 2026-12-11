@@ -139,7 +139,7 @@ A Computer Action in flight then fails or becomes unknown, as a lost channel doe
 
 A worker-backed Hosted Computer is asleep, starting, or awake. A Computer tool, Hosted Watcher check, Watch, or Wake wakes it; a purely textual Run does not. The owner MAY wake or stop it from the Computers list, and a Wake holds it awake without work for ten minutes.
 
-A worker-backed Hosted Computer with live Run Computer demand or a watched Screen cannot sleep. A Run that only chats or waits for an answer holds no demand, so the idle period MAY stop the Worker. A Space that keeps worker-backed Hosted Computers awake refuses Stop and offers none.
+A worker-backed Hosted Computer with live Run Computer demand, an active managed process session, or a watched Screen cannot sleep. A Run that only chats or waits for an answer holds no demand, so the idle period MAY stop the Worker. A Space that keeps worker-backed Hosted Computers awake refuses Stop and offers none.
 
 A Wake, a Watch that opens a Screen, a Hosted Watcher check, and the first Computer tool that needs a Worker pass [Billing admission](../billing/product.md#admission) before the Worker starts. A refusal states why and starts no Worker.
 
@@ -301,9 +301,21 @@ A new Local Computer starts with granted folders.
 
 A Bot delivers a file of its Workspace as a File on a Message it sends, and the File lives in the Space from then on. A Bot also takes a File of its conversation into its Workspace. [Message](../messaging/message/product.md#files) covers Files.
 
+## Long-running processes
+
+A Computer MAY run managed long-running processes and PTY sessions for a Bot under the same Workspace and access fence as `shell`. Examples include builds, dev servers, test suites, interactive CLIs, and coding agents such as `pi` or Codex.
+
+- Start a process or PTY session and read incremental output without flooding the Bot's context.
+- Send input or interrupt signals mid-flight to steer the session.
+- Stop its process tree cleanly and wake the Bot automatically when the session exits.
+
+Neha keeps this layer general-purpose and protocol-neutral; how a Bot drives any specific tool belongs in Skills. An active session keeps a worker-backed Hosted Computer awake, ends on Billing drain, channel disconnect, or explicit stop, and stops with its Run unless detached by an explicit background lifecycle.
+
 ## Credentials
 
 On a Local Computer, a Bot uses the machine's own logins: its browser sessions, its keys, and its configuration, as the user set them up.
+
+Under granted-folder isolation on a Local Computer, the machine's owner MAY explicitly bridge a specific installed CLI login directory (such as `~/.codex` or `~/.pi`) for a Bot without granting full access or exposing other protected paths.
 
 A Bot also gets a credential in one of these ways.
 
@@ -312,7 +324,7 @@ A Bot also gets a credential in one of these ways.
 | A `secret` Vault entry | The Space puts each secret value in an action's environment for a Bot that MAY use the entry, or in a file named by its variable for a `multiline` value, and the Bot's results are scrubbed of it |
 | Take control | The User signs in by taking control of the Computer, and the session stays on that Computer |
 
-A credential never appears in a Chat or a Group.
+A credential never appears in a Chat, Group, or Board.
 
 ## Revoking a Local Computer
 
@@ -322,6 +334,8 @@ The Computer record stays. It is shown offline, its Bots stay assigned and keep 
 
 ## Gaps
 
+- Managed long-running process and PTY sessions with incremental output reads, mid-flight input, and exit wakeup are not yet implemented; Bots currently rely on short-timeout `shell` commands and polling.
+- Explicit Local Computer bridging for a User's existing CLI login state (such as `~/.codex` or `~/.pi`) under granted-folder isolation is not yet implemented; Bots currently use Vault API keys or full access.
 - A process-local Hosted Computer has no on-demand stop; it is always awake.
 - Removing the last Bot from a Hosted Computer does not remove its Worker or Workspace root.
 - Saving a Workspace and restoring one are not yet specified.
