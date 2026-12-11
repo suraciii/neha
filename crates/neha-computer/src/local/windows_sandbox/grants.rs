@@ -413,6 +413,9 @@ pub(in crate::local) fn reconcile_read_grants(bot: &Path, current: &[String]) {
             if retained.contains(&path) {
                 continue;
             }
+            let Ok(sid) = parse_sid(&super::read_grant_sid(bot, &path)) else {
+                continue;
+            };
             let opened = super::OpenedPath {
                 path,
                 file: match windows_fs::reopen_security(&file) {
@@ -422,9 +425,6 @@ pub(in crate::local) fn reconcile_read_grants(bot: &Path, current: &[String]) {
                         continue;
                     }
                 },
-            };
-            let Ok(sid) = parse_sid(&super::read_grant_sid(bot, &path)) else {
-                continue;
             };
             let current_security = match super::read_security(&opened) {
                 Ok(snapshot) => snapshot,
