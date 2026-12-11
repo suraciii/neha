@@ -54,29 +54,6 @@
     color: var(--ink);
   }
 
-  .settings__back {
-    display: grid;
-    place-items: center;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    flex: none;
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
-  }
-
-  .settings__back:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .settings__back:active {
-    transform: translateY(1px);
-  }
-
   /* The list of sections beside the chosen one: quiet labels on the sheet's own
    white surface, divided from the pane by one hairline. */
 
@@ -179,10 +156,23 @@
     flex-basis: 100%;
   }
 
+  .settings-preferences__group {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
   .settings-preferences__group + .settings-preferences__group {
-    margin-top: var(--sp-6);
+    margin-top: var(--sp-5);
     padding-top: var(--sp-5);
     border-top: 1px solid var(--line);
+  }
+
+  .settings-preferences__group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
   }
 
   /* The Model section: one screen for the Space's Models. The section's head
@@ -258,11 +248,19 @@
     color: var(--ink);
     font-size: var(--text-md);
     text-align: start;
-    transition: border-color 140ms var(--ease-soft);
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
   .model-default:hover:not(:disabled) {
     border-color: var(--ink);
+    background: var(--ink-hover-soft);
+  }
+
+  .model-default:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .model-default:disabled {
@@ -419,7 +417,7 @@
     cursor: not-allowed;
   }
 
-  .model-picker__row:hover:not(:has(input:disabled)) {
+  .model-picker__row:hover:not(:has(input:disabled)):not(.is-active) {
     background: var(--ink-hover-soft);
   }
 
@@ -549,66 +547,6 @@
 
   .model-row.is-disabled .model-row__text {
     opacity: 0.55;
-  }
-
-  /* One monochrome switch replaces the old checkbox-and-word pair: the row
-     keeps its accessible name and the switch states its own value. */
-
-  .model-row__switch {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 32px;
-    min-height: 32px;
-    padding: 0 4px;
-    border: 0;
-    background: transparent;
-    cursor: pointer;
-  }
-
-  .model-row__switch-track {
-    position: relative;
-    display: block;
-    width: 34px;
-    height: 20px;
-    border: 1px solid var(--control-line);
-    border-radius: var(--r-pill);
-    background: var(--sunken);
-    transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft);
-  }
-
-  .model-row__switch-thumb {
-    position: absolute;
-    top: 1px;
-    left: 1px;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: var(--ink-4);
-    transition:
-      background-color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
-  }
-
-  .model-row__switch[aria-checked="true"] .model-row__switch-track {
-    border-color: var(--ink);
-    background: var(--ink);
-  }
-
-  .model-row__switch[aria-checked="true"] .model-row__switch-thumb {
-    background: var(--bg);
-    transform: translateX(14px);
-  }
-
-  .model-row__switch:hover:not(:disabled) .model-row__switch-track {
-    border-color: var(--ink-3);
-  }
-
-  .model-row__switch:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
   }
 
   .provider-card__actions {
@@ -877,12 +815,17 @@
     font-size: var(--text-sm);
     transition:
       background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
   .row-action:hover:not(:disabled) {
     background: var(--ink-hover-soft);
     color: var(--ink);
+  }
+
+  .row-action:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .row-action:disabled {
@@ -936,14 +879,7 @@
     font-weight: 600;
   }
 
-  /* One card, two ways in: standard segmented control for catalog vs custom. */
-
-  .provider-modes {
-    display: inline-flex;
-    min-width: 0;
-  }
-
-  /* One theme choice in the Appearance section: a row the whole label answers,
+  /* One choice row in Preferences: the whole label answers,
    with a native radio that follows the theme through `color-scheme`. */
 
   .settings-choice {
@@ -1256,23 +1192,6 @@
     .row-action {
       min-height: 40px;
     }
-    /* A thumb-sized target: the visible switch stays 34px wide, but the
-       control itself takes the 40px a finger needs. */
-    .model-row__switch {
-      min-width: 40px;
-      min-height: 40px;
-    }
-    .provider-mode {
-      min-height: 40px;
-    }
-    .settings__back {
-      width: 44px;
-      height: 44px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
-    }
     .settings__body {
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr);
@@ -1306,6 +1225,12 @@
     .settings__group-title {
       padding-inline: var(--sp-3);
     }
+    .settings-section > .settings-section__title:first-child,
+    .settings-section > .settings-section__title:first-child + .settings-section__meta {
+      margin-top: 0;
+      padding-bottom: 0;
+      border-bottom: 0;
+    }
     .settings-section__title {
       position: absolute;
       width: 1px;
@@ -1318,7 +1243,7 @@
       border: 0;
     }
     .settings .model-default {
-      min-height: 40px;
+      min-height: var(--h-ctl-lg);
       margin-inline-start: auto;
     }
     .model-picker__search {
@@ -1490,5 +1415,14 @@
   .provider-test__line {
     margin: 0;
     font-size: var(--text-sm);
+  }
+  /* The Vault summary's needs-attention count carries the one mark that says
+     it needs the User's eye; the entry count stays plain. */
+  .settings-vault__warning {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--attention);
+    font-weight: 500;
   }
 }

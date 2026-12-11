@@ -53,17 +53,13 @@ A client shows one Space at a time. The desktop app saves several Spaces on this
 
 A Local Space in `SingleOrigin` mode MAY serve exactly one external HTTPS origin through a TLS proxy its User runs. A `Subdomain` deployment serves its configured origin alone.
 
-The loopback origin is `http://neha-<hash>.localhost:<port>` and MUST stay served. The external origin is the canonical `https://<host>` that `--domain` or `NEHA_PUBLIC_URL` names, and it MUST differ from the loopback origin.
+The loopback origin MUST stay served. The external origin MUST differ from it and MUST NOT displace or redirect it: `Local Computer` pairing and the desktop app keep working on the loopback origin while the computer is offline.
 
-Both origins serve pages and APIs. A browser navigation to `127.0.0.1`, `localhost`, or `[::1]` redirects with `307` to the loopback origin, and any other `Host` is refused.
+Both origins serve pages and APIs, and a browser request from another site is refused. Each origin keeps its own sign-in: a cookie from one origin MUST NOT authenticate the other. Each origin also keeps its own passkeys.
 
-The external origin MUST NOT displace or redirect the loopback origin. `Local Computer` pairing and the desktop app's origin discovery keep working on the loopback origin while the computer is offline.
+Ordinary sign-out ends the Session of the browser that asked. Sign-out everywhere ends every Session of the Account, and a password change ends every other Session.
 
-Each origin sets its own browser cookie, and a cookie from one origin MUST NOT authenticate the other. Ordinary sign-out ends the Session of the browser that asked. Sign-out everywhere ends every Session of the Account, and a password change ends every other Session.
-
-A browser request whose `Origin` does not equal the request's resolved origin is refused with `403`. A passkey ceremony uses the host of the request's origin, so each origin keeps its own passkeys.
-
-[Identity](../identity/product.md#browser-connect) states the browser connect ceremony that signs a phone in from the external origin. [Client](../client/product.md#account) states the Settings entry that opens it.
+[Space design](design.md#dual-origin) owns the resolved origins, cookie names, redirects, and the passkey host rule. [Identity](../identity/product.md#browser-connect) states the browser connect ceremony that signs a phone in from the external origin. [Client](../client/product.md#account) states the Settings entry that opens it.
 
 ### A multi-Space deployment
 

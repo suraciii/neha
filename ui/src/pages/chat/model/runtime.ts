@@ -57,6 +57,7 @@ import type {
   VaultEntry,
   VaultList,
   VaultRequest,
+  VaultSubmission,
   VaultSubmitResult,
   SubagentListItem as WireSubagentListItem,
   SubagentStopResult as WireSubagentStopResult,
@@ -80,6 +81,7 @@ import {
   windowIsWatched,
 } from "@/shared/lib/push";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
+import type { CredentialSubmission } from "@/shared/lib/vault";
 import {
   type CustomProviderInput,
   customProviderArguments,
@@ -204,7 +206,14 @@ function isLibraryEvent(kind: string): boolean {
 }
 
 // The shell views the chat's route callbacks name.
-export type ChatView = "chats" | "bots" | "plugins" | "boards" | "all-tasks" | "automations";
+export type ChatView =
+  | "chats"
+  | "bots"
+  | "plugins"
+  | "boards"
+  | "all-tasks"
+  | "automations"
+  | "vault";
 
 // A route step the chat asks the shell to record. The chat only opens a Chat or
 // a Bot page, so it names those fields and no others.
@@ -467,6 +476,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // newer roster read answered while its own read failed.
   const [botsGeneration, setBotsGeneration] = createSignal(0);
   const [pageEvents, setPageEvents] = createSignal(0);
+  // A Vault write or grant: the Credential Cards and the Vault workspace read
+  // the entries again, wherever they are open.
+  const [vaultEvents, setVaultEvents] = createSignal(0);
   // How many Files the record reported. A Bot's Library re-reads when this
   // moves, so a File the Bot delivers while the Library is open appears
   // without polling; the open Chat keeps refreshing as it always did.
@@ -636,7 +648,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const approvalEvents = new Map<string, { seq: string; decided?: boolean; expired?: boolean }>();
   const requestEvents = new Map<
     string,
-    { seq: string; answer?: "saved" | "declined"; expired?: boolean }
+    {
+      seq: string;
+      answer?: "saved" | "declined" | "granted";
+      grantedEntry?: string;
+      expired?: boolean;
+    }
   >();
   // The Chat each Run this page heard about works in, from the events that name
   // both. A Run's end names no Chat, so the page remembers it here.
@@ -2414,6 +2431,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       setPageEvents((count) => count + 1);
       return;
     }
+    if (event.kind.startsWith("neha.vault.")) setVaultEvents((count) => count + 1);
     // A File arrived. The event still refreshes the open Chat below; the count
     // is what tells a Bot's Library that its Files changed.
     if (event.kind === "neha.file.added") setFileEvents((count) => count + 1);
@@ -3034,6 +3052,22 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       void refreshVault();
       return;
     }
+    if (event.kind === "neha.vault.request_granted") {
+      // A User granted a saved entry instead of filling one. The record event
+      // names the request, the Run it releases, and the entry it chose.
+      const data = event.data;
+      requestEvents.set(data.request, {
+        seq: event.seq,
+        answer: "granted",
+        grantedEntry: data.entry,
+      });
+      applyCredentialAnswer(data.request, "granted", data.run, event.seq, data.entry);
+      applyRequestEvents();
+      // A persistent grant changes the entries' Bots; a one-Run grant only
+      // the Run. Both keep the listing's last use current.
+      void refreshVault();
+      return;
+    }
     if (event.kind === "neha.vault.declined") {
       const request = typeof event.data.request === "string" ? event.data.request : null;
       if (request === null) return;
@@ -3061,9 +3095,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.vault.used") {
-      // A delivery is what the Settings row reports, so it refreshes the list
-      // while the dialog is open; a closed dialog reads the list when it opens.
-      if (settingsOpen()) void refreshVault();
+      // A delivery is what a row's last use reports, so Settings and the open
+      // workspace read the listing again; neither surface reads it on its own.
+      // The record callback runs outside tracking, so the route read is a
+      // deliberate current-value check rather than a reactive dependency.
+      if (settingsOpen() || untrack(() => view() === "vault")) void refreshVault();
       return;
     }
     if (chat && activeId() === chat) {
@@ -3162,6 +3198,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           if (event.answer) {
             card.saved = event.answer === "saved";
             card.declined = event.answer === "declined";
+            if (event.grantedEntry) card.granted_entry = event.grantedEntry;
           }
           if (event.expired) card.expired = true;
           card.seq = event.seq;
@@ -3365,9 +3402,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the request stops waiting, and the Run it held either works again or ends.
   function applyCredentialAnswer(
     request: string,
-    answer: "saved" | "declined",
+    answer: "saved" | "declined" | "granted",
     run?: string | null,
     seq?: string,
+    grantedEntry?: string | null,
   ) {
     const known = chatState.requests[request];
     answeredRequests.add(request);
@@ -3378,11 +3416,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (!card) return;
       card.saved = answer === "saved";
       card.declined = answer === "declined";
+      if (grantedEntry) card.granted_entry = grantedEntry;
       if (seq) card.seq = seq;
     });
     const held = run ?? known?.run ?? null;
     if (!held) return;
-    if (answer === "saved") {
+    if (answer !== "declined") {
       // The User answered, so the Run works again; the record writes the rest.
       if (isFollowing(held)) resumeRun(held);
       return;
@@ -3393,18 +3432,39 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (isFollowing(held)) clearFollowed();
   }
 
-  // Answers one credential request with the value the User typed. The value
+  // Answers one credential request with the values the User typed. A secret
   // leaves with the command and is never kept on this page.
-  async function saveCredential(request: VaultRequest, value: string) {
+  async function saveCredential(request: VaultRequest, submission: CredentialSubmission) {
     if (chatState.answering) return;
     const generation = runGeneration;
     updateChat({ answering: request.request });
     updateShell({ error: null });
     try {
-      const answer = await commands.command("vault_submit", {
-        request: request.request,
-        value,
-      });
+      // A single value saved for good keeps the shape every older Space
+      // understands. A schema-shaped field set, a one-off entry, or a reuse
+      // grant uses the scoped command, which an older Space refuses outright
+      // instead of saving the answer with the wrong scope.
+      const legacy =
+        submission.value !== undefined &&
+        submission.secrets === undefined &&
+        submission.values === undefined &&
+        !submission.ephemeral;
+      let answer: VaultSubmitResult;
+      if (legacy) {
+        answer = await commands.command("vault_submit", {
+          request: request.request,
+          value: submission.value ?? "",
+        });
+      } else {
+        const input: VaultSubmission = {
+          request: request.request,
+          ephemeral: submission.ephemeral,
+        };
+        if (submission.value !== undefined) input.value = submission.value;
+        if (submission.secrets !== undefined) input.secrets = submission.secrets;
+        if (submission.values !== undefined) input.values = submission.values;
+        answer = await commands.command("vault_submit_scoped", input);
+      }
       if (generation !== runGeneration) return;
       if (answer.status === "expired") {
         setChatState((draft) => {
@@ -3412,6 +3472,36 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         });
       } else {
         applyCredentialAnswer(answer.request, "saved", answer.run);
+        void refreshVault();
+      }
+    } catch (reason) {
+      if (generation === runGeneration) updateShell({ error: reason });
+    } finally {
+      if (generation === runGeneration) updateChat({ answering: null });
+    }
+  }
+
+  // Answers one credential request with a saved entry the User chose. A
+  // persistent grant also lets the Bot use that entry from now on.
+  async function grantCredential(request: VaultRequest, entry: string, persistent: boolean) {
+    if (chatState.answering) return;
+    const generation = runGeneration;
+    updateChat({ answering: request.request });
+    updateShell({ error: null });
+    try {
+      const input: VaultSubmission = {
+        request: request.request,
+        grant: { entry, persistent },
+        ephemeral: false,
+      };
+      const answer = await commands.command("vault_submit_scoped", input);
+      if (generation !== runGeneration) return;
+      if (answer.status === "expired") {
+        setChatState((draft) => {
+          delete draft.requests[answer.request];
+        });
+      } else {
+        applyCredentialAnswer(answer.request, "granted", answer.run, undefined, entry);
         void refreshVault();
       }
     } catch (reason) {
@@ -5373,6 +5463,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     focus,
     focusMessage,
     grantFolder,
+    grantCredential,
     grantReadFolder,
     groupProgress,
     groupStates,
@@ -5398,6 +5489,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     openBotPanel,
     pageBotId,
     pageEvents,
+    vaultEvents,
     fileEvents,
     panes: paneHandoff.panes,
     botsGeneration,

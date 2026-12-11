@@ -471,10 +471,6 @@ impl IdentityBackend for SqliteIdentity {
         Box::pin(self.create_delegated_account(issuer, subject, display_name, role))
     }
 
-    fn delegated_account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>> {
-        Box::pin(self.delegated_account_ids())
-    }
-
     fn delegated_subject(
         &self,
         account: Id,
@@ -622,12 +618,6 @@ pub mod test_support {
     /// Hashes a token the way the identity store does.
     pub fn digest(token: &str) -> [u8; 32] {
         super::digest(token)
-    }
-
-    /// Hashes a password with the identity store's parameters for fixtures
-    /// that seed a legacy account row directly.
-    pub fn password_hash(password: &str) -> String {
-        super::account::hash_password(password).expect("the test password hash")
     }
 
     /// The connection pool an identity test queries directly.

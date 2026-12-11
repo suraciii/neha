@@ -44,7 +44,7 @@ export interface ShellContext {
   downloadUpdateFromMenu?: () => Promise<any>;
   dropCatalogSpace?: (key: any) => Promise<any>;
   emitComputerState?: (controller: any, phase: any, message?: any) => any;
-  ensureLocalSpace?: (useLocalComputer: boolean, useIsolatedComputers?: boolean) => Promise<string>;
+  ensureLocalSpace?: (useLocalComputer: boolean) => Promise<string>;
   evictBeyondCap?: () => any;
   fail?: (error: any) => any;
   finishLocalComputerPairing?: (session: any, computer: any) => Promise<any>;
@@ -59,7 +59,6 @@ export interface ShellContext {
   installUpdateFromMenu?: () => Promise<any>;
   invalidateCleanup?: () => any;
   isExternalHttp?: (value: any) => any;
-  isolatedComputersWanted?: () => any;
   isTrustedPage?: (sender: any) => any;
   isUpdaterSender?: (event: any) => any;
   keyOf?: (sender: any) => any;
@@ -77,7 +76,7 @@ export interface ShellContext {
   navigationAllowed?: (spaceKey: any, value: any, viewRoot?: any) => any;
   navigationError?: (error: any) => any;
   notePage?: (entry: any, url: any) => any;
-  openLocalSpace?: (useLocalComputer: any, useIsolatedComputers?: boolean) => Promise<any>;
+  openLocalSpace?: (useLocalComputer?: any) => Promise<any>;
   openPicker?: (anchor: any, locale?: any) => Promise<any>;
   openReleaseNotesFromMenu?: () => Promise<any>;
   openRoot?: (value: any, url?: any, returnKey?: any) => Promise<any>;
@@ -103,8 +102,6 @@ export interface ShellContext {
   removeSpace?: (key: any) => Promise<any>;
   removeView?: (view: any) => any;
   renameSpace?: (key: any, label: any) => any;
-  reportSupervisorRegistrationFailed?: () => any;
-  reportSupervisorUnavailable?: () => any;
   requestIsLive?: (request: any) => any;
   requestTicket?: (origin: string, cookie: { name: string; value: string }, signal: AbortSignal) => Promise<string>;
   restartLocalSpace?: () => Promise<any>;
@@ -141,7 +138,6 @@ export interface ShellContext {
   startControllerDaemon?: (controller: any, spaceUrl: any) => any;
   startLocalComputer?: (controller: any, origin: string, cookie: { name: string; value: string }, signal: AbortSignal) => Promise<void>;
   startLocalComputerFromMenu?: (key: any) => any;
-  startLocalSupervisor?: () => Promise<any>;
   startSpace?: (useLocalComputer: boolean) => Promise<any>;
   stopAllLocalComputers?: (p0?: any) => any;
   stopAllLocalComputersFromMenu?: () => any;
@@ -159,6 +155,7 @@ export interface ShellContext {
   userDataDir?: () => any;
   wait?: (ms: any, signal: any) => any;
   waitForChildClose?: (child: any) => any;
+  waitForLocalSpaceTransitions?: () => Promise<any>;
   waitForLocalComputerApproval?: (session: any) => Promise<any>;
   watchForLocalLogin?: (origin: any) => any;
   watchTitle?: (entry: any) => any;
@@ -194,13 +191,13 @@ export interface ShellContext {
   desktopUpdater?: any;
   driverTask?: any;
   driverTasksRunning?: any;
-  isolatedSupervisorUnavailable?: any;
   lastCatalogSync?: any;
   launcherView?: any;
   localListening?: any;
   localOrigin?: any;
   localRecoveryTask?: any;
-  localSupervisor?: any;
+  localSpaceNeedsStart?: any;
+  localSpaceTransitionsPending?: () => any;
   localUrl?: any;
   mainWindow?: any;
   model?: any;

@@ -53,13 +53,14 @@ describe("the static style audit", () => {
   it("keeps every phone control on the 40px floor and the page circle at 44px", () => {
     const targets: Array<[string, string, string, string?]> = [
       ["shared/styles/primitives.css", ".page__back", "44px", "44px"],
+      ["shared/styles/primitives.css", ".dialog__close", "44px", "44px"],
+      ["shared/styles/primitives.css", ".icon-btn", "40px", "40px"],
+      ["shared/styles/primitives.css", ".locale-switch", "40px"],
       ["pages/chat/ui/BotPanel.css", ".bot-model__trigger", "40px"],
       ["pages/chat/ui/BotPanel.css", ".bot-model__row", "40px"],
       ["shared/styles/primitives.css", ".row__remove", "40px", "40px"],
-      ["pages/spaces/ui/SpacesMenu.css", ".spaces__close", "44px", "44px"],
       ["shared/ui/SpaceList/SpaceList.css", ".spacelist__action", "40px", "40px"],
       ["pages/library/ui/LibraryPage.css", ".package-detail__tool-toggle", "40px"],
-      ["pages/chat/ui/RunDetailsView.css", ".run-details__back", "44px", "44px"],
       ["pages/chat/ui/RunDetailsView.css", ".run-details__toggle", "40px"],
       ["pages/chat/ui/RunDetailsView.css", ".run-details__retry", "40px"],
       ["pages/chat/ui/RunDetailsView.css", ".run-details__page", "40px"],
@@ -116,14 +117,14 @@ describe("the static style audit", () => {
     expect(declValue(wrap, "flex-wrap")).toBe("wrap");
   });
 
-  it("gives the Model enable switch a 40px phone target", () => {
-    const target = findRules(".model-row__switch", {
-      path: "pages/settings/ui/SettingsDialog.css",
+  it("gives the shared switch a 40px phone target", () => {
+    const target = findRules(".switch", {
+      path: "shared/styles/primitives.css",
       media: "(max-width: 900px)",
     })[0];
-    if (!target) throw new Error("no narrow Model switch rule");
-    expect(declValue(target, "min-height")).toBe("40px");
-    expect(declValue(target, "min-width")).toBe("40px");
+    if (!target) throw new Error("no narrow switch rule");
+    expect(resolved(declValue(target, "min-height"))).toBe("40px");
+    expect(resolved(declValue(target, "min-width"))).toBe("40px");
   });
 
   it("keeps every phone field at 16px text", () => {

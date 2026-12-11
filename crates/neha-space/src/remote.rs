@@ -376,6 +376,12 @@ pub struct RemoteRuntime {
     /// The run replaces them before each action, so a Vault entry the User
     /// removes while the Bot works stops arriving at the next action.
     env: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// File credentials the next action writes into its sandbox.
+    ///
+    /// Like the environment entries, the run replaces the whole list before
+    /// each action: a multi-line Vault entry the User removes stops arriving
+    /// at the next one.
+    secret_files: Arc<std::sync::Mutex<Vec<(String, String)>>>,
     /// The picture the last action returned, until the loop takes it.
     ///
     /// One slot: the loop takes the picture right after the action that made
@@ -400,6 +406,7 @@ impl RemoteRuntime {
             once_grant: std::sync::Mutex::new(None),
             once_read_grant: std::sync::Mutex::new(None),
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
+            secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             picture: std::sync::Mutex::new(None),
         }
     }
@@ -470,6 +477,24 @@ impl RemoteRuntime {
     pub fn set_env(&self, env: Vec<(String, String)>) {
         if let Ok(mut slot) = self.env.lock() {
             *slot = env;
+        }
+    }
+
+    /// Sets the file credentials every shell action of this run can read.
+    #[must_use]
+    pub fn with_secret_files(mut self, secret_files: Vec<(String, String)>) -> Self {
+        self.secret_files = Arc::new(std::sync::Mutex::new(secret_files));
+        self
+    }
+
+    /// Replaces the file credentials for the next action on this runtime.
+    ///
+    /// Like [`set_env`](Self::set_env), the whole list is replaced: the
+    /// Computer writes these files for one action and removes them when it
+    /// ends.
+    pub fn set_secret_files(&self, secret_files: Vec<(String, String)>) {
+        if let Ok(mut slot) = self.secret_files.lock() {
+            *slot = secret_files;
         }
     }
 
@@ -563,6 +588,11 @@ impl RemoteRuntime {
                 Err(reason) => return ActionResult::failed(reason),
             };
             let env = self.env.lock().map(|env| env.clone()).unwrap_or_default();
+            let secret_files = self
+                .secret_files
+                .lock()
+                .map(|files| files.clone())
+                .unwrap_or_default();
             let answer = tokio::time::timeout(
                 self.timeout,
                 link.act_screen(
@@ -572,6 +602,7 @@ impl RemoteRuntime {
                     self.working_dir.as_deref(),
                     &access,
                     &env,
+                    &secret_files,
                     screen_generation,
                 ),
             )

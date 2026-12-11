@@ -9,7 +9,67 @@ use std::collections::HashMap;
 
 mod collect;
 
-pub(crate) use collect::connection as mcp_connection;
+/// Returns the value rows one Run's end deletes: its one-off entries.
+///
+/// The record's `RunFinished` drops the entries from the projection; the
+/// caller deletes the sealed rows in the same transaction, so a restart never
+/// leaves a value with no entry.
+pub(crate) fn ephemeral_vault_deletes(
+    state: crate::state::StateRef<'_>,
+    run: Id,
+) -> Vec<crate::store::VaultValueWrite> {
+    state.read().ok().map_or_else(Vec::new, |state| {
+        state
+            .ephemeral_vault_entries(run)
+            .into_iter()
+            .map(|entry| crate::store::VaultValueWrite::Delete { entry: entry.entry })
+            .collect()
+    })
+}
+
+/// Adds one finished Run's one-off value deletes to a commit's Vault writes.
+///
+/// The caller writes the `RunFinished` event, so it can never forget the rows:
+/// the store derives them from the event itself. A row a command already
+/// deletes in the same transaction is left alone.
+pub(crate) fn add_ephemeral_vault_deletes(
+    state: crate::state::StateRef<'_>,
+    run: Id,
+    writes: &mut Vec<crate::store::VaultValueWrite>,
+) {
+    for write in ephemeral_vault_deletes(state, run) {
+        let crate::store::VaultValueWrite::Delete { entry } = &write else {
+            continue;
+        };
+        if writes.iter().any(|known| {
+            matches!(known, crate::store::VaultValueWrite::Delete { entry: deleted } if deleted == entry)
+        }) {
+            continue;
+        }
+        writes.push(write);
+    }
+}
+
+/// Returns the plaintext secret fields one entry's sealed payload holds.
+///
+/// The scrubber must register each field's value, never the JSON envelope:
+/// the field bytes are what a command can print, and the envelope's keys and
+/// punctuation are not secret. `None` means the payload is not the shape the
+/// schema names, so a caller that guards output must fail closed instead of
+/// keeping unreadable bytes.
+#[must_use]
+pub(crate) fn scrub_field_values(
+    schema: Option<&VaultSchema>,
+    plaintext: &str,
+) -> Option<Vec<String>> {
+    let fields = decode_secret_values(schema, plaintext)?;
+    Some(
+        fields
+            .into_values()
+            .filter(|value| !value.is_empty())
+            .collect(),
+    )
+}
 #[cfg(test)]
 pub(crate) use neha_mcp::redact::{REDACTED, distinct_forms, percent_encoded, redaction_spans};
 pub(crate) use neha_mcp::redact::{
@@ -17,7 +77,10 @@ pub(crate) use neha_mcp::redact::{
 };
 
 use neha::id::Id;
-use neha::vault::{VaultBots, VaultKind, secret_variable};
+use neha::vault::{
+    VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable, decode_secret_values,
+    entry_variables,
+};
 use serde_json::{Value, json};
 
 use crate::secrets::{Secrets, SecretsError};
@@ -31,10 +94,13 @@ use crate::store::{Store, StoreError, StoredVaultValue};
 pub(super) struct SecretEnv {
     /// The entry's identifier, for the audit.
     pub(super) entry: Id,
-    /// The variable the value arrives under.
-    pub(super) variable: String,
-    /// The unsealed value.
-    pub(super) value: String,
+    /// The variables the single-line secrets arrive under, with their values.
+    pub(super) variables: Vec<(String, String)>,
+    /// The variables the `multiline` secrets arrive under, with the file
+    /// contents the Computer writes into its sandbox.
+    pub(super) files: Vec<(String, String)>,
+    /// The unsealed values, for the scrubber: no variable names.
+    pub(super) values: Vec<String>,
 }
 
 /// One Vault entry a delivery could not read.
@@ -99,6 +165,8 @@ pub(super) struct VaultValueRef {
 pub(super) struct VaultSelection {
     /// The variables the action's env adds, after the Space's own.
     pub(super) environment: Vec<(String, String)>,
+    /// The files the Computer writes into its sandbox before the action runs.
+    pub(super) secret_files: Vec<(String, String)>,
     /// The entries the audit names.
     pub(super) entries: Vec<Id>,
     /// The values the recorded result must not carry.
@@ -129,6 +197,11 @@ pub(super) struct VaultListEntry {
     label: String,
     hint: String,
     bots: VaultBots,
+    template: Option<VaultTemplate>,
+    schema: Option<VaultSchema>,
+    values: std::collections::BTreeMap<String, serde_json::Value>,
+    variables: Vec<VaultVariable>,
+    ephemeral_run: Option<Id>,
     pub(super) owner: Id,
     pub(super) sealed: Option<Id>,
     last_used: Option<ListedVaultUse>,
@@ -145,6 +218,10 @@ struct VaultListRequest {
     label: String,
     purpose: String,
     replace: Option<Id>,
+    template: Option<VaultTemplate>,
+    schema: Option<VaultSchema>,
+    defaults: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    granted_entry: Option<Id>,
     saved: bool,
     declined: bool,
     expired: bool,
@@ -169,6 +246,8 @@ pub(super) fn vault_listing(state: &State, viewer: Id, chat: Option<Id>) -> Vaul
     let entries = state
         .vault_entries_of(viewer)
         .into_iter()
+        // A one-off entry serves its Run and never joins the User's Vault.
+        .filter(|entry| entry.ephemeral_run.is_none())
         .map(|entry| {
             // The Bot's name comes from the same projection snapshot as the
             // use: a Bot the record no longer holds leaves the name null.
@@ -186,6 +265,14 @@ pub(super) fn vault_listing(state: &State, viewer: Id, chat: Option<Id>) -> Vaul
                 label: entry.label.clone(),
                 hint: entry.hint.clone(),
                 bots: entry.bots.clone(),
+                template: entry.template,
+                // A built-in template names its own schema: a reader that
+                // renders a form gets the resolved shape, not a name it would
+                // have to know how to expand.
+                schema: entry.entry_schema(),
+                values: entry.values.clone().unwrap_or_default(),
+                variables: entry.variables(),
+                ephemeral_run: entry.ephemeral_run,
                 owner: entry.owner,
                 sealed: entry.sealed,
                 last_used,
@@ -208,6 +295,10 @@ pub(super) fn vault_listing(state: &State, viewer: Id, chat: Option<Id>) -> Vaul
             label: request.label.clone(),
             purpose: request.purpose.clone(),
             replace: request.replace,
+            template: request.template,
+            schema: request.entry_schema(),
+            defaults: request.defaults.clone(),
+            granted_entry: request.granted_entry,
             saved: request.saved,
             declined: request.declined,
             expired: request.expired,
@@ -248,6 +339,7 @@ pub(super) async fn vault_list_json(
             entry.entry,
             entry.owner,
             entry.sealed,
+            entry.schema.as_ref(),
             &mut values,
         )
         .await;
@@ -266,6 +358,11 @@ pub(super) async fn vault_list_json(
             "label": entry.label,
             "hint": entry.hint,
             "bots": entry.bots,
+            "template": entry.template,
+            "schema": entry.schema,
+            "values": entry.values,
+            "variables": entry.variables,
+            "ephemeral_run": entry.ephemeral_run,
             "owner": entry.owner,
             "readable": readable,
             "last_used": last_used,
@@ -285,6 +382,10 @@ pub(super) async fn vault_list_json(
                 "label": request.label,
                 "purpose": request.purpose,
                 "replace": request.replace,
+                "template": request.template,
+                "schema": request.schema,
+                "defaults": request.defaults,
+                "granted_entry": request.granted_entry,
                 "saved": request.saved,
                 "declined": request.declined,
                 "expired": request.expired,
@@ -300,6 +401,7 @@ pub(super) async fn vault_list_json(
 ///
 /// The initial rows come from the listing's batch query. Only an entry whose
 /// projection changed while it was probed is queried again.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn vault_entry_readable(
     store: &Store,
     secrets: &Secrets,
@@ -307,10 +409,15 @@ pub(super) async fn vault_entry_readable(
     entry: Id,
     mut owner: Id,
     mut sealed: Option<Id>,
+    schema: Option<&VaultSchema>,
     values: &mut HashMap<Id, StoredVaultValue>,
 ) -> bool {
     for _ in 0..VAULT_DELIVERY_ATTEMPTS {
-        let readable = open_stored_vault_value(secrets, entry, owner, sealed, values).is_ok();
+        // An entry is readable only when its plaintext is the shape its schema
+        // names: a sealed row that opens to something else cannot serve a form
+        // or an action, so the listing says so too.
+        let readable = open_stored_vault_value(secrets, entry, owner, sealed, values)
+            .is_ok_and(|plaintext| decode_secret_values(schema, &plaintext).is_some());
         let current = state.read().ok().and_then(|state| {
             state
                 .vault_entry(entry)
@@ -372,11 +479,12 @@ fn current_vault_value(
     state: crate::state::StateRef<'_>,
     owner: Id,
     bot: Id,
+    run: Option<Id>,
     entry: Id,
 ) -> Result<Option<VaultValueRef>, ()> {
     let state = state.read().map_err(|_| ())?;
     Ok(state
-        .usable_vault_entries(owner, bot)
+        .usable_vault_entries(owner, bot, run)
         .into_iter()
         .find(|view| view.entry == entry)
         .map(|view| VaultValueRef {
@@ -393,12 +501,14 @@ fn current_vault_value(
 /// classified against a projection read after it: a removed entry or revoked Bot
 /// is unavailable, a stable missing or corrupt row is unreadable, and a healthy
 /// replacement re-reads only this entry before the bounded retry expires.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn read_selected_vault_value(
     store: &Store,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     owner: Id,
     bot: Id,
+    run: Option<Id>,
     selected: VaultValueRef,
     values: &mut HashMap<Id, StoredVaultValue>,
 ) -> Result<VaultRead, String> {
@@ -408,6 +518,7 @@ pub(super) async fn read_selected_vault_value(
         secrets,
         owner,
         bot,
+        run,
         selected,
         values,
         VAULT_DELIVERY_ATTEMPTS,
@@ -425,6 +536,7 @@ pub(super) async fn read_selected_vault_value_bounded(
     secrets: &Secrets,
     owner: Id,
     bot: Id,
+    run: Option<Id>,
     mut selected: VaultValueRef,
     values: &mut HashMap<Id, StoredVaultValue>,
     attempts: usize,
@@ -443,7 +555,7 @@ pub(super) async fn read_selected_vault_value_bounded(
             selected.sealed,
             values,
         );
-        let Some(current) = current_vault_value(state, owner, bot, selected.entry)
+        let Some(current) = current_vault_value(state, owner, bot, run, selected.entry)
             .map_err(|_| "the Space state is locked".to_owned())?
         else {
             return Ok(VaultRead::Unavailable);
@@ -467,8 +579,10 @@ pub(super) async fn read_selected_vault_value_bounded(
 
 /// Reads the Vault entries one Bot may use for one User into its actions' env.
 ///
-/// Only entries of kind `secret` have an exit in this build: each arrives under
-/// the variable its name derives. The selected rows are queried in one batch.
+/// Only entries of kind `secret` have an exit in this build: a single-line
+/// secret arrives under a variable, a `multiline` one under a variable the
+/// Computer turns into a sandbox file. The selected rows are queried in one
+/// batch.
 /// A value the Space cannot read is left out of this delivery: the other entries
 /// still arrive, and the action runs. The unreadable entries are named so a
 /// strict caller can refuse value-free; no value or failure text is returned. An
@@ -480,8 +594,9 @@ pub(super) async fn secret_environment(
     secrets: &Secrets,
     owner: Id,
     bot: Id,
+    run: Option<Id>,
 ) -> Result<(Vec<SecretEnv>, Vec<UnreadableSecret>), String> {
-    let entries = vault_secret_entries(state, owner, bot)?;
+    let entries = vault_secret_entries(state, owner, bot, run)?;
     let ids: Vec<Id> = entries.iter().map(|(selected, _)| selected.entry).collect();
     let mut values = store
         .vault_values_for(&ids)
@@ -489,19 +604,67 @@ pub(super) async fn secret_environment(
         .map_err(|error| format!("cannot read the Vault entries: {error}"))?;
     let mut environment = Vec::with_capacity(entries.len());
     let mut unreadable = Vec::new();
-    for (selected, name) in entries {
-        // A name the Vault accepted derives a variable: the name's alphabet
-        // and the reserved-name rule were checked before the entry was saved.
-        let variable = secret_variable(&name)
+    for (selected, view) in entries {
+        let name = view.name.clone();
+        let schema = view.entry_schema();
+        // A name the Vault accepted derives its variables: the name's
+        // alphabet and the reserved-name rule were checked before the entry
+        // was saved.
+        let variables = entry_variables(&name, schema.as_ref())
             .map_err(|error| format!("the Vault entry \"{name}\" cannot be delivered: {error}"))?;
-        match read_selected_vault_value(store, state, secrets, owner, bot, selected, &mut values)
-            .await?
+        match read_selected_vault_value(
+            store,
+            state,
+            secrets,
+            owner,
+            bot,
+            run,
+            selected,
+            &mut values,
+        )
+        .await?
         {
-            VaultRead::Value(value) => environment.push(SecretEnv {
-                entry: selected.entry,
-                variable,
-                value,
-            }),
+            VaultRead::Value(plaintext) => {
+                // The schema decides how the sealed bytes are read; a
+                // plaintext that is not the shape it names is unreadable,
+                // never a value to guess at.
+                let Some(fields) = decode_secret_values(schema.as_ref(), &plaintext) else {
+                    tracing::warn!(
+                        target: "neha::vault",
+                        event = "vault.fail",
+                        entry = %selected.entry,
+                        name = %name,
+                        "cannot decode a Vault entry's sealed values; leaving it out of the delivery"
+                    );
+                    unreadable.push(UnreadableSecret {
+                        entry: selected.entry,
+                        name,
+                        sealed: selected.sealed,
+                    });
+                    continue;
+                };
+                let mut delivery = SecretEnv {
+                    entry: selected.entry,
+                    variables: Vec::new(),
+                    files: Vec::new(),
+                    values: Vec::new(),
+                };
+                for variable in variables {
+                    let Some(value) = fields.get(&variable.field) else {
+                        continue;
+                    };
+                    if value.is_empty() {
+                        continue;
+                    }
+                    delivery.values.push(value.clone());
+                    if variable.file {
+                        delivery.files.push((variable.variable, value.clone()));
+                    } else {
+                        delivery.variables.push((variable.variable, value.clone()));
+                    }
+                }
+                environment.push(delivery);
+            }
             VaultRead::Unreadable(sealed) => {
                 tracing::warn!(
                     target: "neha::vault",
@@ -532,13 +695,14 @@ fn vault_secret_entries(
     state: crate::state::StateRef<'_>,
     owner: Id,
     bot: Id,
-) -> Result<Vec<(VaultValueRef, String)>, String> {
+    run: Option<Id>,
+) -> Result<Vec<(VaultValueRef, crate::state::VaultView)>, String> {
     let state = state
         .read()
         .map_err(|_| "the Space state is locked".to_owned())?;
 
     Ok(state
-        .usable_vault_entries(owner, bot)
+        .usable_vault_entries(owner, bot, run)
         .into_iter()
         .filter(|entry| entry.kind == VaultKind::Secret)
         .map(|entry| {
@@ -549,7 +713,7 @@ fn vault_secret_entries(
                     sealed: entry.sealed,
                     strict: None,
                 },
-                entry.name.clone(),
+                entry.clone(),
             )
         })
         .collect())

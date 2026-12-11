@@ -2,6 +2,7 @@ import { createMemo } from "solid-js";
 import type { GroupApproval } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isWaitingApproval } from "../../model/approvals";
+import { isRequestAnswered } from "../../model/credentials";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 
@@ -42,7 +43,7 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
   const approvalWaiting = () =>
     approvalCards().some((approval) => approval.decided !== true && approval.decided !== false);
   const credentialWaiting = () =>
-    props.credentials.some((request) => !request.saved && !request.declined && !request.expired);
+    props.credentials.some((request) => !isRequestAnswered(request) && request.expired !== true);
   const questionWaiting = () =>
     Object.values(props.questions).some(
       (question) => !question.decision && !question.expired && !question.closed,

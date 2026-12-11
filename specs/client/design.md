@@ -275,28 +275,20 @@ The shell MAY read the local Space's `HttpOnly` cookie from its own Electron
 session to ask the Space for a Local Computer ticket after sign-in. It sends the
 ticket to the bundled CLI over loopback. It MUST NOT expose the token to a page.
 
-### Local Supervisor
+### Trusted launcher bridge
 
 The trusted launcher's `nehaDesktop` bridge carries only these members. A Space page and a root page get none of them.
 
 | Member | What the trusted page gets |
 | --- | --- |
-| `chooseLocal(useLocalComputer, useIsolatedComputers)` | Starts the Local Space with the two saved choices. Each is `true` only when the page passes `true`; a page that omits the second keeps it off |
+| `chooseLocal(useLocalComputer)` | Starts the Local Space. Enables this machine's fenced Local Computer by default unless the caller passes `false` |
 | `connectRemote(url)` | Adds the Space at `url` to the saved list and opens it |
 | `platform` | The shell's `process.platform` |
 | `remoteAccess()` | The saved Remote Access configuration plus the Local Space's origin and running state |
 | `setRemoteAccess(config)` | Validates and saves the configuration, then restarts the Local Space when the change needs it; a refusal carries the User-facing message |
 | `testRemoteAccess(origin)` | Probes one external origin from the main process and reports the latency or the failure class |
 
-With `useIsolatedComputers` the shell MUST follow this order and no other:
-
-1. Start `neha supervisor` with `--bind 127.0.0.1:0` and a random Bearer token, and wait until its control API and its bridge each print their address.
-2. On Linux pass no `--bridge-bind`, so the Supervisor binds the Docker bridge gateway itself; elsewhere pass `--bridge-bind 127.0.0.1`. The shell MUST NOT pass a wildcard.
-3. Start the bundled Space with `NEHA_WORKER_SUPERVISOR_URL`, `NEHA_WORKER_SUPERVISOR_TOKEN`, `NEHA_BOT_SPACE_URL=http://host.docker.internal:<bridge_port>`, and `NEHA_BOT_HOST=localhost`. It MUST NOT set `NEHA_PUBLIC_URL` unless Remote access is on; when on, that variable names the external origin and MUST NOT replace the loopback bot URLs.
-4. After the Space prints `127.0.0.1:<space_port>`, send `PUT http://127.0.0.1:<sup_port>/v1/local-space` with the Bearer token and `{"url":"http://host.docker.internal:<bridge_port>","host":"localhost:<space_port>"}`; only `204` completes the handshake.
-5. On a Local Space stop, a quit, or an update install, stop the Space first and the Supervisor after it.
-
-A Supervisor that cannot start, or refuses the registration, leaves the Local Space running without one, and the shell MUST tell the User. The shell starts no Supervisor while the saved choice is off, and the token MUST NOT reach a page or a log.
+The desktop shell starts no local container Supervisor; isolated worker-backed Hosted Computers belong to server deployments. Legacy `isolatedComputers` fields in saved `desktop-space.json` files are ignored on read.
 
 ### Remote access
 
@@ -312,7 +304,7 @@ The trusted launcher and the menu own Remote access settings. The Space page's b
 
 While enabled, the shell MUST start the bundled Space with `--port <port>` and the external origin, and it MUST set `NEHA_TRUSTED_PROXIES`. While disabled, it MUST start with `--port 0` and set neither variable. A bind failure MUST open a native dialog that names the port and offers the Remote Access settings; the shell MUST NOT choose another port.
 
-`testRemoteAccess` MUST send an HTTPS `GET` to `<origin>/healthz` from the main process with a five-second timeout. It MUST map a certificate failure to `tls`, a `403` or `404` to `host`, a timeout to `timeout`, and a DNS, refused, or unreachable answer to `unreachable`.
+`testRemoteAccess` MUST send an HTTPS `GET` to `<origin>/healthz` from the main process with a five-second timeout. It MUST map a certificate failure to `tls`, a `3xx`, `403`, or `404` to `host`, a timeout to `timeout`, and a DNS, refused, or unreachable answer to `unreachable`.
 
 The shell MAY keep the computer awake with Electron's `prevent-app-suspension` only while `enabled`, `preventSleep`, and a running Local Space all hold. It MUST release the blocker when any stops holding or the app quits.
 
@@ -351,6 +343,16 @@ The status intent MUST name the app package explicitly, and its receiver MUST be
 
 The shell MUST NOT expose an APK through `FileProvider` or `ACTION_VIEW`. The Space and authentication WebViews MUST have no updater JavaScript interface or Capacitor bridge; only the app-owned chooser MAY reach native update controls.
 
+## Android scanning
+
+The chooser shell, and only it, can scan a QR code. The Space WebView MUST keep receiving no native interface.
+
+The scanner MUST use an on-device CameraX preview with the ZXing core library and decode `QR_CODE` only. It MUST request the camera when the User taps the scan action and MUST leave typed entry unchanged when the permission is refused.
+
+A scanned string MUST pass `SpaceAddress.parse` before it reaches the Space WebView. That rule MUST keep a `/connect?pair=…` path and query, or an invitation path and fragment, and MUST extract the origin exactly as typed entry does.
+
+The Android app MUST NOT depend on Google Play Services.
+
 ## Settings discovery
 
 Every client reads `GET /api/host/config` for Deployment capabilities. The client MUST NOT infer them from the hostname, Space count, or a `hosted` field in `space_settings`.
@@ -367,7 +369,7 @@ Every client reads `GET /api/host/config` for Deployment capabilities. The clien
 | `default_space_id` | The default Space identifier, or `null` when none exists |
 | `space_name` | The default Space's readable name, when one exists |
 | `root_origin` | The Control Plane's authentication origin |
-| `external_origin` | The canonical external HTTPS origin; absent when remote access is off |
+| `external_origin` | The canonical external HTTPS origin; absent when remote access is off, and never present on a Hosted Deployment |
 | `deployment_mode` | `local`, `standalone`, or `cluster`; absent means a Hosted Deployment |
 | `connect_enabled` | Whether the Deployment can name a stable `/connect` origin; absent means no |
 
@@ -378,16 +380,6 @@ The client selects navigation and Account security placement from `ux_mode` and 
 The client shows **Connect phone** only while `connect_enabled` is `true`. The answer and every remote-facing answer MUST NOT reveal `NEHA_TRUSTED_PROXIES`, a listener port, a host path, or tunnel details.
 
 Every signed-in User reads `space_settings` for Space settings and the Space's directory name. A refused name read yields `null` without failing the Settings policies, and the client falls back to the host.
-
-### Android scanning
-
-The chooser shell, and only it, can scan a QR code. The Space WebView MUST keep receiving no native interface.
-
-The scanner MUST use an on-device CameraX preview with the ZXing core library and decode `QR_CODE` only. It MUST request the camera when the User taps the scan action and MUST leave typed entry unchanged when the permission is refused.
-
-A scanned string MUST pass `SpaceAddress.parse` before it reaches the Space WebView. That rule MUST keep a `/connect?pair=…` path and query, or an invitation path and fragment, and MUST extract the origin exactly as typed entry does.
-
-The Android app MUST NOT depend on Google Play Services.
 
 ## Navigating between a Space and its Deployment
 
@@ -408,6 +400,14 @@ Joining and signing in set the Host Session cookie. In `SingleOrigin`, that one 
 In `Subdomain`, the root holds the Host Session cookie and a Space receives its own host-only credential through `/__auth`. A Space credential grants only that Space and remains tied to its Host Session.
 
 The `Authorization` header remains for the CLI and other native clients. The browser client does not use it.
+
+## Account security
+
+The multi-Space root Account page and a Single-Space Deployment's inline Account form offer the email change flow. It asks for the new address and, when the Account has them, the current password and the current Authenticator code.
+
+When the Deployment delivers email, the flow then asks for the six-digit Email code sent to the new address. A Deployment that cannot deliver email changes an unverified address directly and answers the updated Account, so the client refreshes the Account after every request.
+
+A Local Deployment offers no email change and hides the flow.
 
 ## Browser connect
 

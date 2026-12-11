@@ -1,11 +1,13 @@
 //! The `neha` command line: its parser and the commands it runs.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal as _, Write};
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 use neha::id::Id;
 use neha::surface::{CommandCall, ThinkingLevel};
+use neha::vault::{VaultSchema, VaultTemplate};
 use neha_space::commands::responses::VaultSubmitResult;
 use serde_json::Value;
 
@@ -590,6 +592,9 @@ struct CredentialCard {
     name: String,
     label: String,
     purpose: String,
+    template: Option<VaultTemplate>,
+    schema: Option<VaultSchema>,
+    defaults: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 impl CredentialCard {
@@ -604,22 +609,91 @@ impl CredentialCard {
             name: visible_text(&view.name),
             label: visible_text(&view.label),
             purpose: visible_text(&view.purpose),
+            template: view.template,
+            schema: view.schema.clone(),
+            defaults: view.defaults.clone(),
         }
     }
 
+    /// The schema the request's entry takes, when it is a structured one.
+    ///
+    /// A custom request carries its schema; a built-in template names its own.
+    /// A request a Bot made before templates existed names neither and holds a
+    /// single value.
+    fn schema(&self) -> Option<VaultSchema> {
+        self.schema
+            .clone()
+            .or_else(|| self.template.and_then(VaultTemplate::schema))
+    }
+
+    /// Whether the request holds the single value a record written before
+    /// templates existed holds.
+    fn is_legacy(&self) -> bool {
+        self.template.is_none() && self.schema.is_none()
+    }
+
+    /// The non-secret values the request's form starts from.
+    fn defaults(&self) -> Option<&BTreeMap<String, serde_json::Value>> {
+        self.defaults.as_ref()
+    }
+
     /// Renders the card above the prompt, in the approval card's shape.
+    ///
+    /// A structured request names its template, the public values its form
+    /// starts from, and the secret fields it asks for; no secret value reaches
+    /// the terminal.
     fn render(&self) -> String {
-        format!(
-            "Credential request {} for {}\n  bot {} in chat {}\n  run {}\n  name {} ({})\n  purpose: {}\n  The value goes to the Vault and never enters the Chat.",
-            self.request,
-            self.label,
-            self.bot,
-            self.chat,
-            self.run,
-            self.name,
-            self.kind,
+        let mut shown = format!(
+            "Credential request {} for {}\n  bot {} in chat {}\n  run {}\n  name {} ({})",
+            self.request, self.label, self.bot, self.chat, self.run, self.name, self.kind,
+        );
+        if let Some(template) = self.template {
+            shown.push_str(&format!("\n  template {template}"));
+        } else if self.schema.is_some() {
+            shown.push_str("\n  template custom");
+        }
+        if let Some(schema) = self.schema() {
+            let public = schema
+                .fields
+                .iter()
+                .filter(|field| !field.secret)
+                .map(|field| {
+                    let key = &field.key;
+                    let default = self
+                        .defaults
+                        .as_ref()
+                        .and_then(|defaults| defaults.get(key))
+                        .or(field.default.as_ref());
+                    match default {
+                        Some(default) => {
+                            format!("{key}={}", vault::public_value_text(default))
+                        }
+                        None => key.clone(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let secrets = schema
+                .secret_fields()
+                .map(|(key, _)| key.to_owned())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !public.is_empty() {
+                shown.push_str(&format!("\n  public: {public}"));
+            }
+            if !secrets.is_empty() {
+                shown.push_str(&format!("\n  secret: {secrets}"));
+            }
+            if !schema.required.is_empty() {
+                shown.push_str(&format!("\n  required: {}", schema.required.join(", ")));
+            }
+        }
+        shown.push_str(&format!(
+            "\n  purpose: {}\n  The value goes to the Vault and never enters the Chat.",
             self.purpose
-        )
+        ));
+
+        shown
     }
 
     /// The prompt that asks for the value.
@@ -654,9 +728,27 @@ fn submitted_line(result: &VaultSubmitResult, request: Id) -> Result<String> {
         VaultSubmitResult::Expired { .. } => {
             bail!("Credential request {request} expired; no Vault entry was saved.");
         }
-        VaultSubmitResult::Saved { entry, run, .. } => Ok(format!(
-            "Saved Vault entry {entry} for request {request}; run {run} continues."
-        )),
+        VaultSubmitResult::Saved {
+            entry,
+            run,
+            granted,
+            ephemeral,
+            ..
+        } => {
+            if *granted {
+                Ok(format!(
+                    "Granted Vault entry {entry} for request {request}; run {run} continues."
+                ))
+            } else if *ephemeral {
+                Ok(format!(
+                    "Saved one-off Vault entry {entry} for request {request}; it ends with run {run}."
+                ))
+            } else {
+                Ok(format!(
+                    "Saved Vault entry {entry} for request {request}; run {run} continues."
+                ))
+            }
+        }
     }
 }
 
@@ -1299,20 +1391,44 @@ async fn answer_credential(
         println!("{}", credential_advice(run, request));
         return Ok(CredentialFollow::Waiting);
     }
+    // A structured request asks for several fields, so the command line
+    // collects them instead of a single hidden value inside `chat send`.
+    if card
+        .schema()
+        .is_some_and(|schema| !schema.is_single_value())
+    {
+        println!("{}", credential_advice(run, request));
+        return Ok(CredentialFollow::Waiting);
+    }
     let Some(value) = prompt_vault_value(&card.prompt())? else {
         // An empty answer leaves the request waiting, like quitting an
         // approval card.
         println!("{}", credential_advice(run, request));
         return Ok(CredentialFollow::Waiting);
     };
-    let result: neha_space::commands::responses::VaultSubmitResult = client::command_typed(
-        credential,
+    // A record written before templates existed names the legacy single value,
+    // which the old command carries. A `secret` template stores the same value
+    // as its secret field, which only the scoped command carries.
+    let command = if card.is_legacy() {
         CommandCall::VaultSubmit {
             request,
             value: value.into(),
-        },
-    )
-    .await?;
+        }
+    } else {
+        CommandCall::VaultSubmitScoped(neha::surface::VaultSubmission {
+            request,
+            value: None,
+            secrets: Some(BTreeMap::from([(
+                "value".to_owned(),
+                neha::surface::VaultSecret::from(value),
+            )])),
+            values: None,
+            grant: None,
+            ephemeral: false,
+        })
+    };
+    let result: neha_space::commands::responses::VaultSubmitResult =
+        client::command_typed(credential, command).await?;
     println!("{}", submitted_line(&result, request)?);
 
     Ok(CredentialFollow::Submitted)

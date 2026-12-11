@@ -16,7 +16,8 @@ const MAX_DELAY: Duration = Duration::from_secs(10);
 /// A Pod drain waits at most this long for a Run's in-flight attempt to
 /// finish, so the drain budget is derived from this constant rather than
 /// configured separately.
-pub(crate) const MODEL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(120);
+#[doc(hidden)]
+pub const MODEL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -38,10 +39,11 @@ mod openai_responses;
 pub(crate) mod personal;
 mod responses;
 
-pub(crate) use discovery::{
+#[doc(hidden)]
+pub use discovery::{
     DiscoveredModel, DiscoveryError, discover_models, discover_models_with_timeout,
-    is_likely_chat_model, is_unsupported_listing,
 };
+pub(crate) use discovery::{is_likely_chat_model, is_unsupported_listing};
 pub use loop_model::SpaceModel;
 
 #[cfg(test)]
@@ -302,7 +304,7 @@ impl ModelClient {
     }
 
     /// Returns the shared pool for hosting structure tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn http_for_test(&self) -> &Arc<reqwest::Client> {
         &self.http
     }

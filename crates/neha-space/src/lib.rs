@@ -6,68 +6,99 @@
 //! truth, and every change enters it as an event whose sequence number is the
 //! cursor a reader resumes from.
 
+// Tier 1 (shared): storage, projections, seams, locks, observability, and Space infrastructure.
 mod audience;
 pub mod auth_state;
-pub mod authenticator;
-mod authority;
-pub mod billing;
+#[doc(hidden)]
+pub mod authority;
 pub mod blobs;
-mod board;
-pub(crate) mod bot;
+#[doc(hidden)]
+pub mod clock;
+pub(crate) mod commit;
+pub mod config;
+#[doc(hidden)]
+pub mod credentials;
+#[doc(hidden)]
+pub mod crypto;
+#[doc(hidden)]
+pub mod deployment;
+pub mod diagnostics;
+pub(crate) mod entities;
+#[doc(hidden)]
+pub mod error;
+pub mod home;
+pub mod identity;
+pub mod kek;
+pub(crate) mod legacy;
+mod local;
+pub(crate) mod locks;
+pub mod metrics;
+mod ownership;
+#[cfg(feature = "postgres")]
+#[doc(hidden)]
+pub mod postgres;
+#[doc(hidden)]
+pub mod presence;
+pub(crate) mod projection;
+#[doc(hidden)]
+pub mod proxy;
+pub(crate) mod push;
+pub mod schema;
+pub mod seam;
+mod search;
+pub mod secrets;
+#[doc(hidden)]
+pub mod space_backend;
+pub(crate) mod space_tasks;
+pub mod state;
+pub mod store;
+pub mod ticket;
+#[doc(hidden)]
+pub mod transport;
+
+// Tier 2 (upstream contexts): Messaging, Computer, Model access, Billing, Vault, and MCP/Plugins.
+pub mod billing;
 pub use neha_mcp::builtin_plugins;
-pub(crate) mod clock;
-pub mod commands;
-mod commit;
 pub mod compute_meter;
 pub(crate) mod computer;
 pub mod computer_link;
-pub mod config;
 mod conversation;
-mod credentials;
-mod crypto;
-mod deployment;
-pub mod diagnostics;
-mod dispatch;
-mod entities;
-mod error;
-pub mod home;
-pub mod hosting;
-pub mod identity;
-pub mod kek;
-mod legacy;
-mod local;
-pub use neha_mcp::mcp;
-pub mod metrics;
+pub mod mcp {
+    pub use neha_mcp::mcp::*;
+
+    mod refresh;
+    pub(crate) use refresh::{
+        McpCredentialError, ResolvedMcpCredential, refresh_after_rejection, resolve_mcp_bearer,
+    };
+}
+#[cfg(feature = "postgres")]
+#[doc(hidden)]
+pub mod migration;
 pub mod model;
-pub(crate) use neha_mcp::net;
-mod ownership;
 pub use model::catalog;
+#[doc(hidden)]
+pub use neha_mcp::net;
 pub use neha_mcp::oauth;
 pub use neha_mcp::package_index;
-pub mod passkey;
 pub use neha_mcp::plugins;
-#[cfg(feature = "postgres")]
-mod postgres;
-mod presence;
-mod projection;
-mod proxy;
-mod push;
 pub mod remote;
-pub mod schema;
 pub mod screens;
-mod search;
-pub mod secrets;
-pub mod server;
 pub use neha_mcp::skills;
-mod space;
-mod space_backend;
-mod space_tasks;
-pub mod state;
 pub use neha_mcp::stdio;
-pub mod store;
-pub mod ticket;
 mod vault;
 pub mod workers;
+
+// Tier 3 (Bot context): Bot loop adapter, Runs, Memory, Automations, and Approvals.
+pub(crate) mod bot;
+
+// Tier 4 (Board context): Board access rules and commit-time Task lifecycle reactor.
+mod board;
+
+// Tier 5 (app): cross-context coordination, command handlers, and HTTP/WebSocket delivery.
+pub mod commands;
+mod dispatch;
+pub mod server;
+mod space;
 
 pub use neha_space_api::with_command_results;
 
@@ -93,21 +124,17 @@ mod plugin_index_alias_tests {
 
 pub use blobs::{Blobs, BlobsError};
 pub use config::{
-    AddressMode, Config, ConfigError, DeploymentMode, DeploymentPolicy, PrivateRoots,
-    RegistrationMode, S3Storage, SecurityPolicy, SpaceConfig, Storage, UxMode,
-    default_space_quota_from_env, private_endpoints_override_from_env, validate_startup_config,
+    AddressMode, Config, ConfigError, DeploymentMode, DeploymentPolicy, PrivateRoots, S3Storage,
+    SecurityPolicy, SpaceConfig, Storage, UxMode, default_space_quota_from_env,
+    private_endpoints_override_from_env, validate_startup_config,
     validate_startup_config_with_resources,
 };
 pub use deployment::invalidate_restored_credentials;
-#[cfg(feature = "postgres")]
-pub use deployment::migrate::{MigrationError, MigrationReport, migrate_database};
 pub use home::{
     DATABASE_FILE as SPACE_DATABASE_FILE, Home, HomeError, HomeLock, HomeLockError, SCHEMA_VERSION,
 };
-pub use identity::{Account, Identity, IdentityError, MAX_PASSKEYS};
+pub use identity::{Account, Identity, IdentityError};
 pub use model::{ChatMessage, ChatReply, ChatRole, ModelClient, ModelError, Usage};
-#[cfg(feature = "postgres")]
-pub use postgres::{SchemaMigration, SchemaMigrationReport, migrate_schema};
 pub use secrets::{Secrets, SecretsError};
 pub use server::{
     ServerError, SpaceServer, Startup, prepare_start, start, start_with_ui, start_with_ui_prepared,
@@ -116,7 +143,7 @@ pub use server::{
 #[cfg(feature = "test-support")]
 pub use server::{start_with_clock, start_with_worker_config};
 pub use skills::{SkillDocument, SkillError};
-pub use space::Running;
+pub use space::{HostedSpace, OpeningSpace, Running, UnloadMode, UnloadOutcome};
 pub use state::{
     BotUsage, BotView, ChatListEntry, ChatStatus, ChatView, ComputerView, FileView,
     HotControlState, MessageView, ModelView, ProviderView, RunStatus, RunView, SharedState, State,
@@ -128,10 +155,8 @@ pub use store::{AppendRequest, AppendResult, EventPage, Projection, Store, Store
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
-    pub use super::authenticator::test_support as authenticator;
     pub use super::bot::automation::pause_check_handoff_for_test;
     pub use super::commands::test_support as commands;
-    pub use super::hosting::test_support as hosting;
     pub use super::identity::test_support as identity;
     pub use super::server::test_support as server;
 
@@ -168,9 +193,80 @@ pub mod test_support {
             .is_some_and(|view| super::bot::run::auto_review::run_tainted(state, view))
     }
 
-    /// The clock seam used by expiry integration tests.
+    /// The clock and startup-gate seams used by expiry tests.
     pub mod expiry {
+        use std::sync::Arc;
+
+        use neha::id::Id;
+        use tokio::sync::Notify;
+
         pub use super::super::clock::{Clock, ManualClock};
+
+        pub fn force_startup_expiry_for_test(space: Id, bot: Id) {
+            super::super::bot::expiry::force_startup_expiry_for_test(space, bot);
+        }
+
+        pub fn force_watcher_enqueue_for_test(space: Id, bot: Id) {
+            super::super::bot::expiry::force_watcher_enqueue_for_test(space, bot);
+        }
+
+        pub fn pause_startup_enqueue_for_test(space: Id) -> (Arc<Notify>, Arc<Notify>) {
+            super::super::bot::expiry::pause_startup_enqueue_for_test(space)
+        }
+
+        pub fn pause_watcher_enqueue_for_test(space: Id) -> (Arc<Notify>, Arc<Notify>) {
+            super::super::bot::expiry::pause_watcher_enqueue_for_test(space)
+        }
+
+        pub fn startup_enqueues_for_test(space: Id) -> Vec<Id> {
+            super::super::bot::expiry::startup_enqueues_for_test(space)
+        }
+
+        pub fn watcher_enqueues_for_test(space: Id) -> Vec<Id> {
+            super::super::bot::expiry::watcher_enqueues_for_test(space)
+        }
+    }
+
+    /// Startup-gate seams used by Standing Work automation tests.
+    pub mod automation {
+        use std::sync::Arc;
+
+        use neha::id::Id;
+        use tokio::sync::Notify;
+
+        pub fn force_startup_wake_for_test(space: Id, bot: Id) {
+            super::super::bot::automation::force_startup_wake_for_test(space, bot);
+        }
+
+        pub fn pause_startup_wake_for_test(space: Id) -> (Arc<Notify>, Arc<Notify>) {
+            super::super::bot::automation::pause_startup_wake_for_test(space)
+        }
+
+        pub fn startup_wakes_for_test(space: Id) -> Vec<Id> {
+            super::super::bot::automation::startup_wakes_for_test(space)
+        }
+    }
+
+    /// Shared HTTP pool test inspection helpers.
+    pub mod transport {
+        use std::sync::Arc;
+
+        pub fn model_http(transport: &crate::transport::SharedTransport) -> &Arc<reqwest::Client> {
+            transport.model_http_for_test()
+        }
+
+        pub fn catalog_http(
+            transport: &crate::transport::SharedTransport,
+        ) -> &Arc<reqwest::Client> {
+            transport.catalog_http_for_test()
+        }
+
+        pub fn model_post(
+            transport: &crate::transport::SharedTransport,
+            url: &str,
+        ) -> Result<reqwest::RequestBuilder, crate::ModelError> {
+            transport.model_client().post(url)
+        }
     }
 
     pub mod legacy {
@@ -190,7 +286,6 @@ pub mod test_support {
     /// PostgreSQL fixtures and failure-injection clocks.
     #[cfg(feature = "postgres")]
     pub mod postgres {
-        pub use super::super::hosting::store::SCHEMA_VERSION as HOST_SCHEMA_VERSION;
         pub use super::super::postgres::cluster::ClusterNode;
         pub use super::super::postgres::cluster::{
             bump_fencing_token, due_wakeups_in, expire_pod_for_test, fencing_token_for_test,
@@ -200,8 +295,45 @@ pub mod test_support {
             control_pool_from, test_admin_pool, test_database_url, test_pool,
         };
         pub use super::super::schema::{
-            RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+            RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
         };
+
+        /// Exercises Space credential invalidation inside an existing PostgreSQL transaction.
+        pub async fn invalidate_restored_credentials_in_for_test(
+            transaction: &mut sqlx::PgConnection,
+            space_id: neha::id::Id,
+        ) -> Result<(), crate::StoreError> {
+            crate::store::postgres::PostgresStore::invalidate_restored_credentials_in(
+                transaction,
+                space_id,
+            )
+            .await
+        }
+
+        /// Opens a PostgreSQL Space store, writes one secret, and closes it.
+        pub async fn seed_space_secret_for_test(
+            pool: &sqlx::PgPool,
+            space_id: neha::id::Id,
+            name: String,
+            ciphertext: Vec<u8>,
+        ) -> Result<(), crate::StoreError> {
+            let store = crate::store::postgres::PostgresStore::open(pool.clone(), space_id).await?;
+            store.put_secret(name, ciphertext).await?;
+            store.close().await
+        }
+
+        /// Purges one cold Space's PostgreSQL rows and leaves its lease tombstone.
+        pub async fn purge_space_for_test(
+            pool: &sqlx::PgPool,
+            space_id: neha::id::Id,
+        ) -> Result<(), crate::StoreError> {
+            crate::store::postgres::purge(pool, space_id).await
+        }
+
+        /// Returns every table cleared by a cold-Space PostgreSQL purge.
+        pub fn purge_tables_for_test() -> impl Iterator<Item = &'static str> {
+            crate::store::postgres::purge_tables()
+        }
     }
 
     /// The monotonic clock seam used by desktop presence tests.

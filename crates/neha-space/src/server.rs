@@ -40,22 +40,26 @@ use crate::model::{ModelClient, ModelError};
 use crate::ownership::OwnershipGuard;
 use crate::proxy::ProxyConfig;
 
-pub(crate) use crate::authority::{canonical_authority, same_authority, split_authority};
+pub(crate) use crate::authority::split_authority;
+#[doc(hidden)]
+pub use crate::authority::{canonical_authority, same_authority};
+/// The default Computer tool timeout.
+#[doc(hidden)]
+pub const DEFAULT_TOOL_TIMEOUT: Duration = neha_computer::local::DEFAULT_TIMEOUT;
 use crate::secrets::SecretsError;
 pub use crate::space::Running;
 use crate::state::State as SpaceState;
 use crate::store::StoreError;
 use crate::ticket::{PairLimiter, TicketError};
 pub use auth::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
-pub(crate) use auth::{
-    BoxFuture, DELEGATED_ISSUER, DelegatedIdentity, DelegatedSignIn, SessionAuthority,
-};
+pub use auth::{BoxFuture, DELEGATED_ISSUER, DelegatedIdentity, DelegatedSignIn, SessionAuthority};
 use card_sandbox::mcp_card_sandbox;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use card_sandbox::{CARD_SANDBOX_CSP, CARD_SANDBOX_PAGE};
 pub use client::Authed;
 pub(crate) use client::bearer;
-pub(crate) use client::cache_control as client_cache_control;
+#[doc(hidden)]
+pub use client::cache_control as client_cache_control;
 use client::{browser_request, browser_session, client_file, cookie_token};
 #[cfg(test)]
 use computer_socket::{allows_unsandboxed, hello_access};
@@ -64,7 +68,7 @@ use computer_socket::{computer_screen, computer_socket};
 pub(crate) use computer_socket::{
     pause_attach_for_test, pause_claim_for_test, pause_inherit_for_test, pause_restate_for_test,
 };
-pub(crate) use directory::{SpaceDirectory, SpaceDirectoryError, SpaceTransferLock};
+pub use directory::{SpaceDirectory, SpaceDirectoryError, SpaceTransferLock};
 pub use directory::{
     SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
 };
@@ -73,11 +77,13 @@ use files::{
     bot_file_download, bot_file_upload, bot_message, bot_page_create, bot_page_save, file_download,
     file_upload, page_content, run_action_image,
 };
-pub(crate) use guard::add_space_security_headers;
+#[doc(hidden)]
+pub use guard::add_space_security_headers;
 #[cfg(any(debug_assertions, test, feature = "test-support"))]
-use guard::lock_order_root;
+#[doc(hidden)]
+pub use guard::lock_order_root;
 use guard::{guard, matched_route, trace_request};
-pub(crate) use models::{
+pub use models::{
     ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
     DeploymentUsageDebit, HostedComputePricing,
 };
@@ -92,9 +98,11 @@ use pairing::{
     ANONYMOUS_PAIR_PERMITS, computer_is_recorded, computer_pair, computer_pair_poll,
     computer_pair_start, computer_ticket,
 };
-pub(crate) use proxy::browser_host as local_browser_host;
+#[doc(hidden)]
+pub use proxy::browser_host as local_browser_host;
 use proxy::{browser_host, is_browser_authority, public_url_from_env, refuse_unencrypted_listener};
-pub(crate) use proxy::{loopback_host, normalize_public_url};
+#[doc(hidden)]
+pub use proxy::{loopback_host, normalize_public_url};
 use push::{push_status, push_subscribe, push_unsubscribe};
 use sessions::logout;
 use sign_in::{mcp_sign_in_bind, mcp_sign_in_callback};
@@ -105,7 +113,8 @@ pub(crate) use socket::project_event;
 use socket::socket;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use socket::{StreamError, Visibility, catch_up};
-pub(crate) use startup::{DelegatedSpaceOptions, SpaceOptions};
+#[doc(hidden)]
+pub use startup::{DelegatedSpaceOptions, SpaceOptions};
 #[cfg(feature = "test-support")]
 use startup::{migrate_legacy_hosted_workspaces, prepare_start_with, start_prepared_with};
 pub use startup::{
@@ -293,12 +302,16 @@ impl Startup {
     }
 }
 
+/// A point-in-time snapshot of a Space's User roles and roster sequence.
+pub type RosterSnapshot = (Vec<(Id, neha::role::Role)>, neha::seq::Seq);
+
 impl SpaceServer {
     /// Writes the Local Computer ticket for a delegated Space Owner.
     ///
     /// Hosting opens delegated Spaces directly rather than through the standalone
     /// startup helper, so it calls this after the Owner Membership is provisioned.
-    pub(crate) async fn issue_local_ticket(
+    #[doc(hidden)]
+    pub async fn issue_local_ticket(
         &self,
         path: Option<PathBuf>,
         url: &str,
@@ -323,10 +336,37 @@ impl SpaceServer {
         self.command_context_for_connection(Id::new())
     }
 
+    /// Runs `operation` while holding this Space's role-change lock so an
+    /// external membership decision cannot race `UserTransferred` or role edits.
+    pub async fn with_roles_lock<T>(&self, operation: impl std::future::Future<Output = T>) -> T {
+        let _roles = self.locks.roles().await;
+        operation.await
+    }
+
+    /// Returns whether this process still holds a live writer lease for this Space.
+    #[must_use]
+    pub fn is_live_owner(&self) -> bool {
+        self.ownership.assert_live().is_ok()
+    }
+
+    /// Snapshots all User roles and the highest roster sequence under one read lock.
+    pub fn roster_snapshot(&self) -> Result<RosterSnapshot, &'static str> {
+        let state = self
+            .state
+            .read()
+            .map_err(|_| "the Space state is unavailable")?;
+        let roles = state
+            .users
+            .values()
+            .map(|user| (user.id, user.role))
+            .collect();
+        Ok((roles, state.roster_seq.unwrap_or(neha::seq::Seq::ZERO)))
+    }
+
     /// Returns the highest record sequence that changed this Space's User
     /// roster, or [`neha::seq::Seq::ZERO`] when none has been observed yet.
     #[must_use]
-    pub(crate) fn roster_seq(&self) -> neha::seq::Seq {
+    pub fn roster_seq(&self) -> neha::seq::Seq {
         self.state
             .read()
             .ok()
@@ -347,10 +387,8 @@ impl SpaceServer {
     }
 
     /// Stops Runs for one delegated Account after the deployment froze it.
-    pub(crate) async fn freeze_delegated_account(
-        self: &Arc<Self>,
-        subject: &str,
-    ) -> Result<bool, String> {
+    #[doc(hidden)]
+    pub async fn freeze_delegated_account(self: &Arc<Self>, subject: &str) -> Result<bool, String> {
         let stopped = self.stop_delegated_account_work(subject).await?;
         if stopped {
             let account = self
@@ -370,7 +408,8 @@ impl SpaceServer {
 
     /// Stops one delegated Account's Runs and owned Workers without ending its
     /// other Sessions.
-    pub(crate) async fn stop_delegated_account_work(&self, subject: &str) -> Result<bool, String> {
+    #[doc(hidden)]
+    pub async fn stop_delegated_account_work(&self, subject: &str) -> Result<bool, String> {
         let Some(account) = self
             .plane
             .identity
@@ -1173,6 +1212,11 @@ pub mod test_support {
             .map(|view| view.status)
     }
 
+    /// Builds a command context for tests executing commands against a [`SpaceServer`].
+    pub fn command_context(server: &SpaceServer) -> crate::commands::CommandContext<'_> {
+        server.command_context()
+    }
+
     /// Executes one typed command for an integration-test Account.
     pub async fn execute_command(
         server: &SpaceServer,
@@ -1441,7 +1485,7 @@ pub mod test_support {
         /// Whether Hosted Computers run in worker containers.
         pub workers: bool,
         /// The run queue.
-        pub runs: &'a RunQueue,
+        pub(crate) runs: &'a RunQueue,
         /// The live event stream.
         pub events: &'a tokio::sync::broadcast::Sender<neha::record::Event>,
         /// The models.dev catalog and its cache.
@@ -1463,6 +1507,310 @@ pub mod test_support {
         pub fn computer_assignments_held_for_test(&self) -> bool {
             self.locks.computer_assignments_held_for_test()
         }
+
+        /// Acquires one Bot's run gate for concurrency and lock-order tests.
+        pub async fn gate_bot(&self, bot: neha::id::Id) -> crate::commands::OwnedLockGuard<()> {
+            self.runs.gate(bot).await
+        }
+
+        /// Acquires one Bot's admit lock for concurrency and lock-order tests.
+        pub async fn admit_bot(&self, bot: neha::id::Id) -> crate::commands::OwnedLockGuard<()> {
+            self.runs.admit(bot).await
+        }
+
+        /// Returns whether a Bot's admit lock is currently held.
+        #[cfg(feature = "test-support")]
+        pub fn admit_held_for_test(&self, bot: neha::id::Id) -> bool {
+            self.runs.admit_held_for_test(bot)
+        }
+
+        /// Shuts down every Run pump in this Space.
+        pub async fn shutdown_runs(&self) {
+            self.runs.shutdown().await;
+        }
+    }
+
+    /// The HTTP pools owned or shared by one opened [`SpaceServer`].
+    pub struct ServerHttpPools {
+        pub model: Arc<reqwest::Client>,
+        pub catalog: Option<Arc<reqwest::Client>>,
+        pub oauth: Arc<reqwest::Client>,
+        pub push: Arc<reqwest::Client>,
+        pub worker: Option<Arc<reqwest::Client>>,
+    }
+
+    /// Returns the HTTP pools attached to one [`SpaceServer`].
+    pub fn http_pools_for_test(server: &SpaceServer) -> ServerHttpPools {
+        ServerHttpPools {
+            model: Arc::clone(server.model.http_for_test()),
+            catalog: server.catalog.http_for_test().cloned(),
+            oauth: Arc::clone(server.oauth.http_for_test()),
+            push: Arc::clone(server.push.http_for_test()),
+            worker: server
+                .worker_runtime
+                .as_ref()
+                .map(|runtime| Arc::clone(runtime.http_for_test())),
+        }
+    }
+
+    /// Returns whether two Spaces share the same [`crate::model::ModelClient`].
+    pub fn model_ptr_eq_for_test(first: &SpaceServer, second: &SpaceServer) -> bool {
+        Arc::ptr_eq(&first.model, &second.model)
+    }
+
+    /// Returns whether two Spaces share the same [`CatalogStore`].
+    pub fn catalog_ptr_eq_for_test(first: &SpaceServer, second: &SpaceServer) -> bool {
+        Arc::ptr_eq(&first.catalog, &second.catalog)
+    }
+
+    /// Returns one Space's catalog store for test inspection.
+    pub fn catalog_for_test(server: &SpaceServer) -> &Arc<CatalogStore> {
+        &server.catalog
+    }
+
+    /// Returns one Space's OAuth client for test inspection.
+    pub fn oauth_for_test(server: &SpaceServer) -> &crate::oauth::OAuthClient {
+        &server.oauth
+    }
+
+    /// Returns one Space's secrets store for test inspection.
+    pub fn secrets_for_test(server: &SpaceServer) -> &Secrets {
+        &server.secrets
+    }
+
+    /// Returns one Space's screen-sharing table for test inspection.
+    pub fn screens_for_test(server: &SpaceServer) -> &crate::screens::Screens {
+        &server.screens
+    }
+
+    /// Subscribes to one Space's session-revocation channel for tests.
+    pub fn subscribe_revocations_for_test(
+        server: &SpaceServer,
+    ) -> tokio::sync::broadcast::Receiver<neha::id::Id> {
+        server.revocations.subscribe()
+    }
+
+    /// Returns the number of registered fanout connections for lifecycle tests.
+    pub fn fanout_connection_count_for_test(server: &SpaceServer) -> usize {
+        server.fanout.connection_count()
+    }
+
+    /// Returns the Web Push VAPID public key for one Space.
+    pub fn push_key_for_test(server: &SpaceServer) -> Option<String> {
+        server.push.status().map(|status| status.key)
+    }
+
+    /// Registers one Web Push subscription directly on a [`SpaceServer`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn subscribe_push_for_server(
+        server: &SpaceServer,
+        account: neha::id::Id,
+        session: neha::id::Id,
+        endpoint: String,
+        p256dh: String,
+        auth: String,
+        live: Option<&std::collections::HashSet<neha::id::Id>>,
+    ) -> Result<(), String> {
+        server
+            .push
+            .subscribe(account, session, endpoint, p256dh, auth, live)
+            .await
+            .map(|_| ())
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    /// Returns whether one Account has any stored Web Push subscription.
+    #[cfg(feature = "test-support")]
+    pub async fn has_push_subscription_for_test(
+        server: &SpaceServer,
+        account: neha::id::Id,
+    ) -> bool {
+        server.push.has_account_subscription_for_test(account).await
+    }
+
+    /// Forces Web Push account cleanup to fail until cleared.
+    #[cfg(feature = "test-support")]
+    pub fn fail_push_account_cleanup_for_test(server: &SpaceServer) {
+        server.push.fail_account_cleanup_for_test();
+    }
+
+    /// Clears the forced Web Push account cleanup failure.
+    #[cfg(feature = "test-support")]
+    pub fn clear_push_account_cleanup_failure_for_test(server: &SpaceServer) {
+        server.push.clear_account_cleanup_failure_for_test();
+    }
+
+    /// Creates one Standing Work item through the Space's production automation seam.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_standing_work_for_test(
+        server: &SpaceServer,
+        command: neha::id::Id,
+        fingerprint: String,
+        bot: neha::id::Id,
+        conversation: neha::id::Id,
+        creator: neha::id::Id,
+        name: String,
+        trigger: neha::record::StandingTrigger,
+        prompt: String,
+        time_zone: String,
+    ) -> Result<neha::id::Id, ApiError> {
+        server
+            .standing_ops()
+            .create(
+                command,
+                fingerprint,
+                bot,
+                conversation,
+                creator,
+                name,
+                trigger,
+                prompt,
+                time_zone,
+            )
+            .await
+            .map(|view| view.work)
+    }
+
+    /// Fires one Standing Work item and returns the recorded outcome (or `None`
+    /// when a quiet Watcher check was queued).
+    pub async fn fire_standing_work_for_test(
+        server: &SpaceServer,
+        work: neha::id::Id,
+        now: neha::time::Timestamp,
+        manual: bool,
+    ) -> Result<Option<neha::record::StandingOutcome>, ApiError> {
+        match server
+            .standing_ops()
+            .fire(work, now, manual, neha::id::Id::new(), None, None)
+            .await?
+        {
+            crate::bot::automation::FireResult::Fired(outcome) => Ok(Some(outcome)),
+            crate::bot::automation::FireResult::Check(_) => Ok(None),
+        }
+    }
+
+    /// Returns whether this Pod began draining the Space.
+    pub fn pod_draining_for_test(server: &SpaceServer) -> bool {
+        server.pod_draining()
+    }
+
+    /// Makes the next checkpoint fail before it writes, for drain tests.
+    pub fn fail_next_checkpoint_for_test(server: &SpaceServer) {
+        server.store.fail_next_checkpoint_for_test();
+    }
+
+    /// Injects a post-COMMIT projection failure after State was applied.
+    pub fn fail_after_apply_for_test(server: &SpaceServer) {
+        server.store.fail_after_apply_for_test();
+    }
+
+    /// Returns the shared Pod membership handle for a PostgreSQL [`SpaceServer`].
+    #[cfg(feature = "postgres")]
+    pub fn cluster_node_for_test(
+        server: &SpaceServer,
+    ) -> Option<Arc<crate::postgres::cluster::ClusterNode>> {
+        server.cluster_node()
+    }
+
+    /// Marks one Run active on a Bot's main lane and wakes the Bot's pump.
+    pub fn set_active_run_and_enqueue_for_test(
+        server: &SpaceServer,
+        bot: neha::id::Id,
+        run: neha::id::Id,
+    ) {
+        server.runs.set_active_run(bot, run, None);
+        server.runs.enqueue_deps(&server.run_deps(), bot);
+    }
+
+    /// Returns the active Run currently recorded on a Bot's main lane.
+    pub fn active_run_for_test(server: &SpaceServer, bot: neha::id::Id) -> Option<neha::id::Id> {
+        server.runs.active_run(bot)
+    }
+
+    /// Wakes one Bot's Run pump.
+    pub fn enqueue_bot_for_test(server: &SpaceServer, bot: neha::id::Id) {
+        server.runs.enqueue_deps(&server.run_deps(), bot);
+    }
+
+    /// Runs the resume entry point for one Run in tests.
+    pub async fn resume_run_for_test(
+        server: &SpaceServer,
+        run: &crate::state::RunView,
+        recovered_at_takeover: bool,
+    ) -> Result<(), ApiError> {
+        let deps = server.run_deps();
+        crate::commands::resume_run(&deps, run, recovered_at_takeover)
+            .await
+            .map(|_| ())
+    }
+
+    /// Offers a User's Primary Bot when the Space has a default Model.
+    pub async fn ensure_primary_bot_for_test(
+        server: &SpaceServer,
+        account: &crate::identity::Account,
+    ) -> Result<Option<crate::commands::Outcome>, ApiError> {
+        crate::commands::ensure_primary_bot(&server.command_context(), account).await
+    }
+
+    /// Returns the process-local bound URL recorded on a [`SpaceServer`].
+    pub fn runtime_url_for_test(server: &SpaceServer) -> Option<String> {
+        server
+            .runtime
+            .lock()
+            .expect("runtime state lock")
+            .url
+            .clone()
+    }
+
+    /// Issues one process-local Bot token directly on a [`SpaceServer`].
+    pub fn issue_bot_token_for_server(
+        server: &SpaceServer,
+        binding: crate::state::BotToken,
+    ) -> String {
+        server
+            .runtime
+            .lock()
+            .expect("runtime state lock")
+            .issue_bot_token(binding)
+    }
+
+    /// Returns whether any process-local Bot token is bound to one Run.
+    pub fn has_bot_token_for_run(server: &SpaceServer, run: neha::id::Id) -> bool {
+        server
+            .runtime
+            .lock()
+            .expect("runtime state lock")
+            .bot_tokens
+            .values()
+            .any(|token| token.run == run)
+    }
+
+    /// Returns whether one Page is readable by one Account in `state`.
+    pub fn page_readable_for_test(
+        state: &State,
+        page: neha::id::Id,
+        account: neha::id::Id,
+    ) -> bool {
+        state.page_readable(page, account)
+    }
+
+    /// Reads one projected Message by identifier.
+    pub async fn message_by_id_for_test(
+        server: &SpaceServer,
+        id: neha::id::Id,
+    ) -> Result<Option<crate::state::MessageView>, StoreError> {
+        server.store.reader().message_by_id(id).await
+    }
+
+    /// Pauses Member-leave during Page transfer.
+    #[cfg(feature = "test-support")]
+    pub fn pause_page_transfer(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        crate::commands::member_leave::pause_page_transfer_for_test(account)
+    }
+
+    /// Returns the Supervisor Workspace path for one Computer.
+    pub fn workspace_path_for_test(space_id: Option<&str>, computer: neha::id::Id) -> String {
+        crate::workers::workspace_path(space_id, computer)
     }
 
     /// Adds one active queued Run to Hot state without waking a pump.

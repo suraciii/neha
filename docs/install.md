@@ -107,8 +107,8 @@ The Windows build packages the desktop shell, a Space sidecar, and the Local Com
 
 1. Download `Neha-Setup-<version>.exe` from the release. The release also publishes its `.blockmap` and `latest.yml` for the desktop updater; you need only the `.exe` to install by hand.
 2. Run it. The installer is not code-signed, so Windows SmartScreen warns: choose **More info**, then **Run anyway**.
-3. The first launch offers **This computer** for a Local Space or **Add a Space** for a Space you already run. The bundled Local Computer checkbox is explicit and unchecked.
-4. Turn on the Local Computer only if you want a Bot to act on this machine. Windows uses a Low-integrity read-and-write restricted token, not an AppContainer, and the shell needs PowerShell 7. The Local Computer stays Experimental until real-machine checks pass; [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the fence and its known Windows deviations, and [SECURITY.md](../SECURITY.md#security-boundaries) covers the boundary.
+3. The first launch offers **This computer** for a Local Space or **Connect to a Space** for a Hosted Space you already run. Starting **This computer** enables this machine's fenced Local Computer by default.
+4. You can stop or restart the Local Computer at any time from the native **Local Computer** menu or tray. Windows uses a Low-integrity read-and-write restricted token, not an AppContainer, and the shell needs PowerShell 7. The Local Computer stays Experimental until real-machine checks pass; [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the fence and its known Windows deviations, and [SECURITY.md](../SECURITY.md#security-boundaries) covers the boundary.
 
 The macOS desktop build is packaged from source with [Building and verification](building.md#package-the-desktop-app-for-macos). It is Experimental too, and the release publishes no macOS asset.
 
@@ -138,7 +138,7 @@ The Space opens a network connection only for a feature you configure or opt int
 - **Providers** are called when a Bot runs with one. Remove a Provider to stop its calls.
 - **MCP servers** are called when a Bot uses one of their tools. Disable or remove the server to stop its calls.
 - **S3 or another object store** is called when Files are stored there. Leave the store unset to keep File bytes local.
-- **Mail** is sent through `NEHA_MAIL_URL` when email verification, an Account invitation, password reset, or Email OTP needs a message. Without it, the Deployment stays in self-test mode and sends no mail.
+- **Mail** is sent through `NEHA_MAIL_URL` (an HTTP JSON gateway) or `NEHA_SMTP_URL` (a standard SMTP relay, egress TCP 465 or 587) when email verification, an Account invitation, password reset, or Email OTP needs a message. Without either, the Deployment stays in self-test mode and sends no mail.
 - **The `models.dev` catalog** is refreshed in the background every `refresh_hours`, 24 by default. Set `refresh_hours = 0` in `<NEHA_HOME>/spaces/<space-id>/config.toml` to turn the background refresh off; `neha catalog refresh` still fetches the catalog when you run it.
 - **GitHub Releases** is checked by a released desktop or Android shell for a new version. Development and nightly builds do not check. The check sends no Account or Chat data.
 - **The `agent-desktop` driver** is downloaded from `vercel-labs/agent-desktop` when you enable or pair a Local Computer, including pairing this machine to a remote Hosted Space, and its SHA-256 is verified. Pairing, shell, and file access work while it downloads.

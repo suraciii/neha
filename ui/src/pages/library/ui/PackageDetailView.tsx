@@ -4,6 +4,7 @@ import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { ServerToolsRead, SkillDetailRead } from "../model/capabilities";
+import type { ServerOAuthInfo } from "../model/library";
 import { ownedBots } from "../model/selectors";
 import { packageDescription } from "../model/text";
 import PluginBotControls from "./PluginBotControls";
@@ -28,6 +29,14 @@ export interface PackageDetailViewProps {
   onConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
   onSignIn: (server: string, scope: "space" | "user") => Promise<void>;
   onRetry: (server: string) => Promise<void>;
+  onOAuthInfo: (server: string, refresh?: boolean) => Promise<ServerOAuthInfo | null>;
+  onOAuthClientSet: (
+    server: string,
+    clientId: string,
+    clientSecret: string | null,
+    scopes: string | null,
+  ) => Promise<boolean>;
+  onOAuthClientClear: (server: string) => Promise<boolean>;
   onBot: (bot: string, enabled: boolean) => Promise<boolean>;
   onInstall?: () => Promise<void>;
   installBusy?: boolean;
@@ -204,7 +213,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             </Show>
             <Show when={!preview() && props.onEnabled}>
               <button
-                class="btn btn--quiet btn--compact"
+                class="btn btn--quiet btn--sm"
                 type="button"
                 disabled={props.busy}
                 onClick={toggle}
@@ -214,7 +223,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             </Show>
             <Show when={!preview() && props.isAdmin && props.updateAvailable && props.onUpdate}>
               <button
-                class="btn btn--primary btn--compact"
+                class="btn btn--primary btn--sm"
                 type="button"
                 disabled={props.busy}
                 onClick={() => {
@@ -309,6 +318,9 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             onSignIn={props.onSignIn}
             onConnect={props.onConnect}
             onRetry={props.onRetry}
+            onOAuthInfo={props.onOAuthInfo}
+            onOAuthClientSet={props.onOAuthClientSet}
+            onOAuthClientClear={props.onOAuthClientClear}
           />
         </section>
       </Show>
@@ -364,7 +376,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                       </Show>
                       <Show when={tools().length > 0}>
                         <button
-                          class="btn btn--quiet btn--compact package-detail__server-toggle"
+                          class="btn btn--quiet btn--sm package-detail__server-toggle"
                           type="button"
                           aria-expanded={open() ? "true" : "false"}
                           onClick={() => toggleTools(server.server)}
@@ -386,7 +398,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                           {t("plugins.tools.authRequired")}
                         </p>
                         <button
-                          class="btn btn--quiet btn--compact"
+                          class="btn btn--quiet btn--sm"
                           type="button"
                           aria-label={t("plugins.tools.signInNamed", { name: server.name })}
                           onClick={signIn}
@@ -401,7 +413,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                           {t("plugins.tools.unreachable")}
                         </p>
                         <button
-                          class="btn btn--quiet btn--compact"
+                          class="btn btn--quiet btn--sm"
                           type="button"
                           aria-label={t("plugins.tools.retryNamed", { name: server.name })}
                           onClick={retry}
@@ -414,7 +426,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                           {t("plugins.tools.connectionFailed")}
                         </p>
                         <button
-                          class="btn btn--quiet btn--compact"
+                          class="btn btn--quiet btn--sm"
                           type="button"
                           aria-label={t("plugins.tools.retryNamed", { name: server.name })}
                           onClick={retry}
@@ -427,7 +439,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                           {read()?.error ?? t("plugins.tools.failed")}
                         </p>
                         <button
-                          class="btn btn--quiet btn--compact"
+                          class="btn btn--quiet btn--sm"
                           type="button"
                           aria-label={t("plugins.tools.retryNamed", { name: server.name })}
                           onClick={reload}
@@ -438,7 +450,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                       <Match when={result()?.connected === false}>
                         <p class="muted">{t("plugins.tools.connect")}</p>
                         <button
-                          class="btn btn--quiet btn--compact"
+                          class="btn btn--quiet btn--sm"
                           type="button"
                           aria-label={t("plugins.tools.signInNamed", { name: server.name })}
                           onClick={signIn}
@@ -504,7 +516,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                           {read()?.error ?? t("plugins.skills.failed")}
                         </p>
                         <Show when={skill.skill !== null}>
-                          <button class="btn btn--quiet btn--compact" type="button" onClick={retry}>
+                          <button class="btn btn--quiet btn--sm" type="button" onClick={retry}>
                             {t("common.retry")}
                           </button>
                         </Show>
@@ -685,7 +697,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             confirmLabel={t("plugins.remove.confirm", { name: view().name })}
             hint={removeHint()}
             disabled={props.busy}
-            actionClass="btn btn--danger btn--compact"
+            actionClass="btn btn--danger btn--sm"
             onArm={() => setRemoveArmed(true)}
             onCancel={() => setRemoveArmed(false)}
             onConfirm={async () => {

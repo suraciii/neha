@@ -40,7 +40,8 @@ fn supervisor_url_from_env() -> Option<String> {
 }
 
 /// Returns whether the Operator explicitly disabled the Worker subsystem.
-pub(crate) fn workers_disabled_from_env() -> bool {
+#[doc(hidden)]
+pub fn workers_disabled_from_env() -> bool {
     std::env::var("NEHA_WORKERS_DISABLED")
         .is_ok_and(|value| value.trim().eq_ignore_ascii_case("true"))
 }
@@ -489,7 +490,7 @@ impl SupervisorClient {
     }
 
     /// Returns the shared pool for hosting structure tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn http_for_test(&self) -> &Arc<reqwest::Client> {
         &self.client
     }
@@ -938,7 +939,8 @@ impl SupervisorClient {
 }
 
 /// Stops and removes every worker that belongs to one Space.
-pub(crate) async fn stop_space_workers(
+#[doc(hidden)]
+pub async fn stop_space_workers(
     config: &WorkerConfig,
     http: Arc<reqwest::Client>,
     space_id: &str,
@@ -1367,7 +1369,7 @@ impl WorkerRuntime {
     }
 
     /// Returns the shared pool for hosting structure tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn http_for_test(&self) -> &Arc<reqwest::Client> {
         self.client.http_for_test()
     }
@@ -5496,9 +5498,13 @@ mod tests {
             Duration::from_secs(1),
         );
         let mut client = SupervisorClient::new(&config).unwrap();
+        // The status read answers immediately; only the reset POST blocks.
+        // Keep the client timeout well above a loaded host's status read and
+        // far below the blocked POST, so the test observes the timeout it
+        // names rather than a slow first read.
         client.client = Arc::new(
             reqwest::Client::builder()
-                .timeout(Duration::from_millis(25))
+                .timeout(Duration::from_millis(250))
                 .build()
                 .unwrap(),
         );

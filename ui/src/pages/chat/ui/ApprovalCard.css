@@ -328,11 +328,19 @@
     padding: 8px 12px;
     line-height: 1.4;
     text-align: left;
+    white-space: normal;
   }
 
   .question__text {
-    min-height: 64px;
+    min-height: 88px;
     resize: vertical;
+  }
+
+  .question__form .approval__actions,
+  .credential__form .approval__actions {
+    margin-top: 2px;
+    padding-top: 0;
+    border-top: 0;
   }
 
   .question:focus {
@@ -388,6 +396,107 @@
     gap: 6px;
   }
 
+  /* The mode switch already draws the hairline above the form it opens. */
+
+  .credential__modes + .credential__form {
+    margin-top: 12px;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .credential__template {
+    margin-top: 6px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  /* A replacing request names the entry it updates and the Bots that keep
+     access. It is a quiet note, not another alert. */
+
+  .credential__replace {
+    margin-top: 10px;
+    padding: 8px 10px;
+    border-left: 2px solid var(--line-strong);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  /* The Card's two ways in: filling a new entry, or choosing a saved one. */
+
+  .credential__modes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-inline-size: 0;
+    margin: 14px 0 0;
+    padding-top: 14px;
+    padding-inline: 0;
+    padding-bottom: 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  /* The saved entries a request may reuse: one radio row per entry, then the
+     choice between this Run and every later one. */
+
+  .credential__entries {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .credential__entries legend {
+    margin-bottom: 2px;
+    padding: 0;
+  }
+
+  .credential__entry-option {
+    align-items: flex-start;
+    width: 100%;
+  }
+
+  .credential__entry-option input {
+    margin-top: 3px;
+    border-radius: var(--r-pill);
+  }
+
+  .credential__entry-text {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .credential__entry-label {
+    color: var(--ink);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
+  .credential__entry-meta {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .credential__entries .check {
+    width: 100%;
+    align-items: flex-start;
+    min-height: 36px;
+    padding-block: 4px;
+  }
+
+  .credential__entries .check:has(input[type="radio"]) input {
+    border-radius: var(--r-pill);
+  }
+
   /* A notification opens the Chat at its Card, which takes focus: the ring says
    which Card the User landed on. */
 
@@ -435,6 +544,9 @@
     .approval__actions .btn,
     .question__option {
       width: 100%;
+      height: auto;
+      padding-block: 8px;
+      white-space: normal;
     }
   }
 }

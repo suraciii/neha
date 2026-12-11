@@ -1,7 +1,5 @@
 //! Space-local Account projections, roles, and shared credential helpers.
 
-use argon2::Argon2;
-use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use neha::id::Id;
 use neha::role::Role;
 use sqlx::Row;
@@ -10,17 +8,8 @@ pub use neha_space_api::identity::Account;
 
 use super::{IdentityError, SqliteIdentity};
 
-/// The shortest password the Control Plane accepts.
-pub const MIN_PASSWORD_BYTES: usize = 8;
-
 /// The longest display name a Membership accepts.
 pub const MAX_DISPLAY_NAME_CHARS: usize = 64;
-
-/// How many passkeys one Account may hold.
-pub const MAX_PASSKEYS: usize = 10;
-
-/// The longest passkey name, in Unicode scalar values.
-pub const MAX_PASSKEY_NAME_CHARS: usize = 64;
 
 impl SqliteIdentity {
     /// Returns the Space Owner, once its Membership exists.
@@ -111,46 +100,4 @@ pub(crate) fn validate_display_name(display_name: &str) -> Result<String, Identi
         return Err(IdentityError::InvalidName);
     }
     Ok(trimmed.to_owned())
-}
-
-/// Trims an optional passkey name and rejects text a credential list cannot show.
-pub fn normalize_passkey_name(name: Option<&str>) -> Result<Option<String>, IdentityError> {
-    let Some(name) = name else {
-        return Ok(None);
-    };
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.chars().count() > MAX_PASSKEY_NAME_CHARS
-        || trimmed.chars().any(|character| {
-            character.is_control()
-                || matches!(
-                    character,
-                    '\u{061C}'
-                        | '\u{200E}'..='\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
-                )
-        })
-    {
-        return Err(IdentityError::InvalidPasskeyName);
-    }
-    Ok(Some(trimmed.to_owned()))
-}
-
-pub(crate) fn hash_password(password: &str) -> Result<String, IdentityError> {
-    Ok(Argon2::default()
-        .hash_password(password.as_bytes())?
-        .to_string())
-}
-
-/// Checks a password against a stored hash without revealing a bad hash.
-pub(crate) fn password_matches(stored: &str, password: &str) -> bool {
-    let Ok(parsed) = PasswordHash::new(stored) else {
-        return false;
-    };
-    Argon2::default()
-        .verify_password(password.as_bytes(), &parsed)
-        .is_ok()
 }

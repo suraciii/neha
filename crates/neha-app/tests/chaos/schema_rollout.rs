@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
+use neha_host::test_support::postgres::{HOST_SCHEMA_VERSION, RETIRED_V39_TABLES, V37_TABLES};
 use neha_space::schema::SCHEMA_VERSION;
-use neha_space::test_support::postgres::{HOST_SCHEMA_VERSION, RETIRED_V39_TABLES, V37_TABLES};
 use reqwest::Client;
 use serde_json::json;
 use sqlx::Connection as _;

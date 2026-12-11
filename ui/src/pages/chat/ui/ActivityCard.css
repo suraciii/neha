@@ -333,15 +333,28 @@
   }
 
   .activity__details {
+    display: inline-flex;
+    align-items: center;
     align-self: flex-start;
-    min-height: 40px;
-    padding: 4px 12px 12px 40px;
-    color: var(--ink-4);
+    min-height: var(--h-ctl-sm);
+    margin: 0 12px 8px 32px;
+    padding: 0 8px;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
     font-size: var(--text-sm);
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
   }
 
-  .activity__details:hover {
-    color: var(--ink-2);
+  .activity__details:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .activity__details:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   /* The indicator that the Run is working: three bars that rise, so the row
@@ -388,12 +401,16 @@
     .activity__plan,
     .activity__label,
     .activity__files,
-    .activity__reason,
-    .activity__details {
+    .activity__reason {
       padding-left: 26px;
       /* The card keeps its own gutter on the text side: the phone's narrow
        column had the words running into the border. */
       padding-right: 12px;
+    }
+
+    .activity__details {
+      margin-left: 18px;
+      margin-right: 12px;
     }
 
     .activity__progress {
@@ -405,6 +422,10 @@
     /* The phone's inline cards take the reference's 16px corner. */
     .activity {
       border-radius: 16px;
+    }
+
+    .activity__details {
+      min-height: var(--h-ctl-md);
     }
   }
 }

@@ -16,11 +16,11 @@ pub(super) struct MigrateSchema {
 
 pub(super) async fn run(command: MigrateSchema) -> Result<()> {
     let phase = match (command.expand, command.contract) {
-        (true, false) => neha_space::SchemaMigration::Expand,
-        (false, true) => neha_space::SchemaMigration::Contract,
+        (true, false) => neha_host::SchemaMigration::Expand,
+        (false, true) => neha_host::SchemaMigration::Contract,
         _ => anyhow::bail!("choose exactly one of --expand or --contract"),
     };
-    let report = neha_space::migrate_schema(phase).await?;
+    let report = neha_host::migrate_schema(phase).await?;
     print!("{report}");
     Ok(())
 }

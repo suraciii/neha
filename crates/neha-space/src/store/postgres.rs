@@ -190,8 +190,8 @@ impl ReadBackend for PostgresStore {
 
 impl PostgresStore {
     /// Opens a Space and takes its PostgreSQL lease.
-    #[cfg(test)]
-    pub async fn open(pool: PgPool, space_id: Id) -> Result<Self, StoreError> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) async fn open(pool: PgPool, space_id: Id) -> Result<Self, StoreError> {
         let control_pool = crate::postgres::control_pool_from(&pool)
             .await
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
@@ -318,6 +318,31 @@ impl PostgresStore {
         .await?;
         transaction.commit().await?;
         Ok(())
+    }
+
+    /// Replaces one sealed secret only while it still holds `expected`.
+    pub(crate) async fn replace_secret(
+        &self,
+        name: &str,
+        expected: &[u8],
+        ciphertext: Vec<u8>,
+    ) -> Result<bool, StoreError> {
+        let _write = self.write_lock.lock().await;
+        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
+        let (mut transaction, _) = self.begin_write().await?;
+        let updated = space_query(
+            self.space_id,
+            "UPDATE space_secrets SET ciphertext = ?, updated_at = ? \
+             WHERE name = ? AND ciphertext = ?",
+        )
+        .bind(ciphertext)
+        .bind(Timestamp::now().as_microseconds())
+        .bind(name)
+        .bind(expected)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(updated.rows_affected() == 1)
     }
 
     /// Returns the stored ciphertext for one auxiliary secret.
@@ -674,7 +699,7 @@ impl PostgresStore {
     }
 
     /// Appends one command after its caller validates a commit plan in this transaction.
-    pub async fn append_planned(
+    pub(crate) async fn append_planned(
         &self,
         request: AppendRequest,
         planner: AppendPlanner,
@@ -1057,7 +1082,7 @@ impl PostgresStore {
                 .lock()
                 .expect("wakeup cache lock") = None;
         }
-        crate::bot::run::observe_recorded_events(&events);
+        crate::metrics::observe_recorded_events(&events);
         Ok(PlannedAppend {
             result: AppendResult {
                 events,
@@ -1082,7 +1107,7 @@ impl PostgresStore {
     }
 
     /// Reads markers and required DTO rows from one repeatable-read snapshot.
-    pub async fn projection_metadata(&self) -> Result<ProjectionMetadata, StoreError> {
+    pub(crate) async fn projection_metadata(&self) -> Result<ProjectionMetadata, StoreError> {
         let mut transaction = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *transaction)
@@ -2231,7 +2256,7 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), StoreError>
     Ok(())
 }
 
-fn purge_tables() -> impl Iterator<Item = &'static str> {
+pub(crate) fn purge_tables() -> impl Iterator<Item = &'static str> {
     // The fencing tombstone is written before the purge and must survive it.
     SPACE_TABLES
         .iter()
@@ -6534,13 +6559,20 @@ impl RecordBackend for PostgresStore {
         Some(self.space_lease())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     fn put_secret(
         &self,
         name: String,
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(self.put_secret(name, ciphertext))
+    }
+    fn replace_secret<'a>(
+        &'a self,
+        name: &'a str,
+        expected: &'a [u8],
+        ciphertext: Vec<u8>,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(self.replace_secret(name, expected, ciphertext))
     }
 
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
@@ -8130,8 +8162,7 @@ mod tests {
                END IF; \
              END $neha$;\n\
              GRANT USAGE ON SCHEMA {schema} TO neha_gateway, neha_migrate_reader;\n\
-             GRANT SELECT ON {schema}.cluster_nodes, {schema}.host_spaces, \
-                {schema}.space_leases TO neha_gateway;\n\
+             GRANT SELECT ON {schema}.cluster_nodes, {schema}.space_leases TO neha_gateway;\n\
              GRANT SELECT ON {schema}.space_cursors, {schema}.space_leases, \
                 {schema}.space_master_keys, {schema}.space_next_wakeups \
                 TO neha_migrate_reader;"
@@ -8829,89 +8860,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_newer_host_baseline_refuses_the_read_only_gate() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL host-version test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        crate::postgres::pg_query("UPDATE host_schema SET version = ?")
-            .bind(99_999)
-            .execute(&*pool)
-            .await
-            .unwrap();
-        assert!(matches!(
-            crate::postgres::verify_schema_versions(&pool).await,
-            Err(crate::postgres::PostgresError::Schema(
-                crate::schema::SchemaError::TooNew { found: 99_999, .. }
-            ))
-        ));
-        crate::postgres::pg_query("UPDATE host_schema SET version = ?")
-            .bind(crate::hosting::store::SCHEMA_VERSION)
-            .execute(&*pool)
-            .await
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_closed_space_can_be_purged_with_its_host_row() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL purge test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let space = Id::new();
-        let host = crate::hosting::HostStore::open_postgres((*pool).clone())
-            .await
-            .unwrap();
-        let account = host
-            .create_account("purge@example.com", "Purge", "hash", true, 1)
-            .await
-            .unwrap();
-        host.insert_space(space, "purge", "Purge", account.id)
-            .await
-            .unwrap();
-        host.activate_space(space).await.unwrap();
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        store
-            .put_secret("worker:purge".to_owned(), vec![1, 2, 3])
-            .await
-            .unwrap();
-        store.close().await.unwrap();
-        let old = Timestamp::now().as_microseconds()
-            - i64::try_from(crate::hosting::SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX)
-            - 1;
-        host.delete_space(space, account.id, "Purge", old)
-            .await
-            .unwrap();
-
-        let token_before = crate::postgres::cluster::fencing_token_for_test(&pool, space)
-            .await
-            .unwrap();
-        purge(&pool, space).await.unwrap();
-        host.delete_space_row(space).await.unwrap();
-        assert!(host.space(space).await.unwrap().is_none());
-        for table in purge_tables() {
-            let count: i64 = space_query_scalar(space, &format!("SELECT COUNT(*) FROM {table}"))
-                .fetch_one(&*pool)
-                .await
-                .unwrap();
-            assert_eq!(count, 0, "{table} still has rows for the purged Space");
-        }
-        let tombstone = crate::postgres::cluster::lease_for_test(&pool, space)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(tombstone.0, None);
-        assert_eq!(
-            tombstone.1,
-            i64::try_from(token_before).unwrap() + 1,
-            "purge advances the fencing token"
-        );
-        assert!(tombstone.2, "purge keeps the fencing tombstone");
-    }
-
-    #[tokio::test]
     async fn concurrent_first_owner_creates_have_one_winner() {
         let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL owner race test: NEHA_TEST_DATABASE_URL is not set");
@@ -8955,35 +8903,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_space_reservations_have_one_quota_winner() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL quota race test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let host = Arc::new(
-            crate::hosting::HostStore::open_postgres((*pool).clone())
-                .await
-                .unwrap(),
-        );
-        let account = host
-            .create_account("quota@example.com", "Quota", "hash", true, 1)
-            .await
-            .unwrap();
-        let first_space = Id::new();
-        let second_space = Id::new();
-        let (first, second) = tokio::join!(
-            host.reserve_space(first_space, "first", "First", account.id, 1, None),
-            host.reserve_space(second_space, "second", "Second", account.id, 1, None)
-        );
-        assert_eq!(first.is_ok() as u8 + second.is_ok() as u8, 1);
-        assert!(
-            matches!(first, Err(crate::hosting::HostError::Quota))
-                || matches!(second, Err(crate::hosting::HostError::Quota))
-        );
-    }
-
-    #[tokio::test]
     async fn concurrent_pairing_starts_obey_the_source_cap() {
         let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL pairing race test: NEHA_TEST_DATABASE_URL is not set");
@@ -9023,68 +8942,6 @@ mod tests {
                 result,
                 Err(crate::identity::IdentityError::TooManyPending)
             ))
-        );
-    }
-
-    #[tokio::test]
-    async fn concurrent_space_reservations_obey_deployment_capacity() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL capacity race test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let host = Arc::new(
-            crate::hosting::HostStore::open_postgres((*pool).clone())
-                .await
-                .unwrap(),
-        );
-        let first_account = host
-            .create_account("capacity-a@example.com", "A", "hash", true, 5)
-            .await
-            .unwrap();
-        let second_account = host
-            .create_account("capacity-b@example.com", "B", "hash", true, 5)
-            .await
-            .unwrap();
-        let (first, second) = tokio::join!(
-            host.reserve_space(Id::new(), "capacity-a", "A", first_account.id, 5, Some(1)),
-            host.reserve_space(Id::new(), "capacity-b", "B", second_account.id, 5, Some(1))
-        );
-        assert_eq!(first.is_ok() as u8 + second.is_ok() as u8, 1);
-        assert!(
-            matches!(first, Err(crate::hosting::HostError::Capacity))
-                || matches!(second, Err(crate::hosting::HostError::Capacity))
-        );
-    }
-
-    #[tokio::test]
-    async fn hosting_maintenance_has_one_cross_process_owner() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL maintenance test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let host = crate::hosting::HostStore::open_postgres((*pool).clone())
-            .await
-            .unwrap();
-        let first = host.try_maintenance_lock().await.unwrap().unwrap();
-        assert!(host.try_maintenance_lock().await.unwrap().is_none());
-        drop(first);
-        // Dropping the lease rolls its transaction back on the connection
-        // that held it. Another pooled connection can reach Postgres before
-        // that rollback lands, so the lock may still be visible for a
-        // moment: reacquiring eventually proves the lease ended.
-        let mut reacquired = None;
-        for _ in 0..200 {
-            if let Some(lock) = host.try_maintenance_lock().await.unwrap() {
-                reacquired = Some(lock);
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert!(
-            reacquired.is_some(),
-            "the maintenance lease is reacquirable after its owner ends"
         );
     }
 

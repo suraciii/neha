@@ -50,24 +50,10 @@ pub struct PendingRun {
     pub allow_silent: bool,
     /// The run's source.
     pub origin: neha::record::RunOrigin,
-    /// The Standing Work that owns this run.
-    pub standing_work: Option<Id>,
     /// Whether this is a quiet Watcher check.
     pub quiet: bool,
     /// The exact Watcher command captured when this quiet check was queued.
     pub standing_command: Option<String>,
-    /// The Watcher interval captured with that command.
-    pub standing_interval: Option<u64>,
-    /// The configuration generation that dispatched this check.
-    pub standing_generation: Option<u64>,
-    /// The original Standing Work occurrence.
-    pub standing_scheduled_at: Option<neha::time::Timestamp>,
-    /// Whether Run now requested this run.
-    pub standing_manual: bool,
-    /// The persisted Standing Work instruction.
-    pub standing_instruction: Option<String>,
-    /// The creating session's IANA time zone.
-    pub session_time_zone: Option<String>,
     /// The directory this run works in, when it named one.
     pub cwd: Option<String>,
     /// The access the run's actions carry, fixed when it starts.
@@ -84,8 +70,6 @@ pub struct PendingRun {
     pub api_key: String,
     /// The thinking level this run uses, when its Model can think.
     pub thinking: Option<ThinkingLevel>,
-    /// How a run this Space start recovered from the record continues.
-    pub recovery: Option<RecoveryPlan>,
 }
 
 /// How one interrupted run continues from the record.
@@ -351,15 +335,8 @@ pub(crate) async fn resume_pending_with_billing(
         settles_command: run.settles_command,
         allow_silent: run.allow_silent,
         origin: run.origin,
-        standing_work: run.standing_work,
         quiet: run.quiet,
         standing_command: run.standing_command.clone(),
-        standing_interval: run.standing_interval,
-        standing_generation: run.standing_generation,
-        standing_scheduled_at: run.standing_scheduled_at,
-        standing_manual: run.standing_manual,
-        standing_instruction: run.standing_instruction.clone(),
-        session_time_zone: run.session_time_zone.clone(),
         cwd: run.cwd.clone(),
         access,
         once_grant: run.once_grant.clone(),
@@ -368,7 +345,6 @@ pub(crate) async fn resume_pending_with_billing(
         provider,
         api_key,
         thinking,
-        recovery: None,
     })
 }
 
@@ -617,20 +593,6 @@ pub async fn fail_queued_run(
                 .into_draft(),
         );
     }
-    drafts.extend(
-        crate::commands::task_drafts_on_run_finished(
-            store,
-            state,
-            crate::commands::BoardRun {
-                bot: run.bot,
-                run: run.id,
-                acting: run.acting,
-            },
-            RunStatus::Failed,
-            crate::commands::TaskTransition::Include,
-        )
-        .await?,
-    );
     drafts.push(finished);
     let result = json!({
         "run": run.id,
@@ -671,22 +633,7 @@ pub async fn fail_denied_run(
         if !run_is_active(state, run.id)? {
             return Ok(Vec::new());
         }
-        let mut drafts = Vec::new();
-        drafts.extend(
-            crate::commands::task_drafts_on_run_finished(
-                store,
-                state,
-                crate::commands::BoardRun {
-                    bot: run.bot,
-                    run: run.id,
-                    acting: run.acting,
-                },
-                RunStatus::Failed,
-                crate::commands::TaskTransition::Include,
-            )
-            .await?,
-        );
-        drafts.push(crate::bot::run::finish_run(
+        let drafts = vec![crate::bot::run::finish_run(
             run.bot,
             run.acting,
             run.id,
@@ -694,7 +641,7 @@ pub async fn fail_denied_run(
             None,
             neha::usage::Usage::default(),
             Some(error.to_owned()),
-        ));
+        )];
         let appended = append(
             store,
             Id::new(),
@@ -799,20 +746,6 @@ pub(crate) async fn fail_run_locked(
             .into_draft(),
         );
     }
-    drafts.extend(
-        crate::commands::task_drafts_on_run_finished(
-            store,
-            state,
-            crate::commands::BoardRun {
-                bot: run.bot,
-                run: run.id,
-                acting: run.acting,
-            },
-            RunStatus::Failed,
-            crate::commands::TaskTransition::Include,
-        )
-        .await?,
-    );
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,
@@ -1021,15 +954,8 @@ mod tests {
             settles_command: true,
             allow_silent: false,
             origin,
-            standing_work: None,
             quiet: false,
             standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
-            session_time_zone: None,
             cwd: None,
             access: AccessView {
                 full_access: false,
@@ -1076,7 +1002,6 @@ mod tests {
             },
             api_key: String::new(),
             thinking: None,
-            recovery: None,
         }
     }
 

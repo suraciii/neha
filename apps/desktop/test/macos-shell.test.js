@@ -9,7 +9,7 @@ const vm = require("node:vm");
 const { exposeMain } = require("./support/main-harness");
 
 const { buildMenuTemplate } = require("../src/menu");
-const { hidesOnClose, quitsWhenAllWindowsClosed } = require("../src/lifecycle");
+const { hidesOnClose, keepsRunningOnClose, quitsWhenAllWindowsClosed } = require("../src/lifecycle");
 
 const noop = () => {};
 
@@ -290,6 +290,15 @@ test("both platforms show Remote Access status and its three actions", () => {
 
 test("window close and all-windows-closed rules cover their truth tables", () => {
   for (const platform of ["darwin", "linux", "win32"]) {
+    for (const capture of [false, true]) {
+      for (const quitOnClose of [false, true]) {
+        assert.equal(
+          keepsRunningOnClose({ platform, quitOnClose, capture }),
+          platform === "darwin" && !quitOnClose && !capture,
+          JSON.stringify({ platform, quitOnClose, capture }),
+        );
+      }
+    }
     for (const quitting of [false, true]) {
       for (const quitOnClose of [false, true]) {
         for (const capture of [false, true]) {

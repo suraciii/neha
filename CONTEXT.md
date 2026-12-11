@@ -25,29 +25,29 @@ A Grant is not one context's aggregate: each resource owns the Grants over it, a
 
 ### Relationships
 
-Each row reads from the downstream context to the one it depends on. Partners depend on each other both ways; a conformist takes the upstream model as is.
+Each row reads from the downstream context to the one it depends on. Every cross-context relationship is unidirectional; where two contexts work together on one User flow, an application-layer coordinator (`Dispatch`, the commit-time Board policy reactor, or Screen coordination) owns the orchestration instead of a mutual partnership.
 
 | Downstream | Upstream | Relationship |
 | --- | --- | --- |
 | Every context | Space / Record | Depends on it for the Record |
 | Client, CLI, and a Bot's loop | Space / Record | Reach it through the Command surface; File bytes travel over HTTP and a Computer over its own channel |
-| Bot | Computer | Partners: a Bot's owner chooses its Computer; a Computer serves the Bots assigned to it |
-| Bot | Messaging | Partners: a Bot works in the Chats and Groups it is given; a Chat or Group opens on its Bots |
+| Bot | Computer | Depends: a Bot runs its Computer Actions and Watchers on its Home Computer or a granted Local Computer; Computer does not depend on Bot |
+| Bot | Messaging | Depends: a Run reads a Chat or Group stream and writes replies and Cards; Messaging owns Chats, Groups, and Messages without depending on Bot (User sends enter Bot Runs through Dispatch) |
 | Bot | Model access | Depends: a Bot chooses a Model |
 | Bot | Billing | Depends: a Run's Model usage and its Computer's Hosted Compute settle there |
-| Bot | Vault | Depends: asks for and uses Vault entries |
+| Bot | Vault | Depends: asks for and uses Vault entries, and reuses one the User grants for a Run |
 | Bot | Plugin | Depends: enabled Plugins provide MCP servers and Skills |
 | Library | Bot, Space / Record, Messaging | Depends: the author, the bytes, the Page Card in a Message |
 | Computer | Identity | Depends: a Local Computer pairs with a local ticket or a pairing code |
 | Computer | Billing | Depends: a worker-backed Hosted Computer opens a Compute session, and Billing stops one that may not run |
 | Messaging | Space / Record | Depends: Record and File bytes |
-| Board | Messaging, Bot | Depends: a Task is a Card on a Group Root Message, and the Bots that run it |
+| Board | Messaging, Bot | Depends: a Task is a Card on a Group Root Message, and Board schedules ready Tasks and derives Task lifecycle transitions from Run Events at commit time; neither Bot nor Computer depends on Board |
 | Vault | Space / Record, Identity | Depends: storage and the master key; the owner's Account |
 | Model access | Space / Record, Control Plane | Depends: the Space holds Space and Personal Providers; the Control Plane holds Deployment Providers and published Model prices |
 | Model access | Billing | Depends: a Model call records its Usage and settles its charge there |
 | Billing | Space / Record, Control Plane | Depends: the Space holds the Model and Compute ledgers and Member quotas; the Control Plane holds Deployment credit balances and the Deployment ledgers |
 | Plugin | Space / Record, Vault | Depends: Plugin installation writes Events; MCP credentials live in the Vault |
-| Plugin | Messaging | Partners: an MCP tool stages an `app` Card on a Message; the host relays Card calls and attaches `app_context` to the next Message |
+| Plugin | Messaging | Depends: an MCP tool stages an `app` Card on a Message and receives `app_context` from the next Message through the application layer; Messaging carries `app` Cards and `app_context` as opaque payloads without depending on Plugin |
 | Client, CLI | Identity | Holds a User's Session; a Bot's shell holds a Run token |
 | Client | Messaging | Depends: the Chat view |
 | Client | Plugin | Depends: the Plugins view reads Plugins, MCP servers, and Skills |
@@ -288,15 +288,35 @@ Data a Bot wrote for itself in its memory.
 _Avoid_: memory, fact, snippet
 
 **Vault**:
-The Space's store of passwords and keys. A value in it never enters a Bot's context: it is written once, read back only as metadata, and scrubbed from every result the Bot reads.
+The Space's store of credentials a Bot uses without seeing their secret values: API keys, SSH access, logins, database accounts, and custom entries. A secret value in it never enters a Bot's context: it is written once, read back only as metadata, and scrubbed from every result the Bot reads.
 _Avoid_: wallet, safe, secret store
 
+**Vault schema**:
+The shape of a Vault entry's fields: a flat JSON Schema object whose ordered `fields` array keeps the declared order, each field carrying a key, a type, and a title, and marking a write-only value with `x-secret`. A schema declares one to twelve fields, at least one of them secret.
+_Avoid_: field list, form, credential shape
+
+**Vault template**:
+The schema a new Vault entry starts from: one of the built-in `secret`, `ssh`, `login`, or `database`, or `custom` for a schema a Bot or the User declares. `secret` is the single-value shape every entry written before schemas existed holds.
+_Avoid_: entry type, credential type
+
 **Vault entry**:
-One item in the Vault: its kind, the User it belongs to, its name, a label, a hint on when to use it, and which Bots may use it. Its User may change its label, hint, and Bots and replace its value; the name never changes, and a value is never read back.
+One item in the Vault: its kind, the User it belongs to, its name, its template or custom schema, a label, a hint on when to use it, its readable non-secret fields, and the Bots that may use it. Its User may change its label, hint, non-secret values, and Bots, replace its secret fields, or remove it. Its name, kind, and schema never change, and a secret value is never read back.
 _Avoid_: secret, credential item, key (as the entry)
 
+**Credential grant**:
+A Grant a User gives a Bot to use one Vault entry, either for one Run or until the User revokes it. A persistent grant adds the Bot to the entry's Bots; a one-Run grant admits the Bot only while the Run that asked works and leaves the entry's Bots unchanged.
+_Avoid_: access (as the term), sharing, authorization
+
+**One-off credential**:
+A Vault entry saved for the Run that asked for it alone: its secret values and its Credential grant end when that Run finishes, and no Vault listing shows it. It answers the Credential request that created it.
+_Avoid_: temporary secret, ephemeral secret
+
+**Ephemeral Run**:
+The Run a one-off credential or a one-Run Credential grant is tied to, recorded as its `ephemeral_run`. The credential and its grant end when that Run finishes.
+_Avoid_: temporary run, throwaway run
+
 **Credential request**:
-A Card with which a Bot asks the Acting User for a Vault entry. The value goes to the Vault and never enters the Bot's context.
+A Card with which a Bot asks the Acting User for a Vault entry. The User may fill a new entry, keep it for that Run alone, or grant an entry they already hold, and a secret value goes to the Vault and never enters the Bot's context.
 _Avoid_: secret prompt, credential card
 
 **Provider**:

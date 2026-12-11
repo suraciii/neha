@@ -62,7 +62,7 @@ export interface SpacesHomeActions {
   /** From HostApp's submitRename handler. */
   submitRename: (event: SubmitEvent, space: Space) => void;
   /** From HostApp's requestEmailCode handler. */
-  requestEmailCode: () => void;
+  requestEmailCode: () => Promise<boolean>;
   /** From HostApp's verifyEmail handler. */
   verifyEmail: (event: SubmitEvent) => void;
   /** From HostApp's requestDeleteSpace handler. */
@@ -163,9 +163,8 @@ export default function SpacesHome(props: SpacesHomeProps) {
     () => cooldown.reset(),
   );
 
-  function requestEmailCode() {
-    cooldown.start();
-    props.actions.requestEmailCode();
+  async function requestEmailCode() {
+    if (await props.actions.requestEmailCode()) cooldown.start();
   }
 
   // Append the wait to the button's own words, so the translated labels keep
@@ -302,7 +301,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
                 <button
                   class="btn btn--primary"
                   type="button"
-                  onClick={requestEmailCode}
+                  onClick={() => void requestEmailCode()}
                   disabled={props.state.busy || cooldown.active()}
                 >
                   {props.state.emailCodeBusy === "request"
@@ -360,7 +359,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
                   <button
                     class="btn btn--quiet"
                     type="button"
-                    onClick={requestEmailCode}
+                    onClick={() => void requestEmailCode()}
                     disabled={props.state.busy || cooldown.active()}
                   >
                     {props.state.emailCodeBusy === "request"

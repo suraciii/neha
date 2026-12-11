@@ -68,7 +68,7 @@ struct Store {
 
 /// The public answer to `GET /api/push`.
 pub(crate) struct Status {
-    pub(crate) key: String,
+    pub key: String,
 }
 
 /// A notification the record asked for, before it is addressed to a device.
@@ -395,7 +395,7 @@ impl Push {
     }
 
     /// Returns the shared pool for hosting structure tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn http_for_test(&self) -> &Arc<reqwest::Client> {
         &self.client
     }

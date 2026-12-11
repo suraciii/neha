@@ -139,45 +139,23 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle(CHANNELS.chooseLocal, async (event, useLocalComputer, useIsolatedComputers) => {
+  ipcMain.handle(CHANNELS.chooseLocal, async (event, useLocalComputer) => {
     if (!ctx.isTrustedPage(event.sender)) return { ok: false };
     try {
-      await ctx.openLocalSpace(useLocalComputer === true, useIsolatedComputers === true);
+      // Local mode enables this machine's fenced Local Computer by default so
+      // Bots can work out of the box; only an explicit `false` disables it.
+      await ctx.openLocalSpace(useLocalComputer !== false);
       return { ok: true };
     } catch (error) {
       ctx.logLoadError("the local Space did not open", selection.LOCAL_KEY, error);
       void ctx.stopController(ctx.computerController(selection.LOCAL_KEY), { force: true });
       await ctx.stopSpace();
-      await ctx.localSupervisor.stop();
       ctx.localUrl = null;
       ctx.localOrigin = null;
       await ctx.showLauncher();
       ctx.showLocalStartFailure(error);
       return { ok: false, message: error?.message || String(error) };
     }
-  });
-
-  // The saved Local Space's choices, for the launcher to change after the
-  // first run. A change applies the next time the Local Space starts: the
-  // running Space keeps the backend it started with, so its Hosted Computers
-  // never move between Docker volumes and this computer's files mid-session.
-  ipcMain.handle(CHANNELS.localSettings, (event) => {
-    if (!ctx.isTrustedPage(event.sender)) return null;
-    return {
-      localComputer: ctx.localComputerWanted(),
-      isolatedComputers: ctx.isolatedComputersWanted(),
-    };
-  });
-
-  ipcMain.handle(CHANNELS.localSettingsSet, (event, isolatedComputers) => {
-    if (!ctx.isTrustedPage(event.sender)) return { ok: false };
-    if (!ctx.model.local) return { ok: false, message: "this computer has no Local Space" };
-    ctx.writeModel(selection.withIsolatedComputers(ctx.model, isolatedComputers === true));
-    ctx.log(
-      `isolated Hosted Computers will be ${isolatedComputers === true ? "on" : "off"} the next time the Local Space starts`,
-    );
-    ctx.refreshSpaceLists();
-    return { ok: true };
   });
 
   ipcMain.handle(CHANNELS.connectRemote, async (event, url) => {

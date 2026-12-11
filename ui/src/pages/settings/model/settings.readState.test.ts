@@ -39,6 +39,8 @@ const vaultEntry: VaultEntry = {
   label: "Site API key",
   hint: "Sign in to the site.",
   bots: "all",
+  values: {},
+  variables: [],
   readable: true,
   last_used: null,
   owner: "u1",
@@ -564,18 +566,6 @@ describe("Settings read state", () => {
     command.mockClear();
     await settings.loadSettings();
     expect(command.mock.calls.filter(([name]) => name === "vault_list")).toHaveLength(1);
-  });
-
-  it("rereads the Vault through the same entrance after every entry write", async () => {
-    const { settings, state, command } = harness({ sharedVault: true });
-
-    expect(await settings.removeVaultEntry("e1")).toBe(true);
-    expect(await settings.updateVaultEntry({ entry: "e1", label: "Updated" })).toBe(true);
-    expect(await settings.replaceVaultValue("e1", "secret")).toBe(true);
-
-    expect(command.mock.calls.filter(([name]) => name === "vault_list")).toHaveLength(3);
-    expect(state.vaultStatus).toBe("ready");
-    expect(state.manageError).toBeNull();
   });
 
   it("does not overwrite a newer Vault read's loading status", async () => {

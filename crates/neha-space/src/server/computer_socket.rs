@@ -4,7 +4,10 @@
 //! and 12 declare screen capabilities and platform permissions; version 12
 //! adds `HostFrame::Cancel`, which the writer never sends to a version 11
 //! Computer. Every `ControlEvent` variant predates version 11, so control
-//! events need no version gate.
+//! events need no version gate. Version 13 adds `HostFrame::Action`'s
+//! `secret_files`, which the writer never sends to a version 12 Computer: it
+//! strips them and logs that the action runs without them, rather than let an
+//! action quietly miss the credential its command reads.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
@@ -24,6 +27,7 @@ use neha::id::Id;
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use neha_computer::channel::{
     CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
+    SECRET_FILES_VERSION,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -249,6 +253,37 @@ fn unauthorized_computer() -> ApiError {
 
 fn supported_channel_version(version: u32) -> bool {
     (CHANNEL_VERSION - 1..=CHANNEL_VERSION).contains(&version)
+}
+
+/// Removes file credentials an adjacent-version Computer cannot receive.
+///
+/// A version 12 Computer ignores the unknown field, so the action would run
+/// without the credential its command reads. Stripping the field keeps the
+/// frame valid and the log says the action lost it; the contents never reach a
+/// log or an error message.
+fn strip_unsupported_secret_files(frame: &mut HostFrame, version: u32) {
+    if version >= SECRET_FILES_VERSION {
+        return;
+    }
+    let HostFrame::Action {
+        id, secret_files, ..
+    } = frame
+    else {
+        return;
+    };
+    if secret_files.is_empty() {
+        return;
+    }
+    let count = secret_files.len();
+    secret_files.clear();
+    tracing::warn!(
+        target: "neha::computer",
+        event = "computer.secret_files_unsupported",
+        request_id = id,
+        channel_version = version,
+        files = count,
+        "a Computer on channel version {version} cannot receive secret files, so this action runs without {count} file credential(s); update the Computer to version {SECRET_FILES_VERSION}"
+    );
 }
 
 fn screen_declaration(
@@ -651,6 +686,10 @@ async fn handle_computer_socket(
                             // an adjacent-version rolling upgrade.
                             continue;
                         }
+                        // A version N - 1 Computer would silently ignore the
+                        // field and run without the credential, so drop it and
+                        // say so instead of pretending it arrived.
+                        strip_unsupported_secret_files(&mut frame, version);
                         if !computer_member_active(&writer_server, link.computer).await {
                             link.close();
                             break;
@@ -1231,5 +1270,62 @@ mod tests {
 
         drop(server);
         running.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::{SECRET_FILES_VERSION, strip_unsupported_secret_files};
+    use neha_computer::channel::{HostFrame, WireAction};
+
+    fn action(secret_files: Vec<(String, String)>) -> HostFrame {
+        HostFrame::Action {
+            id: 4,
+            bot: "bot-1".to_owned(),
+            action: WireAction::Shell {
+                command: "cat \"$KEY_FILE\"".to_owned(),
+            },
+            working_dir: None,
+            access: neha_computer::channel::AccessFrame::default(),
+            env: vec![("TOKEN".to_owned(), "value".to_owned())],
+            secret_files,
+            traceparent: None,
+            screen_generation: None,
+        }
+    }
+
+    #[test]
+    fn a_version_twelve_computer_gets_no_secret_files() {
+        let mut frame = action(vec![(
+            "KEY_FILE".to_owned(),
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n".to_owned(),
+        )]);
+        strip_unsupported_secret_files(&mut frame, SECRET_FILES_VERSION - 1);
+        let HostFrame::Action {
+            env, secret_files, ..
+        } = &frame
+        else {
+            panic!("the frame stayed an action");
+        };
+        assert!(
+            secret_files.is_empty(),
+            "a version 12 Computer receives no secret file"
+        );
+        assert_eq!(
+            env,
+            &vec![("TOKEN".to_owned(), "value".to_owned())],
+            "the single-line environment still arrives"
+        );
+    }
+
+    #[test]
+    fn a_current_computer_keeps_its_secret_files() {
+        let files = vec![("KEY_FILE".to_owned(), "contents\n".to_owned())];
+        let mut frame = action(files.clone());
+        strip_unsupported_secret_files(&mut frame, SECRET_FILES_VERSION);
+        let HostFrame::Action { secret_files, .. } = &frame else {
+            panic!("the frame stayed an action");
+        };
+        assert_eq!(secret_files, &files);
     }
 }

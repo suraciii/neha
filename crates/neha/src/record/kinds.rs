@@ -227,6 +227,10 @@ event_kinds! {
         McpServerUpdated(super::McpServerUpdated) => "neha.mcp.server.updated",
         /// An MCP server was disconnected.
         McpServerRemoved(super::McpServerRemoved) => "neha.mcp.server.removed",
+        /// An Admin preconfigured the OAuth client a server signs in with.
+        McpOAuthClientSet(super::McpOAuthClientSet) => "neha.mcp.oauth_client.set",
+        /// An Admin removed a server's preconfigured OAuth client.
+        McpOAuthClientCleared(super::McpOAuthClientCleared) => "neha.mcp.oauth_client.cleared",
         /// A Bot may call an MCP server's tools.
         BotMcpEnabled(super::BotMcpEnabled) => "neha.bot.mcp.enabled",
         /// A Bot may no longer call an MCP server's tools.
@@ -269,6 +273,9 @@ event_kinds! {
         VaultUsed(super::VaultUsed) => "neha.vault.used",
         /// The acting User changed a Vault entry's metadata.
         VaultUpdated(super::VaultUpdated) => "neha.vault.updated",
+        /// The acting User answered a credential request with an entry they
+        /// already hold.
+        VaultRequestGranted(super::VaultRequestGranted) => "neha.vault.request_granted",
         /// A User took control of a screen, gave it back, or lost it.
         ScreenControl(super::ScreenControl) => "neha.computer.control",
         /// A run stood aside for a User's screen control or takeover request.

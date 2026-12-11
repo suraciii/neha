@@ -64,8 +64,10 @@ pub use crate::space_backend::DepartureImpact;
 /// tool therefore calls the real command handlers instead of duplicating their
 /// validation, locks, or event writes.
 pub struct CommandPlane {
-    pub(crate) store: Arc<ProjectedStore>,
-    pub(crate) state: crate::state::SharedState,
+    #[doc(hidden)]
+    pub store: Arc<ProjectedStore>,
+    #[doc(hidden)]
+    pub state: crate::state::SharedState,
     pub(crate) runtime: SharedRuntime,
     pub(crate) closed: Arc<AtomicBool>,
     pub(crate) config: Arc<SpaceConfig>,
@@ -77,7 +79,8 @@ pub struct CommandPlane {
     pub(crate) local_plugins: Option<LocalPluginRoot>,
     pub(crate) blobs: Arc<Blobs>,
     pub(crate) secrets: Arc<Secrets>,
-    pub(crate) identity: Identity,
+    #[doc(hidden)]
+    pub identity: Identity,
     pub(crate) links: Arc<ComputerLinks>,
     pub(crate) screens: Arc<Screens>,
     pub(crate) presence: Presence,
@@ -90,6 +93,7 @@ pub struct CommandPlane {
     pub(crate) compute_meter: Option<Arc<crate::compute_meter::ComputeMeter>>,
     /// The Control Plane Hosted Compute policy seam, when a Hosting process
     /// owns this Space's billing configuration.
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub(crate) hosted_compute: Option<Arc<dyn HostedComputePricing>>,
     pub(crate) mcp_tools: McpToolsCache,
     pub(crate) runs: Arc<RunQueue>,
@@ -140,7 +144,8 @@ impl CommandPlane {
     }
 
     /// Counts what leaving disposes, without naming any private resource.
-    pub(crate) fn departure_impact(&self, account: Id) -> Result<DepartureImpact, ApiError> {
+    #[doc(hidden)]
+    pub fn departure_impact(&self, account: Id) -> Result<DepartureImpact, ApiError> {
         let state = self
             .state
             .read()

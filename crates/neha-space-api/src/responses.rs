@@ -22,10 +22,12 @@ use neha::surface::{
     BotPicture, BotResponseMode, ModelOverrides, ModelSource, ProviderDiscoveryMode,
     ProviderProtocol, Thinking, ThinkingLevel,
 };
+pub use neha::surface::{McpOAuthClientSource, McpOAuthClientView};
 use neha::time::Timestamp;
 use neha::usage::{ProviderScope, Usage};
-use neha::vault::{VaultBots, VaultKind};
+use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use ts_rs::TS;
 
 use crate::state::{
@@ -174,6 +176,9 @@ macro_rules! with_command_results {
             "mcp_sign_in_start" => $crate::responses::McpSignInStartResult,
             "mcp_sign_in_status" => $crate::responses::McpSignInStatusResult,
             "mcp_sign_in_finish" => $crate::responses::McpSignInStatusResult,
+            "mcp_oauth_client_set" => $crate::responses::McpOAuthClientResult,
+            "mcp_oauth_client_clear" => $crate::responses::McpOAuthClientResult,
+            "mcp_oauth_info" => $crate::responses::McpOAuthInfoResult,
             "bot_mcp_enable" => $crate::responses::BotMcpResult,
             "bot_mcp_disable" => $crate::responses::BotMcpResult,
             "plugin_install" => $crate::responses::PluginInstallResult,
@@ -194,6 +199,7 @@ macro_rules! with_command_results {
             "vault_set" => $crate::responses::VaultEntryResult,
             "vault_remove" => $crate::responses::VaultEntryResult,
             "vault_submit" => $crate::responses::VaultSubmitResult,
+            "vault_submit_scoped" => $crate::responses::VaultSubmitResult,
             "vault_decline" => $crate::responses::VaultDeclineResult,
             "vault_update" => $crate::responses::VaultEntryResult,
             "vault_replace" => $crate::responses::VaultEntryResult,
@@ -2243,6 +2249,11 @@ pub struct McpServer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reason: Option<McpConnectionReason>,
+    /// The OAuth client this server would sign in with, when one is
+    /// configured for it; the secret is never part of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub oauth_client: Option<McpOAuthClientView>,
 }
 
 /// What a call by one reader would find for an MCP credential.
@@ -2486,6 +2497,11 @@ pub enum McpAddResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         reason: Option<String>,
+        /// Whether the server advertises an OAuth sign-in, when discovery
+        /// could tell; absent leaves the ordinary connect hint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        oauth: Option<bool>,
     },
     /// A read-only probe answered whether the address connects.
     Probe {
@@ -2495,6 +2511,11 @@ pub enum McpAddResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         reason: Option<String>,
+        /// Whether the address advertises an OAuth sign-in, when discovery
+        /// could tell; absent leaves the ordinary connect hint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        oauth: Option<bool>,
     },
 }
 
@@ -2732,6 +2753,25 @@ pub struct VaultEntry {
     pub hint: String,
     /// Which Bots may use it.
     pub bots: VaultBots,
+    /// The built-in shape the entry takes; absent for a single value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub template: Option<VaultTemplate>,
+    /// The fields a custom entry declares; absent for a built-in template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub schema: Option<VaultSchema>,
+    /// The non-secret values the entry holds.
+    #[serde(default)]
+    #[ts(type = "Record<string, unknown>")]
+    pub values: BTreeMap<String, serde_json::Value>,
+    /// The environment variables the entry's secrets reach an action under.
+    #[serde(default)]
+    pub variables: Vec<VaultVariable>,
+    /// The Run a one-off entry belongs to; absent for a persistent entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub ephemeral_run: Option<Id>,
     /// Whether the sealed value opens.
     pub readable: bool,
     /// The last delivery to a Bot, or null when no Bot has used it.
@@ -2741,7 +2781,7 @@ pub struct VaultEntry {
 }
 
 /// One credential request a Bot waits on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 pub struct VaultRequest {
     /// The request.
@@ -2764,6 +2804,23 @@ pub struct VaultRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub replace: Option<Id>,
+    /// The built-in shape the request starts from; absent for a single value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub template: Option<VaultTemplate>,
+    /// The fields a custom request declares; absent for a built-in template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub schema: Option<VaultSchema>,
+    /// The non-secret values the card starts with; absent for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    #[ts(type = "Record<string, unknown> | null")]
+    pub defaults: Option<BTreeMap<String, serde_json::Value>>,
+    /// The entry the User granted instead of saving a new value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub granted_entry: Option<Id>,
     /// Whether the User saved the entry.
     pub saved: bool,
     /// Whether the User declined it.
@@ -2817,6 +2874,12 @@ pub enum VaultSubmitResult {
         run: Id,
         /// The User who saved it.
         user: Id,
+        /// Whether the answer reused an entry the User already held.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        granted: bool,
+        /// Whether the saved entry lives only for the request's Run.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ephemeral: bool,
         /// The expiry marker, absent when the value was saved.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -3014,6 +3077,84 @@ pub struct UserRoleResult {
     pub user: Id,
     /// Every User with their current roles.
     pub users: Vec<UserView>,
+}
+
+/// The answer of one OAuth client change.
+///
+/// A set fills the public half in; a clear leaves it out and says so with
+/// `cleared`. `user` names the command's owner so a retry replays only to
+/// them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct McpOAuthClientResult {
+    /// The server.
+    pub server: Id,
+    /// The configured client identifier; absent once the command cleared it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_id: Option<String>,
+    /// Whether the Vault holds the configured client's secret.
+    pub has_secret: bool,
+    /// How the configured client authenticates at the token endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub auth_method: Option<neha::record::OAuthTokenAuthMethod>,
+    /// The scope the configured client asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scopes: Option<String>,
+    /// Where the configuration came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<McpOAuthClientSource>,
+    /// Whether the command removed the configuration instead of setting one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleared: bool,
+    /// The User whose command it was.
+    pub user: Id,
+}
+
+/// The OAuth client a server would sign in with, and the redirect URI an Admin
+/// registers at its authorization server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct McpOAuthInfoResult {
+    /// The server.
+    pub server: Id,
+    /// The address the server answers at.
+    pub url: String,
+    /// The issuer its authorization metadata names.
+    pub issuer: String,
+    /// The redirect URI the authorization server must accept.
+    pub redirect_uri: String,
+    /// Whether the server registers clients dynamically.
+    pub registration_supported: bool,
+    /// The scopes its authorization metadata advertises.
+    pub scopes_supported: Vec<String>,
+    /// The client a sign-in would use; absent when discovery must register one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub oauth_client: Option<McpOAuthClientView>,
+    /// Whether a sign-in can start now.
+    pub sign_in_ready: bool,
+    /// Why it cannot, when it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<McpOAuthInfoReason>,
+}
+
+/// Why an MCP server's sign-in cannot start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum McpOAuthInfoReason {
+    /// The authorization server registers no clients, so an Admin must
+    /// configure one for it.
+    ClientRequired,
+    /// The server's authorization metadata could not be read. The info command
+    /// answers a failed read as an unavailable error; the value stays in the
+    /// closed vocabulary so a client can show an older Space's reason.
+    AuthUnavailable,
 }
 
 #[cfg(test)]
@@ -3571,6 +3712,20 @@ mod tests {
                     result_type("mcp_sign_in_finish").expect("the map answers mcp_sign_in_finish");
                     "mcp_sign_in_finish"
                 }
+                CommandCall::McpOAuthClientSet { .. } => {
+                    result_type("mcp_oauth_client_set")
+                        .expect("the map answers mcp_oauth_client_set");
+                    "mcp_oauth_client_set"
+                }
+                CommandCall::McpOAuthClientClear { .. } => {
+                    result_type("mcp_oauth_client_clear")
+                        .expect("the map answers mcp_oauth_client_clear");
+                    "mcp_oauth_client_clear"
+                }
+                CommandCall::McpOAuthInfo { .. } => {
+                    result_type("mcp_oauth_info").expect("the map answers mcp_oauth_info");
+                    "mcp_oauth_info"
+                }
                 CommandCall::BotMcpEnable { .. } => {
                     result_type("bot_mcp_enable").expect("the map answers bot_mcp_enable");
                     "bot_mcp_enable"
@@ -3653,6 +3808,11 @@ mod tests {
                 CommandCall::VaultSubmit { .. } => {
                     result_type("vault_submit").expect("the map answers vault_submit");
                     "vault_submit"
+                }
+                CommandCall::VaultSubmitScoped(_) => {
+                    result_type("vault_submit_scoped")
+                        .expect("the map answers vault_submit_scoped");
+                    "vault_submit_scoped"
                 }
                 CommandCall::VaultDecline { .. } => {
                     result_type("vault_decline").expect("the map answers vault_decline");
@@ -3767,6 +3927,11 @@ mod tests {
                 label: "Key".to_owned(),
                 hint: "Use it".to_owned(),
                 bots: VaultBots::All,
+                template: None,
+                schema: None,
+                values: BTreeMap::new(),
+                variables: Vec::new(),
+                ephemeral_run: None,
                 readable: true,
                 last_used: None,
                 owner: Id::new(),

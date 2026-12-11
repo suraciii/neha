@@ -27,21 +27,12 @@ pub(crate) mod postgres;
 pub(crate) mod sqlite;
 pub(crate) mod ticket;
 
-pub use crate::server::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
-pub use sqlite::account::{
-    Account, MAX_DISPLAY_NAME_CHARS, MAX_PASSKEY_NAME_CHARS, MAX_PASSKEYS, MIN_PASSWORD_BYTES,
-    normalize_passkey_name,
-};
-pub(crate) use sqlite::account::{hash_password, password_matches};
+pub use crate::seam::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
+pub use sqlite::account::{Account, MAX_DISPLAY_NAME_CHARS};
 pub use sqlite::pairing::{
     MAX_CODE_TRIES, MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE, PAIRING_POLL_SECS,
     PAIRING_TTL_SECS, PairingAttempts, PairingClaim, PairingRequest, PairingStart, PairingState,
 };
-
-/// A Host Session expires after thirty days without activity.
-pub const SESSION_IDLE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
-/// A Host Session expires after one hundred eighty days regardless of activity.
-pub const SESSION_AGE_TTL_SECS: i64 = 180 * 24 * 60 * 60;
 
 /// One claimed local ticket and the User it admits.
 pub type LocalTicketClaim = (Id, [u8; 32]);
@@ -119,7 +110,6 @@ pub trait IdentityBackend: Send + Sync {
         display_name: &'a str,
         role: Role,
     ) -> BoxFuture<'a, Result<Account, IdentityError>>;
-    fn delegated_account_ids(&self) -> BoxFuture<'_, Result<Vec<Id>, IdentityError>>;
     fn delegated_subject(
         &self,
         account: Id,
@@ -328,7 +318,8 @@ pub(crate) fn now() -> i64 {
     Timestamp::now().as_microseconds()
 }
 
-pub(crate) fn normalize_code(code: &str) -> String {
+#[doc(hidden)]
+pub fn normalize_code(code: &str) -> String {
     code.chars()
         .filter(|character| *character != '-' && !character.is_ascii_whitespace())
         .collect::<String>()
@@ -337,7 +328,8 @@ pub(crate) fn normalize_code(code: &str) -> String {
 
 /// Returns a code the way a User types it, with its hyphen after four
 /// characters. A value of another length is returned normalized and ungrouped.
-pub(crate) fn display_code(code: &str) -> String {
+#[doc(hidden)]
+pub fn display_code(code: &str) -> String {
     let normalized = normalize_code(code);
     if normalized.len() == CODE_CHARS && normalized.is_ascii() {
         format!("{}-{}", &normalized[..4], &normalized[4..])
@@ -346,14 +338,16 @@ pub(crate) fn display_code(code: &str) -> String {
     }
 }
 
-pub(crate) fn random_code() -> String {
+#[doc(hidden)]
+pub fn random_code() -> String {
     let mut rng = rand::rng();
     (0..CODE_CHARS)
         .map(|_| CODE_ALPHABET[rng.random_range(0..CODE_ALPHABET.len())] as char)
         .collect()
 }
 
-pub(crate) fn random_base64(bytes: usize) -> String {
+#[doc(hidden)]
+pub fn random_base64(bytes: usize) -> String {
     let mut value = vec![0_u8; bytes];
     rand::rng().fill_bytes(&mut value);
     URL_SAFE_NO_PAD.encode(value)
@@ -371,36 +365,12 @@ pub enum IdentityError {
     /// The schema could not be created.
     #[error("schema error: {0}")]
     Schema(#[from] schema::SchemaError),
-    /// A password could not be hashed.
-    #[error("password hash error: {0}")]
-    Hash(#[from] argon2::password_hash::Error),
     /// The name is empty or too long.
     #[error("display name is empty or too long")]
     InvalidName,
     /// Another Account already uses the name.
     #[error("display name is taken")]
     NameTaken,
-    /// The credential is already registered.
-    #[error("that passkey is already registered")]
-    PasskeyTaken,
-    /// The credential a ceremony verified is no longer on the Account.
-    #[error("that passkey is no longer on the account")]
-    PasskeyMissing,
-    /// The assertion's counter did not move the credential forward.
-    #[error("that passkey's counter did not move forward")]
-    PasskeyReplayed,
-    /// The Account already holds as many passkeys as it may.
-    #[error("this account holds its last passkey")]
-    PasskeyLimit,
-    /// The passkey name cannot be shown unambiguously.
-    #[error("passkey name is too long or holds an unprintable character")]
-    InvalidPasskeyName,
-    /// The password is too short.
-    #[error("password is shorter than {MIN_PASSWORD_BYTES} bytes")]
-    WeakPassword,
-    /// The caller may not make this change.
-    #[error("not allowed")]
-    Forbidden,
     /// The Space already has its first Account.
     #[error("the Space already has its Space Owner")]
     AlreadyInitialized,

@@ -15,7 +15,7 @@ import { messageFor } from "@/shared/lib/errors";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { plainPreview } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
-import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import TaskList from "@/shared/ui/TaskList";
 import "./BoardsPage.css";
@@ -130,15 +130,13 @@ function BoardFormSheet(props: {
       >
         <header class="dialog__head">
           <h2 class="dialog__title">{props.board ? t("boards.edit") : t("boards.new")}</h2>
-          <button
+          <IconButton
+            icon="x"
+            label={t("boards.close")}
             class="dialog__close"
-            type="button"
-            aria-label={t("boards.close")}
             disabled={busy()}
             onClick={props.onClose}
-          >
-            <Icon name="x" size="sm" />
-          </button>
+          />
         </header>
         <form class="board-form__body" onSubmit={submit}>
           <label class="field">
@@ -156,7 +154,7 @@ function BoardFormSheet(props: {
             <legend class="field__label">{t("boards.claimants")}</legend>
             <For each={props.bots}>
               {(bot) => (
-                <label class="board-form__choice">
+                <label class="check board-form__choice">
                   <input
                     type="checkbox"
                     checked={claimants().includes(bot.id)}
@@ -406,14 +404,12 @@ export default function BoardsPage(props: BoardsPageProps) {
         aria-label={props.section() === "boards" ? t("boards.title") : t("all.title")}
       >
         <header class="boards-page__head">
-          <button
-            class="btn boards-page__back"
-            type="button"
-            aria-label={t("chat.back")}
+          <IconButton
+            icon="chevron-left"
+            label={t("chat.back")}
+            class="page__back boards-page__back"
             onClick={() => props.onNavigate("chats")}
-          >
-            <Icon name="chevron-left" size="sm" />
-          </button>
+          />
           <h1>{props.section() === "boards" ? t("boards.title") : t("all.title")}</h1>
           <Show when={props.section() === "boards" && boards().length > 0}>
             <button

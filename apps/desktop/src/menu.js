@@ -16,7 +16,10 @@ function buildMenuTemplate({
   canStopAllComputers = false,
   canStopComputer = false,
   showComputerSummary = false,
-  remoteAccess = { enabled: false, port: 7337 },
+  remoteAccess = /** @type {{ enabled?: boolean, port?: number, hasLocalSpace?: boolean }} */ ({
+    enabled: false,
+    port: 7337,
+  }),
   onOpenSpaces,
   onAddSpace,
   onOpenLogsFolder,
@@ -102,6 +105,9 @@ function buildMenuTemplate({
   // One reusable Remote Access menu for both platforms. The status is read
   // only; the actions that change it live in the trusted launcher.
   const remoteAccessOn = remoteAccess?.enabled === true;
+  // Connect phone is a Local Space action; without a saved Local Space there
+  // is no Space it may open or start.
+  const hasLocalSpace = remoteAccess?.hasLocalSpace !== false;
   const remoteAccessItems = [
     {
       label: remoteAccessOn
@@ -110,7 +116,11 @@ function buildMenuTemplate({
       enabled: false,
     },
     { label: "Remote access settings…", click: onRemoteAccessSettings },
-    { label: "Connect phone…", enabled: remoteAccessOn, click: onConnectPhone },
+    {
+      label: "Connect phone…",
+      enabled: remoteAccessOn && hasLocalSpace,
+      click: onConnectPhone,
+    },
     { label: "Turn off Remote Access", enabled: remoteAccessOn, click: onTurnOffRemoteAccess },
   ];
   const remoteAccessMenu = { label: "Remote Access", submenu: remoteAccessItems };

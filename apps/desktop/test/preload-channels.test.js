@@ -44,9 +44,7 @@ async function called(loadPage, invoke) {
 
 test("the trusted bridges map each method to its own channel", async () => {
   const page = load("trusted", "neha:");
-  await page.exposed.nehaDesktop.chooseLocal(false, true);
-  await page.exposed.nehaDesktop.localSettings();
-  await page.exposed.nehaDesktop.setIsolatedComputers(false);
+  await page.exposed.nehaDesktop.chooseLocal();
   await page.exposed.nehaDesktop.connectRemote("https://acme.example.com");
   await page.exposed.nehaDesktop.remoteAccess();
   await page.exposed.nehaDesktop.setRemoteAccess({
@@ -77,8 +75,6 @@ test("the trusted bridges map each method to its own channel", async () => {
     page.calls.map(([channel]) => channel),
     [
       CHANNELS.chooseLocal,
-      CHANNELS.localSettings,
-      CHANNELS.localSettingsSet,
       CHANNELS.connectRemote,
       CHANNELS.remoteAccess,
       CHANNELS.remoteAccessSet,
@@ -101,9 +97,9 @@ test("the trusted bridges map each method to its own channel", async () => {
       CHANNELS.updaterReleaseNotes,
     ],
   );
-  // Both choices stay strict booleans, and the install flag travels as one.
-  assert.deepEqual(Array.from(page.calls[0]), [CHANNELS.chooseLocal, false, true]);
-  assert.deepEqual(JSON.parse(JSON.stringify(page.calls[5])), [
+  // Local mode enables Local Computer by default, and the install flag travels as a strict boolean.
+  assert.deepEqual(Array.from(page.calls[0]), [CHANNELS.chooseLocal, true]);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.calls[3])), [
     CHANNELS.remoteAccessSet,
     {
       enabled: true,
@@ -114,20 +110,31 @@ test("the trusted bridges map each method to its own channel", async () => {
     },
   ]);
   assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[19])),
+    JSON.parse(JSON.stringify(page.calls[17])),
     [CHANNELS.updaterSetReceiveBeta, true],
   );
   assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[20])),
+    JSON.parse(JSON.stringify(page.calls[18])),
     [CHANNELS.updaterInstall, { confirmed: true }],
   );
   page.exposed.nehaSpaces.onChanged(() => {});
   page.exposed.nehaSpaces.onLayout(() => {});
   page.exposed.nehaUpdater.onChanged(() => {});
+  let changedView = null;
+  page.exposed.nehaDesktop.onRemoteAccessChanged((view) => {
+    changedView = view;
+  });
   assert.deepEqual(
     [...page.listeners.keys()],
-    [CHANNELS.spacesChanged, CHANNELS.spacesLayout, CHANNELS.updaterChanged],
+    [
+      CHANNELS.spacesChanged,
+      CHANNELS.spacesLayout,
+      CHANNELS.updaterChanged,
+      CHANNELS.remoteAccessChanged,
+    ],
   );
+  page.listeners.get(CHANNELS.remoteAccessChanged)({}, { enabled: false });
+  assert.deepEqual(changedView, { enabled: false });
 });
 
 test("the Space bridge maps each method to its own channel", async () => {
@@ -162,4 +169,26 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.spaceAttention,
     ],
   );
+});
+
+test("the trusted setRemoteAccess preload does not force an undefined proxy list to empty", async () => {
+  const page = load("trusted", "neha:");
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 7337,
+    preventSleep: true,
+  });
+  const implicit = page.calls.at(-1)[1];
+  assert.equal(Object.hasOwn(implicit, "trustedProxies"), true);
+  assert.equal(implicit.trustedProxies, undefined, "the saved list stays in place");
+
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "",
+  });
+  assert.equal(page.calls.at(-1)[1].trustedProxies, "", "an empty list is a real choice");
 });

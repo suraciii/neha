@@ -10,7 +10,6 @@ import {
   untrack,
 } from "solid-js";
 import { createChatShell } from "@/app/chat/shell";
-import { lastKnownDeploymentMode, rememberDeploymentMode } from "@/app/model/deploymentMode";
 import { createRecordFeed } from "@/app/model/record";
 import { createRoute } from "@/app/model/route";
 import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
@@ -45,6 +44,7 @@ import {
   type SettingsState,
 } from "@/pages/settings";
 import { SetupPage } from "@/pages/setup";
+import { VaultPage } from "@/pages/vault";
 import {
   type Account,
   ApiError,
@@ -76,6 +76,7 @@ import {
 } from "@/shared/authentication";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { lastKnownDeploymentMode, rememberDeploymentMode } from "@/shared/lib/deploymentMode";
 import { messageFor } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";
 import {
@@ -390,17 +391,20 @@ export default function App() {
     libraryOpenings,
     taskEvents,
     boardOpenings,
+    vaultOpenings,
     threadRequest,
     openGroupThread,
     peopleEvents,
     providerEvents,
     computerEvents,
     selectView,
+    leaveView,
     openPluginsTab,
     selectPluginsTab,
     isAdmin,
     restoreScreen,
     remember,
+    screen,
     screenOf,
     openSettings,
     closeSettings,
@@ -436,6 +440,15 @@ export default function App() {
   const libraryView = () => view() === "plugins";
   const boardSection = (): BoardSection | null =>
     view() === "boards" ? "boards" : view() === "all-tasks" ? "all-tasks" : null;
+  const vaultView = () => view() === "vault";
+  // The Settings Vault summary leaves the dialog for the workspace in one
+  // step: a phone's pending Back is consumed by the same history entry the
+  // Vault then names, so Back from the Vault returns to the screen before
+  // Settings rather than reopening it.
+  const openVaultWorkspace = () => {
+    leaveSettingsTo({ ...screen(), view: "vault", settings: false, section: null, bot: null });
+    selectView("vault");
+  };
   const { needsSetup, showChat, showManage, chatView, chatSurface, shellClass } = createChatShell({
     chat: chatState,
     workspace: () => shellState.workspace,
@@ -533,6 +546,7 @@ export default function App() {
     openBotPanel,
     pageBotId,
     pageEvents,
+    vaultEvents,
     fileEvents,
     panes,
     botsGeneration,
@@ -550,6 +564,7 @@ export default function App() {
     resetWorkspace,
     saveBotModel,
     saveCredential,
+    grantCredential,
     setManageBots,
     setPrimaryBot,
     screenOpen,
@@ -623,6 +638,30 @@ export default function App() {
     outdated,
     retryWorkspace,
   } = session;
+
+  // A credential Card offers the entries the User already holds. The Settings
+  // read is lazy, so a waiting request pulls the Vault in as soon as it
+  // appears instead of waiting for Settings to open.
+  let vaultPulledForRequest = false;
+  createEffect(
+    () =>
+      chatState.credentials.some(
+        (request) =>
+          request.saved !== true &&
+          request.declined !== true &&
+          request.granted_entry == null &&
+          request.expired !== true,
+      ),
+    (waiting) => {
+      if (!waiting) {
+        vaultPulledForRequest = false;
+        return;
+      }
+      if (vaultPulledForRequest) return;
+      vaultPulledForRequest = true;
+      void refreshVault();
+    },
+  );
 
   // The deployment decides which entry the page shows before the Space's own
   // session: the root of a multi-Space deployment is the Host pages, an
@@ -784,8 +823,9 @@ export default function App() {
     // The approved view replaces the page with the workspace.
   }
 
-  // The one home-screen hint, in whichever home surface the viewport shows: the
-  // roster on a phone, the empty Chat surface on a wider viewport.
+  // The one home-screen hint, above the roster list. It stays there on every
+  // viewport: a wide window that auto-opens the Primary Bot has no empty home
+  // surface left to hold it.
   function homeConnectBanner() {
     return (
       <Show when={homeConnectHint()}>
@@ -1290,11 +1330,16 @@ export default function App() {
   // the pair nonce rides in on the query, and the one-time value is held only
   // in this component.
   function ConnectRoute() {
+    // A Retry remounts this entry after reading the deployment again, so the
+    // view reads its configuration once instead of tracking it.
+    const config = untrack(() => deployment());
     return (
       <ConnectView
-        config={deployment()}
+        config={config}
         pair={untrack(() => connectPair() ?? null)}
         onAuthed={afterConnect}
+        initiallyOffline={config === null && lastKnownDeploymentMode() === "local"}
+        onRetryConfig={() => void boot()}
       />
     );
   }
@@ -1366,7 +1411,7 @@ export default function App() {
                       <div class={shellClass()}>
                         <Roster
                           account={account()}
-                          homeBanner={isMobile() ? homeConnectBanner() : undefined}
+                          homeBanner={homeConnectBanner()}
                           bots={chatState.bots}
                           users={chatState.users}
                           chats={chatState.chats}
@@ -1385,6 +1430,7 @@ export default function App() {
                           unread={chatState.unread}
                           attention={attentionEntries()}
                           libraryOpen={libraryView()}
+                          vaultOpen={vaultView()}
                           boardsOpen={view() === "boards"}
                           allTasksOpen={view() === "all-tasks"}
                           automationsOpen={view() === "automations"}
@@ -1435,6 +1481,7 @@ export default function App() {
                           searchOpen={searchOpen()}
                           newBotRequest={newBotRequest()}
                           onPlugins={() => selectView("plugins")}
+                          onVault={() => selectView("vault")}
                           onBoards={() => selectView("boards")}
                           onAllTasks={() => selectView("all-tasks")}
                           onAutomations={() => selectView("automations")}
@@ -1484,11 +1531,24 @@ export default function App() {
                               openings={libraryOpenings}
                               onNavigate={(next) => selectView(next)}
                             />
+                            <VaultPage
+                              open={vaultView}
+                              openings={vaultOpenings}
+                              mcpEvents={libraryEvents}
+                              commands={commands}
+                              bots={() => chatState.bots}
+                              entries={() => settingsState.vault}
+                              status={() => settingsState.vaultStatus}
+                              onRefresh={refreshVault}
+                              onBack={() => leaveView("vault", "chats")}
+                              onOpenPlugins={() => openPluginsTab("added")}
+                            />
                             <Show when={showManage()}>
                               <BotPanel
                                 account={account()}
                                 commands={commands}
                                 pageEvents={pageEvents()}
+                                vaultEvents={vaultEvents()}
                                 fileEvents={fileEvents()}
                                 bot={chatState.pageBot}
                                 computer={chatState.pageComputer}
@@ -1573,7 +1633,6 @@ export default function App() {
                             </Show>
                             <ChatPage
                               account={account}
-                              homeBanner={isMobile() ? undefined : homeConnectBanner()}
                               inFlightMode={settingsState.inFlightMode}
                               users={chatState.users}
                               models={shellState.models}
@@ -1585,6 +1644,7 @@ export default function App() {
                               taskEvents={taskEvents()}
                               threadRequest={threadRequest()}
                               chatView={chatView}
+                              vaultEntries={settingsState.vault}
                               panes={panes}
                               leavingChat={leavingChat}
                               chat={chatState}
@@ -1658,6 +1718,7 @@ export default function App() {
                               decideApproval={decideApproval}
                               decideQuestion={decideQuestion}
                               saveCredential={saveCredential}
+                              grantCredential={grantCredential}
                               declineCredential={declineCredential}
                               allowAllApprovals={allowAllApprovals}
                               decideTakeover={decideTakeover}
@@ -1733,6 +1794,7 @@ export default function App() {
                             mobile={isMobile}
                             onSection={(next) => chooseSettingsSection(next)}
                             onClose={closeSettings}
+                            onOpenVault={openVaultWorkspace}
                             onOpenDesktop={(bot) => void openDesktop(bot)}
                             onSessionExpired={leaveSession}
                             onLeaveSpace={completeSpaceLeave}

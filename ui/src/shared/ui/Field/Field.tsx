@@ -18,12 +18,15 @@ export interface InputProps {
   name?: string;
   value?: string | number;
   placeholder?: string;
+  maxlength?: number;
+  step?: string;
   autocomplete?: string;
   inputmode?: "text" | "search" | "email" | "url" | "numeric" | "decimal" | "tel";
   disabled?: boolean;
   required?: boolean;
   readonly?: boolean;
   ariaLabel?: string;
+  ariaRequired?: boolean;
   ariaInvalid?: boolean;
   ariaDescribedBy?: string;
   onInput?: JSX.EventHandlerUnion<HTMLInputElement, InputEvent>;
@@ -44,12 +47,15 @@ export function Input(props: InputProps) {
       name={props.name}
       value={props.value}
       placeholder={props.placeholder}
+      maxlength={props.maxlength}
+      step={props.step}
       autocomplete={props.autocomplete}
       inputmode={props.inputmode}
       disabled={props.disabled}
       required={props.required}
       readonly={props.readonly}
       aria-label={props.ariaLabel}
+      aria-required={props.ariaRequired ? "true" : undefined}
       aria-invalid={props.ariaInvalid ? "true" : undefined}
       aria-describedby={props.ariaDescribedBy}
       onInput={props.onInput}
@@ -73,6 +79,8 @@ export interface TextareaProps {
   required?: boolean;
   readonly?: boolean;
   ariaLabel?: string;
+  ariaRequired?: boolean;
+  ariaInvalid?: boolean;
   ariaDescribedBy?: string;
   onInput?: JSX.EventHandlerUnion<HTMLTextAreaElement, InputEvent>;
   onKeyDown?: JSX.EventHandlerUnion<HTMLTextAreaElement, KeyboardEvent>;
@@ -99,6 +107,8 @@ export function Textarea(props: TextareaProps) {
       required={props.required}
       readonly={props.readonly}
       aria-label={props.ariaLabel}
+      aria-required={props.ariaRequired ? "true" : undefined}
+      aria-invalid={props.ariaInvalid ? "true" : undefined}
       aria-describedby={props.ariaDescribedBy}
       value={props.value ?? ""}
       onInput={props.onInput}
@@ -114,7 +124,11 @@ export interface SelectProps {
   name?: string;
   value?: string;
   disabled?: boolean;
+  required?: boolean;
   ariaLabel?: string;
+  ariaRequired?: boolean;
+  ariaInvalid?: boolean;
+  ariaDescribedBy?: string;
   onChange?: JSX.EventHandlerUnion<HTMLSelectElement, Event>;
   ref?: (element: HTMLSelectElement) => void;
   children?: JSX.Element;
@@ -131,7 +145,11 @@ export function Select(props: SelectProps) {
       name={props.name}
       value={props.value}
       disabled={props.disabled}
+      required={props.required}
       aria-label={props.ariaLabel}
+      aria-required={props.ariaRequired ? "true" : undefined}
+      aria-invalid={props.ariaInvalid ? "true" : undefined}
+      aria-describedby={props.ariaDescribedBy}
       onChange={props.onChange}
     >
       {props.children}

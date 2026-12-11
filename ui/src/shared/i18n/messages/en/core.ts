@@ -174,25 +174,18 @@ const core = {
   "connect.waiting.hint": "On the computer that is signed in to this Space, approve this code.",
   "connect.waiting.title": "Waiting for approval",
   "desktop.error.local": "The local Space could not start. Check the desktop logs.",
-  "desktop.fine": "The desktop app uses the same Space and the same sign-in as the web client.",
-  "desktop.isolated.savedFailed": "The setting could not be saved.",
-  "desktop.isolated.savedNote":
-    "Isolated Hosted Computers keep their files in Docker Workspaces; this computer's Hosted Computer files stay where they are. Switching backends does not move files between them.",
-  "desktop.isolated.savedText":
-    "Changes apply the next time this Local Space starts. A running Local Space keeps the backend it started with.",
-  "desktop.isolated.savedTitle": "Local Space settings",
-  "desktop.isolated.text":
-    "Each Bot gets its own container with a Screen and a browser, apart from this computer's files. Needs a Docker-compatible engine such as Docker Engine, Docker Desktop, OrbStack, or Colima; the first Bot downloads its container.",
-  "desktop.isolated.title": "Use isolated Hosted Computers (Docker)",
+  "desktop.local.desc":
+    "Run a private Space here. Bots work inside this computer's safety fence using folders you allow.",
+  "desktop.local.safetyLabel": "How the safety fence works",
+  "desktop.local.safetyTitle": "Local Computer safety fence",
+  "desktop.local.start": "Start on this computer",
   "desktop.local.title": "This computer",
-  "desktop.localComputer.hostedNote":
-    "A Local Space on this computer has no built-in Hosted Computer. Turn on Local Computer so its Bots can run commands and use files here, or turn on isolated Hosted Computers to run them in containers.",
   "desktop.localComputer.text":
     "Commands run under this platform's Local Computer fence. A Bot reads only its own Workspace directory, the folders you grant, the selected toolchain, and the system runtime; your home directory stays unreadable, and file tools write only granted folders.",
-  "desktop.localComputer.title": "Also use this computer's Local Computer",
-  "desktop.or": "or",
-  "desktop.remote.hint": "Use the address your Space Admin gave you.",
+  "desktop.remote.desc": "Open a Hosted Space with the address or invite link from your team.",
+  "desktop.remote.title": "Connect to a Space",
   "desktop.remoteAccess.advanced": "Advanced",
+  "desktop.remoteAccess.back": "Back",
   "desktop.remoteAccess.cloudflared": "Cloudflare Tunnel",
   "desktop.remoteAccess.cloudflaredNote":
     "The address changes on restart; use it for temporary trials.",
@@ -214,6 +207,7 @@ const core = {
   "desktop.remoteAccess.proxiesHint":
     "Addresses allowed to set the forwarded headers. The default trusts this computer's loopback.",
   "desktop.remoteAccess.quitNote": "Keep the Neha window open while a phone uses the Space.",
+  "desktop.remoteAccess.reset": "Reset",
   "desktop.remoteAccess.save": "Save Remote Access",
   "desktop.remoteAccess.saved": "Saved.",
   "desktop.remoteAccess.savedRestart": "Applied; the Local Space is restarting.",
@@ -222,6 +216,8 @@ const core = {
   "desktop.remoteAccess.security.title": "Before the first phone connects",
   "desktop.remoteAccess.ssh": "SSH",
   "desktop.remoteAccess.sshNote": "Forwards the same port through an SSH host you already use.",
+  "desktop.remoteAccess.statusOff": "Off",
+  "desktop.remoteAccess.statusOn": "On",
   "desktop.remoteAccess.tailscale": "Tailscale",
   "desktop.remoteAccess.tailscaleNote":
     "Tailnet-only; do not use Funnel. Enable HTTPS certificates once.",
@@ -239,12 +235,11 @@ const core = {
   "desktop.remoteAccess.tunnel": "Run a tunnel",
   "desktop.remoteAccess.tunnelHint":
     "Choose one. Any tunnel that reaches the port above and forwards the original Host header works.",
-  "desktop.spaces.hint": "Open a Space, or add another one.",
-  "desktop.spaces.hint.empty": "Add the address of a Space you already run.",
   "desktop.spaces.title": "Your Spaces",
   "desktop.starting": "Starting…",
   "desktop.thisComputer.text": "Start a private Space here.",
   "desktop.unavailable": "Open Neha from the desktop app to choose a Space.",
+  "desktop.welcome.title": "Get started with Neha",
   "desktop.update.check": "Check for updates",
   "desktop.update.checking": "Checking for updates…",
   "desktop.update.available": "Neha v{version} is available",
@@ -344,6 +339,7 @@ const core = {
   "level.medium": "Medium",
   "level.minimal": "Minimal",
   "level.off": "Off",
+  "locale.label": "Language",
   "locale.name.en": "English",
   "locale.name.zh": "Chinese",
   "locale.switch.to.en": "Switch to English",
@@ -377,6 +373,27 @@ const core = {
   "settings.account.authenticator.setup":
     "Scan this QR code with your Authenticator app, or type the code below into it.",
   "settings.account.authenticator.title": "Authenticator",
+  "settings.account.email.action": "Change email",
+  "settings.account.email.authenticator": "Authenticator code",
+  "settings.account.email.authenticator_invalid":
+    "The Authenticator code is not correct. Enter the current 6-digit code.",
+  "settings.account.email.authenticator_resend_hint":
+    "Enter a new Authenticator code before resending.",
+  "settings.account.email.code": "Verification code",
+  "settings.account.email.code_hint": "Enter the 6-digit code sent to the new address.",
+  "settings.account.email.confirm": "Confirm change",
+  "settings.account.email.done": "Email changed.",
+  "settings.account.email.failed": "The email could not be changed. Try again.",
+  "settings.account.email.hint":
+    "Use an address you control. Changing it ends your other sessions.",
+  "settings.account.email.invalid": "Enter an email address, such as you@example.com.",
+  "settings.account.email.new": "New email",
+  "settings.account.email.same": "That is already your email.",
+  "settings.account.email.send": "Send code",
+  "settings.account.email.taken": "Another Account already uses that email.",
+  "settings.account.email.title": "Change email",
+  "settings.account.email.unavailable":
+    "This deployment cannot send email, so a verified address cannot change.",
   "settings.account.kind.browser": "browser",
   "settings.account.kind.cli": "cli",
   "settings.account.passkeys": "Passkeys",
@@ -434,7 +451,8 @@ const core = {
   "settings.account.password.title": "Change password",
   "settings.account.phone.approve": "Approve",
   "settings.account.phone.approved": "Phone connected",
-  "settings.account.phone.approved.hint": "The phone is signed in. You can close this window.",
+  "settings.account.phone.approved.hint":
+    "The phone is signed in. It is listed in the Sessions list below.",
   "settings.account.phone.close": "Close",
   "settings.account.phone.deny": "Deny",
   "settings.account.phone.denied": "Request declined",
@@ -570,6 +588,7 @@ const core = {
   "setup.baseUrl": "Base URL",
   "setup.baseUrl.hint": "The address this Provider serves.",
   "setup.contextLimit": "Context limit",
+  "setup.inheritDefault": "Leave blank to inherit",
   "setup.maxOutput": "Max output",
   "setup.model": "Model name",
   "setup.provider.back": "Back",

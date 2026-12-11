@@ -15,7 +15,7 @@ use crate::state::WakeupState;
 fn assert_wakeup_matches(state: &State, wakeup: &WakeupState, now: Timestamp) {
     assert_eq!(
         wakeup.next_wakeup_at(state, now),
-        crate::bot::automation::next_wakeup_at(state, now),
+        crate::state::schedule::next_wakeup_at(state, now),
         "wakeup differs at {now}"
     );
 }
@@ -1840,6 +1840,7 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::ApprovalExpired
             | EventKind::VaultRequested
             | EventKind::VaultSaved
+            | EventKind::VaultRequestGranted
             | EventKind::VaultDeclined
             | EventKind::VaultAnswered
             | EventKind::CredentialExpired
@@ -1912,6 +1913,8 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::McpServerAdded
             | EventKind::McpServerUpdated
             | EventKind::McpServerRemoved
+            | EventKind::McpOAuthClientSet
+            | EventKind::McpOAuthClientCleared
             | EventKind::BotMcpEnabled
             | EventKind::BotMcpDisabled
             | EventKind::PluginInstalled

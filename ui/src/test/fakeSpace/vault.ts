@@ -1,10 +1,23 @@
 import type {
+  CommandArgs,
   CommandResultMap,
   EventKind,
+  VaultBots,
   VaultEntry,
+  VaultFieldSpec,
+  VaultKind,
   VaultRequest,
+  VaultSchema,
+  VaultSet,
+  VaultSubmission,
+  VaultTemplate,
   VaultUpdate,
+  VaultVariable,
 } from "@/shared/api";
+
+// The arguments the fake Space reads from the generated command surface.
+type VaultSubmitArgs = CommandArgs<"vault_submit">;
+type VaultReplaceArgs = CommandArgs<"vault_replace">;
 
 // The Vault slice of the fake Space's shared mutable state. It stays on `space`
 // so tests can set and read it directly; this module owns its initialization,
@@ -14,34 +27,50 @@ export interface VaultState {
   // credential requests that still wait for them.
   vaultEntries: VaultEntry[];
   vaultRequests: VaultRequest[];
+  // The one-Run entries the caller saved; a listing hides them.
+  vaultEphemeral: VaultEntry[];
   // The identifiers the fake Space gives the entries it saves.
   vaultSeq: number;
   // The answers the client sent, in order. The value is here because the test
   // reads the boundary: a real Space keeps it sealed and records none of it.
-  vaultSubmits: { request: string; value: string }[];
+  vaultSubmits: VaultSubmitArgs[];
+  // The scoped answers the client sent, in order. A Space from before the
+  // scoped command refuses these, so the fake can model that too.
+  vaultScopedSubmits: VaultSubmission[];
+  // Whether this fake speaks the scoped answer shape.
+  vaultScopedSupported: boolean;
   vaultDeclines: string[];
   vaultRemoves: string[];
   // The metadata changes the client sent, in order.
   vaultUpdates: VaultUpdate[];
   // The value replacements the client sent, in order. The value is here because
   // the test reads the boundary: a real Space seals it and records none of it.
-  vaultReplacements: { entry: string; value: string }[];
+  vaultReplacements: VaultReplaceArgs[];
+  // The creations the client sent, in order.
+  vaultSets: VaultSet[];
   // The values the fake holds for its entries, so a test can read what a real
   // Space keeps sealed.
   vaultValues: Record<string, string>;
+  // The write-only fields the fake holds, by entry and schema key.
+  vaultSecrets: Record<string, Record<string, string>>;
 }
 
 export function emptyVaultState(): VaultState {
   return {
     vaultEntries: [],
     vaultRequests: [],
+    vaultEphemeral: [],
     vaultSeq: 0,
     vaultSubmits: [],
+    vaultScopedSubmits: [],
+    vaultScopedSupported: true,
     vaultDeclines: [],
     vaultRemoves: [],
     vaultUpdates: [],
     vaultReplacements: [],
+    vaultSets: [],
     vaultValues: {},
+    vaultSecrets: {},
   };
 }
 
@@ -57,10 +86,12 @@ export interface VaultSpace extends VaultState {
 
 export type VaultCommandName =
   | "vault_list"
+  | "vault_set"
   | "vault_remove"
   | "vault_update"
   | "vault_replace"
   | "vault_submit"
+  | "vault_submit_scoped"
   | "vault_decline";
 
 interface VaultDependencies {
@@ -83,6 +114,139 @@ export interface VaultDomain {
   useVault(entry: string, bot: string, at?: string): void;
   holdVault(): void;
   releaseVault(): void;
+}
+
+// The four templates the product ships, as `vault_list` and `vault_set` carry
+// them. Tests use them to build a structured request without restating the
+// contract.
+export const VAULT_SECRET_SCHEMA: VaultSchema = {
+  type: "object",
+  fields: [{ key: "value", title: "API key", type: "string", "x-secret": true, format: null }],
+  required: ["value"],
+};
+
+export const VAULT_SSH_SCHEMA: VaultSchema = {
+  type: "object",
+  fields: [
+    { key: "host", title: "Host", type: "string", format: null },
+    { key: "port", title: "Port", type: "integer", default: 22 },
+    { key: "username", title: "Username", type: "string", format: null },
+    {
+      key: "private_key",
+      title: "Private key",
+      type: "string",
+      format: "multiline",
+      "x-secret": true,
+    },
+    { key: "passphrase", title: "Passphrase", type: "string", "x-secret": true },
+  ],
+  required: ["host", "username"],
+};
+
+export const VAULT_LOGIN_SCHEMA: VaultSchema = {
+  type: "object",
+  fields: [
+    { key: "url", title: "Site", type: "string", format: "uri" },
+    { key: "username", title: "Username", type: "string", format: null },
+    { key: "password", title: "Password", type: "string", "x-secret": true },
+  ],
+  required: ["url", "username", "password"],
+};
+
+export const VAULT_DATABASE_SCHEMA: VaultSchema = {
+  type: "object",
+  fields: [
+    {
+      key: "engine",
+      title: "Engine",
+      type: "string",
+      format: null,
+      enum: ["postgres", "mysql", "redis", "mongodb", "sqlite"],
+    },
+    { key: "host", title: "Host", type: "string", format: null },
+    { key: "port", title: "Port", type: "integer", format: null },
+    { key: "database", title: "Database", type: "string", format: null },
+    { key: "username", title: "Username", type: "string", format: null },
+    { key: "password", title: "Password", type: "string", "x-secret": true },
+  ],
+  required: ["host", "password"],
+};
+
+// The schema a built-in template resolves to, as the real Space's listing
+// answers it. A custom entry carries its own schema instead.
+export function vaultTemplateSchema(
+  template: VaultTemplate | null | undefined,
+): VaultSchema | null {
+  switch (template) {
+    case "secret":
+      return VAULT_SECRET_SCHEMA;
+    case "ssh":
+      return VAULT_SSH_SCHEMA;
+    case "login":
+      return VAULT_LOGIN_SCHEMA;
+    case "database":
+      return VAULT_DATABASE_SCHEMA;
+    default:
+      return null;
+  }
+}
+
+// One structured credential request, with the fields a test usually wants.
+// Overrides replace any field, including its schema and defaults.
+export function structuredRequest(overrides: Partial<VaultRequest> = {}): VaultRequest {
+  const request = overrides.request ?? "v1";
+  return {
+    request,
+    run: overrides.run ?? "r1",
+    chat: overrides.chat ?? "h1",
+    bot: overrides.bot ?? "b1",
+    kind: "secret",
+    name: overrides.name ?? "prod-bastion",
+    label: overrides.label ?? "Bastion SSH key",
+    purpose: overrides.purpose ?? "Reach the production bastion.",
+    template: overrides.template ?? "ssh",
+    schema: overrides.schema ?? VAULT_SSH_SCHEMA,
+    defaults: overrides.defaults ?? { host: "10.0.1.5", port: 22, username: "ubuntu" },
+    replace: null,
+    saved: false,
+    declined: false,
+    ...overrides,
+  };
+}
+
+// The environment variables a saved entry derives from its name and schema:
+// one per secret field, and a file path for a multiline secret.
+export function vaultVariablesFor(
+  name: string,
+  schema: VaultSchema | null | undefined,
+): VaultVariable[] {
+  const prefix = name.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+  const fields = schema?.fields ?? [];
+  if (fields.length === 0) return [{ field: "value", variable: prefix, file: false }];
+  return fields
+    .filter((spec: VaultFieldSpec) => spec["x-secret"] === true)
+    .map((spec) => {
+      const field = spec.key;
+      const variable = `${prefix}_${field.toUpperCase()}`;
+      return spec.format === "multiline"
+        ? { field, variable: `${variable}_FILE`, file: true }
+        : { field, variable, file: false };
+    });
+}
+
+// Whether two Bots choices name the same Bots, in any order.
+function sameBots(left: VaultBots, right: VaultBots): boolean {
+  if (left === "all" || right === "all") return left === right;
+  if (left.chosen.length !== right.chosen.length) return false;
+  const known = new Set(right.chosen);
+  return left.chosen.every((id) => known.has(id));
+}
+
+function chosenBots(bots: VaultBots | null | undefined, bot: string): VaultBots {
+  if (bots === undefined) return "all";
+  if (bots === null) return "all";
+  if (bots === "all") return "all";
+  return bots;
 }
 
 export function createVaultDomain({
@@ -112,30 +276,132 @@ export function createVaultDomain({
     vaultListGate = null;
   }
 
+  function saveEntry(input: {
+    kind: VaultKind;
+    name: string;
+    label: string;
+    hint: string;
+    template?: VaultTemplate | null;
+    schema?: VaultSchema | null;
+    values?: Record<string, unknown> | null;
+    bots: VaultBots;
+    ephemeralRun?: string | null;
+  }): VaultEntry {
+    space.vaultSeq += 1;
+    // A built-in template resolves to its schema on the listing, which is how
+    // the real Space answers a reader that renders a form. A custom entry
+    // carries the schema the caller declared.
+    const schema = input.schema ?? vaultTemplateSchema(input.template);
+    const entry: VaultEntry = {
+      entry: `e${space.vaultSeq}`,
+      kind: input.kind,
+      name: input.name,
+      label: input.label,
+      hint: input.hint,
+      bots: input.bots,
+      readable: true,
+      last_used: null,
+      owner: space.account.id,
+      template: input.template ?? null,
+      schema,
+      values: input.values ?? {},
+      variables: vaultVariablesFor(input.name, schema),
+      ephemeral_run: input.ephemeralRun ?? null,
+    };
+    if (entry.ephemeral_run) space.vaultEphemeral.push(entry);
+    else space.vaultEntries = [...space.vaultEntries, entry];
+    return entry;
+  }
+
   function list(asked: { chat?: string }): CommandResultMap["vault_list"] {
     // A read that names a Chat answers with that Chat's requests, answered ones
     // included; one that names none answers with what still waits. No answer
-    // carries a value.
+    // carries a value. A one-Run entry never reaches the listing.
     const requests =
       asked.chat === undefined
-        ? space.vaultRequests.filter((request) => !request.saved && !request.declined)
+        ? space.vaultRequests.filter(
+            (request) => !request.saved && !request.declined && request.granted_entry == null,
+          )
         : space.vaultRequests.filter((request) => request.chat === asked.chat);
     return {
-      entries: space.vaultEntries.map((entry) => ({ ...entry })),
+      entries: space.vaultEntries
+        .filter((entry) => entry.ephemeral_run == null)
+        .map((entry) => ({ ...entry })),
       requests: requests.map((request) => ({ ...request })),
     } satisfies CommandResultMap["vault_list"];
   }
 
-  function submit(asked: { request: string; value: string }): CommandResultMap["vault_submit"] {
+  function set(asked: VaultSet): CommandResultMap["vault_set"] {
+    space.vaultSets.push(asked);
+    if (asked.kind !== "secret") throw refuseCommand("invalid_argument", "only a secret is saved");
+    const entry = saveEntry({
+      kind: asked.kind,
+      name: asked.name,
+      label: asked.label,
+      hint: asked.hint,
+      template: asked.template ?? null,
+      schema: asked.schema ?? null,
+      values: asked.values ?? null,
+      bots: chosenBots(asked.bots, ""),
+    });
+    if (typeof asked.value === "string") space.vaultValues[entry.entry] = asked.value;
+    if (asked.secrets) space.vaultSecrets[entry.entry] = { ...asked.secrets };
+    emit("neha.vault.saved", {
+      entry: entry.entry,
+      owner: entry.owner,
+      kind: entry.kind,
+      name: entry.name,
+      label: entry.label,
+      hint: entry.hint,
+      bots: entry.bots,
+      template: entry.template ?? null,
+      // The record keeps a custom schema and names none for a built-in: the
+      // listing is what resolves a built-in template's fields.
+      schema: asked.schema ?? null,
+      values: entry.values ?? null,
+    });
+    return { entry: entry.entry, user: space.account.id };
+  }
+
+  function submit(asked: VaultSubmission): CommandResultMap["vault_submit"] {
     const waiting = space.vaultRequests.find((request) => request.request === asked.request);
     if (!waiting) throw refuseCommand("not_found", "no such credential request");
-    if (space.expiredCommands.includes("vault_submit"))
+    if (
+      space.expiredCommands.includes("vault_submit") ||
+      space.expiredCommands.includes("vault_submit_scoped")
+    )
       return {
         request: waiting.request,
         run: waiting.run,
         user: space.account.id,
         status: "expired",
       } satisfies CommandResultMap["vault_submit"];
+    // A chosen saved entry answers the request without a new value: the entry
+    // is granted to the requesting Bot for this Run or from now on.
+    if (asked.grant) {
+      const granted = space.vaultEntries.find((entry) => entry.entry === asked.grant?.entry);
+      if (!granted) throw refuseCommand("not_found", "no such Vault entry");
+      if (asked.grant.persistent && granted.bots !== "all") {
+        const chosen = new Set(granted.bots.chosen);
+        chosen.add(waiting.bot);
+        granted.bots = { chosen: [...chosen] };
+      }
+      waiting.granted_entry = granted.entry;
+      emit("neha.vault.request_granted", {
+        request: waiting.request,
+        run: waiting.run,
+        entry: granted.entry,
+        bot: waiting.bot,
+        persistent: asked.grant.persistent,
+      });
+      return {
+        request: waiting.request,
+        entry: granted.entry,
+        run: waiting.run,
+        user: space.account.id,
+        granted: true,
+      } satisfies CommandResultMap["vault_submit"];
+    }
     // The request stays in the Chat's record with its answer, so opening the Chat
     // again still shows the saved Card.
     waiting.saved = true;
@@ -143,20 +409,20 @@ export function createVaultDomain({
     if (waiting.replace) {
       space.vaultEntries = space.vaultEntries.filter((entry) => entry.entry !== waiting.replace);
     }
-    space.vaultSeq += 1;
-    const saved: VaultEntry = {
-      entry: `e${space.vaultSeq}`,
+    const saved = saveEntry({
       kind: waiting.kind,
       name: waiting.name,
       label: waiting.label,
       hint: waiting.purpose,
+      template: waiting.template ?? null,
+      schema: waiting.schema ?? null,
+      values: asked.values ?? null,
       bots: { chosen: [waiting.bot] },
-      readable: true,
-      last_used: null,
-      owner: space.account.id,
-    };
-    space.vaultEntries = [...space.vaultEntries, saved];
-    // The Space writes the save to the record; the value travels nowhere it
+      ephemeralRun: asked.ephemeral ? waiting.run : null,
+    });
+    if (typeof asked.value === "string") space.vaultValues[saved.entry] = asked.value;
+    if (asked.secrets) space.vaultSecrets[saved.entry] = { ...asked.secrets };
+    // The Space writes the save to the record; the values travel nowhere it
     // records.
     emit("neha.vault.saved", {
       entry: saved.entry,
@@ -168,12 +434,17 @@ export function createVaultDomain({
       bots: saved.bots,
       request: waiting.request,
       replaced: waiting.replace ?? null,
+      template: saved.template ?? null,
+      schema: waiting.schema ?? null,
+      values: saved.values ?? null,
+      ephemeral_run: saved.ephemeral_run ?? null,
     });
     return {
       request: waiting.request,
       entry: saved.entry,
       run: waiting.run,
       user: space.account.id,
+      ephemeral: asked.ephemeral === true,
     } satisfies CommandResultMap["vault_submit"];
   }
 
@@ -237,6 +508,9 @@ export function createVaultDomain({
             return vaultListGate.then(() => list(asked));
           return list(asked);
         }
+        case "vault_set": {
+          return set(args as VaultSet);
+        }
         case "vault_remove": {
           const asked = args as { entry: string };
           space.vaultRemoves.push(asked.entry);
@@ -254,15 +528,37 @@ export function createVaultDomain({
           space.vaultUpdates.push(asked);
           // A change that names no field would change nothing, so the Space
           // refuses it rather than writing an event about nothing.
-          if (asked.label == null && asked.hint == null && asked.bots == null) {
+          if (
+            asked.label == null &&
+            asked.hint == null &&
+            asked.bots == null &&
+            asked.values == null
+          ) {
             throw refuseCommand("invalid_argument", "no field to change");
           }
           const entry = space.vaultEntries.find((known) => known.entry === asked.entry);
           if (!entry) throw refuseCommand("not_found", "no such Vault entry");
+          // A write that names the Bots it last read is refused when another
+          // client moved them, so the form can refresh and show the change.
+          if (
+            asked.expected_bots !== undefined &&
+            asked.expected_bots !== null &&
+            !sameBots(asked.expected_bots, entry.bots)
+          ) {
+            throw refuseCommand("conflict", "the Vault entry's Bots changed");
+          }
           // Only the named fields change; an absent one keeps the recorded value.
           if (asked.label !== undefined && asked.label !== null) entry.label = asked.label;
           if (asked.hint !== undefined && asked.hint !== null) entry.hint = asked.hint;
           if (asked.bots !== undefined && asked.bots !== null) entry.bots = asked.bots;
+          if (asked.values !== undefined && asked.values !== null) {
+            const next: Record<string, unknown> = { ...(entry.values ?? {}) };
+            for (const [key, value] of Object.entries(asked.values)) {
+              if (value === null) delete next[key];
+              else next[key] = value;
+            }
+            entry.values = next;
+          }
           // The Space writes the change to the record, so the page hears about its
           // own answer the way it hears about another client's.
           emit("neha.vault.updated", {
@@ -271,6 +567,7 @@ export function createVaultDomain({
             label: entry.label,
             hint: entry.hint,
             bots: entry.bots,
+            values: entry.values ?? null,
             value_replaced: false,
           });
           return {
@@ -279,11 +576,17 @@ export function createVaultDomain({
           } satisfies CommandResultMap["vault_update"];
         }
         case "vault_replace": {
-          const asked = args as { entry: string; value: string };
-          space.vaultReplacements.push({ entry: asked.entry, value: asked.value });
+          const asked = args as VaultReplaceArgs;
+          space.vaultReplacements.push(asked);
           const entry = space.vaultEntries.find((known) => known.entry === asked.entry);
           if (!entry) throw refuseCommand("not_found", "no such Vault entry");
-          space.vaultValues[asked.entry] = asked.value;
+          if (typeof asked.value === "string") space.vaultValues[asked.entry] = asked.value;
+          if (asked.secrets) {
+            space.vaultSecrets[asked.entry] = {
+              ...(space.vaultSecrets[asked.entry] ?? {}),
+              ...asked.secrets,
+            };
+          }
           // Replacing the value is the repair a needs-attention entry asked for:
           // the sealed value now opens.
           entry.readable = true;
@@ -302,8 +605,28 @@ export function createVaultDomain({
           } satisfies CommandResultMap["vault_replace"];
         }
         case "vault_submit": {
-          const asked = args as { request: string; value: string };
+          // The older shape every Space reads: one value, saved for good.
+          const asked = args as VaultSubmitArgs;
           space.vaultSubmits.push(asked);
+          const submission: VaultSubmission = {
+            request: asked.request,
+            value: asked.value ?? "",
+            ephemeral: false,
+          };
+          if (vaultGate) return vaultGate.then(() => submit(submission));
+          return submit(submission);
+        }
+        case "vault_submit_scoped": {
+          // A Space from before the scoped shape refuses the command instead
+          // of saving its answer with the wrong scope.
+          if (!space.vaultScopedSupported) {
+            throw refuseCommand(
+              "unknown_command",
+              "this Space does not know the vault_submit_scoped command",
+            );
+          }
+          const asked = args as VaultSubmission;
+          space.vaultScopedSubmits.push(asked);
           if (vaultGate) return vaultGate.then(() => submit(asked));
           return submit(asked);
         }

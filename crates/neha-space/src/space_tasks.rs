@@ -1,7 +1,7 @@
 //! The background tasks one running Space owns.
 //!
 //! Both the single-Space [`Running`](crate::Running) path and the Hosted
-//! [`SpaceRuntime`](crate::hosting) path keep their tasks in one set, so a
+//! `SpaceRuntime` path keep their tasks in one set, so a
 //! fatal projection fault cancels them immediately and a normal stop cancels
 //! and joins them before the home is released. The set is shared by clone; the
 //! fatal handler only has to call [`SpaceTasks::abort_all`].

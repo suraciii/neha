@@ -5,7 +5,8 @@
 //! Origin rules without naming the runtime that serves a Space.
 
 /// Returns the host and non-default port of an authority, lowercased.
-pub(crate) fn canonical_authority(value: &str, scheme: &str) -> Option<String> {
+#[doc(hidden)]
+pub fn canonical_authority(value: &str, scheme: &str) -> Option<String> {
     let (host, port) = split_authority(value)?;
     let default = if scheme == "https" { 443 } else { 80 };
     let port = match port {
@@ -44,7 +45,8 @@ pub(crate) fn split_authority(value: &str) -> Option<(&str, Option<&str>)> {
     }
 }
 
-pub(crate) fn same_authority(origin: &str, host: &str, scheme: &str) -> bool {
+#[doc(hidden)]
+pub fn same_authority(origin: &str, host: &str, scheme: &str) -> bool {
     let Some((origin_scheme, rest)) = origin.split_once("://") else {
         return false;
     };
@@ -66,7 +68,8 @@ pub(crate) fn same_authority(origin: &str, host: &str, scheme: &str) -> bool {
 /// router; this comparison lets a development origin that names a port accept
 /// the same host spelled without one, as the control plane's Session cookie is
 /// host-scoped rather than port-scoped.
-pub(crate) fn same_host_name(origin: &str, host: &str) -> bool {
+#[doc(hidden)]
+pub fn same_host_name(origin: &str, host: &str) -> bool {
     let Some((origin_name, _)) = origin
         .split_once("://")
         .map(|(_, rest)| rest)

@@ -1,0 +1,574 @@
+//! Backend-neutral Control Plane security storage contract.
+
+use neha::id::Id;
+
+use super::{DeviceLoginState, HostError, HostStore};
+
+/// Exercises passkey storage, live Session counts, and revocation atomically.
+pub(crate) async fn passkey_contract(store: &HostStore) {
+    let account = store
+        .create_local_account("alice", "Alice", "hash", false, 2)
+        .await
+        .expect("the Account");
+    let other = store
+        .create_local_account("bob", "Bob", "hash", false, 1)
+        .await
+        .expect("another Account");
+    let other_session = store
+        .create_session(other.id, "browser", "Other", &[12; 32])
+        .await
+        .expect("the other Session");
+    let session = store
+        .create_session(account.id, "browser", "Web", &[1; 32])
+        .await
+        .expect("the authorizing Session");
+    let stored = store
+        .add_passkey(account.id, session.id, b"credential", "{}", Some(" Phone "))
+        .await
+        .expect("the passkey");
+    assert_eq!(stored.name.as_deref(), Some(" Phone "));
+    assert_eq!(store.passkeys(account.id).await.expect("passkeys").len(), 1);
+    assert!(
+        !store
+            .rename_passkey(other.id, other_session.id, b"credential", Some("Other"))
+            .await
+            .expect("another Account cannot rename it")
+    );
+    assert!(
+        store
+            .rename_passkey(account.id, session.id, b"credential", Some("Work phone"))
+            .await
+            .expect("rename")
+    );
+    let signed_in = store
+        .finish_passkey_sign_in(
+            account.id,
+            b"credential",
+            "browser",
+            "Web",
+            &[2; 32],
+            Box::new(|_| Ok(None)),
+        )
+        .await
+        .expect("the passkey Session");
+    assert_eq!(signed_in.passkey_id, Some(b"credential".to_vec()));
+    let space_id = Id::new();
+    store
+        .reserve_space(space_id, "security", "Security", account.id, 2, None)
+        .await
+        .expect("the Space");
+    store
+        .activate_space(space_id)
+        .await
+        .expect("activate the Space");
+    store
+        .issue_space_session(space_id, account.id, signed_in.id)
+        .await
+        .expect("the derived Space Session");
+    let views = store
+        .passkey_views(account.id, signed_in.id)
+        .await
+        .expect("passkey views");
+    assert_eq!(views.len(), 1);
+    assert!(views[0].current_session);
+    assert_eq!(views[0].session_count, 1);
+    assert_eq!(views[0].name.as_deref(), Some("Work phone"));
+
+    let revoked = store
+        .remove_passkey(account.id, b"credential")
+        .await
+        .expect("remove the passkey")
+        .expect("the passkey existed");
+    assert_eq!(revoked.sessions, vec![signed_in.id]);
+    assert_eq!(revoked.account_id, account.id);
+    assert_eq!(revoked.credentials, vec![(space_id, signed_in.id)]);
+    assert!(
+        store
+            .passkeys(account.id)
+            .await
+            .expect("passkeys")
+            .is_empty()
+    );
+    assert!(
+        store
+            .authenticate(&[2; 32])
+            .await
+            .expect("authentication")
+            .is_none()
+    );
+}
+
+/// Exercises sealed Authenticator storage and monotonic step consumption.
+pub(crate) async fn authenticator_contract(store: &HostStore) {
+    let account = store
+        .create_local_account("totpuser", "TOTP User", "hash", false, 1)
+        .await
+        .expect("the Account");
+    let sealed = b"nonce-ciphertext-tag".to_vec();
+    assert!(
+        store
+            .put_authenticator(account.id, &sealed, 1)
+            .await
+            .expect("store the seed")
+    );
+    assert!(
+        !store
+            .has_authenticator(account.id)
+            .await
+            .expect("not confirmed")
+    );
+    assert!(
+        !store
+            .put_authenticator(account.id, b"replacement", 1)
+            .await
+            .expect("a waiting seed is not rotated")
+    );
+    assert_eq!(
+        store
+            .authenticator(account.id)
+            .await
+            .expect("the waiting seed")
+            .expect("the same row")
+            .sealed_seed,
+        sealed
+    );
+    assert!(
+        !store
+            .confirm_authenticator(account.id, b"different", 10, 2)
+            .await
+            .expect("a replaced seed is refused")
+    );
+    assert!(
+        store
+            .confirm_authenticator(account.id, &sealed, 10, 2)
+            .await
+            .expect("confirm the seed")
+    );
+    assert!(
+        !store
+            .confirm_authenticator(account.id, &sealed, 10, 3)
+            .await
+            .expect("one step confirms once")
+    );
+    assert!(
+        store
+            .has_authenticator(account.id)
+            .await
+            .expect("confirmed")
+    );
+    assert!(
+        !store
+            .put_authenticator(account.id, b"replacement", 4)
+            .await
+            .expect("a confirmed seed cannot be replaced")
+    );
+    let session = store
+        .finish_authenticator_sign_in(
+            account.id,
+            "hash",
+            &sealed,
+            11,
+            None,
+            "cli",
+            "Workstation",
+            &[3; 32],
+        )
+        .await
+        .expect("the second-step Session");
+    assert_eq!(session.kind, "cli");
+    assert!(matches!(
+        store
+            .finish_authenticator_sign_in(
+                account.id,
+                "hash",
+                &sealed,
+                11,
+                None,
+                "cli",
+                "Workstation",
+                &[4; 32],
+            )
+            .await,
+        Err(HostError::InvalidCode)
+    ));
+    assert!(
+        !store
+            .remove_authenticator(account.id, Some(&sealed), Some(11))
+            .await
+            .expect("a consumed step cannot remove the seed")
+    );
+    assert!(
+        store
+            .remove_authenticator(account.id, Some(&sealed), Some(12))
+            .await
+            .expect("a fresh step removes the seed")
+    );
+    assert!(!store.has_authenticator(account.id).await.expect("removed"));
+    store
+        .put_authenticator(account.id, &sealed, 5)
+        .await
+        .expect("store another seed");
+    assert!(
+        store
+            .remove_authenticator(account.id, None, None)
+            .await
+            .expect("an Operator reset removes the seed")
+    );
+
+    // A proof step advances the same monotonic acceptance point as sign-in.
+    let stepped = store
+        .create_local_account("stepped", "Stepped", "hash", false, 1)
+        .await
+        .expect("an Account with steps");
+    store
+        .put_authenticator(stepped.id, &sealed, 1)
+        .await
+        .expect("a waiting seed");
+    store
+        .confirm_authenticator(stepped.id, &sealed, 10, 2)
+        .await
+        .expect("a confirmed seed");
+    assert!(
+        !store
+            .consume_authenticator_step(stepped.id, &sealed, 10)
+            .await
+            .expect("the confirmation step is spent")
+    );
+    assert!(
+        store
+            .consume_authenticator_step(stepped.id, &sealed, 11)
+            .await
+            .expect("a fresh step is accepted")
+    );
+    assert!(
+        !store
+            .consume_authenticator_step(stepped.id, &sealed, 11)
+            .await
+            .expect("one step is accepted once")
+    );
+    assert!(
+        !store
+            .consume_authenticator_step(stepped.id, b"other-seed", 12)
+            .await
+            .expect("another seed never advances")
+    );
+}
+
+/// Exercises the complete CLI device-code lifecycle and expiry.
+pub(crate) async fn device_login_contract(store: &HostStore) {
+    let account = store
+        .create_local_account("deviceuser", "Device User", "hash", false, 1)
+        .await
+        .expect("the Account");
+    let now = neha::time::Timestamp::now().as_microseconds();
+    let started = store
+        .begin_device_login(
+            now,
+            "Workstation",
+            &[5; 32],
+            &super::hash_token("poll-secret"),
+        )
+        .await
+        .expect("start the device login");
+    let preview = store
+        .preview_device_login(&started.code, now)
+        .await
+        .expect("preview")
+        .expect("the pending code");
+    assert_eq!(preview.client, "Workstation");
+    assert!((899..=900).contains(&preview.expires_in));
+    assert_eq!(
+        store
+            .poll_device_login(&started.device, "poll-secret", now)
+            .await
+            .expect("poll"),
+        Some(DeviceLoginState::Pending)
+    );
+    assert_eq!(
+        store
+            .poll_device_login(&started.device, "wrong", now)
+            .await
+            .expect("wrong poll secret"),
+        None
+    );
+    let approval = store
+        .approve_device_login(&started.code, account.id, now)
+        .await
+        .expect("approve")
+        .expect("the pending code");
+    assert!(!approval.already_bound);
+    assert_eq!(approval.account.id, account.id);
+    let retried = store
+        .approve_device_login(&started.code, account.id, now)
+        .await
+        .expect("retry approval")
+        .expect("the same Account");
+    assert!(retried.already_bound);
+    assert_eq!(
+        store
+            .poll_device_login(&started.device, "poll-secret", now)
+            .await
+            .expect("approved poll"),
+        Some(DeviceLoginState::Approved {
+            account: account.clone(),
+        })
+    );
+    let (authenticated, session) = store
+        .authenticate(&[5; 32])
+        .await
+        .expect("the CLI token authenticates")
+        .expect("the live CLI Session");
+    assert_eq!(authenticated.id, account.id);
+    assert_eq!(session.kind, "cli");
+    assert_eq!(session.name, "Workstation");
+
+    let denied = store
+        .begin_device_login(now, "Denied", &[7; 32], &super::hash_token("poll-secret"))
+        .await
+        .expect("start a denial");
+    assert!(
+        store
+            .deny_device_login(&denied.code, now)
+            .await
+            .expect("deny")
+    );
+    assert_eq!(
+        store
+            .poll_device_login(&denied.device, "poll-secret", now)
+            .await
+            .expect("denied poll"),
+        Some(DeviceLoginState::Denied)
+    );
+    assert!(
+        !store
+            .deny_device_login(&denied.code, now)
+            .await
+            .expect("no second denial")
+    );
+
+    let expired = store
+        .begin_device_login(now, "Expired", &[9; 32], &super::hash_token("poll-secret"))
+        .await
+        .expect("start an expiry");
+    let later = now + 15 * 60 * 1_000_000;
+    assert!(
+        store
+            .preview_device_login(&expired.code, later)
+            .await
+            .expect("expired preview")
+            .is_none()
+    );
+    assert!(
+        store
+            .poll_device_login(&expired.device, "poll-secret", later)
+            .await
+            .expect("expired poll")
+            .is_none()
+    );
+    assert!(
+        store
+            .approve_device_login(&expired.code, account.id, later)
+            .await
+            .expect("expired approval")
+            .is_none()
+    );
+}
+
+/// Exercises Hosted Compute pricing config, idempotent slice debits, the
+/// Model/Hosted-Compute split of one credit balance, and usage listing.
+pub(crate) async fn compute_billing_contract(store: &HostStore) {
+    use neha_space::server::{ComputeUsageDebit, DeploymentUsageDebit};
+
+    let mut config = store.deployment_config().await.expect("the config");
+    assert_eq!(config.hosted_compute_rate_micro_usd_per_hour, 0);
+    assert!(!config.hosted_compute_rate_configured);
+    assert!(!config.hosted_compute_paused);
+    config.hosted_compute_rate_micro_usd_per_hour = 60_000;
+    config.hosted_compute_rate_configured = true;
+    config.hosted_compute_paused = true;
+    config.updated_at = 1;
+    store
+        .set_deployment_config(&config)
+        .await
+        .expect("write the compute policy");
+    let stored = store.deployment_config().await.expect("the stored config");
+    assert_eq!(stored.hosted_compute_rate_micro_usd_per_hour, 60_000);
+    assert!(stored.hosted_compute_rate_configured);
+    assert!(stored.hosted_compute_paused);
+
+    let space = Id::new();
+    let other_space = Id::new();
+    let computer = Id::new();
+    let debit = |space: Id, slice: u64, cost: u64, created_at: i64| ComputeUsageDebit {
+        idempotency_key: format!("compute:{space}:session:{slice}"),
+        space_id: space,
+        computer_id: computer,
+        session_id: "session".to_owned(),
+        slice_index: slice,
+        duration_seconds: 60,
+        rate_micro_usd_per_hour: 60_000,
+        cost_micro_usd: cost,
+        created_at,
+        month_key: "2026-12".to_owned(),
+        day_key: "2026-12-10".to_owned(),
+    };
+
+    let first = store
+        .record_host_compute_usage(&debit(space, 0, 1_000, 2_000))
+        .await
+        .expect("the first slice");
+    assert_eq!(first.spent_micro_usd, 1_000);
+    assert_eq!(first.compute_spent_micro_usd, 1_000);
+    let replay = store
+        .record_host_compute_usage(&debit(space, 0, 1_000, 2_000))
+        .await
+        .expect("the replayed slice");
+    assert_eq!(
+        replay, first,
+        "a replayed idempotency key must neither debit again nor rewrite the row"
+    );
+    let second = store
+        .record_host_compute_usage(&debit(space, 1, 500, 3_000))
+        .await
+        .expect("the second slice");
+    assert_eq!(second.spent_micro_usd, 1_500);
+    assert_eq!(second.compute_spent_micro_usd, 1_500);
+
+    let credit = store
+        .space_credit(space)
+        .await
+        .expect("the credit read")
+        .expect("the credit row");
+    assert_eq!(credit.spent_micro_usd, 1_500);
+    assert_eq!(credit.compute_spent_micro_usd, 1_500);
+
+    // Model spend and Hosted Compute spend share one balance; only the compute
+    // column moves for a compute slice.
+    let model = store
+        .record_deployment_usage(&DeploymentUsageDebit {
+            idempotency_key: format!("{space}:run:call:0"),
+            space_id: space,
+            provider_id: Id::new(),
+            model_id: None,
+            model_name: "model".to_owned(),
+            usage: neha::usage::Usage::default(),
+            cost_micro_usd: 300,
+            cache_savings_micro_usd: 0,
+            created_at: 3_500,
+            month_key: "2026-12".to_owned(),
+            day_key: "2026-12-10".to_owned(),
+        })
+        .await
+        .expect("the Model debit");
+    assert!(model);
+    let credit = store
+        .space_credit(space)
+        .await
+        .expect("the credit read")
+        .expect("the credit row");
+    assert_eq!(credit.spent_micro_usd, 1_800);
+    assert_eq!(credit.compute_spent_micro_usd, 1_500);
+    assert_eq!(
+        credit.spent_micro_usd - credit.compute_spent_micro_usd,
+        300,
+        "the Model share is the balance minus Hosted Compute"
+    );
+
+    // Grant, pause, and revocation keep the Hosted Compute split intact.
+    let granted = store
+        .grant_space_credit(space, 5_000, Some("contract"), Id::new())
+        .await
+        .expect("the grant");
+    assert_eq!(granted.compute_spent_micro_usd, 1_500);
+    assert_eq!(granted.spent_micro_usd, 1_800);
+    let suspended = store
+        .set_space_credit_suspended(space, true)
+        .await
+        .expect("suspend");
+    assert_eq!(suspended.compute_spent_micro_usd, 1_500);
+    let revoked = store
+        .revoke_space_credit(space, 1_000, None, Id::new())
+        .await
+        .expect("the revoke");
+    assert_eq!(revoked.compute_spent_micro_usd, 1_500);
+
+    store
+        .record_host_compute_usage(&debit(other_space, 0, 250, 4_000))
+        .await
+        .expect("another Space's slice");
+    let all = store
+        .list_host_compute_usage(None, None)
+        .await
+        .expect("all compute usage");
+    assert_eq!(all.len(), 3);
+    assert_eq!(
+        all.iter().map(|row| row.created_at).collect::<Vec<_>>(),
+        [4_000, 3_000, 2_000],
+        "usage is listed newest first"
+    );
+    let one_space = store
+        .list_host_compute_usage(None, Some(space))
+        .await
+        .expect("one Space's compute usage");
+    assert_eq!(one_space.len(), 2);
+    assert!(one_space.iter().all(|row| row.space_id == space));
+    assert_eq!(
+        one_space[1].idempotency_key,
+        format!("compute:{space}:session:0")
+    );
+    assert_eq!(one_space[1].duration_seconds, 60);
+    assert_eq!(one_space[1].rate_micro_usd_per_hour, 60_000);
+    assert_eq!(one_space[1].cost_micro_usd, 1_000);
+    let recent = store
+        .list_host_compute_usage(Some(3_500), None)
+        .await
+        .expect("recent compute usage");
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].space_id, other_space);
+
+    // Billed seconds aggregate per Space in SQL, optionally for one Space.
+    let mut seconds = store
+        .list_host_compute_seconds(None)
+        .await
+        .expect("compute seconds per Space");
+    seconds.sort_by_key(|(space_id, _)| *space_id);
+    let mut expected = vec![(space, 120), (other_space, 60)];
+    expected.sort_by_key(|(space_id, _)| *space_id);
+    assert_eq!(seconds, expected);
+    assert_eq!(
+        store
+            .list_host_compute_seconds(Some(space))
+            .await
+            .expect("one Space's compute seconds"),
+        vec![(space, 120)]
+    );
+
+    // A Free (`$0/hr`) slice records usage without ever opening a balance row.
+    let free_space = Id::new();
+    let free = store
+        .record_host_compute_usage(&ComputeUsageDebit {
+            idempotency_key: format!("compute:{free_space}:free:0"),
+            space_id: free_space,
+            computer_id: Id::new(),
+            session_id: "free".to_owned(),
+            slice_index: 0,
+            duration_seconds: 60,
+            rate_micro_usd_per_hour: 0,
+            cost_micro_usd: 0,
+            created_at: 5_000,
+            month_key: "2026-12".to_owned(),
+            day_key: "2026-12-10".to_owned(),
+        })
+        .await
+        .expect("a Free slice");
+    assert_eq!(free.spent_micro_usd, 0);
+    assert_eq!(free.compute_spent_micro_usd, 0);
+    assert!(
+        store
+            .space_credit(free_space)
+            .await
+            .expect("the credit read")
+            .is_none(),
+        "a $0 slice must not fabricate an exhausted balance"
+    );
+}

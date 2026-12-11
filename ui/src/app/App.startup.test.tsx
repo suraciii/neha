@@ -607,6 +607,9 @@ describe("App startup", () => {
 
   it("renders the phone's connect entry when the deployment configuration fails", async () => {
     history.replaceState({}, "", "/connect?pair=nonce-1");
+    // A browser with no remembered mode is hosted; a Local Space would show
+    // the offline-or-asleep state instead (covered below).
+    localStorage.clear();
     vi.spyOn(api, "deploymentConfig").mockRejectedValue(new TypeError("unreachable"));
     const me = vi.spyOn(api, "me");
     const view = render(() => <App />);
@@ -626,6 +629,36 @@ describe("App startup", () => {
     }
   });
 
+  it("shows the Local offline state when /connect cannot read the configuration", async () => {
+    history.replaceState({}, "", "/connect?pair=nonce-1");
+    localStorage.setItem("neha.deploymentMode", "local");
+    const deploymentConfig = vi
+      .spyOn(api, "deploymentConfig")
+      .mockRejectedValueOnce(new TypeError("unreachable"))
+      .mockResolvedValue({
+        ...config,
+        deployment_mode: "local",
+        external_origin: "https://phone.example.test",
+      });
+    const view = render(() => <App />);
+    try {
+      await waitFor(() => expect(view.getByText("This computer cannot be reached.")).toBeTruthy());
+      expect(view.getByText(/may be offline or asleep/)).toBeTruthy();
+
+      // Retry reads the deployment again; the page then offers the code action.
+      fireEvent.click(view.getByRole("button", { name: "Try again" }));
+      await waitFor(() =>
+        expect(
+          view.getByRole("button", { name: "Request a connection to this device" }),
+        ).toBeTruthy(),
+      );
+      expect(deploymentConfig).toHaveBeenCalledTimes(2);
+    } finally {
+      localStorage.removeItem("neha.deploymentMode");
+      history.replaceState({}, "", "/");
+    }
+  });
+
   it("sends a signed-in browser from /connect to the workspace", async () => {
     history.replaceState({}, "", "/connect?pair=nonce-1");
     vi.spyOn(api, "deploymentConfig").mockResolvedValue({
@@ -640,6 +673,30 @@ describe("App startup", () => {
       await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
       expect(view.container.querySelector(".auth")).toBeNull();
     } finally {
+      history.replaceState({}, "", "/");
+    }
+  });
+
+  it("clears a stale Local mode when the configuration names a Hosted Space", async () => {
+    history.replaceState({}, "", "/connect?pair=nonce-1");
+    localStorage.setItem("neha.deploymentMode", "local");
+    vi.spyOn(api, "connectStart").mockRejectedValue(new TypeError("unreachable"));
+    const view = render(() => <App />);
+    try {
+      await waitFor(() =>
+        expect(
+          view.getByRole("button", { name: "Request a connection to this device" }),
+        ).toBeTruthy(),
+      );
+      // A successful read without deployment_mode is the Hosted contract and
+      // replaces the mode an earlier visit cached.
+      expect(localStorage.getItem("neha.deploymentMode")).toBeNull();
+
+      fireEvent.click(view.getByRole("button", { name: "Request a connection to this device" }));
+      await waitFor(() => expect(view.getByText("Could not connect")).toBeTruthy());
+      expect(view.queryByText("This computer cannot be reached.")).toBeNull();
+    } finally {
+      localStorage.removeItem("neha.deploymentMode");
       history.replaceState({}, "", "/");
     }
   });

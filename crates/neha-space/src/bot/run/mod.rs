@@ -1,10 +1,10 @@
 //! The Bot Run engine: the queue, execution, recording, and recovery of Runs.
 //!
 //! A Run is one persistent `(Bot, Conversation, Acting User)` execution. The
-//! record is the queue: [`queue`] owns the per-Bot pump, [`lifecycle`] owns the
-//! queue-side start and failure writes, [`execute`] owns the Model loop's
-//! request lifecycle, [`journal`] records each step and tool answer, and
-//! [`prompt`], [`action`], [`recovery`], and [`canvas`] build what the Model
+//! record is the queue: [`queue`] owns the per-Bot pump, `lifecycle` owns the
+//! queue-side start and failure writes, `execute` owns the Model loop's
+//! request lifecycle, `journal` records each step and tool answer, and
+//! `prompt`, `action`, `recovery`, and `canvas` build what the Model
 //! reads and answers. The command surface supplies its MCP capabilities,
 //! recovery planner, and Computer runtime through narrow traits.
 
@@ -20,9 +20,9 @@ pub(crate) mod queue;
 pub(crate) use queue::*;
 mod recovery;
 
-pub(crate) use execute::{McpDiscoveryFailure, ScreenOffer, discover_server_tools};
+pub(crate) use execute::{McpDiscoveryFailure, ScreenOffer, UnavailableMcp, discover_server_tools};
 
-pub use execute::Finished;
+pub(crate) use execute::Finished;
 pub(crate) use execute::{
     ActionScrubber, McpCredentialFuture, OfferedTools, RunActionRuntime, RunExecution,
     RunMcpCapabilities, RunRecoveryPlanner, RunRuntime, StdioSpecFuture, bot_environment,
@@ -57,7 +57,9 @@ pub(crate) use journal::{
 pub(crate) use journal::{
     MAX_TOOL_NAME_BYTES, deliveries_in_thread, mcp_call_identity_matches, plan_credential_request,
 };
-pub use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run};
+#[cfg(test)]
+pub(crate) use lifecycle::fail_queued_run;
+pub(crate) use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan};
 pub(crate) use lifecycle::{
     fail_resume, fail_run, fail_run_locked, known_usage, quota_refusal_text,
     resume_pending_with_billing, run_is_active,
@@ -67,7 +69,6 @@ pub(crate) use lifecycle::{pinned_access, resumed_access};
 #[cfg(test)]
 pub(crate) use prompt::delivery_text;
 pub(crate) use prompt::load_prerequisite_previews;
-pub(crate) use prompt::prompt_line;
 pub(crate) use prompt::snapshot_message_text;
 pub(crate) use prompt::{
     HistoryCursor, build_history_from_snapshot, history_cursors_from_snapshot,

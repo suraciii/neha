@@ -171,9 +171,12 @@ A caller declares the Presentation Event kinds it reads as a capability. The Com
 | `package_report` | `neha.plugin.reported` |
 | `vault` | `neha.vault.requested`, `neha.vault.saved`, `neha.vault.answered`, `neha.vault.declined`, `neha.vault.removed`, and `neha.vault.used` |
 | `vault_update` | `neha.vault.updated` |
+| `vault_structured` | `neha.vault.request_granted` |
 | `screen` | `neha.computer.control`, `neha.run.waiting`, `neha.run.resumed` |
 | `in_flight_mode` | `neha.user.in_flight_mode` |
 | `approval_mode` | `neha.user.approval_mode` |
+
+A caller that names `vault_structured` reads the schema-shaped fields of a Vault request, save, and update. A caller without it receives their earlier shape and reads no grant Event.
 
 A caller that names the `thinking` capability reads a Model's thinking mapping in Provider Event payloads and the `off` thinking level. A caller that does not receives the shape written before those existed: Provider Model Events carry no mapping, and a Bot set to `off` arrives as a level clear.
 
@@ -498,15 +501,18 @@ The record holds these kinds for the Vault and a Credential request:
 
 | Kind | Author | What it records |
 | --- | --- | --- |
-| `neha.vault.requested` | Bot, acting | The request: its id, run, step, index, and call; the Chat, Bot, and Acting User; the kind, name, label, and purpose; and the entry it replaces |
-| `neha.vault.saved` | User | The entry: its id, owner, kind, name, label, and hint; the Bots that MAY use it; the sealed generation that holds its value; the request it answers; and the entry it replaces |
-| `neha.vault.updated` | User | The entry: its id and owner, its label, hint, and Bots; `value_replaced`, whether the same command replaced its value; and the new sealed generation when it did, absent for a metadata edit |
+| `neha.vault.requested` | Bot, acting | The request: its id, run, step, index, and call; the Chat, Bot, and Acting User; the kind, name, label, and purpose; the template, custom schema, and non-secret defaults; and the entry it replaces |
+| `neha.vault.saved` | User | The entry: its id, owner, kind, name, label, and hint; its template or custom schema; its non-secret values; the Bots that MAY use it; the sealed generation that holds its value; the request it answers; the entry it replaces; and the Run that limits a one-off entry |
+| `neha.vault.updated` | User | The entry: its id and owner, its label, hint, non-secret values, and Bots; `value_replaced`, whether the same command replaced its value; and the new sealed generation when it did, absent for a metadata edit |
+| `neha.vault.request_granted` | User | The request, Run, entry, and Bot of a reuse grant, and whether the grant outlives the Run |
 | `neha.vault.answered` | Bot, acting | The run, step, and call, and the answer a Vault tool gave |
 | `neha.vault.declined` | User | The request, its run, and the User who declined |
 | `neha.vault.removed` | User, or Bot acting | The entry's id |
 | `neha.vault.used` | Bot, acting | The entry, the Bot, and the Computer of one action that carried the value |
 
-The kinds are Presentation Events, and a caller reads them by declaring a capability that [the Command surface](#the-command-surface) defines. `vault_update` admits `neha.vault.updated`, and a caller declares it alongside `vault`, which admits the other six kinds.
+The request, save, and update kinds are version 2, and their version 2 fields are the template, custom schema, non-secret defaults or values, and the one-off Run. A version-1 record carries none of those fields.
+
+The kinds are Presentation Events, and a caller reads them by declaring a capability that [the Command surface](#the-command-surface) defines. `vault_update` admits `neha.vault.updated`, `vault_structured` admits `neha.vault.request_granted`, and `vault` admits the other six kinds.
 
 A caller that declares only `vault` receives `neha.vault.saved` without the sealed generation reference, because that reference belongs to `vault_update`. A caller that also declares `vault_update` receives it, and the record keeps it.
 
@@ -515,6 +521,8 @@ A Vault Event goes only to its author or Acting User, as [Event visibility](#eve
 The Vault listing carries each existing entry's last use, derived from the latest `neha.vault.used` Event for it. The use is projection state, replayed from the record, and it is not an Event of its own.
 
 A removed entry drops its use, and a replaced value keeps it. `vault_list` answers `last_used` as null when no use exists, otherwise as `{at, bot, bot_name}`, where `at` is the Event's timestamp and `bot_name` is that Bot's current name or null. The object holds no value, Computer, or generation.
+
+A one-off entry appears in no Vault listing, and the transaction that finishes its Run removes its value and grant.
 
 ## Chat Events
 

@@ -71,7 +71,7 @@ describe("the mobile client", () => {
       [...element(view, ".roster__foot").querySelectorAll("button")].map((known) =>
         known.textContent?.trim(),
       ),
-    ).toEqual(["Boards", "All Tasks", "Automations", "Plugins"]);
+    ).toEqual(["Boards", "All Tasks", "Automations", "Plugins", "Vault"]);
 
     // The wide roster keeps the same reduced footer.
     setViewWidth(1024);
@@ -82,7 +82,7 @@ describe("the mobile client", () => {
       [...element(view, ".roster__foot").querySelectorAll("button")].map((known) =>
         known.textContent?.trim(),
       ),
-    ).toEqual(["Boards", "All Tasks", "Automations", "Plugins"]);
+    ).toEqual(["Boards", "All Tasks", "Automations", "Plugins", "Vault"]);
   });
 
   it("opens the New Bot keyboard shortcut as a sheet from a narrow Chat", async () => {
@@ -905,6 +905,23 @@ describe("the mobile client", () => {
       expect(localStorage.getItem("neha.connect.homeScreenHint.dismissed")).toBe("1");
     } finally {
       localStorage.removeItem("neha.connect.homeScreenHint.dismissed");
+      sessionStorage.clear();
+    }
+  });
+
+  it("keeps the home-screen hint visible when a wide window opens the Primary Bot", async () => {
+    history.replaceState(null, "");
+    desktop();
+    sessionStorage.setItem("neha.connect.homeScreenHint", "1");
+    const view = renderApp();
+    try {
+      // A wide workspace opens the Primary Bot's Chat on its own, so the hint
+      // lives in the roster beside it rather than on an empty home surface.
+      await waitFor(() => expect(view.container.querySelector(".chat")).toBeTruthy());
+      await waitFor(() => expect(view.getByText(/Add Neha to your home screen/)).toBeTruthy());
+      expect(view.container.querySelector(".roster .connect-hint")).toBeTruthy();
+      expect(sessionStorage.getItem("neha.connect.homeScreenHint")).toBeNull();
+    } finally {
       sessionStorage.clear();
     }
   });

@@ -28,6 +28,7 @@
   let spaceLimit = 20;
   let update = null;
   let updateBusy = false;
+  let scanning = false;
   const chinese = (navigator.languages && navigator.languages[0]) || navigator.language || "en";
   const isChinese = chinese.toLowerCase().startsWith("zh");
   const updateCopy = isChinese
@@ -140,6 +141,21 @@
     input.disabled = busy;
     submit.textContent = busy ? "Connecting…" : "Continue";
     form.setAttribute("aria-busy", String(busy));
+    updateAddButton();
+  }
+
+  /**
+   * Locks the whole chooser form while the native scanner owns the screen, so
+   * a submit, cancel, or Back cannot race the pending scan result. The flag is
+   * released from the scan flow's finally, including a synchronous bridge error.
+   */
+  function setScanLock(locked) {
+    scanning = locked;
+    scan.disabled = locked;
+    submit.disabled = locked;
+    cancel.disabled = locked;
+    input.disabled = locked;
+    form.setAttribute("aria-busy", String(locked));
     updateAddButton();
   }
 
@@ -516,7 +532,7 @@
   }
 
   async function scanForAddress() {
-    if (submit.disabled || scan.disabled) return;
+    if (scanning || submit.disabled || scan.disabled) return;
     clearError();
     hideNote();
     const bridge = plugin();
@@ -524,8 +540,9 @@
       showError("Open this screen in the Neha app to scan a QR code.", true);
       return;
     }
-    scan.disabled = true;
+    setScanLock(true);
     scan.textContent = scanCopy.scanning;
+    let connected = false;
     try {
       const result = await bridge.scanQr();
       if (result && typeof result.value === "string" && result.value) {
@@ -535,6 +552,7 @@
         setFormBusy(true);
         try {
           await bridge.connect({ address: result.value });
+          connected = true;
         } catch (reason) {
           setFormBusy(false);
           showError(message(reason, scanCopy.failed), true);
@@ -555,12 +573,17 @@
       }
     } finally {
       scan.textContent = scanCopy.scan;
-      scan.disabled = submit.disabled;
+      if (connected) {
+        scanning = false;
+      } else {
+        setScanLock(false);
+      }
     }
   }
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (scanning) return;
     clearError();
     hideNote();
     const address = input.value.trim();
@@ -596,7 +619,7 @@
   });
 
   cancel.addEventListener("click", () => {
-    if (submit.disabled) return;
+    if (scanning || submit.disabled) return;
     hideForm();
     add.focus();
   });
@@ -607,6 +630,9 @@
   });
 
   window.nehaChooserBack = () => {
+    // Consume Back/Escape while the scanner is pending instead of closing the
+    // Add another form or leaving the app out from under the scan result.
+    if (scanning) return true;
     if (confirmation) {
       cancelConfirmation();
       return true;

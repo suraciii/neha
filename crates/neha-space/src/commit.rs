@@ -9,18 +9,19 @@ use neha::id::Id;
 use neha::record::{Event, EventDraft};
 use serde_json::Value;
 
-use crate::server::ApiError;
+use crate::error::ApiError;
 use crate::store::{
     AppendRequest, AppendResult, ProjectedStore, Projection, SecretWrite, VaultValueWrite,
 };
 
 mod plan;
+pub(crate) use plan::CommitRoutingMeta;
 #[cfg(test)]
 pub(crate) use plan::{
     ApprovalRoutingMeta, QuestionRoutingMeta, RunRoutingMeta, VaultRequestRoutingMeta,
 };
 #[allow(unused_imports)]
-pub(crate) use plan::{CommitPlan, CommitPlanError, CommitRoutingMeta};
+pub(crate) use plan::{CommitPlan, CommitPlanError};
 
 pub(crate) async fn append(
     store: &ProjectedStore,

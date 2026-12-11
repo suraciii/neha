@@ -55,7 +55,7 @@ Every sign-in saves a `HostCredential`. The same Host Session token authenticate
 | Command group | Commands | Authority |
 | --- | --- | --- |
 | Account | `neha login [--url ROOT] [--name IDENTIFIER] [--password] [--device-code] [--code CODE]`, `neha join <link> [--email EMAIL] [--name DISPLAY_NAME]`, `neha logout [--all]`, `neha whoami` | Control Plane |
-| Account security | `neha session list\|revoke`, `neha authenticator setup\|confirm\|remove`, `neha password [reset]`, `neha email verify`, `neha device approve` | Control Plane |
+| Account security | `neha session list\|revoke`, `neha authenticator setup\|confirm\|remove`, `neha password [reset]`, `neha email verify`, `neha email change <new-email>`, `neha device approve` | Control Plane |
 | Browser connect | `neha connect-qr [--watch]` | Selected Deployment |
 | Space Members and invitations | `neha user list\|role\|transfer\|remove`, `neha invitation create [--for LABEL]\|list\|revoke` | Selected Space, or `--target` |
 | Space lifecycle | `neha space list\|create\|use\|rename\|leave\|delete` | Selected Space or deployment directory |
@@ -101,6 +101,10 @@ The terminal saves its session credential only after the approved token works fo
 `neha password` reads the current and new passwords without echoing them, changes the password, and keeps this client signed in while the Account's other clients are signed out. `neha password reset [--email <email>] [--server URL]` requests a reset code and sets a new password when email delivery is available.
 
 `neha email verify` verifies a Hosted Account's email. `neha authenticator setup` starts Authenticator enrollment, `confirm` enables it, and `remove` removes the caller's Authenticator with a current code.
+
+`neha email change <new-email>` changes a Hosted Account's sign-in address. It MUST confirm the current password when the Account has a password, and a current Authenticator code when the Account has an Authenticator.
+
+A Deployment that delivers email sends a six-digit code to the new address. Every change ends the Account's other Host Sessions, and a Deployment that cannot deliver email refuses a verified address while moving an unverified one directly. A Local Deployment has no email to change.
 
 ## Multiple Spaces
 
@@ -660,21 +664,38 @@ The command prints the current scope's used size and each kind's limit. With no 
 
 ## Vault
 
-`neha vault list` prints the User's Vault entries: each entry's id, label, kind, hint, and the Bots that MAY use it. `neha vault requests` prints the Credential requests that wait for the User, with each request's id, Bot, Chat, label, and purpose.
+`neha vault` manages the signed-in User's entries and the Credential requests that wait for them. [Vault](../vault/product.md) states the entry and its grants, and [Bot](../bot/product.md#credentials) states the request.
 
-An entry whose value cannot be read is marked `needs attention`; its other fields still print.
+| Command | What it does |
+| --- | --- |
+| `neha vault list` | Prints each entry's id, label, template, name, hint, Bots, non-secret values, delivery variables, and last use |
+| `neha vault requests` | Prints the requests that wait for the User, with each request's id, Bot, Chat, label, purpose, template, and defaults |
+| `neha vault set <name> --label <L> --hint <H>` | Saves an entry from a template or from `--field`, `--secret-file`, and `--schema-file` values |
+| `neha vault edit <entry>` | Changes the label with `--label`, the hint with `--hint`, non-secret fields with `--field`, and the Bots with `--all-bots` or `--bot` |
+| `neha vault replace <entry>` | Replaces one or more secret values from `--secret-file` or hidden prompts |
+| `neha vault remove <entry>` | Removes one of the User's entries |
+| `neha vault submit <request>` | Answers a waiting request with `--field` and `--secret-file` values, or with an entry the User already holds |
+| `neha vault decline <request>` | Declines a waiting request, and the Run continues |
 
-A row ends with `last used <timestamp> by <bot>` when a Bot used the entry, and with `never used` otherwise.
+A secret value never comes from the command line. `neha vault set` reads a single-value entry from `NEHA_VAULT_VALUE` or a prompt that hides it, and a structured entry reads each secret field from `--secret-file <field>=<path>` or a hidden prompt.
 
-`neha vault set secret <name> --label <label> --hint <hint>` saves a `secret` entry. The value comes from `NEHA_VAULT_VALUE` or a prompt that hides it at a terminal, never from the command line.
+`--template` names `secret`, `ssh`, `login`, `database`, or `custom` and defaults to `secret`. A `custom` entry takes its schema from a local JSON file named by `--schema-file <path>`. Non-secret fields come from repeated `--field <key>=<value>` options, and a field left out takes its default.
 
-`neha vault edit <entry>` changes one of the User's entries: the label with `--label`, the hint with `--hint`, and the Bots with `--all-bots` or one or more `--bot` options. The entry's name never changes, and an edit that names no change is refused.
+`--all-bots` offers the entry to every Bot, and one or more `--bot <id>` options offer it to those Bots. Without either option `neha vault set` offers the entry to every Bot, and `neha vault edit` keeps the recorded list.
 
-`neha vault replace <entry>` replaces the value of one of the User's entries. The value comes from `NEHA_VAULT_VALUE` or a prompt that hides it, never from the command line. Replacing the value repairs an entry marked `needs attention`.
+The legacy form `neha vault set secret <name>` saves the same entry as `neha vault set <name>`. [Vault](../vault/product.md#creating-an-entry) states the entry a save creates.
 
-`neha vault remove <entry>` removes one of the User's entries, and `neha vault submit <request>` reads a value at a prompt that hides it and submits it for a waiting request. No command prints a value.
+`neha vault submit` fills the request's fields from `--field`, `--secret-file`, and hidden prompts, or grants an existing entry with `--grant-entry <entry>`. A grant lasts for one Run with `--ephemeral` and beyond it otherwise. A newly saved entry joins the Vault unless `--ephemeral` keeps it for the Run alone.
 
-[Bot](../bot/product.md#credentials) covers what a Bot does with an entry, and the browser's [Vault](../client/product.md#vault) lists the same entries.
+`neha vault decline <request>` declines the request without ending the Run, and no entry is created or changed. [Bot](../bot/product.md#credentials) states the refusal the Bot receives.
+
+`neha vault edit <entry>` changes the label, the hint, the non-secret fields, or the Bots, and an edit that names no change is refused. The entry's name never changes.
+
+`neha vault replace <entry>` replaces one or more secret values. A structured entry names only the secret fields the User changed, and a single-value entry reads `NEHA_VAULT_VALUE`, `--secret-file value=<path>`, or a hidden prompt. Replacing a value repairs an entry marked `needs attention`.
+
+An entry whose value cannot be read is marked `needs attention`; its other fields still print. A structured entry prints its template and its non-secret values as a summary, and no command prints a secret value.
+
+A row ends with `last used <timestamp> by <bot>` when a Bot used the entry, and with `never used` otherwise. The browser's [Vault](../client/product.md#vault) lists the same entries.
 
 ## Approvals
 
@@ -782,6 +803,8 @@ The list is live: answering, skipping, an expiry, or a Run ending removes the it
 Only the creator and the Bot's owner MAY pause, resume, run, or delete an Automation. No command creates or directly edits one; the User asks the Bot in a Chat or Group.
 
 `neha email verify` sends a code to the signed-in deployment Account's email and verifies it. `neha password reset --email <email> [--server <root>]` requests a password-reset code and sets a new password. It removes the unified credential because every Session ends.
+
+`neha email change <new-email>` reads the current password and Authenticator code when the Account has them. With email delivery it sends a six-digit code to the new address, and it prints `Changed the email to <address>.` after the Deployment accepts the change.
 
 Before `user remove` or `space leave` confirmation, the CLI prints aggregate counts of the affected Bots, shared Bots, other Members' Automations, shared and private Pages, and Groups needing a successor. A failed preview says the impact is unknown and does not block the action. `--yes` prints the same counts without prompting.
 
@@ -927,3 +950,5 @@ A single-Space Hosted Deployment sets the same rate and pause with `neha operato
 ## Gaps
 
 - `neha run show --raw` reads internal Actions. It does not yet print Record operations, Steers, Compactions, or the raw Event sequence.
+- `neha vault set` saves no one-off entry; `neha vault submit --ephemeral` saves one in answer to a request.
+- `neha vault list` filters by no template, Bot, or readable state.

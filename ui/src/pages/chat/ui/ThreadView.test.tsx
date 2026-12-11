@@ -1,7 +1,15 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, Commands, Group, Message, ThreadSummary } from "@/shared/api";
+import type {
+  Account,
+  Bot,
+  Commands,
+  Group,
+  Message,
+  ThreadSummary,
+  VaultRequest,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import ThreadView from "./ThreadView";
 
@@ -71,6 +79,7 @@ function threadView(
     account?: Account;
     groupApprovals?: Parameters<typeof ThreadView>[0]["groupApprovals"];
     background?: typeof background;
+    credentials?: VaultRequest[];
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string; thread?: string }) => {
@@ -119,7 +128,7 @@ function threadView(
     messages: [],
     files: {},
     approvals: [],
-    credentials: [],
+    credentials: options.credentials ?? [],
     questions: {},
     submitting: false,
     status: "idle" as const,
@@ -154,6 +163,7 @@ function threadView(
     onDecide: () => {},
     onDecideQuestion: () => {},
     onSaveCredential: () => {},
+    onGrantCredential: () => {},
     onDeclineCredential: () => {},
     onAllowAll: () => {},
     onBack: () => {},
@@ -293,5 +303,43 @@ describe("ThreadView Subagent panel", () => {
     expect(view.container.textContent).toContain("Shell command: live-check");
     flush(() => view.setThread("t2"));
     expect(view.container.textContent).not.toContain("Shell command: live-check");
+  });
+
+  it("shows the credential requests of its own Runs, and only those", async () => {
+    const view = threadView({
+      credentials: [
+        {
+          request: "v1",
+          run: "sub1",
+          chat: "g1",
+          bot: "b1",
+          kind: "secret",
+          name: "site-key",
+          label: "Site key",
+          purpose: "Sign in to the site.",
+          saved: false,
+          declined: false,
+        },
+        {
+          request: "v2",
+          run: "r-other",
+          chat: "g1",
+          bot: "b1",
+          kind: "secret",
+          name: "other-key",
+          label: "Other key",
+          purpose: "Another Thread's work.",
+          saved: false,
+          declined: false,
+        },
+      ],
+    });
+
+    // A Vault request names no Thread, so the Thread anchors it by the Run it
+    // waits on: the Subagent working here belongs, the other Run does not.
+    await waitFor(() => expect(view.container.querySelectorAll(".credential")).toHaveLength(1));
+    expect(view.container.textContent).toContain("Site key");
+    expect(view.container.textContent).not.toContain("Other key");
+    expect(element(view.container, ".credential .approval__source").textContent).toContain("Scout");
   });
 });

@@ -109,7 +109,8 @@ impl Blobs {
     }
 
     /// Checks a deployment store before any Space home exists.
-    pub(crate) async fn check_storage(storage: &Storage) -> Result<(), BlobsError> {
+    #[doc(hidden)]
+    pub async fn check_storage(storage: &Storage) -> Result<(), BlobsError> {
         match storage {
             Storage::Local => Ok(()),
             Storage::S3(storage) => check_operator(&s3_operator(storage)?).await,
@@ -445,7 +446,8 @@ impl Blobs {
 /// The deployment store is always scoped through `for_space` here, so an
 /// empty base prefix still removes only `spaces/<space_id>/`. Deleting an
 /// absent prefix is already the requested state.
-pub(crate) async fn purge_s3_space(base: &S3Storage, space_id: Id) -> Result<(), BlobsError> {
+#[doc(hidden)]
+pub async fn purge_s3_space(base: &S3Storage, space_id: Id) -> Result<(), BlobsError> {
     let scoped = base.for_space(space_id);
     let operator = s3_operator(&scoped)?;
     operator
@@ -633,7 +635,8 @@ pub enum BlobsError {
 impl BlobsError {
     /// Names the stage that failed, for logs; the display text can carry a
     /// remote response body and must not.
-    pub(crate) fn kind(&self) -> &'static str {
+    #[doc(hidden)]
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::Open(_) => "open",
             Self::Backend(_) => "backend",

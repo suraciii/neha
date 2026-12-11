@@ -536,10 +536,13 @@ async fn scrub_app_context(
             }
         }
 
-        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 2 + state.providers.len());
+        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 5 + state.providers.len());
         for server in &mcp_servers {
-            secret_names.push(crate::secrets::mcp_name(*server, Some(account)));
-            secret_names.push(crate::secrets::mcp_name(*server, None));
+            for slot in [Some(account), None] {
+                secret_names.push(crate::secrets::mcp_name(*server, slot));
+                secret_names.push(crate::secrets::mcp_oauth_token_name(*server, slot));
+            }
+            secret_names.push(crate::secrets::mcp_oauth_client_name(*server));
         }
         for provider in state.providers.values() {
             if provider.scope == ProviderScope::Space
@@ -551,11 +554,11 @@ async fn scrub_app_context(
         secret_names.sort_unstable();
         secret_names.dedup();
 
-        let vault_entries: Vec<(Id, Id, Option<Id>)> = state
+        let vault_entries: Vec<(Id, Id, Option<Id>, Option<neha::vault::VaultSchema>)> = state
             .vault_entries_of(account)
             .into_iter()
             .filter(|entry| entry.kind == VaultKind::Secret)
-            .map(|entry| (entry.entry, entry.owner, entry.sealed))
+            .map(|entry| (entry.entry, entry.owner, entry.sealed, entry.entry_schema()))
             .collect();
 
         (
@@ -585,16 +588,54 @@ async fn scrub_app_context(
     let mut unreadable_servers = HashSet::new();
     for server in &mcp_servers {
         for slot in [Some(account), None] {
-            let key = crate::secrets::mcp_name(*server, slot);
-            match opened_secrets.get(&key) {
-                Some(Ok(value)) => {
-                    builder.add_secret(value);
+            for (key, oauth_row) in [
+                (crate::secrets::mcp_name(*server, slot), false),
+                (crate::secrets::mcp_oauth_token_name(*server, slot), true),
+            ] {
+                match opened_secrets.get(&key) {
+                    // A slot holds one static token or one OAuth envelope. The
+                    // envelope's own JSON is not a secret the matcher can use:
+                    // add its access and refresh tokens separately, or drop
+                    // the entry when the envelope does not decode. The OAuth
+                    // row takes only an envelope; plaintext there is corrupt.
+                    Some(Ok(value)) => match crate::secrets::StoredMcpCredential::decode(value) {
+                        Ok(crate::secrets::StoredMcpCredential::OAuth(credential)) => {
+                            for secret in credential.secret_values() {
+                                builder.add_secret(&secret);
+                            }
+                        }
+                        Ok(crate::secrets::StoredMcpCredential::Static(token)) if !oauth_row => {
+                            builder.add_secret(&token);
+                        }
+                        Ok(_) | Err(_) => {
+                            unreadable_servers.insert(*server);
+                        }
+                    },
+                    Some(Err(_)) => {
+                        unreadable_servers.insert(*server);
+                    }
+                    None => {}
                 }
-                Some(Err(_)) => {
-                    unreadable_servers.insert(*server);
-                }
-                None => {}
             }
+        }
+        // A preconfigured client secret may echo in a Card's answer too.
+        match opened_secrets.get(&crate::secrets::mcp_oauth_client_name(*server)) {
+            Some(Ok(value)) => {
+                match crate::secrets::OAuthClientSecret::decode(value) {
+                    Ok(client) => {
+                        builder.add_secret(&client.secret);
+                    }
+                    // A row that does not decode is not a secret to guess at:
+                    // drop the entry rather than scrub the wrong text.
+                    Err(_) => {
+                        unreadable_servers.insert(*server);
+                    }
+                }
+            }
+            Some(Err(_)) => {
+                unreadable_servers.insert(*server);
+            }
+            None => {}
         }
     }
     for (name, opened) in &opened_secrets {
@@ -614,10 +655,17 @@ async fn scrub_app_context(
             }
         }
     }
+    // A Deployment preconfigured client secret never reaches the MCP server,
+    // but it is still a credential in scope for an app Card's answer.
+    for client in &context.config.mcp.oauth_clients {
+        if let Some(secret) = &client.client_secret {
+            builder.add_secret(secret);
+        }
+    }
     crate::vault::add_plain_connection(&mut builder, connection_values.iter().map(String::as_str));
 
     if !vault_entries.is_empty() {
-        let ids: Vec<Id> = vault_entries.iter().map(|(id, _, _)| *id).collect();
+        let ids: Vec<Id> = vault_entries.iter().map(|(id, ..)| *id).collect();
         let rows = match context.store.record().vault_values_for(&ids).await {
             Ok(rows) => rows,
             Err(error) => {
@@ -631,11 +679,24 @@ async fn scrub_app_context(
                 return Ok(Vec::new());
             }
         };
-        for (entry, owner, sealed) in vault_entries {
-            if let Ok(value) =
+        for (entry, owner, sealed, schema) in vault_entries {
+            let Ok(plaintext) =
                 crate::vault::open_stored_vault_value(context.secrets, entry, owner, sealed, &rows)
-                && value.len() >= MIN_SCRUB_BYTES
-            {
+            else {
+                continue;
+            };
+            let Some(fields) = crate::vault::scrub_field_values(schema.as_ref(), &plaintext) else {
+                tracing::warn!(
+                    target: "neha::vault",
+                    event = "app_context.dropped",
+                    reason = "vault_decode_failed",
+                    "dropping app_context entries because a Vault value is not the shape its schema names"
+                );
+                return Ok(Vec::new());
+            };
+            // Short values are still secrets: the set registers every plain
+            // spelling and only gates the encoded forms.
+            for value in fields {
                 builder.add_secret(&value);
             }
         }
@@ -1063,16 +1124,6 @@ async fn plan_send(
             .map(crate::bot::expiry::expiry_draft),
     );
     for (question, run, text) in &question_answers {
-        if let Some(task) = crate::commands::task_transition_for_run(
-            context.store,
-            context.state,
-            run,
-            neha::record::TaskState::Claimed,
-        )
-        .await?
-        {
-            drafts.push(task);
-        }
         drafts.push(
             EventDraft::new(
                 EventKind::QuestionDecided,

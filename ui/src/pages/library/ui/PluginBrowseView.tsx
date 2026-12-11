@@ -1,7 +1,9 @@
 import { For, Show } from "solid-js";
 import type { IndexEntryView, PackageBrowseView } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { BrowseFilter } from "../model/browseFilter";
 import { categoryLabel, packageDescription } from "../model/text";
 
@@ -237,7 +239,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
           onInput={(event) => change({ query: event.currentTarget.value })}
         />
         <button
-          class="btn btn--quiet browse__refresh"
+          class="icon-btn icon-btn--lg icon-btn--outline browse__refresh"
           type="button"
           aria-label={t("browse.refresh")}
           title={t("browse.refresh")}
@@ -259,37 +261,17 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
           return (
             <>
               <Show when={hasRemote()}>
-                {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
-                <div
-                  class="chips plugin-filters"
-                  role="group"
-                  aria-label={t("plugins.filters.source")}
-                >
-                  <button
-                    class={`chip chip--button${source() === "all" ? " is-active" : ""}`}
-                    type="button"
-                    aria-pressed={source() === "all" ? "true" : "false"}
-                    onClick={() => change({ source: "all" })}
-                  >
-                    {t("plugins.source.all")}
-                  </button>
-                  <button
-                    class={`chip chip--button${source() === "builtin" ? " is-active" : ""}`}
-                    type="button"
-                    aria-pressed={source() === "builtin" ? "true" : "false"}
-                    onClick={() => change({ source: "builtin" })}
-                  >
-                    {t("plugins.source.builtin")}
-                  </button>
-                  <button
-                    class={`chip chip--button${source() === "remote" ? " is-active" : ""}`}
-                    type="button"
-                    aria-pressed={source() === "remote" ? "true" : "false"}
-                    onClick={() => change({ source: "remote" })}
-                  >
-                    {t("plugins.source.remote")}
-                  </button>
-                </div>
+                <SegmentedControl<"all" | "builtin" | "remote">
+                  class="plugin-filters--source"
+                  label={t("plugins.filters.source")}
+                  value={source()}
+                  items={[
+                    { value: "all", label: t("plugins.source.all") },
+                    { value: "builtin", label: t("plugins.source.builtin") },
+                    { value: "remote", label: t("plugins.source.remote") },
+                  ]}
+                  onChange={(next) => change({ source: next })}
+                />
               </Show>
               <Show when={categories().length > 0}>
                 {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
@@ -298,24 +280,20 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                   role="group"
                   aria-label={t("plugins.filters.category")}
                 >
-                  <button
-                    class={`chip chip--button${category() === "all" ? " is-active" : ""}`}
-                    type="button"
-                    aria-pressed={category() === "all" ? "true" : "false"}
+                  <FilterChip
+                    active={category() === "all"}
                     onClick={() => change({ category: "all" })}
                   >
                     {t("plugins.category.all")}
-                  </button>
+                  </FilterChip>
                   <For each={categories()}>
                     {(choice) => (
-                      <button
-                        class={`chip chip--button${category() === choice.value ? " is-active" : ""}`}
-                        type="button"
-                        aria-pressed={category() === choice.value ? "true" : "false"}
+                      <FilterChip
+                        active={category() === choice.value}
                         onClick={() => change({ category: choice.value })}
                       >
                         {choice.label}
-                      </button>
+                      </FilterChip>
                     )}
                   </For>
                 </div>

@@ -131,6 +131,7 @@ impl RedactingRuntime<'_> {
             &self.system_env,
             self.acting,
             self.bot,
+            self.run,
         )
         .await
     }
@@ -321,6 +322,7 @@ async fn selected_vault_values(
     system_env: &[(String, String)],
     acting: Id,
     bot: Id,
+    run: Id,
 ) -> Result<VaultSelection, String> {
     let Some(secrets) = secrets else {
         return Ok(VaultSelection {
@@ -328,19 +330,20 @@ async fn selected_vault_values(
             ..VaultSelection::default()
         });
     };
-    let (environment, unreadable) = secret_environment(store, state, secrets, acting, bot).await?;
+    let (environment, unreadable) =
+        secret_environment(store, state, secrets, acting, bot, Some(run)).await?;
     let mut selection = VaultSelection {
         environment: system_env.to_vec(),
+        secret_files: Vec::new(),
         entries: Vec::with_capacity(environment.len()),
-        values: Vec::with_capacity(environment.len()),
+        values: Vec::new(),
         unreadable,
     };
     for secret in environment {
-        selection
-            .environment
-            .push((secret.variable, secret.value.clone()));
+        selection.environment.extend(secret.variables);
+        selection.secret_files.extend(secret.files);
         selection.entries.push(secret.entry);
-        selection.values.push(secret.value);
+        selection.values.extend(secret.values);
     }
 
     Ok(selection)
@@ -430,14 +433,19 @@ async fn historical_values(
             state
                 .vault_entry(selected.entry)
                 .filter(|view| view.owner == acting)
-                .map(|view| VaultValueRef {
-                    entry: view.entry,
-                    owner: view.owner,
-                    sealed: view.sealed,
-                    strict: None,
+                .map(|view| {
+                    (
+                        VaultValueRef {
+                            entry: view.entry,
+                            owner: view.owner,
+                            sealed: view.sealed,
+                            strict: None,
+                        },
+                        view.entry_schema(),
+                    )
                 })
         };
-        let Some(current) = current else {
+        let Some((current, schema)) = current else {
             // Deleted and foreign entries are not this run's history.
             continue;
         };
@@ -454,7 +462,12 @@ async fn historical_values(
             // impossible to name; scrubbing the new value would not help.
             return None;
         }
-        values.push(opened.ok()?);
+        // The scrubber registers each secret field, never the JSON envelope
+        // that carries them.
+        values.extend(crate::vault::scrub_field_values(
+            schema.as_ref(),
+            &opened.ok()?,
+        )?);
     }
 
     Some(values)
@@ -470,6 +483,7 @@ pub(crate) struct VaultReasoningRedactor<'a> {
     computer: Id,
     bot: Id,
     acting: Id,
+    run: Id,
 }
 
 impl<'a> VaultReasoningRedactor<'a> {
@@ -483,6 +497,7 @@ impl<'a> VaultReasoningRedactor<'a> {
         computer: Id,
         bot: Id,
         acting: Id,
+        run: Id,
     ) -> Self {
         Self {
             secret,
@@ -493,6 +508,7 @@ impl<'a> VaultReasoningRedactor<'a> {
             computer,
             bot,
             acting,
+            run,
         }
     }
 }
@@ -519,6 +535,7 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
                 &self.system_env,
                 self.acting,
                 self.bot,
+                self.run,
             )
             .await;
             let Ok(selection) = selection else {
@@ -563,6 +580,7 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
                 &self.system_env,
                 self.acting,
                 self.bot,
+                self.run,
             )
             .await
             .ok()?;
@@ -990,6 +1008,7 @@ impl RedactingRuntime<'_> {
             Err(error) => return neha_computer::ActionResult::failed(error),
         };
         runtime.set_env(selection.environment.clone());
+        runtime.set_secret_files(selection.secret_files.clone());
         // A refused call never reaches here, so the audit marks only the
         // actions that actually run.
         if let Err(error) = self.audit_vault_use(&selection.entries, target).await {
@@ -1738,6 +1757,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Err(error) => return Ok(ActionResult::failed(error)),
                     };
                     runtime.set_env(selection.environment.clone());
+                    runtime.set_secret_files(selection.secret_files.clone());
                     if let Err(error) = self.audit_vault_use(&selection.entries, target).await {
                         return Ok(ActionResult::failed(format!(
                             "the Vault's use could not be recorded: {error}"

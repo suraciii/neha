@@ -9,6 +9,14 @@ import type { HostKey } from "./messages/en/host";
 import type { SettingsGrantsKey } from "./messages/en/settingsGrants";
 
 export type Locale = "en-US" | "zh-CN";
+
+// Every supported interface language in its own native script so a User can
+// always recognize their own language inside a dropdown regardless of which
+// language is currently active.
+export const SUPPORTED_LOCALES: readonly { value: Locale; nativeLabel: string }[] = [
+  { value: "en-US", nativeLabel: "English" },
+  { value: "zh-CN", nativeLabel: "简体中文" },
+];
 export type MessageKey =
   | CoreKey
   | AppKey

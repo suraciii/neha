@@ -63,14 +63,12 @@ use crate::state::{
 use crate::store::{CommandRecord, ProjectedStore, Store};
 use crate::workers::WorkerRuntime;
 
+pub(crate) use crate::commit::append;
 pub(crate) use crate::commit::{
-    append, append_confirming, append_request, append_with_secrets, append_with_vault, apply,
-    store_error,
+    append_confirming, append_request, append_with_secrets, append_with_vault, apply, store_error,
 };
 pub(crate) use board::{
-    BoardRun, BoardWrite, TaskTransition, create_from_bot, list_from_bot, schedule_group,
-    settle_from_bot, task_drafts_on_run_finished, task_state_draft_for_run,
-    task_transition_for_run,
+    BoardRun, BoardWrite, create_from_bot, list_from_bot, schedule_group, settle_from_bot,
 };
 
 use neha_computer::LocalRuntime;
@@ -82,24 +80,27 @@ mod billing;
 mod board;
 mod chats;
 pub(crate) mod computers;
-mod locks;
 mod mcp;
 mod mcp_app;
 mod mcp_tools;
 pub(crate) mod member_leave;
 mod notifications;
+mod oauth_client;
 mod oauth_sign_in;
 pub mod plane;
 pub mod responses;
 #[cfg(test)]
 use crate::bot::commands::runs::offered_tools;
+pub(crate) use crate::locks::Locks;
+pub use crate::locks::OwnedLockGuard;
+#[doc(hidden)]
+pub use crate::locks::command_root;
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub(crate) use crate::locks::in_lock_order_root;
+pub(crate) use crate::locks::{GroupLocks, LockKey, Rank, pump_root};
 pub(crate) use admission::{admit_write_gate, spec};
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
-pub use locks::OwnedLockGuard;
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub(crate) use locks::in_lock_order_root;
-pub(crate) use locks::{GroupLocks, LockGuard, LockKey, Locks, Rank, command_root, pump_root};
 pub(crate) use mcp::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
 pub use plane::CommandPlane;
 // The Bot command handlers that moved under `bot/` use these Group and
@@ -125,6 +126,7 @@ mod providers;
 pub(crate) use providers::{effective_space_default_model_id, load_deployment_catalog};
 mod search;
 mod skill;
+mod takeover;
 mod vault;
 use crate::bot::automation::commands::{
     history as standing_history, list as standing_list, remove as standing_remove,
@@ -154,6 +156,7 @@ pub(crate) use crate::bot::commands::runs::prepare_recovery;
 use crate::bot::commands::runs::prepare_resume;
 #[cfg(test)]
 pub(crate) use crate::bot::commands::runs::reasoning_row;
+pub(crate) use crate::bot::commands::runs::resume_run;
 pub(crate) use crate::bot::commands::runs::stop_end_events;
 #[cfg(test)]
 use crate::bot::commands::runs::{
@@ -186,7 +189,7 @@ use crate::bot::commands::runs::{distinct_forms, percent_encoded, redaction_span
 use crate::bot::commands::runs::{
     fill_run_summaries, run_item_detail, run_list, run_show, run_stop, run_trace,
 };
-pub(crate) use crate::bot::commands::runs::{finish_quiet_run, finish_run, resume_run};
+pub(crate) use crate::bot::commands::runs::{finish_quiet_run, finish_run};
 #[cfg(test)]
 use crate::bot::commands::runs::{history_messages, memory_prompt, system_prompt};
 #[cfg(test)]
@@ -197,7 +200,7 @@ use crate::bot::commands::runs::{load_resume_continuation, verify_recovered_acti
 use crate::bot::commands::runs::{record_recovered_action, run_access, unrecoverable_action_reply};
 #[cfg(test)]
 use crate::bot::run::ExposedMcpTool;
-pub use crate::bot::run::Finished;
+pub(crate) use crate::bot::run::Finished;
 pub(crate) use crate::bot::run::McpCatalog;
 #[cfg(test)]
 use crate::bot::run::RunLog;
@@ -205,13 +208,11 @@ use crate::bot::run::RunLog;
 use crate::bot::run::RunRecorder;
 #[cfg(test)]
 pub(crate) use crate::bot::run::allows_silent;
-pub(crate) use crate::bot::run::known_usage;
 pub(crate) use crate::bot::run::maybe_settle_legacy_command;
 #[cfg(test)]
 use crate::bot::run::{Compactor, PromptParts};
-pub use crate::bot::run::{
-    ContinuePlan, PendingRun, RecoveryPlan, fail_denied_run, fail_queued_run,
-};
+#[cfg(test)]
+use crate::bot::run::{PendingRun, RecoveryPlan};
 #[cfg(test)]
 use crate::bot::run::{
     REPLAYED_MEMORY_RESULT, a_write_can_be_verified, append_replay, is_memory_call, is_plan_call,
@@ -219,8 +220,6 @@ use crate::bot::run::{
 };
 #[cfg(test)]
 use crate::bot::run::{pinned_access, resumed_access};
-pub(crate) use crate::computer::takeover::claim_takeover_drafts;
-pub(crate) use crate::computer::takeover::{control_release, takeover_decide};
 #[cfg(test)]
 use crate::plugins::PackageView;
 use accounts::{
@@ -283,6 +282,7 @@ use providers::{
 };
 use search::search;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
+pub(crate) use takeover::{control_release, takeover_decide};
 #[cfg(test)]
 use vault::vault_entry_readable;
 use vault::{
@@ -402,14 +402,14 @@ pub struct CommandContext<'a> {
     /// admit lock, so its read and its event cannot interleave with a run
     /// start's read and event: the record's order then decides which access a
     /// run pins.
-    pub runs: &'a crate::bot::run::RunQueue,
+    pub(crate) runs: &'a crate::bot::run::RunQueue,
     /// The pump handles a reset wakes once its mark is gone.
     ///
     /// Only the HTTP server's context carries them: a reset command always
     /// enters there, and the handles are a cheap clone of the pump's own.
     pub(crate) run_wake: Option<Arc<crate::bot::run::RunDeps>>,
     /// The clock and limit for unattended waiting requests.
-    pub expiry: crate::bot::expiry::Expiry,
+    pub(crate) expiry: crate::bot::expiry::Expiry,
     /// Standing Work limits and serialized firing decisions.
     pub(crate) standing: &'a crate::bot::automation::StandingControl,
     /// The live event stream a command may broadcast on.
@@ -1155,6 +1155,41 @@ async fn execute_inner(
             path,
             iss,
         } => mcp_sign_in_finish(context, account, sign_in, code, state, path, iss).await,
+        CommandCall::McpOAuthClientSet {
+            server,
+            client_id,
+            client_secret,
+            scopes,
+        } => {
+            oauth_client::mcp_oauth_client_set(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                server,
+                client_id,
+                client_secret,
+                scopes,
+            )
+            .await
+        }
+        CommandCall::McpOAuthClientClear { server } => {
+            oauth_client::mcp_oauth_client_clear(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                server,
+            )
+            .await
+        }
+        CommandCall::McpOAuthInfo { server } => {
+            oauth_client::mcp_oauth_info(context, account, server).await
+        }
         CommandCall::BotMcpEnable { bot, server } | CommandCall::BotMcpDisable { bot, server } => {
             let enabled = matches!(command, CommandCall::BotMcpEnable { .. });
             bot_mcp(
@@ -1309,7 +1344,26 @@ async fn execute_inner(
                 command_id,
                 fingerprint,
                 request,
-                value.into_inner(),
+                Some(value),
+                None,
+                None,
+                None,
+                false,
+            )
+            .await
+        }
+        CommandCall::VaultSubmitScoped(submission) => {
+            vault_submit(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                submission.request,
+                submission.value,
+                submission.secrets,
+                submission.values,
+                submission.grant,
+                submission.ephemeral,
             )
             .await
         }
@@ -1319,14 +1373,19 @@ async fn execute_inner(
         CommandCall::VaultUpdate(arguments) => {
             vault_update(context, account, command_id, fingerprint, arguments).await
         }
-        CommandCall::VaultReplace { entry, value } => {
+        CommandCall::VaultReplace {
+            entry,
+            value,
+            secrets,
+        } => {
             vault_replace(
                 context,
                 account,
                 command_id,
                 fingerprint,
                 entry,
-                value.into_inner(),
+                value,
+                secrets,
             )
             .await
         }
@@ -2887,6 +2946,18 @@ pub mod test_support {
             super::apply(state, &appended.events)?;
         }
         Ok(())
+    }
+
+    /// Commits one test command directly through the Space's projected store.
+    pub async fn commit_append_for_test(
+        store: &crate::store::ProjectedStore,
+        command: Id,
+        fingerprint: String,
+        drafts: Vec<neha::record::EventDraft>,
+        result: Option<serde_json::Value>,
+        confirmation: Option<(Id, serde_json::Value)>,
+    ) -> Result<crate::store::AppendResult, ApiError> {
+        crate::commit::append(store, command, fingerprint, drafts, result, confirmation).await
     }
 
     /// A test seam: pauses the next User send with one command id after its

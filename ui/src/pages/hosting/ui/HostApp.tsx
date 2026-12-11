@@ -647,31 +647,50 @@ export default function HostApp() {
     },
   );
 
+  // AuthShell views (LoginView, SetupView, ResetView, SpaceInviteView, and
+  // signed-out /device) render their own standalone single-line entry header;
+  // omit HostApp's bar there so no double header stacks above the form.
+  const hasOwnEntryHeader = () =>
+    !loading() &&
+    !returning() &&
+    config() !== null &&
+    ((joining() && inviteLogin() && !resetting()) ||
+      (spaceJoining() && !resetting()) ||
+      resetting() ||
+      (device() && !account()) ||
+      (!joining() &&
+        !spaceJoining() &&
+        !resetting() &&
+        !device() &&
+        (!config()?.initialized || !account())));
+
   return (
     <div class="host">
-      <header class="host__bar">
-        {/* One single-line head: the mark on the left is the way home, and the
-            language switch stays on the right at every width. */}
-        <a class="host__brand" href="/" aria-label="Neha">
-          <Brand compact />
-        </a>
-        <div class="host__bar-actions">
-          <Show when={account()}>
-            {(known) => (
-              <>
-                <span class="host__who">{known().display_name}</span>
-                <a class="btn btn--quiet" href="/account">
-                  {t("settings.section.account")}
-                </a>
-                <button class="btn btn--quiet" type="button" onClick={logout} disabled={busy()}>
-                  {t("host.logout")}
-                </button>
-              </>
-            )}
-          </Show>
-          <LocaleSwitch />
-        </div>
-      </header>
+      <Show when={!hasOwnEntryHeader()}>
+        <header class="host__bar">
+          {/* One single-line head: the mark on the left is the way home, and the
+              language switch stays on the right at every width. */}
+          <a class="host__brand" href="/" aria-label="Neha">
+            <Brand compact />
+          </a>
+          <div class="host__bar-actions">
+            <Show when={account()}>
+              {(known) => (
+                <>
+                  <span class="host__who">{known().display_name}</span>
+                  <a class="btn btn--quiet" href="/account">
+                    {t("settings.section.account")}
+                  </a>
+                  <button class="btn btn--quiet" type="button" onClick={logout} disabled={busy()}>
+                    {t("host.logout")}
+                  </button>
+                </>
+              )}
+            </Show>
+            <LocaleSwitch />
+          </div>
+        </header>
+      </Show>
       <main
         class={`host__main${admin() ? " host__main--admin" : ""}${
           !account() ? " host__main--entry" : ""
@@ -817,6 +836,9 @@ export default function HostApp() {
                   account={account() as HostAccount}
                   config={known()}
                   onSignedOut={signedOut}
+                  onEmailChanged={(value) =>
+                    setConfig((current) => (current ? { ...current, account: value } : current))
+                  }
                 />
               </Show>
 

@@ -326,7 +326,7 @@ async fn a_live_pump_is_kept_but_a_dead_pump_is_closed_after_budget_and_stalenes
 
     // Abrupt pump loss is the failure the sweep owns. The next expiry tick
     // reuses the ordinary failed-Run writer and records exactly one end.
-    fixture.running.test_fields().runs.shutdown().await;
+    fixture.running.test_fields().shutdown_runs().await;
     fixture.clock.advance(Duration::from_secs(31));
     let finished = wait_finished(&mut fixture.socket, run).await;
     assert_eq!(finished["status"], "failed");
@@ -356,7 +356,7 @@ async fn a_dead_pump_is_closed_after_ten_minutes_even_before_the_budget() {
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "held run", None).await);
     wait_requests(&fixture.recorded, 1).await;
 
-    fixture.running.test_fields().runs.shutdown().await;
+    fixture.running.test_fields().shutdown_runs().await;
     fixture.clock.advance(Duration::from_secs(601));
     let finished = wait_finished(&mut fixture.socket, run).await;
     assert_eq!(finished["status"], "failed");
@@ -411,7 +411,7 @@ async fn a_recovered_run_whose_pump_dies_is_closed_after_the_handoff() {
         );
     }
 
-    restarted.test_fields().runs.shutdown().await;
+    restarted.test_fields().shutdown_runs().await;
     clock.advance(Duration::from_secs(601));
     let finished = wait_finished(&mut socket, run).await;
     assert_eq!(finished["status"], "failed");

@@ -17,12 +17,11 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use neha_space::hosting::{HOST_SCHEMA_VERSION, HostStore};
-use neha_space::schema::V40_TABLES;
+use neha_host::hosting::{HOST_SCHEMA_VERSION, HostStore};
 use neha_space::secrets::Secrets;
 use neha_space::test_support::manifest_version;
 use neha_space::test_support::postgres::{
-    RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
+    RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
 };
 use neha_space::{Home, Store};
 use serde_json::json;
@@ -77,7 +76,7 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
          VALUES (?1, 'Ada', ?2, 1, ?3)",
     )
     .bind(account.to_string())
-    .bind(neha_space::test_support::identity::password_hash(PASSWORD))
+    .bind(neha_host::test_support::password_hash(PASSWORD))
     .bind(now)
     .execute(&db)
     .await
@@ -2386,12 +2385,12 @@ async fn a_host_and_two_spaces_migrate_together() {
     fs::write(&host_key_path, host_key).unwrap();
     fs::set_permissions(&host_key_path, fs::Permissions::from_mode(0o600)).unwrap();
     let totp_seed = [0x11_u8; 20];
-    let sealed_seed = neha_space::test_support::hosting::seal_authenticator_seed(
+    let sealed_seed = neha_host::test_support::hosting::seal_authenticator_seed(
         &host_key, account.id, &totp_seed,
     );
     let totp_secret = data_encoding::BASE32_NOPAD.encode(&totp_seed);
     let last_step =
-        neha_space::authenticator::unix_now() / neha_space::authenticator::PERIOD_SECS - 1;
+        neha_host::authenticator::unix_now() / neha_host::authenticator::PERIOD_SECS - 1;
     let now = Timestamp::now().as_microseconds();
     {
         let mut host_db = open_sqlite(&root.join("host").join("host.db")).await;
@@ -2507,7 +2506,7 @@ async fn a_host_and_two_spaces_migrate_together() {
     let password: serde_json::Value = password.json().await.unwrap();
     assert_eq!(password["totp_required"], json!(true));
     let challenge = password["challenge"].as_str().unwrap();
-    let code = neha_space::test_support::authenticator::code(&totp_secret);
+    let code = neha_host::test_support::authenticator::code(&totp_secret);
     let signed_in = client
         .post(format!("{}/api/host/login/totp", host_server.url))
         .header(reqwest::header::HOST, "localhost")
@@ -2550,7 +2549,7 @@ async fn confirmed_host_authenticator_requires_a_fresh_host_twelve_target() {
     drop(host);
     let host_key = [0x43_u8; 32];
     fs::write(root.join("host").join("host.key"), host_key).unwrap();
-    let sealed = neha_space::test_support::hosting::seal_authenticator_seed(
+    let sealed = neha_host::test_support::hosting::seal_authenticator_seed(
         &host_key,
         account.id,
         &[0x12_u8; 20],

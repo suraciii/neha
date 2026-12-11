@@ -14,6 +14,7 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 
+use super::execute::UnavailableMcp;
 use crate::bot::memory::memory_applies;
 use crate::server::ApiError;
 use crate::state::State;
@@ -72,30 +73,8 @@ impl PromptMemory {
 
 /// Returns one memory entry's text on a single escaped line.
 ///
-/// Memory text is data a User or the Bot wrote, not a prompt section: a
-/// newline in it must not start a line that looks like a heading the Space
-/// wrote. The escape keeps the text readable and the sections unforgeable.
-pub(crate) fn prompt_line(text: &str) -> String {
-    let mut line = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '\n' => line.push_str("\\n"),
-            '\r' => line.push_str("\\r"),
-            '\t' => line.push_str("\\t"),
-            // A line or paragraph separator ends a line the same way a
-            // newline does, and no section may start from Bot-written text.
-            '\u{2028}' => line.push_str("\\u{2028}"),
-            '\u{2029}' => line.push_str("\\u{2029}"),
-            control if control.is_control() => {
-                use std::fmt::Write as _;
-                let _ = write!(line, "\\u{{{:x}}}", control as u32);
-            }
-            other => line.push(other),
-        }
-    }
-
-    line
-}
+/// Escapes control characters and line separators for single-line prompt data.
+pub(crate) use crate::state::prompt_line;
 
 impl MemoryPrompt {
     /// Returns whether no memory entry applies to the request.
@@ -493,7 +472,30 @@ pub(crate) fn system_prompt_with_skills(
     )
 }
 
-/// The instruction one request's Model reads, for a Bot, Chat, and acting
+/// The fixed per-request section that names enabled servers a Run cannot use.
+///
+/// The section carries names and one reason from the closed discovery set. It
+/// follows every stable instruction, so a sign-in that changes the list does
+/// not invalidate the cached prefix above it.
+pub(crate) fn unavailable_mcp_prompt(unavailable: &[UnavailableMcp]) -> String {
+    if unavailable.is_empty() {
+        return String::new();
+    }
+    let mut section = String::from("\n\nUnavailable MCP servers enabled for this Bot:\n");
+    for mcp in unavailable {
+        let guidance = match mcp.reason {
+            "auth_required" => "ask the User to sign in or reconnect it in Plugins before using it",
+            "unreachable" => "the server did not answer; ask the User to check it in Plugins",
+            "failed" => "the server could not be used; ask the User to check it in Plugins",
+            _ => "this deployment refuses it; tell the User what the deployment refuses",
+        };
+        let name = mcp.server_name.replace(['\n', '\r'], " ");
+        section.push_str(&format!("- {name}: {} ({guidance})\n", mcp.reason));
+    }
+    section
+}
+
+/// The instruction one request's Model reads for a Bot, Chat, and acting
 /// User the caller names rather than a whole pending run.
 ///
 /// A mid-run compaction rebuilds the prompt this way: the silent turn may
@@ -509,7 +511,7 @@ pub(crate) fn prompt_for(
     acting: Id,
     skills: &str,
 ) -> String {
-    prompt_for_with_previews(state, bot_name, bot, chat, run, acting, skills, "")
+    prompt_for_with_previews(state, bot_name, bot, chat, run, acting, skills, "", &[])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -522,6 +524,7 @@ pub(crate) fn prompt_for_with_previews(
     acting: Id,
     skills: &str,
     mcp_catalog: &str,
+    unavailable_mcps: &[UnavailableMcp],
 ) -> String {
     let (group, owner, instructions, subagent) = state
         .read()
@@ -570,6 +573,7 @@ pub(crate) fn prompt_for_with_previews(
             prompt.push_str("\n\n");
             prompt.push_str(mcp_catalog);
         }
+        prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
         let memory = memory_prompt_for(state, bot, chat, acting);
         if !memory.is_empty() {
             prompt.push_str("\n\n");
@@ -620,6 +624,7 @@ pub(crate) fn prompt_for_with_previews(
         prompt.push_str("\n\n");
         prompt.push_str(mcp_catalog);
     }
+    prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
     // The entries change when the Bot remembers or forgets one, so they
     // follow every static instruction: a write leaves the prefix cache of
     // the skills and tool guidance intact.
@@ -1544,6 +1549,7 @@ mod tests {
             fixture.owner,
             "",
             catalog,
+            &[],
         )
     }
 
@@ -1970,5 +1976,27 @@ mod tests {
             !prompt(&fixture).contains("Standing Work parser-check"),
             "the trigger input stays out of the system prompt"
         );
+    }
+    #[test]
+    fn unavailable_servers_enter_the_prompt_as_names_and_fixed_reasons() {
+        use crate::bot::run::UnavailableMcp;
+        assert!(super::unavailable_mcp_prompt(&[]).is_empty());
+        let section = super::unavailable_mcp_prompt(&[
+            UnavailableMcp {
+                server_name: "gmail".to_owned(),
+                reason: "auth_required",
+            },
+            UnavailableMcp {
+                server_name: "docs".to_owned(),
+                reason: "unreachable",
+            },
+        ]);
+        assert!(section.contains("- gmail: auth_required"), "{section}");
+        assert!(
+            section.contains("sign in or reconnect it in Plugins"),
+            "{section}"
+        );
+        assert!(section.contains("- docs: unreachable"), "{section}");
+        assert!(!section.contains("https://"), "{section}");
     }
 }

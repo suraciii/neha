@@ -30,29 +30,30 @@ function emailVerificationFailure(
 }
 
 export function createEmailVerification(deps: EmailVerificationDeps) {
-  function requestEmailCode() {
-    if (deps.busy()) return;
-    void deps
-      .withBusy(async () => {
-        deps.setEmailVerificationError(null);
-        deps.setEmailCodeBusy("request");
-        try {
-          await call("POST", "/api/host/email/verify/request");
-          deps.setEmailCode("");
-          deps.setEmailCodeSent(true);
-          return true;
-        } catch (reason) {
-          deps.setEmailVerificationError(
-            emailVerificationFailure(reason, "host.verify.request_failed"),
-          );
-          return false;
-        } finally {
-          deps.setEmailCodeBusy(null);
-        }
-      })
-      .then((sent) => {
-        if (sent) queueMicrotask(() => deps.refs.emailCode?.focus());
-      });
+  async function requestEmailCode(): Promise<boolean> {
+    if (deps.busy()) return false;
+    const sent = await deps.withBusy(async () => {
+      deps.setEmailVerificationError(null);
+      deps.setEmailCodeBusy("request");
+      try {
+        await call("POST", "/api/host/email/verify/request");
+        deps.setEmailCode("");
+        deps.setEmailCodeSent(true);
+        return true;
+      } catch (reason) {
+        deps.setEmailVerificationError(
+          emailVerificationFailure(reason, "host.verify.request_failed"),
+        );
+        return false;
+      } finally {
+        deps.setEmailCodeBusy(null);
+      }
+    });
+    if (sent === true) {
+      queueMicrotask(() => deps.refs.emailCode?.focus());
+      return true;
+    }
+    return false;
   }
 
   function verifyEmail(event: SubmitEvent) {

@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 
-use super::{MAX_REGISTRATIONS, OAuthClient, OAuthError, RegistrationCache, issuer_key};
+use super::{
+    MAX_REGISTRATIONS, OAuthClient, OAuthClientChoice, OAuthError, RegistrationCache, issuer_key,
+};
 
 /// The redirect base every test signs in with.
 const REDIRECT_BASE: &str = "http://127.0.0.1:41111";
@@ -84,6 +86,8 @@ struct Fake {
     authorization_servers: Vec<String>,
     /// The scopes the protected resource metadata names.
     scopes: Vec<String>,
+    /// The scopes the authorization server metadata names.
+    server_scopes: Vec<String>,
     /// The code challenge methods the authorization server metadata names.
     pkce_methods: Vec<String>,
     /// The `authorization_response_iss_parameter_supported` value the
@@ -124,6 +128,7 @@ impl Fake {
             rfc8414_body: None,
             authorization_servers: vec![base.to_owned()],
             scopes: vec!["read".to_owned(), "write".to_owned()],
+            server_scopes: Vec::new(),
             pkce_methods: vec!["S256".to_owned()],
             iss_parameter_supported: None,
             registration: Registration::Public,
@@ -157,6 +162,9 @@ impl Fake {
         }
         if let Some(supported) = &self.iss_parameter_supported {
             metadata["authorization_response_iss_parameter_supported"] = supported.clone();
+        }
+        if !self.server_scopes.is_empty() {
+            metadata["scopes_supported"] = json!(self.server_scopes);
         }
         metadata
     }
@@ -208,6 +216,24 @@ async fn bare_initialize(State(_fake): State<Arc<Fake>>) -> Response {
         .header("www-authenticate", "Bearer")
         .body(Body::empty())
         .unwrap()
+}
+
+/// The fake MCP server's `initialize`: an anonymous handshake it accepts.
+///
+/// A server such as Google's Gmail MCP answers `initialize` and lists its
+/// tools without a bearer, then refuses the tool calls themselves. Discovery
+/// must still find the OAuth advertisement published at the well-known address.
+async fn anonymous_initialize(State(_fake): State<Arc<Fake>>, body: Bytes) -> Response {
+    let message: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    json_answer(&json!({
+        "jsonrpc": "2.0",
+        "id": message["id"],
+        "result": {
+            "protocolVersion": super::PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "anonymous", "version": "1"},
+        },
+    }))
 }
 
 /// The protected resource metadata the challenge names.
@@ -370,9 +396,14 @@ async fn serve(build: impl FnOnce(&str) -> Fake) -> (String, Arc<Fake>) {
     let app = Router::new()
         .route("/mcp", post(challenged_initialize))
         .route("/nochallenge", post(bare_initialize))
+        .route("/no401", post(anonymous_initialize))
         .route("/prm", get(challenged_metadata))
         .route(
             "/.well-known/oauth-protected-resource/nochallenge",
+            get(well_known_metadata),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/no401",
             get(well_known_metadata),
         )
         .route(
@@ -416,7 +447,12 @@ async fn begin_carries_pkce_the_resource_the_state_and_the_scope() {
     let (base, fake) = serve(Fake::new).await;
     let client = OAuthClient::new();
     let plan = client
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
 
@@ -483,6 +519,10 @@ async fn begin_carries_pkce_the_resource_the_state_and_the_scope() {
     );
     assert_eq!(registrations[0]["response_types"], json!(["code"]));
     assert_eq!(registrations[0]["client_name"], "Neha");
+    assert_eq!(
+        registrations[0]["scope"], "read write",
+        "the registration names the scope the authorization request asks for"
+    );
     assert_eq!(fake.challenged_metadata.load(Ordering::SeqCst), 1);
 }
 
@@ -496,11 +536,21 @@ async fn a_shared_pool_keeps_registrations_and_nonces_per_client() {
     assert!(Arc::ptr_eq(first.http_for_test(), second.http_for_test()));
 
     first
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
     second
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -576,7 +626,12 @@ async fn begin_appends_one_keyed_callback_segment_to_any_redirect_base() {
         "https://space.example/api/mcp/signin//".to_owned(),
     ] {
         let plan = client
-            .begin(&format!("{base}/mcp"), &redirect_base, &headers())
+            .begin(
+                &format!("{base}/mcp"),
+                &redirect_base,
+                &headers(),
+                &OAuthClientChoice::dynamic(),
+            )
             .await
             .unwrap();
         let expected = expected_redirect_for(&redirect_base, &plan.issuer);
@@ -625,6 +680,7 @@ async fn issuers_that_share_metadata_endpoints_get_different_redirect_uris() {
             &format!("{base}/tenants/one/mcp"),
             redirect_base,
             &headers(),
+            &OAuthClientChoice::dynamic(),
         )
         .await
         .unwrap();
@@ -633,6 +689,7 @@ async fn issuers_that_share_metadata_endpoints_get_different_redirect_uris() {
             &format!("{base}/tenants/two/mcp"),
             redirect_base,
             &headers(),
+            &OAuthClientChoice::dynamic(),
         )
         .await
         .unwrap();
@@ -684,11 +741,21 @@ async fn the_registration_cache_keys_the_issuer_specific_redirect() {
     let client = OAuthClient::new();
     let url = format!("{base}/mcp");
     let first = client
-        .begin(&url, "http://127.0.0.1:41111", &headers())
+        .begin(
+            &url,
+            "http://127.0.0.1:41111",
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
     let second = client
-        .begin(&url, "http://127.0.0.1:42222", &headers())
+        .begin(
+            &url,
+            "http://127.0.0.1:42222",
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
 
@@ -701,7 +768,12 @@ async fn the_registration_cache_keys_the_issuer_specific_redirect() {
     );
 
     let replay = client
-        .begin(&url, "http://127.0.0.1:41111", &headers())
+        .begin(
+            &url,
+            "http://127.0.0.1:41111",
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
     assert_eq!(replay.client_id, first.client_id);
@@ -720,7 +792,12 @@ async fn begin_refuses_a_redirect_base_with_a_query_or_fragment() {
         "https://space.example/api/mcp/signin#fragment",
     ] {
         let error = client
-            .begin("https://example.com/mcp", redirect_base, &headers())
+            .begin(
+                "https://example.com/mcp",
+                redirect_base,
+                &headers(),
+                &OAuthClientChoice::dynamic(),
+            )
             .await
             .unwrap_err();
 
@@ -740,11 +817,16 @@ async fn finish_sends_the_verifier_the_code_binds_to_the_resource() {
     let (base, fake) = serve(Fake::new).await;
     let client = OAuthClient::new();
     let plan = client
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
-    let token = client.finish(&plan, "authorization-code").await.unwrap();
-    assert_eq!(token, "access-1");
+    let tokens = client.finish(&plan, "authorization-code").await.unwrap();
+    assert_eq!(tokens.access_token, "access-1");
 
     let requests = fake.token_requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
@@ -776,8 +858,24 @@ async fn a_second_begin_for_one_issuer_reuses_the_registered_client() {
     let (base, fake) = serve(Fake::new).await;
     let client = OAuthClient::new();
     let url = format!("{base}/mcp");
-    let first = client.begin(&url, REDIRECT_BASE, &headers()).await.unwrap();
-    let second = client.begin(&url, REDIRECT_BASE, &headers()).await.unwrap();
+    let first = client
+        .begin(
+            &url,
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap();
+    let second = client
+        .begin(
+            &url,
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap();
 
     assert_eq!(first.client_id, second.client_id);
     assert_eq!(fake.registrations.lock().unwrap().len(), 1);
@@ -793,7 +891,12 @@ async fn a_challenge_without_resource_metadata_falls_back_to_the_well_known_url(
     .await;
     let client = OAuthClient::new();
     let plan = client
-        .begin(&format!("{base}/nochallenge"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/nochallenge"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
 
@@ -811,7 +914,12 @@ async fn metadata_outside_the_transport_rule_is_refused() {
     })
     .await;
     let error = OAuthClient::new()
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap_err();
 
@@ -827,7 +935,12 @@ async fn begin_refuses_an_address_outside_the_transport_rule() {
         "https://user:password@example.com/mcp",
     ] {
         let error = client
-            .begin(url, REDIRECT_BASE, &headers())
+            .begin(
+                url,
+                REDIRECT_BASE,
+                &headers(),
+                &OAuthClientChoice::dynamic(),
+            )
             .await
             .unwrap_err();
         assert!(matches!(error, OAuthError::Protocol(_)), "{url}: {error}");
@@ -843,7 +956,12 @@ async fn the_resource_the_metadata_names_must_match_the_mcp_server() {
     })
     .await;
     let error = OAuthClient::new()
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap_err();
 
@@ -859,7 +977,12 @@ async fn metadata_that_does_not_advertise_pkce_s256_is_refused() {
     })
     .await;
     let error = OAuthClient::new()
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap_err();
 
@@ -886,7 +1009,12 @@ async fn begin_carries_the_rfc9207_iss_requirement_the_metadata_advertises() {
         })
         .await;
         let plan = OAuthClient::new()
-            .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+            .begin(
+                &format!("{base}/mcp"),
+                REDIRECT_BASE,
+                &headers(),
+                &OAuthClientChoice::dynamic(),
+            )
             .await
             .unwrap();
 
@@ -906,7 +1034,12 @@ async fn metadata_with_a_non_boolean_rfc9207_flag_is_refused() {
         })
         .await;
         let error = OAuthClient::new()
-            .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+            .begin(
+                &format!("{base}/mcp"),
+                REDIRECT_BASE,
+                &headers(),
+                &OAuthClientChoice::dynamic(),
+            )
             .await
             .unwrap_err();
 
@@ -933,7 +1066,12 @@ async fn the_openid_configuration_is_the_fallback_when_rfc8414_metadata_is_missi
     })
     .await;
     let plan = OAuthClient::new()
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
 
@@ -951,7 +1089,12 @@ async fn the_openid_configuration_is_the_fallback_when_rfc8414_metadata_is_not_j
     })
     .await;
     let plan = OAuthClient::new()
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
 
@@ -961,36 +1104,38 @@ async fn the_openid_configuration_is_the_fallback_when_rfc8414_metadata_is_not_j
 
 #[tokio::test]
 async fn an_rfc8414_document_naming_another_issuer_never_falls_back_to_openid() {
-    for trailing_slash in [false, true] {
-        let (base, fake) = serve(move |base| {
-            let mut fake = Fake::new(base);
-            // The RFC 8414 document belongs to a different issuer: once
-            // outright, once by one trailing slash. The OpenID
-            // configuration would name the expected issuer.
-            fake.rfc8414_issuer = Some(if trailing_slash {
-                format!("{base}/")
-            } else {
-                "https://another.example".to_owned()
-            });
-            fake
-        })
-        .await;
-        let error = OAuthClient::new()
-            .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
-            .await
-            .unwrap_err();
+    // A document that belongs to another server outright is refused, and the
+    // OpenID configuration that would name the expected issuer is not tried.
+    // A difference of one trailing slash is not another server: Google
+    // publishes exactly that spelling difference, and
+    // `an_issuer_that_differs_only_by_a_trailing_slash_is_the_same_server`
+    // covers it.
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.rfc8414_issuer = Some("https://another.example".to_owned());
+        fake
+    })
+    .await;
+    let error = OAuthClient::new()
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap_err();
 
-        assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
-        assert!(
-            error.to_string().contains("another issuer"),
-            "{base}: {error}"
-        );
-        assert_eq!(
-            fake.openid_fetches.load(Ordering::SeqCst),
-            0,
-            "a published metadata document must not be retried at the OpenID address"
-        );
-    }
+    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
+    assert!(
+        error.to_string().contains("another issuer"),
+        "{base}: {error}"
+    );
+    assert_eq!(
+        fake.openid_fetches.load(Ordering::SeqCst),
+        0,
+        "a published metadata document must not be retried at the OpenID address"
+    );
 }
 
 #[tokio::test]
@@ -1002,7 +1147,12 @@ async fn an_authorization_server_without_dynamic_registration_is_refused() {
     })
     .await;
     let error = OAuthClient::new()
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap_err();
 
@@ -1023,7 +1173,12 @@ async fn a_confidential_client_registration_is_refused() {
     })
     .await;
     let error = OAuthClient::new()
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap_err();
 
@@ -1044,7 +1199,12 @@ async fn a_token_answer_without_a_bearer_access_token_is_refused() {
         .await;
         let client = OAuthClient::new();
         let plan = client
-            .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+            .begin(
+                &format!("{base}/mcp"),
+                REDIRECT_BASE,
+                &headers(),
+                &OAuthClientChoice::dynamic(),
+            )
             .await
             .unwrap();
         let error = client.finish(&plan, "the-code").await.unwrap_err();
@@ -1065,7 +1225,12 @@ async fn a_refused_token_request_names_only_a_known_oauth_error_code() {
     .await;
     let client = OAuthClient::new();
     let plan = client
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
     let code = "secret-authorization-code";
@@ -1097,7 +1262,12 @@ async fn a_refused_token_request_with_an_unknown_code_names_no_code() {
     .await;
     let client = OAuthClient::new();
     let plan = client
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
     let error = client.finish(&plan, "the-code").await.unwrap_err();
@@ -1114,7 +1284,12 @@ async fn finish_refuses_a_token_endpoint_outside_the_transport_rule() {
     let (base, fake) = serve(Fake::new).await;
     let client = OAuthClient::new();
     let mut plan = client
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
     plan.token_endpoint = reqwest::Url::parse("http://example.com/token").unwrap();
@@ -1140,7 +1315,12 @@ async fn begin_sends_only_the_packages_unclassified_headers_to_initialize() {
     configured.insert("X-Api-Key".to_owned(), "forged".to_owned());
 
     let plan = OAuthClient::new()
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &configured)
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &configured,
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
     assert_eq!(plan.client_id, "client-1");
@@ -1183,7 +1363,12 @@ async fn begin_selects_the_bearer_challenge_after_another_scheme() {
     })
     .await;
     let plan = OAuthClient::new()
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
 
@@ -1202,7 +1387,12 @@ async fn begin_uses_the_challenge_scope_before_the_metadata_scopes() {
     })
     .await;
     let plan = OAuthClient::new()
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
 
@@ -1220,7 +1410,12 @@ async fn begin_uses_the_metadata_scope_when_the_challenge_names_none() {
     })
     .await;
     let plan = OAuthClient::new()
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
 
@@ -1237,7 +1432,12 @@ async fn begin_omits_the_scope_when_neither_names_one() {
     })
     .await;
     let plan = OAuthClient::new()
-        .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap();
 
@@ -1258,7 +1458,12 @@ async fn a_registration_that_describes_another_client_is_refused() {
         })
         .await;
         let error = OAuthClient::new()
-            .begin(&format!("{base}/mcp"), REDIRECT_BASE, &headers())
+            .begin(
+                &format!("{base}/mcp"),
+                REDIRECT_BASE,
+                &headers(),
+                &OAuthClientChoice::dynamic(),
+            )
             .await
             .unwrap_err();
 
@@ -1274,6 +1479,7 @@ fn the_registration_cache_keeps_a_bounded_number_of_clients() {
         cache.insert(
             "https://auth.example",
             &format!("http://127.0.0.1:{}/callback", index + 1),
+            "read",
             &format!("client-{index}"),
         );
     }
@@ -1281,18 +1487,27 @@ fn the_registration_cache_keeps_a_bounded_number_of_clients() {
     assert_eq!(cache.entries.len(), MAX_REGISTRATIONS);
     assert!(
         cache
-            .get("https://auth.example", "http://127.0.0.1:1/callback")
+            .get(
+                "https://auth.example",
+                "http://127.0.0.1:1/callback",
+                "read"
+            )
             .is_none(),
         "the oldest registration is evicted"
     );
     assert_eq!(
-        cache.get("https://auth.example", "http://127.0.0.1:2/callback"),
+        cache.get(
+            "https://auth.example",
+            "http://127.0.0.1:2/callback",
+            "read"
+        ),
         Some("client-1".to_owned())
     );
     assert_eq!(
         cache.get(
             "https://auth.example",
-            &format!("http://127.0.0.1:{}/callback", MAX_REGISTRATIONS + 1)
+            &format!("http://127.0.0.1:{}/callback", MAX_REGISTRATIONS + 1),
+            "read"
         ),
         Some(format!("client-{MAX_REGISTRATIONS}"))
     );
@@ -1338,7 +1553,12 @@ async fn a_strict_client_refuses_an_ip_literal_before_connecting() {
         ..crate::SecurityPolicy::default()
     };
     let error = OAuthClient::with_policy(security)
-        .begin("https://127.0.0.1:1/mcp", REDIRECT_BASE, &headers())
+        .begin(
+            "https://127.0.0.1:1/mcp",
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
         .await
         .unwrap_err();
     assert!(

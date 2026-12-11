@@ -58,8 +58,8 @@ mod data {
         StandingWorkStopped, StandingWorkUpdate, parse_standing_time,
     };
     pub use vault::{
-        CredentialExpired, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
-        VaultUpdated, VaultUsed,
+        CredentialExpired, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted,
+        VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
     };
 }
 
@@ -81,8 +81,8 @@ pub use data::{
     StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded, StandingWorkAutoPaused,
     StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved, StandingWorkStopped,
     StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated, TaskState, TaskStateChanged,
-    TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
-    VaultUpdated, VaultUsed, parse_standing_time,
+    TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested,
+    VaultSaved, VaultUpdated, VaultUsed, parse_standing_time,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -90,9 +90,12 @@ mod mcp;
 pub use mcp::{
     BotMcpDisabled, BotMcpEnabled, MAX_MCP_ARG_BYTES, MAX_MCP_ARGS, MAX_MCP_ARGS_BYTES,
     MAX_MCP_COMMAND_BYTES, MAX_MCP_CWD_BYTES, MAX_MCP_ENV, MAX_MCP_ENV_BYTES,
-    MAX_MCP_ENV_NAME_BYTES, MAX_MCP_ENV_VALUE_BYTES, MAX_MCP_NAME_BYTES, McpScope, McpServerAdded,
-    McpServerRemoved, McpServerUpdated, McpTransport, StdioServer, normalize_relative,
-    normalize_stdio_command, symbolic_working_directory_stays_inside, valid_mcp_env_name,
+    MAX_MCP_ENV_NAME_BYTES, MAX_MCP_ENV_VALUE_BYTES, MAX_MCP_NAME_BYTES, MAX_OAUTH_CLIENT_ID_BYTES,
+    MAX_OAUTH_CLIENT_SCOPES_BYTES, McpOAuthClientCleared, McpOAuthClientSet, McpScope,
+    McpServerAdded, McpServerRemoved, McpServerUpdated, McpTransport, OAuthTokenAuthMethod,
+    StdioServer, normalize_relative, normalize_stdio_command,
+    symbolic_working_directory_stays_inside, valid_mcp_env_name, valid_oauth_client_id,
+    valid_oauth_scopes,
 };
 
 #[path = "record/data/page.rs"]
@@ -155,6 +158,10 @@ impl EventKind {
             // reader that does not know it skips the report and keeps the
             // installation it already read.
             Self::RunPlanned | Self::PluginReported => EventClass::Presentation,
+            // A preconfigured sign-in client changes only how a person signs
+            // in: a reader that does not know it offers dynamic registration
+            // and reads on, and it grants no access by itself.
+            Self::McpOAuthClientSet | Self::McpOAuthClientCleared => EventClass::Presentation,
             // A Vault event decides nothing about access or work on its own:
             // a reader that does not know it shows no card and reads on.
             Self::VaultRequested
@@ -163,7 +170,8 @@ impl EventKind {
             | Self::VaultDeclined
             | Self::VaultRemoved
             | Self::VaultUsed
-            | Self::VaultUpdated => EventClass::Presentation,
+            | Self::VaultUpdated
+            | Self::VaultRequestGranted => EventClass::Presentation,
             // Expiry ends a wait without deciding authority: a reader that
             // does not know it keeps the old card and reads on.
             Self::ApprovalExpired | Self::CredentialExpired => EventClass::Presentation,
@@ -371,6 +379,11 @@ impl EventKind {
             // instead of reporting its payload corrupt.
             // Version 4 adds the Automation a Message came from.
             Self::MessageAdded => 4,
+            // Version 2 added the schema-shaped fields to the three Vault
+            // events: a template, a custom schema, non-secret values, a card's
+            // defaults, and the one-off run an entry belongs to. A reader that
+            // predates them refuses the event instead of decoding it wrong.
+            Self::VaultRequested | Self::VaultSaved | Self::VaultUpdated => 2,
             _ => KIND_VERSION,
         }
     }
@@ -401,6 +414,25 @@ impl EventKind {
             return Err(EventDataError::Data(
                 "a skill with references or assets requires version 2".to_owned(),
             ));
+        }
+        if matches!(
+            self,
+            Self::VaultRequested | Self::VaultSaved | Self::VaultUpdated
+        ) && version < 2
+        {
+            let added = match self {
+                Self::VaultRequested => ["template", "schema", "defaults"].as_slice(),
+                Self::VaultSaved => ["template", "schema", "values", "ephemeral_run"].as_slice(),
+                Self::VaultUpdated => ["values"].as_slice(),
+                _ => [].as_slice(),
+            };
+            if let Some(data) = data.as_object()
+                && let Some(key) = added.iter().find(|key| data.contains_key(**key))
+            {
+                return Err(EventDataError::Data(format!(
+                    "a Vault event with {key} requires version 2"
+                )));
+            }
         }
         if self == Self::MessageAdded {
             let message = data.as_object();
@@ -600,6 +632,12 @@ impl EventKind {
                 EventData::McpServerUpdated(data)
             }
             Self::McpServerRemoved => EventData::McpServerRemoved(decode(data)?),
+            Self::McpOAuthClientSet => {
+                let data: McpOAuthClientSet = decode(data)?;
+                data.validate()?;
+                EventData::McpOAuthClientSet(data)
+            }
+            Self::McpOAuthClientCleared => EventData::McpOAuthClientCleared(decode(data)?),
             Self::BotMcpEnabled => EventData::BotMcpEnabled(decode(data)?),
             Self::BotMcpDisabled => EventData::BotMcpDisabled(decode(data)?),
             Self::PluginInstalled => {
@@ -662,6 +700,12 @@ impl EventKind {
             Self::CredentialExpired => EventData::CredentialExpired(decode(data)?),
             Self::VaultRemoved => EventData::VaultRemoved(decode(data)?),
             Self::VaultUsed => EventData::VaultUsed(decode(data)?),
+            Self::VaultRequestGranted => {
+                let data: VaultRequestGranted = decode(data)?;
+                data.validate()?;
+
+                EventData::VaultRequestGranted(data)
+            }
             Self::VaultUpdated => {
                 let data: VaultUpdated = decode(data)?;
                 data.validate()?;
@@ -773,6 +817,8 @@ impl EventKind {
             | Self::McpServerAdded
             | Self::McpServerUpdated
             | Self::McpServerRemoved
+            | Self::McpOAuthClientSet
+            | Self::McpOAuthClientCleared
             | Self::BotMcpEnabled
             | Self::BotMcpDisabled
             | Self::PluginInstalled
@@ -930,7 +976,7 @@ impl EventKind {
                 }
             }
             // Saving and declining are the acting User's answers.
-            Self::VaultSaved | Self::VaultDeclined => {
+            Self::VaultSaved | Self::VaultDeclined | Self::VaultRequestGranted => {
                 if !matches!(author, Author::User(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }
@@ -1031,6 +1077,20 @@ impl EventDraft {
             EventKind::UserPrimaryBotSet => {
                 let data: UserPrimaryBotSet = decode(&self.data)?;
                 if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            // An OAuth client change is the configuring account's own act: no
+            // other author may write "by" on its behalf.
+            EventKind::McpOAuthClientSet => {
+                let data: McpOAuthClientSet = decode(&self.data)?;
+                if self.author != Author::User(data.by) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::McpOAuthClientCleared => {
+                let data: McpOAuthClientCleared = decode(&self.data)?;
+                if self.author != Author::User(data.by) {
                     return Err(EventDataError::Author);
                 }
             }

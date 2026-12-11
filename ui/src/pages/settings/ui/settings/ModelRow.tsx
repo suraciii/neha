@@ -99,7 +99,7 @@ export default function ModelRow(props: {
         <div class="model-row__actions">
           <Show when={props.admin && props.configurable !== false}>
             <button
-              class="model-row__switch"
+              class="switch"
               type="button"
               role="switch"
               aria-checked={checked() ? "true" : "false"}
@@ -125,8 +125,8 @@ export default function ModelRow(props: {
                 if (!saved) setToggling(null);
               }}
             >
-              <span class="model-row__switch-track" aria-hidden="true">
-                <span class="model-row__switch-thumb" />
+              <span class="switch__track" aria-hidden="true">
+                <span class="switch__thumb" />
               </span>
             </button>
           </Show>

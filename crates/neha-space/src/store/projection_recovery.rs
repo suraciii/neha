@@ -1505,7 +1505,9 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_pr
 
     // Expand repairs the schema; a normal rolling restart then opens the Space.
     let mut connection = admin.acquire().await.unwrap();
-    crate::postgres::expand(&mut connection).await.unwrap();
+    crate::postgres::schema::expand_space_in_tx(&mut connection)
+        .await
+        .unwrap();
     drop(connection);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\
@@ -4641,4 +4643,184 @@ async fn sqlite_cold_reopen_late_revival_preserves_skipped_steps_and_finished_sh
 
     let reopened_again = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
     close_sqlite(record, reopened_again).await;
+}
+
+/// Appends one active Run whose credential request is answered by a grant.
+///
+/// A persistent grant joins the Bot to the entry's sharing and is undone here;
+/// a one-off grant leaves the sharing alone. Returns `(owner, bot, run, entry)`.
+async fn append_vault_grant_case(projected: &ProjectedStore, persistent: bool) -> (Id, Id, Id, Id) {
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let entry = Id::new();
+    let request = Id::new();
+    let mut drafts = vec![
+        joined(owner, "Owner"),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::VaultSaved,
+            Author::User(owner),
+            json!({
+                "entry": entry,
+                "owner": owner,
+                "kind": "secret",
+                "name": "shared-deploy",
+                "label": "Shared deploy key",
+                "hint": "Use it to deploy",
+                "bots": {"chosen": []},
+                "request": null,
+                "replaced": null,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::VaultRequested,
+            Author::Bot(bot),
+            json!({
+                "request": request,
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "acting": owner,
+                "step": 1,
+                "index": 0,
+                "call": "call-1",
+                "kind": "secret",
+                "name": "deploy-key",
+                "label": "Deploy key",
+                "purpose": "Push the release",
+                "replace": null,
+            }),
+        )
+        .acting(owner),
+        EventDraft::new(
+            EventKind::VaultRequestGranted,
+            Author::User(owner),
+            json!({
+                "request": request,
+                "run": run,
+                "entry": entry,
+                "bot": bot,
+                "persistent": persistent,
+            }),
+        )
+        .acting(owner),
+    ];
+    if persistent {
+        // The User revokes the Bot again before the restart.
+        drafts.push(
+            EventDraft::new(
+                EventKind::VaultUpdated,
+                Author::User(owner),
+                json!({
+                    "entry": entry,
+                    "owner": owner,
+                    "label": "Shared deploy key",
+                    "hint": "Use it to deploy",
+                    "bots": {"chosen": []},
+                    "value_replaced": false,
+                }),
+            )
+            .acting(owner),
+        );
+    }
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "vault-grant".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    (owner, bot, run, entry)
+}
+
+#[tokio::test]
+async fn a_restart_does_not_revive_a_revoked_persistent_grant() {
+    let (_directory, home, record, projected) = sqlite_fixture().await;
+    let (owner, bot, run, entry) = append_vault_grant_case(&projected, true).await;
+    close_sqlite(record, projected).await;
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let state = projected.shared_state().read().unwrap().clone();
+    assert!(
+        state.vault_run_grants.is_empty(),
+        "a persistent grant is not a run grant: {}",
+        state.vault_run_grants.len()
+    );
+    assert!(
+        state.usable_vault_entries(owner, bot, Some(run)).is_empty(),
+        "the revoked Bot cannot use the entry after the restart"
+    );
+    assert_eq!(
+        state.vault_entry(entry).map(|view| view.bots.clone()),
+        Some(neha::vault::VaultBots::Chosen(Vec::new()))
+    );
+}
+
+#[tokio::test]
+async fn a_restart_keeps_a_one_off_grant_for_its_run() {
+    let (_directory, home, record, projected) = sqlite_fixture().await;
+    let (owner, bot, run, entry) = append_vault_grant_case(&projected, false).await;
+    close_sqlite(record, projected).await;
+
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    let state = projected.shared_state().read().unwrap().clone();
+    assert!(
+        state.vault_run_grants.contains(&(run, entry)),
+        "a one-off grant is rebuilt for its still-active Run"
+    );
+    assert_eq!(
+        state
+            .usable_vault_entries(owner, bot, Some(run))
+            .first()
+            .map(|view| view.entry),
+        Some(entry)
+    );
+    assert!(
+        state.usable_vault_entries(owner, bot, None).is_empty(),
+        "the one-off grant never joins the persistent Vault"
+    );
 }

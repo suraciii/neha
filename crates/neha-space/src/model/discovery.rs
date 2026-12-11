@@ -22,7 +22,8 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// Metadata one Provider listing entry discloses.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DiscoveredModel {
+#[doc(hidden)]
+pub struct DiscoveredModel {
     /// The identifier sent in a Model request.
     pub name: String,
     /// The human-readable label, when the endpoint provides one.
@@ -35,7 +36,8 @@ pub(crate) struct DiscoveredModel {
 
 /// A Provider's Models could not be discovered.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
-pub(crate) enum DiscoveryError {
+#[doc(hidden)]
+pub enum DiscoveryError {
     /// The configured base is not an HTTP(S) URL with a host.
     #[error("the Provider base URL is not a valid HTTP(S) address")]
     InvalidBaseUrl,
@@ -115,7 +117,8 @@ pub(crate) fn is_likely_chat_model(id: &str) -> bool {
 }
 
 /// Fetches one page of Models from an OpenAI- or Anthropic-compatible endpoint.
-pub(crate) async fn discover_models(
+#[doc(hidden)]
+pub async fn discover_models(
     base_url: &str,
     api_key: &str,
     protocol: ProviderProtocol,
@@ -133,7 +136,8 @@ pub(crate) async fn discover_models(
 
 /// Discovers Models with a caller-owned deadline. A connection test or an
 /// Operator preview uses a shorter wait than a refresh.
-pub(crate) async fn discover_models_with_timeout(
+#[doc(hidden)]
+pub async fn discover_models_with_timeout(
     base_url: &str,
     api_key: &str,
     protocol: ProviderProtocol,

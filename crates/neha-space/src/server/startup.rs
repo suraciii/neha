@@ -173,15 +173,6 @@ impl RunQueue {
     pub fn enqueue(&self, server: &Arc<SpaceServer>, bot: Id) {
         self.enqueue_deps(&server.run_deps(), bot);
     }
-
-    /// Wakes every Bot that has a run waiting in the record.
-    ///
-    /// A start after a stop and a Computer connecting or leaving need it: the
-    /// pumps then work the record in its own order, so no wake-up has to be
-    /// remembered.
-    pub fn wake_all(&self, server: &Arc<SpaceServer>) {
-        self.wake_all_deps(&server.run_deps());
-    }
 }
 
 /// Returns the `host[:port]` authority of one public origin.
@@ -290,7 +281,7 @@ async fn open_services(
     home: &Home,
     store: &ProjectedStore,
     public_url: Option<&str>,
-    shared: Option<&crate::hosting::SharedTransport>,
+    shared: Option<&crate::transport::SharedTransport>,
     security: SecurityPolicy,
 ) -> Result<(Secrets, Arc<crate::push::Push>, Arc<ModelClient>), ServerError> {
     let record = store.record();
@@ -325,7 +316,8 @@ async fn open_services(
 }
 
 /// The host and start options one Space open takes.
-pub(crate) struct SpaceOptions {
+#[doc(hidden)]
+pub struct SpaceOptions {
     /// The home this Space opens.
     pub home: Home,
     /// The browser client to serve, when this Space serves one.
@@ -373,7 +365,8 @@ impl SpaceOptions {
 }
 
 /// The seams and overrides a Hosting process passes to one delegated Space.
-pub(crate) struct DelegatedSpaceOptions {
+#[doc(hidden)]
+pub struct DelegatedSpaceOptions {
     /// The Control Plane's session authority.
     pub authority: Arc<dyn super::SessionAuthority>,
     /// The Control Plane's Space directory.
@@ -391,7 +384,7 @@ pub(crate) struct DelegatedSpaceOptions {
     /// The Storage the Control Plane assigned this Space.
     pub storage: Option<Storage>,
     /// The Hosting process's shared transport, when Spaces share one.
-    pub shared: Option<Arc<crate::hosting::SharedTransport>>,
+    pub shared: Option<Arc<crate::transport::SharedTransport>>,
     /// The Deployment Models seam, when the Control Plane serves Models.
     pub models: Option<Arc<dyn super::DelegatedModels>>,
     /// The Control Plane Hosted Compute pricing seam, when this deployment
@@ -569,7 +562,7 @@ impl SpaceServer {
             ),
             None => CatalogStore::with_cache(&config.catalog, catalog_cache, policy.security),
         });
-        crate::diagnostics::install_mcp_telemetry();
+        crate::metrics::install_mcp_telemetry();
         let local_hosted = local_hosted.then(|| LocalSandboxRoot::from_home(&home));
         let local_plugins = local_plugins.then(|| {
             crate::local::local_plugin_root(&home)
@@ -658,6 +651,7 @@ impl SpaceServer {
         let worker_config =
             worker_config.map(|config| config.with_registration_space(space_id.clone()));
         let runtime = SharedRuntime::default();
+        store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
             let runtime = Arc::clone(&runtime);
             Arc::new(move |events| {
@@ -2213,22 +2207,7 @@ async fn recover_interrupted(
         match plan {
             Ok(plan) => {
                 if let Some((reason, instruction)) = resume {
-                    let mut drafts = Vec::new();
-                    if let Some(task) = crate::commands::task_state_draft_for_run(
-                        store,
-                        state,
-                        crate::commands::BoardRun {
-                            bot: run.bot,
-                            run: run.id,
-                            acting: run.acting,
-                        },
-                        neha::record::TaskState::Claimed,
-                    )
-                    .await?
-                    {
-                        drafts.push(task);
-                    }
-                    drafts.push(crate::screens::run_resumed_draft(&run, reason, instruction));
+                    let drafts = vec![crate::screens::run_resumed_draft(&run, reason, instruction)];
                     record_startup_events(store, state, format!("run.resume:{}", run.id), drafts)
                         .await?;
                 }
@@ -2279,35 +2258,20 @@ async fn fail_interrupted(
     let error = format!("the Space stopped before the run finished: {reason}");
     let usage = known_usage(state, run.id);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
-    let mut drafts = vec![
+    let drafts = vec![
         MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
             .automation(automation)
             .into_draft(),
-    ];
-    drafts.extend(
-        crate::commands::task_drafts_on_run_finished(
-            store,
-            state,
-            crate::commands::BoardRun {
-                bot: run.bot,
-                run: run.id,
-                acting: run.acting,
-            },
+        crate::bot::run::finish_run(
+            run.bot,
+            run.acting,
+            run.id,
             crate::state::RunStatus::Failed,
-            crate::commands::TaskTransition::Include,
-        )
-        .await
-        .map_err(|error| crate::store::StoreError::Corrupt(error.to_string()))?,
-    );
-    drafts.push(crate::bot::run::finish_run(
-        run.bot,
-        run.acting,
-        run.id,
-        crate::state::RunStatus::Failed,
-        Some(message),
-        usage,
-        Some(error.clone()),
-    ));
+            Some(message),
+            usage,
+            Some(error.clone()),
+        ),
+    ];
     let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
     if let Some((command, confirmation)) = crate::commands::maybe_settle_legacy_command(
         run.settles_command,

@@ -87,18 +87,20 @@ Who MAY answer depends on the request Card:
 
 - For a Question or an ordinary Group Approval, any User with Group `Post` or `Manage` MAY answer.
 - For a Space management Approval, only the Acting User or the Bot's owner MAY answer.
-- For a Credential request, only the Acting User (the Task owner) MAY save or decline; Group `Post` or `Manage` grants no authority over another User's Vault.
+- For a Credential request, only the Acting User (the Task owner) MAY answer; Group `Post` or `Manage` grants no authority over another User's Vault.
 - For a Control request, the Bot offers Control requests only when the Acting User owns the Bot's Screen, and only that Acting User MAY accept with Take control. If a Control request exists for a non-owner Acting User, only Not now is allowed.
 
 Resolving a request resumes the same `active_run` and moves blocked to claimed in the same transaction:
 
 - Answering or skipping a Question, through the Card or a Group Message.
-- Allowing an Approval or saving a Credential request.
+- Allowing an Approval or answering a Credential request with a save, a grant, or a decline.
 - Answering a Control request with Not now, or ending an accepted Control request (`I'm done`, lost control, or Space restart).
 
 Accepting a Control request with Take control keeps the Task blocked until control ends.
 
-Denying an Approval rejects that one action and resumes the `active_run`, so the Task returns to claimed; declining a Credential request fails the `active_run` and moves blocked to failed in the same transaction. Stop ends the waiting request, clears `active_run`, and moves blocked to ready. Cancel moves the Task to canceled and cancels `active_run`.
+Denying an Approval rejects that one action and resumes the `active_run`, so the Task returns to claimed. A declined Credential request resumes the `active_run` the same way, and the Bot continues without the entry.
+
+Stop ends the waiting request, clears `active_run`, and moves blocked to ready. Cancel moves the Task to canceled and cancels `active_run`.
 
 A Bot cannot unblock a Task by itself. [Board design](design.md) owns the scheduler and recovery boundaries.
 

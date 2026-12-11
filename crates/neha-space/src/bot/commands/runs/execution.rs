@@ -27,7 +27,7 @@ use crate::bot::run::{
     discover_tools, exceeded_budget, execute_run, finish_completion, load_history_snapshot,
     run_access, run_is_active, screens_offered,
 };
-use crate::commands::{append, provider_protocol};
+use crate::commands::provider_protocol;
 use crate::commands::{selected_mcp_credential, stdio_spec};
 use crate::computer_link::ComputerLinks;
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
@@ -222,6 +222,7 @@ pub(crate) async fn finish_quiet_run(
             run: pending.run,
             acting: pending.acting,
             skills: String::new(),
+            unavailable_mcps: Vec::new(),
             prerequisite_previews: HashMap::new(),
             runtime: deps.plane.runtime.clone(),
         },
@@ -242,6 +243,7 @@ pub(crate) async fn finish_quiet_run(
         pending.computer,
         pending.bot.id,
         pending.acting,
+        pending.run,
     );
     let runtime = RedactingRuntime {
         inner: Arc::new(inner),
@@ -493,7 +495,7 @@ async fn finish_quiet_terminal(
         neha::usage::Usage::default(),
         (!succeeded).then(|| error.to_owned()),
     );
-    let appended = append(
+    let appended = crate::commit::append(
         store,
         Id::new(),
         format!("quiet.finish:{}", pending.run),
@@ -525,7 +527,7 @@ async fn finish_quiet_cancelled(
         neha::usage::Usage::default(),
         Some(error.to_owned()),
     );
-    let appended = append(
+    let appended = crate::commit::append(
         store,
         Id::new(),
         format!("quiet.cancel:{}", pending.run),
@@ -608,6 +610,8 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         local_plugins,
         blobs,
         plane.config.policy.security,
+        &plane.oauth,
+        &plane.config.mcp.oauth_clients,
         secrets,
         pending.bot.id,
         pending.acting,
@@ -637,6 +641,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
             run: pending.run,
             acting: pending.acting,
             skills: offered.skills.clone(),
+            unavailable_mcps: offered.unavailable_mcps.clone(),
             prerequisite_previews,
             runtime: deps.plane.runtime.clone(),
         },
@@ -886,6 +891,7 @@ pub(crate) async fn finish_run_with(
             run: pending.run,
             acting: pending.acting,
             skills: offered.skills.clone(),
+            unavailable_mcps: offered.unavailable_mcps.clone(),
             prerequisite_previews,
             runtime: deps.plane.runtime.clone(),
         },
@@ -900,6 +906,7 @@ pub(crate) async fn finish_run_with(
         pending.computer,
         pending.bot.id,
         pending.acting,
+        pending.run,
     );
     let runtime = RedactingRuntime {
         inner: Arc::new(runtime),
@@ -957,6 +964,8 @@ pub(crate) async fn offered_tools(
     local_plugins: Option<&LocalPluginRoot>,
     blobs: &Blobs,
     security: crate::config::SecurityPolicy,
+    oauth: &crate::oauth::OAuthClient,
+    deployment: &[crate::config::OAuthClientConfig],
     secrets: &Secrets,
     bot: Id,
     acting: Id,
@@ -972,7 +981,12 @@ pub(crate) async fn offered_tools(
         acting,
         instructions_only,
         screens,
-        &CommandMcp { blobs, security },
+        &CommandMcp {
+            blobs,
+            security,
+            oauth,
+            deployment,
+        },
     )
     .await;
     let in_group = chat.is_some_and(|chat| {
@@ -1058,11 +1072,23 @@ pub(crate) fn offer_multi_computer_tools(
 pub(crate) struct CommandMcp<'a> {
     pub(crate) blobs: &'a Blobs,
     pub(crate) security: crate::config::SecurityPolicy,
+    /// The OAuth client that refreshes a sign-in's credential.
+    pub(crate) oauth: &'a crate::oauth::OAuthClient,
+    /// The Deployment Operator's preconfigured OAuth clients.
+    pub(crate) deployment: &'a [crate::config::OAuthClientConfig],
 }
 
 impl RunMcpCapabilities for CommandMcp<'_> {
     fn security(&self) -> crate::config::SecurityPolicy {
         self.security
+    }
+
+    fn oauth(&self) -> &crate::oauth::OAuthClient {
+        self.oauth
+    }
+
+    fn deployment_oauth_clients(&self) -> &[crate::config::OAuthClientConfig] {
+        self.deployment
     }
 
     fn selected_mcp_credential<'a>(
@@ -1071,7 +1097,14 @@ impl RunMcpCapabilities for CommandMcp<'_> {
         server: Id,
         acting: Id,
     ) -> McpCredentialFuture<'a> {
-        Box::pin(selected_mcp_credential(secrets, server, acting))
+        Box::pin(selected_mcp_credential(
+            secrets,
+            self.oauth,
+            self.deployment,
+            self.security,
+            server,
+            acting,
+        ))
     }
 
     fn stdio_spec<'a>(
@@ -1110,6 +1143,7 @@ mod tests {
             tools: neha_loop::tools::specs(),
             skills: String::new(),
             mcp: McpCatalog::default(),
+            unavailable_mcps: Vec::new(),
         }
     }
 

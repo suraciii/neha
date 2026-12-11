@@ -3,9 +3,10 @@
 
 import type { RecordEvent, VaultRequest } from "@/shared/api";
 
-// Whether the User answered this credential request.
+// Whether the User answered this credential request, by filling it or by
+// granting a saved entry.
 export function isRequestAnswered(request: VaultRequest): boolean {
-  return request.saved === true || request.declined === true;
+  return request.saved === true || request.declined === true || request.granted_entry != null;
 }
 
 export function isRequestClosed(request: VaultRequest): boolean {
@@ -39,7 +40,8 @@ export function mergeCredentials(listed: VaultRequest[], shown: VaultRequest[]):
     if (
       current.saved === request.saved &&
       current.declined === request.declined &&
-      (current.expired === true) === (request.expired === true)
+      (current.expired === true) === (request.expired === true) &&
+      (current.granted_entry ?? null) === (request.granted_entry ?? null)
     )
       continue;
     merged.set(request.request, request);
@@ -69,5 +71,9 @@ export function vaultRequested(event: RecordEvent): VaultRequest | null {
   // same as saying nothing.
   if ("replace" in data) card.replace = data.replace;
   if ("expires_at" in data) card.expires_at = data.expires_at;
+  // The structured model a newer Space writes beside the legacy fields.
+  if (data.template != null) card.template = data.template;
+  if (data.schema != null) card.schema = data.schema;
+  if (data.defaults != null) card.defaults = data.defaults;
   return card;
 }

@@ -41,6 +41,8 @@ Neha's built-in loop and other built-in parts stay fixed.
 | Install, update, remove, enable, or disable a Plugin | Admin |
 | Connect a Space-wide MCP credential | Admin |
 | Connect a personal MCP credential | Any signed-in User, for their own Account |
+| Configure the Space's OAuth client for an MCP server | Admin |
+| Configure an OAuth client for a personal MCP server | The User who connected it |
 | Enable or disable Plugin components for a Bot | The Bot's owner |
 | Add a Space Skill or edit a custom Space Skill | Admin |
 | Add a Bot Skill or edit a custom Bot Skill | The Bot's owner |
@@ -60,6 +62,23 @@ The client offers browser sign-in or an access token. The Space stores either in
 A Plugin carries no credential.
 
 A server that cannot connect stays listed, and a Bot that calls its tool receives that result.
+An enabled server that cannot be called is named to the Bot with a fixed reason. The Bot asks the User to reconnect it in Plugins.
+
+## OAuth sign-in
+
+An MCP server MAY require an OAuth sign-in instead of a pasted token. Neha runs the authorization code flow with PKCE in the browser and stores the issued credential in the Vault.
+
+Neha refreshes the credential without the person's involvement. A revoked authorization changes the server to sign-in required, and a new sign-in restores it.
+
+An Admin MAY configure the Space's OAuth client for a server. A Deployment Operator MAY configure one for every Space in `config.toml`.
+
+Neha uses the Space's client first, the Operator's client second, and dynamic client registration last. A server that offers none of them shows that an Admin MUST configure a client.
+
+The Plugins view shows the exact Redirect URI to register at the provider. A stored client secret is never shown again.
+
+Changing or clearing a configured client asks everyone who signed in through it to sign in again.
+
+Setting a Space client for the first time keeps sessions that signed in through a Deployment client or dynamic registration: they keep refreshing with their own client.
 
 ## Installing and previewing
 
@@ -78,6 +97,8 @@ Neha stores the verified Plugin archive in the Space's File store. The installed
 Installing a Plugin with an existing name updates it in place. A server keeps its identity only when its connection identity is unchanged; a Skill keeps its identity when its name is unchanged.
 
 [Design](design.md#updates) defines connection identity. An update preserves Vault credentials, Bot enablement, and Approval rules for components that keep their identities.
+
+A server that keeps its identity also keeps its Space OAuth client and every stored refresh credential.
 
 Component alignment also requires the same Plugin source; a source change removes all old components and adds new ones without migrating Vault credentials, Bot bindings, or Approval rules.
 
@@ -130,6 +151,8 @@ Source address, commit, digest, supported Neha versions, whether the Space's ver
 A homepage link appears only for an HTTP or HTTPS address.
 
 The view shows a switch for each Bot the reader owns. A User MAY connect or replace their own MCP credential there.
+
+An Admin MAY open a server's OAuth client settings to set or clear the Space's client and read the Redirect URI. A personal server's owner MAY do the same for their server. A submitted secret is never shown again.
 
 The view lists connected MCP tools by name and description. It shows each Skill's instructions, reference and asset file names, and scripts as read-only content.
 

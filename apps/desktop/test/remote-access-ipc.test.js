@@ -126,11 +126,13 @@ test("Remote Access IPC refuses a Space-page sender", async (t) => {
     null,
   );
 
-  // The trusted launcher still gets its own view.
+  // The trusted launcher still gets its own view. This host is Linux, where
+  // closing the last window always quits.
   assert.deepEqual(plain(await handlers.get(CHANNELS.remoteAccess)(trusted)), {
     ...emptyRemoteAccess(),
     localOrigin: null,
     running: false,
+    quitOnClose: true,
   });
 });
 
@@ -155,6 +157,7 @@ test("the trusted launcher saves, tests, and turns off Remote Access", async (t)
     ...ENABLED,
     localOrigin: null,
     running: false,
+    quitOnClose: true,
   });
   const file = path.join(main.home, "desktop-space.json");
   const body = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -244,4 +247,27 @@ test("a saved change restarts a running Local Space once and reports the new sta
   const again = await handlers.get(CHANNELS.remoteAccessSet)(launcher, ENABLED);
   assert.equal(again.ok, true);
   assert.equal(restarts, 1);
+});
+
+test("the Remote Access view reports the effective window-close policy", async (t) => {
+  const main = loadMain(t);
+  const handlers = register(main);
+  const launcher = trustedSender(main);
+  const platform = main.context.process.platform;
+  const view = async () => plain(await handlers.get(CHANNELS.remoteAccess)(launcher));
+  try {
+    main.context.process.platform = "darwin";
+    vm.runInContext("model = selection.setQuitOnClose(model, false);", main.context);
+    assert.equal((await view()).quitOnClose, false, "macOS hides the window");
+    vm.runInContext("model = selection.setQuitOnClose(model, true);", main.context);
+    assert.equal((await view()).quitOnClose, true, "the macOS preference wins");
+
+    for (const other of ["win32", "linux"]) {
+      main.context.process.platform = other;
+      vm.runInContext("model = selection.setQuitOnClose(model, false);", main.context);
+      assert.equal((await view()).quitOnClose, true, `${other} always quits with the window`);
+    }
+  } finally {
+    main.context.process.platform = platform;
+  }
 });

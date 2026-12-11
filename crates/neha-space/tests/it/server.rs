@@ -25,6 +25,7 @@ mod lifecycle;
 mod mcp;
 mod mcp_apps;
 mod mcp_auth;
+mod mcp_refresh;
 mod memory;
 mod operations;
 mod packages;
@@ -3709,7 +3710,12 @@ async fn save_secret(socket: &mut Socket, name: &str, label: &str, hint: &str, v
             name: name.to_owned(),
             label: label.to_owned(),
             hint: hint.to_owned(),
-            value: value.to_owned().into(),
+            value: Some(value.to_owned().into()),
+            template: None,
+            schema: None,
+            values: None,
+            secrets: None,
+            bots: None,
         }),
     )
     .await;

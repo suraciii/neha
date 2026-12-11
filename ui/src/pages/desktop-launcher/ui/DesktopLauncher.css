@@ -11,7 +11,7 @@
   }
 
   /* The shared standalone entry head: the mark left, the language switch
-     right. It never wraps, so no second bar appears above the card. */
+     right. It never wraps, so no second bar appears above the stage. */
   .launcher__head {
     display: flex;
     align-items: center;
@@ -30,7 +30,7 @@
     padding: clamp(24px, 4vw, 48px) clamp(16px, 4vw, 32px) calc(48px + var(--safe-bottom));
   }
 
-  /* An entry form caps at the compact 440px card measure. */
+  /* Compact entry card for returning Space selection and unavailable notice. */
   .launcher__card {
     width: min(100%, 440px);
     padding: var(--sp-7);
@@ -41,147 +41,124 @@
 
   .launcher__card h2 {
     font-size: var(--text-lg);
-    line-height: 1.2;
+    line-height: 1.25;
     letter-spacing: -0.015em;
-    font-weight: 500;
+    font-weight: 600;
   }
 
-  @media (max-width: 560px) {
-    .launcher__head {
-      gap: var(--sp-2);
-      padding: 14px calc(16px + var(--safe-right)) 14px calc(16px + var(--safe-left));
-    }
-
-    .launcher__body {
-      padding: 20px calc(14px + var(--safe-right)) calc(24px + var(--safe-bottom))
-        calc(14px + var(--safe-left));
-    }
+  /* Dedicated Remote Access sub-view uses the medium 520px settings measure. */
+  .desktop__card--remote {
+    width: min(100%, 520px);
   }
 
-  .desktop__choice {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 14px;
-    align-items: center;
-    width: 100%;
-    margin-top: var(--sp-6);
-    padding: var(--sp-4);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-lg);
-    background: var(--bg);
+  /* First-run welcome stage: 720px reading measure holding two equal-height
+     choices side by side without an outer box around the cards. */
+  .launcher__stage {
+    width: min(100%, 720px);
+  }
+
+  .launcher__welcome-title {
+    margin: 0;
+    text-align: center;
+    font-size: var(--text-display);
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+    font-weight: 600;
     color: var(--ink);
-    text-align: left;
-    cursor: pointer;
-    transition:
-      background 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
   }
 
-  .desktop__choice:hover:not(:disabled) {
-    border-color: var(--ink-3);
-    background: var(--raised);
+  .launcher__welcome-title:focus:not(:focus-visible) {
+    outline: none;
   }
 
-  .desktop__choice:disabled {
-    cursor: progress;
-    opacity: 0.7;
-  }
-
-  .desktop__choice-icon {
+  .desktop__split {
     display: grid;
-    place-items: center;
-    width: 38px;
-    height: 38px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap: var(--sp-4);
+    margin-top: var(--sp-6);
+  }
+
+  /* If only one option card renders (e.g. a bridge without local start), keep
+     it centred at a comfortable single-card measure. */
+  .desktop__split:has(> :only-child) {
+    grid-template-columns: minmax(0, 440px);
+    justify-content: center;
+  }
+
+  .desktop__option-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+    padding: var(--sp-6);
     border: 1px solid var(--line);
-    border-radius: var(--r-md);
+    border-radius: var(--r-xl);
     background: var(--raised);
-    color: var(--ink-2);
   }
 
-  .desktop__choice-copy {
-    display: grid;
-    gap: 3px;
+  .desktop__option-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
     min-width: 0;
   }
 
-  .desktop__choice-title {
-    font-size: var(--text-md);
-    font-weight: 500;
-  }
-
-  .desktop__choice-text {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-  }
-
-  .desktop__consent {
+  .desktop__option-icon {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 10px;
-    align-items: start;
-    margin-top: 14px;
-    padding: var(--sp-3);
-    border: 1px solid var(--line-soft);
+    place-items: center;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border: 1px solid var(--line);
     border-radius: var(--r-md);
-    background: var(--sunken);
-    color: var(--ink-3);
-    cursor: pointer;
-    transition: transform 140ms var(--ease-soft);
-  }
-
-  .desktop__consent input {
-    margin-top: 2px;
-    accent-color: var(--accent);
-  }
-
-  .desktop__consent > span {
-    display: grid;
-    gap: 3px;
-  }
-
-  .desktop__consent-title {
+    background: var(--sidebar);
     color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 500;
   }
 
-  .desktop__consent-text {
-    font-size: var(--text-sm);
-    line-height: 1.5;
+  .desktop__option-title {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+    color: var(--ink);
   }
 
-  /* A Local Space that is already saved has no start action left; its one
-     setting sits under the list and applies on the next start. */
-  .desktop__saved {
-    display: grid;
-    gap: 3px;
+  .desktop__option-desc {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.55;
+  }
+
+  .desktop__option-field {
+    margin-top: 0;
+  }
+
+  .desktop__option-foot {
+    margin-top: auto;
+    padding-top: var(--sp-2);
+  }
+
+  .launcher__foot {
     margin-top: var(--sp-6);
     padding-top: var(--sp-5);
     border-top: 1px solid var(--line-soft);
   }
 
-  .desktop__saved .desktop__consent {
-    margin-top: var(--sp-3);
+  .launcher__foot .desktop-update {
+    width: 100%;
+    min-width: 0;
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
   }
 
-  .desktop__divider {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    margin: 22px 0 0;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    letter-spacing: 0.08em;
-  }
-
-  .desktop__divider::before,
-  .desktop__divider::after {
-    content: "";
-    flex: 1;
-    height: 1px;
-    background: var(--line-soft);
+  .desktop__unavailable,
+  .desktop__list-error,
+  .desktop__local-error {
+    margin-top: var(--sp-4);
   }
 
   .desktop__remote {
@@ -203,44 +180,175 @@
   }
 
   .desktop__card .spacelist {
-    margin-top: var(--sp-3);
+    margin-top: var(--sp-4);
   }
 
-  .desktop__add {
-    margin-top: var(--sp-3);
+  .desktop__actions {
+    display: grid;
+    gap: var(--sp-2);
+    margin-top: var(--sp-4);
   }
 
   .desktop__add-form {
-    margin-top: var(--sp-2);
+    margin-top: var(--sp-4);
+  }
+
+  .desktop__add-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  /* Quiet single-row entry to Remote Access from the returning launcher. */
+  .desktop__settings-strip {
+    margin-top: var(--sp-5);
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .desktop__nav-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    width: 100%;
+    min-height: var(--h-ctl-lg);
+    padding: 0 var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--bg);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    text-align: left;
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft);
+  }
+
+  .desktop__nav-row:hover {
+    border-color: var(--line-strong);
+    background: var(--ink-hover-soft);
+  }
+
+  .desktop__nav-label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .desktop__nav-label .icon {
+    color: var(--ink-3);
+  }
+
+  .desktop__nav-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    color: var(--ink-3);
+  }
+
+  .desktop__nav-status {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 180px;
+  }
+
+  .desktop__nav-status--on {
+    color: var(--ink);
+  }
+
+  .desktop__nav-status--host {
+    font-family: var(--font-mono);
   }
 
   .desktop__card .desktop-update {
     margin-top: var(--sp-5);
   }
 
-  .desktop__consent:active,
-  .desktop__choice:not(:disabled):active {
+  /* Dedicated Remote Access sub-view. */
+  .desktop__remote-access {
+    display: grid;
+    gap: var(--sp-4);
+  }
+
+  .desktop__remote-head {
+    display: grid;
+    gap: var(--sp-3);
+  }
+
+  .desktop__back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    justify-self: start;
+    min-height: var(--h-ctl-sm);
+    margin-left: -6px;
+    padding: 0 8px 0 4px;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .desktop__back:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .desktop__back:active:not(:disabled) {
     transform: translateY(1px);
   }
 
-  /* Remote Access: a trusted-shell setting below the Space choices. The card
-     keeps one quiet rhythm; the section's forms reuse the client's fields. */
-  .desktop__remote-access {
-    margin-top: var(--sp-6);
-    padding-top: var(--sp-5);
-    border-top: 1px solid var(--line-soft);
+  .desktop__remote-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
   }
 
   .desktop__remote-title {
-    margin: 0 0 var(--sp-2);
-    font-size: var(--text-md);
-    font-weight: 500;
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
   }
 
   /* The heading takes focus only to place the screen reader's cursor after the
      shell's menu opens this page; it is not a control. */
   .desktop__remote-title:focus:not(:focus-visible) {
     outline: none;
+  }
+
+  .desktop__remote-form {
+    display: grid;
+    gap: var(--sp-4);
+  }
+
+  .desktop__origin-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .desktop__origin-row .input {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .desktop__remote-test-ok {
+    margin: 0;
+    color: var(--success);
+    font-size: var(--text-sm);
+    font-weight: 500;
   }
 
   .desktop__remote-hint,
@@ -251,58 +359,124 @@
     line-height: 1.5;
   }
 
-  .desktop__remote-hint {
-    margin-bottom: var(--sp-3);
-  }
-
-  .desktop__remote-form {
-    display: grid;
-    gap: var(--sp-3);
-    margin-top: var(--sp-3);
-  }
-
-  .desktop__remote-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-  }
-
-  .desktop__remote-actions .btn {
-    flex: 1 1 auto;
-  }
-
   .desktop__remote-security {
     display: grid;
     gap: 3px;
-    margin-top: var(--sp-3);
     padding: var(--sp-3);
     border: 1px solid var(--line-soft);
     border-radius: var(--r-md);
     background: var(--sunken);
   }
 
-  .desktop__tunnel-toggle {
+  .desktop__consent-title {
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .desktop__disclosures {
+    display: grid;
+    gap: var(--sp-3);
+  }
+
+  .desktop__remote-advanced {
+    display: grid;
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--r-md);
+    background: var(--sidebar);
+  }
+
+  .desktop__remote-actions {
     display: flex;
-    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: var(--sp-2);
-    margin-top: var(--sp-4);
-    padding: 0;
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .desktop__remote-guide {
+    display: grid;
+    gap: var(--sp-3);
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .desktop__tunnel-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-self: start;
+    gap: var(--sp-2);
+    min-height: var(--h-ctl-sm);
+    padding: 0 6px;
+    margin-left: -6px;
     border: 0;
+    border-radius: var(--r-sm);
     background: none;
     color: var(--ink-2);
     font: inherit;
     font-size: var(--text-sm);
     font-weight: 500;
     cursor: pointer;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .desktop__tunnel-toggle:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .desktop__tunnel-toggle:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .desktop__tunnel {
     display: grid;
     gap: var(--sp-2);
-    margin-top: var(--sp-3);
   }
 
-  .desktop__remote-advanced {
-    margin-top: var(--sp-3);
+  .desktop__remote-docs {
+    color: var(--ink-4);
+  }
+
+  @media (max-width: 900px) {
+    .desktop__back,
+    .desktop__tunnel-toggle {
+      min-height: var(--h-ctl-md);
+    }
+  }
+
+  @media (max-width: 560px) {
+    .launcher__head {
+      gap: var(--sp-2);
+      padding: 14px calc(16px + var(--safe-right)) 14px calc(16px + var(--safe-left));
+    }
+
+    .launcher__body {
+      padding: 20px calc(14px + var(--safe-right)) calc(24px + var(--safe-bottom))
+        calc(14px + var(--safe-left));
+    }
+
+    .launcher__card {
+      padding: var(--sp-5);
+    }
+
+    .desktop__option-card {
+      padding: var(--sp-5);
+    }
+
+    .desktop__origin-row {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .desktop__remote-actions .btn {
+      flex: 1 1 auto;
+    }
   }
 }

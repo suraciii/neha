@@ -348,8 +348,9 @@ pub(crate) trait StateAccess: StateCollections {
 
     /// Returns one User's Vault entry under a name.
     fn vault_entry_named(&self, owner: Id, name: &str) -> Option<&super::VaultView> {
-        self.vault()
-            .find(|entry| entry.owner == owner && entry.name == name)
+        self.vault().find(|entry| {
+            entry.owner == owner && entry.name == name && entry.ephemeral_run.is_none()
+        })
     }
 
     /// Returns a File in a Conversation without hiding an unloaded point read.
@@ -1552,6 +1553,10 @@ define_state_access! {
     set handed_off_runs : HandedOffRuns, Id { contains handed_off_run_contains; insert insert_handed_off_run; remove remove_handed_off_run; };
     set addressed_by_steer_runs : AddressedBySteerRuns, Id { contains addressed_by_steer_run_contains; insert insert_addressed_by_steer_run; remove remove_addressed_by_steer_run; };
     set vault_uses : VaultUses, (Id, Id) { insert insert_vault_use; };
+    set vault_run_grants : VaultRunGrants, (Id, Id) {
+        contains vault_run_grant; insert insert_vault_run_grant;
+        retain retain_vault_run_grants;
+    };
     order user_order { push push_user_order; retain retain_user_order; };
     order computer_order { push push_computer_order; retain retain_computer_order; };
     order group_order { push push_group_order; retain retain_group_order; };

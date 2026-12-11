@@ -152,7 +152,7 @@ impl CatalogStore {
     }
 
     /// Returns the injected pool for hosting structure tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn http_for_test(&self) -> Option<&Arc<reqwest::Client>> {
         self.http.as_ref()
     }
@@ -718,12 +718,14 @@ pub struct CatalogModel {
     pub context_limit: u32,
     /// Whether the wire entry stated a positive context limit.
     #[serde(default)]
-    pub(crate) context_limit_stated: bool,
+    #[doc(hidden)]
+    pub context_limit_stated: bool,
     /// The largest output in tokens.
     pub max_output: u32,
     /// Whether the wire entry stated a positive output limit.
     #[serde(default)]
-    pub(crate) max_output_stated: bool,
+    #[doc(hidden)]
+    pub max_output_stated: bool,
     /// The reasoning options the vendor names, kept raw so a connection can
     /// derive the values its protocol accepts.
     pub(crate) reasoning_options: Vec<WireReasoningOption>,

@@ -64,15 +64,21 @@
   .desktop-update__toggle {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    min-height: 32px;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    min-height: var(--h-ctl-sm);
     color: var(--ink-2);
     cursor: pointer;
   }
 
-  .desktop-update__toggle input {
-    margin: 0;
-    accent-color: var(--ink);
+  .desktop-update__toggle-label {
+    min-width: 0;
+  }
+
+  @media (max-width: 900px) {
+    .desktop-update__toggle {
+      min-height: var(--h-ctl-md);
+    }
   }
 
   .desktop-update__hint {

@@ -1,8 +1,7 @@
-// The bundled Local Space and its local Supervisor.
+// The bundled Local Space.
 //
-// Starting, stopping, and recovering the Space child, the Supervisor that backs
-// isolated Hosted Computers, and the paths and environment both need. A caller
-// reaches this domain through the shared ctx.
+// Starting, stopping, and recovering the Space child, plus the paths and
+// environment it needs. A caller reaches this domain through the shared ctx.
 
 const selection = require("./selection");
 
@@ -79,6 +78,29 @@ module.exports = function createLocalSpace({ ctx, electron, lib }) {
   let restartTask = null;
   /** How many queued restarts are executing; an inner start must not wait on itself. */
   let restarting = 0;
+  /** The restart a caller is waiting for, cleared when it settles. */
+  let pendingRestart = null;
+
+/** Whether a start or restart is still in flight. */
+function localSpaceTransitionsPending() {
+  return startTask !== null || pendingRestart !== null;
+}
+
+/**
+ * Waits for every in-flight Local Space start and restart to settle.
+ *
+ * Cleanup uses this before it stops anything: a restart that is between its
+ * stop and start could otherwise spawn a child after cleanup already looked.
+ * The loop covers a transition queued by one that was running when the wait
+ * began.
+ */
+async function waitForLocalSpaceTransitions() {
+  for (;;) {
+    const pending = [startTask, pendingRestart].filter((task) => task !== null);
+    if (pending.length === 0) return;
+    await Promise.all(pending.map((task) => task.catch(() => {})));
+  }
+}
 
 /** Forgets the address of a Local Space that is no longer answering. */
 function forgetLocalSpaceAddress() {
@@ -144,14 +166,6 @@ function spaceEnv() {
   // behind the shell's back.
   delete env.NEHA_DOMAIN;
   delete env.NEHA_MULTI_SPACE;
-  // A running local Supervisor backs the Space's Hosted Computers with
-  // Workers. The Space reaches it on loopback, and a Worker's Bot CLI reaches
-  // the Space through its bridge as `host.docker.internal`.
-  if (ctx.localSupervisor.isRunning()) return { ...env, ...ctx.localSupervisor.spaceEnv() };
-  // Without a Supervisor the Space would run Hosted Computers out of this
-  // computer's directories, which are not where a worker-backed Computer's
-  // files are. Its Worker subsystem stays disabled until a later start.
-  if (ctx.isolatedSupervisorUnavailable) return { ...env, NEHA_WORKERS_DISABLED: "true" };
   return env;
 }
 
@@ -211,6 +225,7 @@ function startSpace(useLocalComputer) {
       clearTimeout(timer);
       if (ctx.server === child) ctx.server = undefined;
       ctx.killTree(child);
+      ctx.updateSleepPrevention?.();
       reject(error);
     };
     /**
@@ -232,6 +247,7 @@ function startSpace(useLocalComputer) {
         error.portConflict = true;
         reportPortConflict(remoteAccess.port);
       }
+      ctx.updateSleepPrevention?.();
       reject(error);
     };
     const timer = setTimeout(
@@ -351,76 +367,19 @@ function stopSpace() {
   const child = ctx.server;
   if (!child || child.exitCode !== null || child.signalCode !== null) {
     ctx.server = undefined;
+    // A user stop (or quit) is not a failed restart waiting to retry.
+    ctx.localSpaceNeedsStart = false;
     ctx.updateSleepPrevention?.();
     return Promise.resolve();
   }
   const task = ctx.closeSpace(child).finally(() => {
     if (ctx.server === child) ctx.server = undefined;
     if (ctx.spaceStopTask === task) ctx.spaceStopTask = null;
+    ctx.localSpaceNeedsStart = false;
     ctx.updateSleepPrevention?.();
   });
   ctx.spaceStopTask = task;
   return task;
-}
-
-/**
- * Starts the local Supervisor the saved choice asks for, before the Space.
- *
- * A machine without a supported container engine keeps its Local Space: the
- * Space starts as it does without isolated Hosted Computers, and a native
- * dialog says why and offers to turn the choice off. Nothing degrades
- * silently, and a Supervisor that is still stopping goes before a new one.
- */
-async function startLocalSupervisor() {
-  ctx.markLocalServiceStarted();
-  await ctx.localSupervisor.stop();
-  try {
-    await ctx.localSupervisor.start(ctx.binaryPath());
-  } catch {
-    await ctx.localSupervisor.stop();
-    ctx.isolatedSupervisorUnavailable = true;
-    ctx.reportSupervisorUnavailable();
-  }
-}
-
-function reportSupervisorUnavailable() {
-  void ctx.showMessageDialog({
-    type: "info",
-    buttons: ["Turn off", "Not now"],
-    defaultId: 1,
-    cancelId: 1,
-    message: "Isolated Hosted Computers are not available",
-    detail:
-      "Neha could not reach a supported container engine on this computer. The Local Space keeps running, and its Hosted Computers stay offline and keep their Docker Workspaces, so their files are never mistaken for this computer's files. " +
-      "This computer's Local Computer still works. Isolated Hosted Computers need Docker, OrbStack, or Colima; turn the choice off to run Hosted Computers from this computer's directories instead.",
-  })
-    .then((answer) => {
-      if (answer.response === 0) ctx.writeModel(selection.withIsolatedComputers(ctx.model, false));
-    })
-    .catch(() => {});
-}
-
-/**
- * Says the Local Space's Worker-backed Computers are offline.
- *
- * Registration failing after the Space started is not a reason to restart the
- * Space without its Supervisor: every Hosted Computer of this Local Space is
- * worker-backed while the Supervisor runs, and their files live in Docker
- * volumes. A restart without the environment would silently switch them back
- * to the host Workspace, where their files are not. Keeping the worker-backed
- * Space makes the outage explicit and leaves the Local Computer alone.
- */
-function reportSupervisorRegistrationFailed() {
-  void ctx.showMessageDialog({
-    type: "warning",
-    buttons: ["OK"],
-    defaultId: 0,
-    message: "Isolated Hosted Computers are offline",
-    detail:
-      "The Local Space started with its local Supervisor, but the Supervisor could not register the Space's new address. " +
-      "Hosted Computers stay offline and keep their Docker Workspaces, so they are never mistaken for this computer's files. " +
-      "Quit Neha and open the Local Space again to retry. The Local Computer still works.",
-  }).catch(() => {});
 }
 
 /**
@@ -430,7 +389,8 @@ function reportSupervisorRegistrationFailed() {
  * restart, say) must not each spawn a child: the second waits on the first's
  * promise, and only that promise writes `ctx.server` and the cached origin.
  */
-async function ensureLocalSpace(useLocalComputer, useIsolatedComputers = ctx.isolatedComputersWanted()) {
+async function ensureLocalSpace(useLocalComputer) {
+  if (ctx.quitting) throw new Error("Neha is quitting");
   if (ctx.localRecoveryTask !== null) await ctx.localRecoveryTask;
   if (ctx.localUrl) return ctx.localUrl;
   if (startTask !== null) return startTask;
@@ -441,7 +401,7 @@ async function ensureLocalSpace(useLocalComputer, useIsolatedComputers = ctx.iso
     if (ctx.localUrl) return ctx.localUrl;
     if (startTask !== null) return startTask;
   }
-  const start = startLocalSpaceOnce(useLocalComputer, useIsolatedComputers);
+  const start = startLocalSpaceOnce(useLocalComputer);
   const guarded = start.finally(() => {
     if (startTask === guarded) startTask = null;
   });
@@ -449,28 +409,24 @@ async function ensureLocalSpace(useLocalComputer, useIsolatedComputers = ctx.iso
   return guarded;
 }
 
-/** Starts the bundled Local Space once and remembers the page it serves. */
-async function startLocalSpaceOnce(useLocalComputer, useIsolatedComputers) {
-  ctx.log("starting the local Space");
-  // The Supervisor comes first, so the Space finds it listening when it
-  // starts. One that could not start leaves the Space as it is without one.
-  ctx.isolatedSupervisorUnavailable = false;
-  if (useIsolatedComputers) await ctx.startLocalSupervisor();
-  let started = await ctx.startSpace(useLocalComputer);
-  if (ctx.localSupervisor.isRunning()) {
-    try {
-      await ctx.localSupervisor.registerSpace(new URL(started.listening).port);
-    } catch (error) {
-      // The Space started believing a Supervisor backs its Hosted Computers.
-      // Restarting it without one would switch every Hosted Computer from its
-      // Docker Workspace to the host directory while the same records still
-      // name the volume; keep the worker-backed Space and report the outage.
-      ctx.log("the local Supervisor could not register the Space:", error.message);
-      ctx.reportSupervisorRegistrationFailed();
-    }
+/** Stops the child a half-finished start left up, then reports the quit. */
+async function abortStart(started) {
+  if (started?.child) {
+    if (ctx.server === started.child) ctx.server = undefined;
+    await closeSpace(started.child);
   }
+  throw new Error("Neha is quitting");
+}
+
+/** Starts the bundled Local Space once and remembers the page it serves. */
+async function startLocalSpaceOnce(useLocalComputer) {
+  if (ctx.quitting) throw new Error("Neha is quitting");
+  ctx.log("starting the local Space");
+  const started = await ctx.startSpace(useLocalComputer);
+  if (ctx.quitting) await abortStart(started);
   ctx.log(`the Space is ready at ${started.listening}`);
   const origin = await ctx.discoverOrigin(started.listening);
+  if (ctx.quitting) await abortStart(started);
   ctx.log(`the browser origin is ${origin}`);
   ctx.localOrigin = origin;
   ctx.localListening = started.listening;
@@ -480,6 +436,7 @@ async function startLocalSpaceOnce(useLocalComputer, useIsolatedComputers) {
   reconcileLocalSpaceEntry();
   if (useLocalComputer) ctx.watchForLocalLogin(origin);
   ctx.markLocalServiceStarted();
+  ctx.localSpaceNeedsStart = false;
   ctx.updateSleepPrevention?.();
   return ctx.localUrl;
 }
@@ -500,6 +457,12 @@ function restartLocalSpace() {
   // time and the last one is the child the shell owns.
   const task = (restartTask ?? Promise.resolve()).then(runRestartLocalSpace, runRestartLocalSpace);
   restartTask = task.then(() => undefined, () => undefined);
+  pendingRestart = task;
+  void task
+    .finally(() => {
+      if (pendingRestart === task) pendingRestart = null;
+    })
+    .catch(() => {});
   return task;
 }
 
@@ -507,6 +470,9 @@ async function runRestartLocalSpace() {
   // Never stop a child another caller is still starting: wait for that
   // caller's start to finish (or fail) first, then take ownership.
   if (startTask !== null) await startTask.catch(() => {});
+  // Quitting or updating wins over a settings change: cleanup stops what is
+  // running instead of this restart replacing it.
+  if (ctx.quitting) return false;
   if (!ctx.server) {
     ctx.updateSleepPrevention?.();
     return false;
@@ -518,13 +484,21 @@ async function runRestartLocalSpace() {
     // watcher would otherwise hold a cookie for an origin that no longer runs.
     const controller = ctx.computerControllers.get(selection.LOCAL_KEY);
     if (controller) await ctx.stopController(controller);
+    if (ctx.quitting) return false;
     await ctx.stopSpace();
+    if (ctx.quitting) return false;
     forgetLocalSpaceAddress();
     try {
       // The start reconciles the saved entry and its view with the origin it
       // printed, so a retry on a new port never keeps the address it lost.
       await ctx.ensureLocalSpace(ctx.localComputerWanted());
     } catch (error) {
+      // During quit/update cleanup already has (or is about to have) the
+      // child; remembering a retry would only resurrect it later.
+      if (ctx.quitting) throw error;
+      // The Space is stopped because a restart failed; the next save of any
+      // Remote Access state (a new port, or Off) must start it again.
+      ctx.localSpaceNeedsStart = true;
       forgetLocalSpaceAddress();
       if (ctx.activeKey === selection.LOCAL_KEY) {
         ctx.activeKey = null;
@@ -532,6 +506,7 @@ async function runRestartLocalSpace() {
       }
       throw error;
     }
+    if (ctx.quitting) return false;
     if (ctx.activeKey === selection.LOCAL_KEY && ctx.spaces.has(selection.LOCAL_KEY)) {
       // The replacement view loads its first page at the reconciled origin.
       await ctx.showSpace(selection.LOCAL_KEY);
@@ -553,6 +528,9 @@ function recoverLocalSpaceAfterAbortedInstall() {
   ctx.localUrl = null;
   ctx.localOrigin = null;
   ctx.localListening = null;
+  // An aborted update leaves the Local Space stopped on purpose; a Remote
+  // Access save must not treat that as a failed restart waiting to retry.
+  ctx.localSpaceNeedsStart = false;
   const entry = ctx.spaces.get(selection.LOCAL_KEY);
   if (entry) {
     ctx.spaces.delete(selection.LOCAL_KEY);
@@ -585,20 +563,15 @@ function localComputerWanted() {
   return ctx.model.local?.localComputer === true;
 }
 
-function isolatedComputersWanted() {
-  return ctx.model.local?.isolatedComputers === true;
-}
-
-/** Reads one Space's waiting count off the title it writes. */
-async function openLocalSpace(useLocalComputer, useIsolatedComputers = false) {
-  // Returning to a Local Space that already runs keeps its daemon and the
-  // consent the User gave for it; only a fresh start picks the choice again.
+/** Opens the Local Space, saving its Local Computer preference on first start. */
+async function openLocalSpace(useLocalComputer = true) {
+  // Returning to a Local Space that already runs keeps its daemon and saved
+  // choice; only a fresh start records the preference again.
   const fresh = ctx.localUrl === null;
   if (fresh) {
     void ctx.stopController(ctx.computerController(selection.LOCAL_KEY));
     ctx.writeModel(selection.withLocal(ctx.model, {
-      localComputer: useLocalComputer,
-      isolatedComputers: useIsolatedComputers,
+      localComputer: useLocalComputer !== false,
     }));
   }
   await ctx.showSpace(selection.LOCAL_KEY);
@@ -607,7 +580,7 @@ async function openLocalSpace(useLocalComputer, useIsolatedComputers = false) {
 }
 
 
-  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSpace, isolatedComputersWanted, killTree, localComputerWanted, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, reportSupervisorRegistrationFailed, reportSupervisorUnavailable, restartLocalSpace, spaceEnv, startLocalSupervisor, startSpace, stopSpace, waitForChildClose };
+  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSpace, killTree, localComputerWanted, localSpaceTransitionsPending, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, restartLocalSpace, spaceEnv, startSpace, stopSpace, waitForChildClose, waitForLocalSpaceTransitions };
 };
 
 // The launch rules stay callable without an Electron shell: the tests exercise

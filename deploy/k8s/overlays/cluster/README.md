@@ -75,7 +75,8 @@ Owner Pod's `pod_addr:7337`; that path does not traverse the Gateway.
 
 Host Pods mount no S3 Secret and receive no Supervisor token. When
 `NEHA_MAIL_URL` is enabled on the Host, add a `neha-host` egress NetworkPolicy
-for the mail provider's HTTPS destination on TCP 443. The default overlay does
-not add public egress for the Host; see the
+for the mail provider's HTTPS destination on TCP 443; with `NEHA_SMTP_URL`,
+allow the relay's submission port instead (TCP 465 for implicit TLS, TCP 587 for
+STARTTLS). The default overlay does not add public egress for the Host; see the
 [Cluster operations guide](../../../../docs/cluster.md#prerequisites) for an
 example and the StorageClass/RuntimeClass prerequisites.

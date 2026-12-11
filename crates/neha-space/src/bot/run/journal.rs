@@ -19,13 +19,15 @@ use neha::record::{
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
 use neha::vault::{
-    MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultKind, check_hint, check_kind_usable, check_label,
-    check_name, secret_variable,
+    MAX_ENTRIES as MAX_VAULT_ENTRIES, VaultKind, VaultSchema, VaultTemplate, check_hint,
+    check_kind_usable, check_label, check_name, entry_variables, secret_variable,
 };
 use neha_computer::{ActionStatus, Picture, ToolOutput};
 use neha_loop::Recorder;
 use neha_loop::model::{Message as LoopMessage, ReasoningCapture, Role as LoopRole};
-use neha_loop::tools::{LoadMcpToolsCall, MemoryCall, PlanCall, SubagentCall};
+use neha_loop::tools::{
+    ListedCredential, LoadMcpToolsCall, MemoryCall, PlanCall, SubagentCall, granted_output,
+};
 use neha_loop::{
     BudgetExceeded, Decision, LoadedMcpTools, LoopError, QuestionAnswer, RecordedCall as LoopCall,
     VaultAnswer,
@@ -106,6 +108,8 @@ pub(crate) struct PromptParts {
     pub(crate) run: Id,
     pub(crate) acting: Id,
     pub(crate) skills: String,
+    /// Enabled servers this Run's discovery could not read.
+    pub(crate) unavailable_mcps: Vec<crate::bot::run::UnavailableMcp>,
     /// Preloaded thread preview texts for completed prerequisite Board Tasks.
     pub(crate) prerequisite_previews: HashMap<Id, String>,
     /// Process-local prompt consumption and credential state.
@@ -316,25 +320,6 @@ impl<'a> RunLog<'a> {
     /// its place in the record instead of failing or being cancelled.
     pub(crate) fn pod_draining(&self) -> bool {
         self.plane.runs.draining()
-    }
-
-    /// The Task event that follows a Run into or out of a person's wait.
-    async fn task_wait_draft(
-        &self,
-        target: neha::record::TaskState,
-    ) -> Result<Option<EventDraft>, LoopError> {
-        crate::commands::task_state_draft_for_run(
-            self.store(),
-            self.state(),
-            crate::commands::BoardRun {
-                bot: self.bot,
-                run: self.run,
-                acting: self.acting,
-            },
-            target,
-        )
-        .await
-        .map_err(|error| LoopError::Record(error.to_string()))
     }
 
     /// Returns the budget that stops this Run before its next Provider attempt
@@ -715,6 +700,7 @@ impl<'a> RunLog<'a> {
                     self.parts.acting,
                     &self.parts.skills,
                     mcp_catalog,
+                    &self.parts.unavailable_mcps,
                 )),
             );
         }
@@ -1216,14 +1202,7 @@ async fn approve_mcp(
         data["review_reason"] = json!(reason);
     }
     add_approval_skips(&mut data, skipped, handoff);
-    let mut drafts = vec![recorder.log.bot_draft(EventKind::ApprovalRequested, data)];
-    if let Some(task) = recorder
-        .log
-        .task_wait_draft(neha::record::TaskState::Blocked)
-        .await?
-    {
-        drafts.insert(0, task);
-    }
+    let drafts = vec![recorder.log.bot_draft(EventKind::ApprovalRequested, data)];
     recorder.log.append(drafts).await?;
 
     Ok(neha_loop::Authorization::Wait(neha_loop::Dispatched {
@@ -1318,6 +1297,7 @@ impl RunRecorder<'_> {
             self.log.parts.acting,
             &self.log.parts.skills,
             &catalog,
+            &self.log.parts.unavailable_mcps,
         )
     }
 
@@ -1802,14 +1782,7 @@ impl Recorder for RunRecorder<'_> {
                     "expires_at": self.log.expires_at()?,
                 });
                 add_approval_skips(&mut data, skipped, handoff);
-                let mut drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
-                if let Some(task) = self
-                    .log
-                    .task_wait_draft(neha::record::TaskState::Blocked)
-                    .await?
-                {
-                    drafts.insert(0, task);
-                }
+                let drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
                 self.log.append(drafts).await?;
                 if let Some(claim) = claim {
                     claim.keep();
@@ -2092,13 +2065,6 @@ impl Recorder for RunRecorder<'_> {
             // positions; the wait records them with the served result.
             if !skipped.is_empty() {
                 data["skipped"] = json!(skipped);
-            }
-            if let Some(task) = self
-                .log
-                .task_wait_draft(neha::record::TaskState::Blocked)
-                .await?
-            {
-                drafts.push(task);
             }
             drafts.push(
                 EventDraft::new(EventKind::RunWaiting, Author::Bot(self.log.bot), data)
@@ -2524,7 +2490,7 @@ impl Recorder for RunRecorder<'_> {
             question: Some(question),
             task: None,
         };
-        let mut drafts = vec![
+        let drafts = vec![
             MessageDraft::bot_card(
                 self.log.bot,
                 self.log.acting,
@@ -2537,13 +2503,6 @@ impl Recorder for RunRecorder<'_> {
             .into_draft(),
             self.log.bot_draft(EventKind::QuestionRequested, data),
         ];
-        if let Some(task) = self
-            .log
-            .task_wait_draft(neha::record::TaskState::Blocked)
-            .await?
-        {
-            drafts.insert(0, task);
-        }
         self.log.append(drafts).await?;
 
         Ok(QuestionAnswer::Wait)
@@ -3202,14 +3161,7 @@ impl RunRecorder<'_> {
             data["review_reason"] = json!(reason);
         }
         add_approval_skips(&mut data, skipped, handoff);
-        let mut drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
-        if let Some(task) = self
-            .log
-            .task_wait_draft(neha::record::TaskState::Blocked)
-            .await?
-        {
-            drafts.insert(0, task);
-        }
+        let drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
         self.log.append(drafts).await?;
         Ok(neha_loop::Authorization::Wait(
             neha_loop::Dispatched::default(),
@@ -3335,25 +3287,79 @@ impl RunRecorder<'_> {
         call: &LoopCall,
         request: &VaultRequestView,
     ) -> Result<VaultAnswer, LoopError> {
-        // A declined request is answered with a refusal only defensively: the
-        // decline fails the run, and its own answer event is never recorded.
-        if request.declined {
-            return Ok(VaultAnswer::Answered(
-                "The credential request was declined, so there is no entry to read.".to_owned(),
-            ));
-        }
         if request.expired {
             let answer = "expired".to_owned();
+            self.answer_vault_call(step, call, &answer).await?;
+            return Ok(VaultAnswer::Answered(answer));
+        }
+        // A decline ends the card and resumes the Run; the Bot's call reads the
+        // refusal and continues.
+        if request.declined {
+            let answer = format!(
+                "The user declined to provide the credential \"{}\".",
+                request.name
+            );
+            self.answer_vault_call(step, call, &answer).await?;
+            return Ok(VaultAnswer::Answered(answer));
+        }
+        // A grant names the entry the User authorized, never the name the card
+        // asked for: the Bot receives that entry's own name and values.
+        if let Some(entry) = request.granted_entry {
+            let granted = {
+                let state = self
+                    .log
+                    .state()
+                    .read()
+                    .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+                state.vault_entry(entry).map(Self::listed_credential)
+            };
+            let Some(granted) = granted else {
+                return Err(LoopError::Record(
+                    "the granted Vault entry is gone".to_owned(),
+                ));
+            };
+            let answer = granted_output(&granted);
             self.answer_vault_call(step, call, &answer).await?;
             return Ok(VaultAnswer::Answered(answer));
         }
         if !request.saved {
             return Ok(VaultAnswer::Wait);
         }
-        let answer = neha_loop::tools::request_output(&request.name);
+        // A structured entry answers with its variables and public values; the
+        // legacy single value keeps the answer every earlier record holds.
+        let answer = if request.entry_schema().is_some() {
+            let saved = {
+                let state = self
+                    .log
+                    .state()
+                    .read()
+                    .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+                state
+                    .vault_entry(request.request)
+                    .map(Self::listed_credential)
+            };
+            match saved {
+                Some(saved) => granted_output(&saved),
+                None => neha_loop::tools::request_output(&request.name),
+            }
+        } else {
+            neha_loop::tools::request_output(&request.name)
+        };
         self.answer_vault_call(step, call, &answer).await?;
 
         Ok(VaultAnswer::Answered(answer))
+    }
+
+    /// Returns one Vault entry as the Bot's tools name it.
+    fn listed_credential(view: &crate::state::VaultView) -> ListedCredential {
+        ListedCredential {
+            name: view.name.clone(),
+            label: view.label.clone(),
+            template: view.template,
+            hint: view.hint.clone(),
+            values: view.values.clone().unwrap_or_default(),
+            variables: view.variables(),
+        }
     }
 
     /// Plans one credential request, records it, and returns a refusal when
@@ -3370,6 +3376,9 @@ impl RunRecorder<'_> {
             kind,
             name,
             replace,
+            template,
+            schema,
+            defaults,
         } = request
         else {
             return Err(LoopError::Record(
@@ -3387,11 +3396,15 @@ impl RunRecorder<'_> {
             match plan_credential_request(
                 &state,
                 self.log.acting,
+                self.log.bot,
                 kind,
                 name,
                 label,
                 purpose,
                 replace,
+                *template,
+                schema.as_ref(),
+                defaults.as_ref(),
             ) {
                 Ok(replaced) => replaced,
                 Err(refusal) => return Ok(Some(refusal)),
@@ -3401,32 +3414,40 @@ impl RunRecorder<'_> {
         let request = Id::new();
         // The request names the call it answers and the entry it replaces; the
         // projection records the run as waiting for the User.
-        let mut drafts = vec![self.log.bot_draft(
-            EventKind::VaultRequested,
-            json!({
-                "request": request,
-                "run": self.log.run,
-                "chat": self.log.chat,
-                "bot": self.log.bot,
-                "acting": self.log.acting,
-                "step": step,
-                "index": index,
-                "call": call.call,
-                "kind": kind,
-                "name": name,
-                "label": label,
-                "purpose": purpose,
-                "replace": replaced,
-                "expires_at": self.log.expires_at()?,
-            }),
-        )];
-        if let Some(task) = self
-            .log
-            .task_wait_draft(neha::record::TaskState::Blocked)
-            .await?
-        {
-            drafts.insert(0, task);
+        // A schema without a template is the custom one; the event names both
+        // the way its own validation asks.
+        let (template, schema) = match (template, schema) {
+            (Some(template), schema) => (Some(*template), (*schema).clone()),
+            (None, Some(schema)) => (Some(VaultTemplate::Custom), Some((*schema).clone())),
+            (None, None) => (None, None),
+        };
+        let structured = template.is_some() || schema.is_some() || defaults.is_some();
+        let mut data = json!({
+            "request": request,
+            "run": self.log.run,
+            "chat": self.log.chat,
+            "bot": self.log.bot,
+            "acting": self.log.acting,
+            "step": step,
+            "index": index,
+            "call": call.call,
+            "kind": kind,
+            "name": name,
+            "label": label,
+            "purpose": purpose,
+            "replace": replaced,
+            "expires_at": self.log.expires_at()?,
+        });
+        if structured {
+            data["template"] = json!(template);
+            data["schema"] = json!(schema);
+            data["defaults"] = json!(defaults);
         }
+        let mut draft = self.log.bot_draft(EventKind::VaultRequested, data);
+        if structured {
+            draft = draft.at_version(2);
+        }
+        let drafts = vec![draft];
         self.log.append(drafts).await?;
 
         Ok(None)
@@ -3439,10 +3460,10 @@ impl RunRecorder<'_> {
             .state()
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        let entries: Vec<(String, VaultKind, String)> = state
-            .usable_vault_entries(self.log.acting, self.log.bot)
+        let entries: Vec<ListedCredential> = state
+            .usable_vault_entries(self.log.acting, self.log.bot, Some(self.log.run))
             .into_iter()
-            .map(|entry| (entry.name.clone(), entry.kind, entry.hint.clone()))
+            .map(Self::listed_credential)
             .collect();
 
         Ok(neha_loop::tools::list_output(&entries))
@@ -3461,7 +3482,7 @@ impl RunRecorder<'_> {
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             state
-                .usable_vault_entries(self.log.acting, self.log.bot)
+                .usable_vault_entries(self.log.acting, self.log.bot, Some(self.log.run))
                 .into_iter()
                 .find(|entry| entry.name == name)
                 .map(|entry| entry.entry)
@@ -4008,22 +4029,62 @@ pub(crate) fn subagent_id(parent: Id, step: u32, call: &str) -> Id {
 /// a usable kind, the name and text bounds, one entry per name, the entry
 /// limit, and one pending request per name. The refusal text is the Model's
 /// own tool error.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_credential_request(
     state: &State,
     acting: Id,
+    bot: Id,
     kind: VaultKind,
     name: &str,
     label: &str,
     purpose: &str,
     replace: bool,
+    template: Option<VaultTemplate>,
+    schema: Option<&VaultSchema>,
+    defaults: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
 ) -> Result<Option<Id>, String> {
     check_kind_usable(kind).map_err(|error| error.to_string())?;
     check_name(name).map_err(|error| error.to_string())?;
-    // A secret's name derives the variable its value arrives in: a name that
-    // would shadow a reserved variable could never be delivered.
-    secret_variable(name).map_err(|error| error.to_string())?;
     check_label(label).map_err(|error| error.to_string())?;
     check_hint(purpose).map_err(|error| error.to_string())?;
+    // A built-in template is its own schema; a custom one carries the schema
+    // the caller declares. Neither names the other's fields.
+    let (_template, _schema, resolved) = match (template, schema) {
+        (Some(VaultTemplate::Custom), Some(schema)) => (
+            Some(VaultTemplate::Custom),
+            Some(schema.clone()),
+            Some(schema.clone()),
+        ),
+        (Some(VaultTemplate::Custom), None) => {
+            return Err("a custom credential request names the fields it declares".to_owned());
+        }
+        (Some(_), Some(_)) => {
+            return Err("a built-in credential template names its fields itself".to_owned());
+        }
+        (Some(template), None) => (Some(template), None, template.schema()),
+        (None, Some(schema)) => (
+            Some(VaultTemplate::Custom),
+            Some(schema.clone()),
+            Some(schema.clone()),
+        ),
+        (None, None) => (None, None, None),
+    };
+    // A name derives the variables its secrets arrive in: a name that would
+    // shadow a reserved variable could never be delivered.
+    if let Some(schema) = &resolved {
+        schema.check().map_err(|error| error.to_string())?;
+        entry_variables(name, Some(schema)).map_err(|error| error.to_string())?;
+    } else {
+        secret_variable(name).map_err(|error| error.to_string())?;
+    }
+    if let Some(defaults) = defaults {
+        let Some(schema) = &resolved else {
+            return Err("a credential request without a schema names no defaults".to_owned());
+        };
+        schema
+            .check_partial_public(defaults)
+            .map_err(|error| error.to_string())?;
+    }
     if state
         .vault_requests_for(acting)
         .iter()
@@ -4033,11 +4094,14 @@ pub(crate) fn plan_credential_request(
             "a credential request for \"{name}\" is already pending"
         ));
     }
+    // A name the User already holds is not a refusal: the card offers the
+    // existing entry to authorize, and a replace asks the User to change it.
     match state.vault_entry_named(acting, name) {
         Some(existing) if replace => Ok(Some(existing.entry)),
+        Some(existing) if !existing.bots.allows(bot) => Ok(Some(existing.entry)),
         Some(_) => Err(format!(
-            "the Vault already holds an entry named \"{name}\"; call request_credential again \
-             with \"replace\": true"
+            "the Vault already holds an entry named \"{name}\" that you may use; call \
+             request_credential again with \"replace\": true if the User should replace it"
         )),
         None if state.vault_count(acting) >= MAX_VAULT_ENTRIES => {
             Err("the Vault holds its most entries, so remove one first".to_owned())
@@ -4585,6 +4649,7 @@ mod tests {
                 run: run_id,
                 acting,
                 skills: String::new(),
+                unavailable_mcps: Vec::new(),
                 prerequisite_previews: std::collections::HashMap::new(),
                 runtime: space.plane.runtime.clone(),
             },

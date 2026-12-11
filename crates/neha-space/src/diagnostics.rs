@@ -10,28 +10,6 @@
 //! module is the Space's part of the implementation: its trace context and the
 //! user-value bound.
 
-struct SpaceMcpTelemetry;
-
-impl neha_mcp::telemetry::Telemetry for SpaceMcpTelemetry {
-    fn inject_headers(&self, headers: &mut reqwest::header::HeaderMap) {
-        inject_headers(headers);
-    }
-
-    fn inject_json_meta(&self, params: &mut serde_json::Value) {
-        inject_json_meta(params);
-    }
-
-    fn record_mcp_call(&self, outcome: &'static str) {
-        crate::metrics::install().mcp_call(outcome);
-    }
-}
-
-/// Installs the Space's OpenTelemetry and Prometheus hooks into [`neha_mcp`].
-pub fn install_mcp_telemetry() {
-    static HOOK: SpaceMcpTelemetry = SpaceMcpTelemetry;
-    neha_mcp::telemetry::install_telemetry(&HOOK);
-}
-
 /// Installs the W3C trace-context propagator.
 ///
 /// It is a process-wide setting, so a library start and the binary's
@@ -41,7 +19,6 @@ pub fn install_propagator() {
     opentelemetry::global::set_text_map_propagator(
         opentelemetry_sdk::propagation::TraceContextPropagator::new(),
     );
-    install_mcp_telemetry();
 }
 
 /// Returns a fresh request identifier.
@@ -241,42 +218,5 @@ mod tests {
         assert_eq!(sanitize_value("  abc\n\ndef  "), "abc  def");
         let long = "b".repeat(400);
         assert_eq!(sanitize_value(&long).chars().count(), 256);
-    }
-
-    #[test]
-    fn one_mcp_call_carries_one_traceparent_in_header_and_meta() {
-        use opentelemetry::trace::TracerProvider as _;
-        use tracing_subscriber::layer::SubscriberExt as _;
-
-        super::install_mcp_telemetry();
-        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder().build();
-        let tracer = provider.tracer("mcp-test");
-        let subscriber =
-            tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer));
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        let client = crate::mcp::McpClient::new(
-            "http://127.0.0.1:1",
-            Some("secret-token"),
-            crate::config::SecurityPolicy::default(),
-        )
-        .unwrap();
-        let span = tracing::info_span!("mcp.call");
-        span.in_scope(|| {
-            // The header and the JSON-RPC field are built from the same
-            // current span, so a server sees one parent context.
-            let headers = client.request_headers_for_test();
-            let mut params = serde_json::json!({});
-            neha_mcp::telemetry::inject_json_meta(&mut params);
-            let header = headers
-                .get("traceparent")
-                .and_then(|value| value.to_str().ok())
-                .expect("a traceparent header");
-            let meta = params["_meta"]["traceparent"]
-                .as_str()
-                .expect("a traceparent in _meta");
-            assert_eq!(header, meta, "one call has one parent context");
-            assert!(header.starts_with("00-") && header.len() == 55);
-        });
     }
 }

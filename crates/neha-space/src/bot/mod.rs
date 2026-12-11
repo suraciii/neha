@@ -2,10 +2,10 @@
 //!
 //! The Built-in Bot runs in-process. [`run`] owns the per-Bot Run queue and
 //! the Model loop; [`automation`] owns Standing Work scheduling and expiry;
-//! [`approval`] owns lasting Rules and consent derivation; [`memory`] owns the
-//! Memory rules the loop and the command handlers share; [`secret`] owns the
+//! `approval` owns lasting Rules and consent derivation; `memory` owns the
+//! Memory rules the loop and the command handlers share; `secret` owns the
 //! high-confidence credential shapes Auto review masks and `remember` refuses;
-//! [`management`], [`commands`], and [`expiry`] hold the Bot-facing command and
+//! `management`, `commands`, and [`expiry`] hold the Bot-facing command and
 //! background entry points. `commands` and `plane` remain the shared client
 //! command authority, while this module owns the Bot-specific handlers.
 

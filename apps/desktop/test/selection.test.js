@@ -15,6 +15,7 @@ const {
   nextAfterRemoval,
   savedViews,
   normalizeExternalOrigin,
+  needsSpaceRestart,
   normalizeRemoteUrl,
   normalizedRoot,
   probeUrl,
@@ -37,7 +38,6 @@ const {
   spaceEntries,
   spaceLabel,
   withLocal,
-  withIsolatedComputers,
   withRemote,
   withRemoteAccess,
   withoutRemote,
@@ -134,6 +134,8 @@ test("Remote Access refuses every external address a proxy cannot front", () => 
     ["https://127.10.0.2:8443", /computer/],
     ["https://[::1]:8443", /computer/],
     ["https://[::ffff:127.0.0.1]", /computer/],
+    ["https://0.0.0.0", /computer/],
+    ["https://[::]", /computer/],
   ];
   for (const [externalOrigin, pattern] of refusals) {
     const result = validateRemoteAccess({ ...base, externalOrigin });
@@ -174,8 +176,12 @@ test("Remote Access refuses a proxy list the Space could not parse", () => {
     "1.2.3.4/",
     "1.2.3.4/-1",
     "127.0.0.1/024",
+    // Rust parses a bare IpAddr/CIDR, which carries no zone identifier.
+    "fe80::1%eth0/64",
+    "fe80::1%eth0",
     // Empty entries and malformed hostnames are refused, not passed on.
     "a,,b",
+    "127.0.0.1, ,::1",
     ",127.0.0.1",
     "proxy..example.com",
     "proxy.example.com.",
@@ -193,6 +199,7 @@ test("Remote Access refuses a proxy list the Space could not parse", () => {
     "127.0.0.1,::1",
     "10.0.0.0/8,192.168.0.0/16",
     "fd00::/8",
+    "fe80::1/64",
     "127.0.0.1/32,fd00::/128",
     "0.0.0.0/0,::/0",
     "proxy.example.com,my-pc.tailnet.ts.net",
@@ -226,6 +233,50 @@ test("an empty trusted-proxy list means trust no proxy and survives a save", () 
   const off = validateRemoteAccess({ ...base, enabled: false }, validated.config);
   assert.equal(off.ok, true);
   assert.equal(off.config.trustedProxies, "");
+});
+
+
+test("only a launch-changing Remote Access edit needs a Space restart", () => {
+  const off = emptyRemoteAccess();
+  const on = { ...off, enabled: true, externalOrigin: "https://my-pc.tailnet.ts.net" };
+  assert.equal(needsSpaceRestart(off, on), true, "enabling changes the launch");
+  assert.equal(needsSpaceRestart(on, { ...on, enabled: false }), true, "disabling changes it back");
+  assert.equal(needsSpaceRestart(on, { ...on }), false);
+  assert.equal(needsSpaceRestart(on, { ...on, preventSleep: false }), false);
+
+  // Drafts saved while Remote Access is off are for a later start only.
+  assert.equal(needsSpaceRestart(off, { ...off, port: 7443 }), false);
+  assert.equal(needsSpaceRestart(off, { ...off, externalOrigin: "https://other.ts.net" }), false);
+  assert.equal(needsSpaceRestart(off, { ...off, trustedProxies: "" }), false);
+
+  // While on, each network-facing field changes what the child is told.
+  assert.equal(needsSpaceRestart(on, { ...on, port: 7443 }), true);
+  assert.equal(needsSpaceRestart(on, { ...on, externalOrigin: "https://other.ts.net" }), true);
+  assert.equal(needsSpaceRestart(on, { ...on, trustedProxies: "10.0.0.0/8" }), true);
+});
+
+test("trusted proxies trim comma spaces and stay under 64 entries", () => {
+  const base = {
+    ...emptyRemoteAccess(),
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+  };
+  for (const trustedProxies of [
+    "127.0.0.1, ::1",
+    " 127.0.0.1 ,  ::1 ",
+    " 10.0.0.0/8 , fd00::/8 ",
+  ]) {
+    assert.equal(validateRemoteAccess({ ...base, trustedProxies }).ok, true, trustedProxies);
+  }
+
+  const sixtyFour = Array.from({ length: 64 }, (_, index) => `proxy${index}`).join(",");
+  assert.equal(validateRemoteAccess({ ...base, trustedProxies: sixtyFour }).ok, true);
+  const over = validateRemoteAccess({
+    ...base,
+    trustedProxies: `${sixtyFour},proxy64`,
+  });
+  assert.equal(over.ok, false);
+  assert.match(over.message, /trusted proxies/);
 });
 
 test("turning Remote Access off keeps the last address for the next enable", () => {
@@ -459,7 +510,7 @@ test("reads a list of Spaces, and keeps one entry per origin", () => {
 
 test("migrates the first saved shape", () => {
   const local = readModel({ version: 1, mode: "local", localComputer: true });
-  assert.deepEqual(local.local, { localComputer: true, isolatedComputers: false });
+  assert.deepEqual(local.local, { localComputer: true });
   assert.equal(local.last, LOCAL_KEY);
 
   const remote = readModel({ version: 1, mode: "remote", spaceUrl: "https://acme.example/x" });
@@ -467,32 +518,15 @@ test("migrates the first saved shape", () => {
   assert.equal(remote.last, "https://acme.example");
 });
 
-test("the isolated Hosted Computers choice is a strict boolean a saved list may lack", () => {
-  // A file written before the choice existed reads as off, at every version.
-  for (const version of [1, 2, 3]) {
-    const body = version === 1
-      ? { version, mode: "local", localComputer: false }
-      : { version, local: { localComputer: false } };
-    assert.equal(readModel(body).local.isolatedComputers, false);
-  }
-  assert.equal(readModel({ version: 3, local: { isolatedComputers: "true" } }).local.isolatedComputers, false);
-
-  const model = withIsolatedComputers(readModel({ version: 3, local: {} }), true);
-  assert.equal(model.local.isolatedComputers, true);
-  assert.equal(model.local.localComputer, false);
+test("ignores legacy isolatedComputers fields in saved lists without error", () => {
+  const model = readModel({ version: 3, local: { localComputer: true, isolatedComputers: true } });
+  assert.deepEqual(model.local, { localComputer: true });
   const body = serialize(model);
   assert.equal(body.version, 3);
-  assert.deepEqual(body.local, { localComputer: false, isolatedComputers: true });
-  assert.deepEqual(readModel(body), model);
-  // An older shell reads the same file and ignores the choice it does not know.
-  assert.equal(body.local.localComputer, false);
-
-  assert.equal(withIsolatedComputers(model, "true").local.isolatedComputers, false);
-  assert.equal(withIsolatedComputers(emptyModel(), true).local, null);
-  assert.equal(
-    withLocal(model, { localComputer: true, isolatedComputers: true }).local.isolatedComputers,
-    true,
-  );
+  assert.deepEqual(body.local, { localComputer: true });
+  assert.equal("isolatedComputers" in body.local, false);
+  // Creating a Local Space without specifying localComputer defaults it to true.
+  assert.deepEqual(withLocal(emptyModel(), {}).local, { localComputer: true });
 });
 
 test("refuses a body that names no list", () => {
@@ -741,7 +775,6 @@ test("renaming changes one Space and an empty name restores its host", () => {
   // The Local Space has no name of its own.
   assert.deepEqual(rename(withLocal(model, { localComputer: false }), LOCAL_KEY, "Home").local, {
     localComputer: false,
-    isolatedComputers: false,
   });
 });
 

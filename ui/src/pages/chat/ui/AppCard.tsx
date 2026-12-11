@@ -943,7 +943,7 @@ export default function AppCard(props: AppCardProps) {
             fallback={
               <button
                 ref={expandButton}
-                class="btn btn--quiet btn--compact app-card__expand"
+                class="btn btn--quiet btn--sm app-card__expand"
                 type="button"
                 onClick={enterFullscreen}
               >
@@ -954,7 +954,7 @@ export default function AppCard(props: AppCardProps) {
           >
             <button
               ref={exitButton}
-              class="btn btn--quiet btn--compact app-card__exit"
+              class="btn btn--quiet btn--sm app-card__exit"
               type="button"
               onClick={exitFullscreen}
             >

@@ -7,14 +7,15 @@
 const CHANNELS = Object.freeze({
   // The trusted launcher and the Spaces picker.
   chooseLocal: "desktop:choose-local",
-  localSettings: "desktop:local-settings",
-  localSettingsSet: "desktop:local-settings-set",
   connectRemote: "desktop:connect-remote",
   // Remote Access is configured only from a trusted `neha:` page. The probe
   // runs in the main process; a Space page never sees any of the three.
   remoteAccess: "desktop:remote-access",
   remoteAccessSet: "desktop:remote-access-set",
   remoteAccessTest: "desktop:remote-access-test",
+  // The shell tells an open trusted launcher that a save or the native
+  // Turn off changed the settings; the page re-reads `remoteAccess()`.
+  remoteAccessChanged: "desktop:remote-access-changed",
   spacesRoot: "desktop:spaces-root",
   spacesOpenRoot: "desktop:spaces-open-root",
   spacesList: "desktop:spaces-list",

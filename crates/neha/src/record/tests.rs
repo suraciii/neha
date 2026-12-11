@@ -12,15 +12,15 @@ use super::{
     QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep,
     RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillFile,
     SkillLibrary, SkillScript, SkillUpdated, SkippedCall, TASK_CARD_KIND, TakeoverAnswer,
-    TaskState, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequested, VaultSaved,
-    VaultUpdated, VaultUsed,
+    TaskState, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested,
+    VaultSaved, VaultUpdated, VaultUsed,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
 use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use crate::time::Timestamp;
-use crate::vault::{VaultBots, VaultKind};
+use crate::vault::{VaultBots, VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate};
 
 #[test]
 fn a_package_report_is_bounded() {
@@ -1947,6 +1947,54 @@ fn a_skill_takes_a_user_author_who_acts_for_nobody() {
     }
 }
 
+#[test]
+fn an_oauth_client_change_is_the_configuring_users_own_authority_event() {
+    let user = Id::new();
+    let stranger = Id::new();
+    let server = Id::new();
+    let bot = Author::Bot(Id::new());
+    for (kind, value) in [
+        (
+            EventKind::McpOAuthClientSet,
+            serde_json::json!({
+                "server": server,
+                "client_id": "client",
+                "has_secret": false,
+                "auth_method": "none",
+                "by": user,
+                "scope": "space",
+            }),
+        ),
+        (
+            EventKind::McpOAuthClientCleared,
+            serde_json::json!({"server": server, "by": user, "scope": "space"}),
+        ),
+    ] {
+        // A User writes its own configuration; no other User or Bot may put
+        // another account's identifier in the payload.
+        let own = EventDraft::new(kind, Author::User(user), value.clone());
+        own.validate().unwrap();
+        // A preconfigured sign-in client grants no access: an older reader
+        // skips the kind and reads on.
+        assert_eq!(own.kind.class(), EventClass::Presentation);
+        for author in [Author::User(stranger), bot] {
+            assert!(
+                EventDraft::new(kind, author, value.clone())
+                    .validate()
+                    .is_err(),
+                "{kind:?} takes the configuring User as its author"
+            );
+        }
+        // The command is the person's own act, not one performed for someone.
+        assert!(
+            EventDraft::new(kind, Author::User(user), value.clone())
+                .acting(user)
+                .validate()
+                .is_err()
+        );
+    }
+}
+
 fn memory_added(kind: MemoryKind, scope: MemoryScope, author_bot: bool) -> MemoryAdded {
     let bot = Id::new();
     let acting = Id::new();
@@ -2827,6 +2875,9 @@ fn vault_requested() -> VaultRequested {
         purpose: "Call the site's API".to_owned(),
         replace: None,
         expires_at: None,
+        template: None,
+        schema: None,
+        defaults: None,
     }
 }
 
@@ -2842,6 +2893,10 @@ fn vault_saved() -> VaultSaved {
         request: None,
         replaced: None,
         sealed: Some(Id::new()),
+        template: None,
+        schema: None,
+        values: None,
+        ephemeral_run: None,
     }
 }
 
@@ -2854,6 +2909,7 @@ fn vault_updated() -> VaultUpdated {
         bots: VaultBots::All,
         value_replaced: false,
         sealed: None,
+        values: None,
     }
 }
 
@@ -3057,12 +3113,16 @@ fn a_vault_event_is_validated_where_it_decodes() {
     }
 
     let saved = serde_json::to_value(vault_saved()).unwrap();
+    let repeated_bot = Id::new();
     for (field, refused) in [
         ("kind", serde_json::json!("card")),
         ("name", serde_json::json!("api_key")),
         ("label", serde_json::json!(" ")),
         ("hint", serde_json::json!("")),
-        ("bots", serde_json::json!({"chosen": []})),
+        (
+            "bots",
+            serde_json::json!({"chosen": [repeated_bot, repeated_bot]}),
+        ),
     ] {
         let mut value = saved.clone();
         value[field] = refused;
@@ -3376,4 +3436,152 @@ fn a_canvas_save_is_an_authority_event_a_user_or_acting_bot_writes() {
             "a record refuses {invalid}"
         );
     }
+}
+
+#[test]
+fn a_schema_shaped_vault_entry_needs_version_two() {
+    let schema = VaultSchema::new(
+        vec![
+            VaultFieldSpec::text("host", "Host"),
+            VaultFieldSpec::secret_text("password", "Password"),
+        ],
+        vec!["host".to_owned(), "password".to_owned()],
+    );
+    let saved = serde_json::to_value(VaultSaved {
+        entry: Id::new(),
+        owner: Id::new(),
+        kind: VaultKind::Secret,
+        name: "prod-db".to_owned(),
+        label: "Production database".to_owned(),
+        hint: "Read the replica".to_owned(),
+        bots: VaultBots::Chosen(Vec::new()),
+        request: None,
+        replaced: None,
+        sealed: Some(Id::new()),
+        template: Some(VaultTemplate::Custom),
+        schema: Some(Box::new(schema.clone())),
+        values: Some(std::collections::BTreeMap::from([(
+            "host".to_owned(),
+            serde_json::json!("db.test"),
+        )])),
+        ephemeral_run: None,
+    })
+    .unwrap();
+
+    assert!(matches!(
+        EventKind::VaultSaved.check_version(1, &saved),
+        Err(EventDataError::Data(_))
+    ));
+    assert!(EventKind::VaultSaved.check_version(2, &saved).is_ok());
+    let EventData::VaultSaved(decoded) = EventKind::VaultSaved
+        .decode(&saved)
+        .expect("a version two save decodes")
+    else {
+        panic!("the save decodes as a save");
+    };
+    assert_eq!(decoded.schema.as_deref(), Some(&schema));
+    assert_eq!(decoded.template, Some(VaultTemplate::Custom));
+}
+
+#[test]
+fn a_granted_vault_request_round_trips() {
+    let granted = VaultRequestGranted {
+        request: Id::new(),
+        run: Id::new(),
+        entry: Id::new(),
+        bot: Id::new(),
+        persistent: true,
+    };
+    let value = serde_json::to_value(&granted).unwrap();
+    assert_eq!(
+        EventKind::VaultRequestGranted
+            .decode(&value)
+            .expect("a grant decodes"),
+        EventData::VaultRequestGranted(granted.clone())
+    );
+    assert_eq!(
+        EventKind::VaultRequestGranted.class(),
+        EventClass::Presentation
+    );
+    assert!(
+        EventKind::VaultRequestGranted
+            .validate_author(Author::User(Id::new()), Some(Id::new()))
+            .is_ok()
+    );
+    assert!(
+        EventKind::VaultRequestGranted
+            .validate_author(Author::Bot(Id::new()), Some(Id::new()))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_vault_schema_keeps_its_field_order_on_the_record() {
+    let schema = VaultSchema::new(
+        vec![
+            VaultFieldSpec::secret_text("zzz", "Z"),
+            VaultFieldSpec::secret_text("aaa", "A"),
+        ],
+        Vec::new(),
+    );
+    let requested = VaultRequested {
+        request: Id::new(),
+        run: Id::new(),
+        chat: Id::new(),
+        bot: Id::new(),
+        acting: Id::new(),
+        step: 1,
+        index: 0,
+        call: "call-1-0".to_owned(),
+        kind: VaultKind::Secret,
+        name: "ordered".to_owned(),
+        label: "Ordered".to_owned(),
+        purpose: "Keep the order".to_owned(),
+        replace: None,
+        expires_at: None,
+        template: Some(VaultTemplate::Custom),
+        schema: Some(Box::new(schema)),
+        defaults: None,
+    };
+    let value = serde_json::to_value(&requested).unwrap();
+    let EventData::VaultRequested(decoded) = EventKind::VaultRequested
+        .decode(&value)
+        .expect("the request decodes")
+    else {
+        panic!("the request decodes as a request");
+    };
+    let fields: Vec<&str> = decoded
+        .schema
+        .as_deref()
+        .expect("the schema")
+        .fields
+        .iter()
+        .map(|field| field.key.as_str())
+        .collect();
+    assert_eq!(fields, ["zzz", "aaa"]);
+}
+
+#[test]
+fn a_projected_builtin_request_carrying_its_schema_decodes() {
+    // A schema-aware projection fills the resolved shape beside the template.
+    // The event decoder accepts the pair when it names the template's own
+    // fields, so a strict client reads the projected event.
+    let mut requested = vault_requested();
+    requested.template = Some(VaultTemplate::Ssh);
+    requested.schema = Some(Box::new(VaultSchema::ssh()));
+    let value = serde_json::to_value(&requested).unwrap();
+    let EventData::VaultRequested(decoded) = EventKind::VaultRequested
+        .decode(&value)
+        .expect("the projected request decodes")
+    else {
+        panic!("the request decodes as a request");
+    };
+    assert_eq!(decoded.schema.as_deref(), Some(&VaultSchema::ssh()));
+
+    // A different shape is still refused.
+    let mut other = requested;
+    other.template = Some(VaultTemplate::Ssh);
+    other.schema = Some(Box::new(VaultSchema::login()));
+    let value = serde_json::to_value(&other).unwrap();
+    assert!(EventKind::VaultRequested.decode(&value).is_err());
 }

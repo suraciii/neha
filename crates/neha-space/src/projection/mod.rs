@@ -13,6 +13,7 @@ mod sqlite;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use manifest::HOT_STATE_MANIFEST_VERSION;
 #[cfg(feature = "postgres")]
 pub(crate) use manifest::MARKER_KEYS;
 #[cfg(any(test, feature = "postgres"))]
@@ -21,9 +22,9 @@ pub(crate) use manifest::validate_append_marker;
 #[cfg(test)]
 pub(crate) use manifest::validate_legacy_append_marker;
 pub(crate) use manifest::{
-    HOT_STATE_MANIFEST_VERSION, HotProjectionRows, HydratedProjectionTrust,
-    MAX_AUTHORITY_KIND_VERSION, ProjectionMetadata, StoredActiveRunChildrenRow, StoredApprovalRow,
-    StoredEntityRow, StoredPageAclRow, StoredTaskRow,
+    HotProjectionRows, HydratedProjectionTrust, MAX_AUTHORITY_KIND_VERSION, ProjectionMetadata,
+    StoredActiveRunChildrenRow, StoredApprovalRow, StoredEntityRow, StoredPageAclRow,
+    StoredTaskRow,
 };
 pub(crate) use mutate::ProjectionBase;
 pub(crate) use mutate::{ProjectionMaterializeError, ProjectionPlanner};

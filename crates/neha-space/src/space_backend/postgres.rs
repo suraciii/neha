@@ -31,7 +31,8 @@ use super::{OfflineDirectory, OfflineRoster, SpaceBackend, SpaceBackendError, of
 
 /// Reads and maintains cold Spaces in the shared PostgreSQL database.
 #[derive(Clone)]
-pub(crate) struct PgSpaceBackend {
+#[doc(hidden)]
+pub struct PgSpaceBackend {
     pool: PgPool,
     control_pool: PgPool,
     /// Cached once the schema 38 additive projection tables are observed,
@@ -162,7 +163,8 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
 }
 
 impl PgSpaceBackend {
-    pub(crate) fn new(pool: PgPool, control_pool: PgPool) -> Self {
+    #[doc(hidden)]
+    pub fn new(pool: PgPool, control_pool: PgPool) -> Self {
         Self {
             pool,
             control_pool,
@@ -478,14 +480,14 @@ impl PgSpaceBackend {
                 .into());
             }
             let account = match identity
-                .delegated_account(crate::server::DELEGATED_ISSUER, subject)
+                .delegated_account(crate::seam::DELEGATED_ISSUER, subject)
                 .await?
             {
                 Some(account) => account,
                 None => {
                     identity
                         .create_delegated_account(
-                            crate::server::DELEGATED_ISSUER,
+                            crate::seam::DELEGATED_ISSUER,
                             subject,
                             display_name,
                             Role::Owner,
@@ -562,7 +564,7 @@ impl SpaceBackend for PgSpaceBackend {
             };
             let identity = PostgresIdentity::open_read_only(pool, space_id);
             let accounts: HashMap<String, Id> = identity
-                .delegated_accounts(crate::server::DELEGATED_ISSUER)
+                .delegated_accounts(crate::seam::DELEGATED_ISSUER)
                 .await?;
             Ok(OfflineDirectory {
                 roles,
@@ -600,7 +602,7 @@ impl SpaceBackend for PgSpaceBackend {
         Box::pin(async move {
             let identity = PostgresIdentity::open_read_only(pool.clone(), space_id);
             let Some(account) = identity
-                .delegated_account(crate::server::DELEGATED_ISSUER, &subject)
+                .delegated_account(crate::seam::DELEGATED_ISSUER, &subject)
                 .await?
             else {
                 return Ok(DepartureImpact::default());
@@ -757,7 +759,7 @@ mod tests {
         .unwrap();
         let owner = identity
             .create_delegated_account(
-                crate::server::DELEGATED_ISSUER,
+                crate::seam::DELEGATED_ISSUER,
                 "owner-subject",
                 "Owner",
                 Role::Owner,
@@ -766,7 +768,7 @@ mod tests {
             .unwrap();
         let member = identity
             .create_delegated_account(
-                crate::server::DELEGATED_ISSUER,
+                crate::seam::DELEGATED_ISSUER,
                 "member-subject",
                 "Member",
                 Role::Member,
@@ -1236,7 +1238,7 @@ mod tests {
             DepartureImpact::default()
         );
         let wrong_account = PostgresIdentity::open_read_only((*fixture.pool).clone(), wrong_space)
-            .delegated_account(crate::server::DELEGATED_ISSUER, "member-subject")
+            .delegated_account(crate::seam::DELEGATED_ISSUER, "member-subject")
             .await
             .unwrap();
         assert!(
@@ -1250,7 +1252,7 @@ mod tests {
              WHERE i.space_id = $1 AND i.issuer = $2 AND i.subject = $3",
         )
         .bind(*fixture.space.as_uuid())
-        .bind(crate::server::DELEGATED_ISSUER)
+        .bind(crate::seam::DELEGATED_ISSUER)
         .bind("member-subject")
         .fetch_one(&*fixture.pool)
         .await

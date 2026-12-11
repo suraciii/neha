@@ -3,6 +3,7 @@ import { type Account, api, type DeploymentConfig, type RegistrationMode } from 
 import { type MessageKey, t } from "@/shared/i18n";
 import CheckRow from "@/shared/ui/CheckRow";
 import DetailRow from "@/shared/ui/DetailRow";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { SettingsReadStatus } from "../../model/store";
 import type { createMembersSectionState } from "./sectionState";
 
@@ -78,7 +79,6 @@ export default function GeneralSection(props: {
     <Show when={props.shown}>
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.general")}</h2>
-        <p class="settings-section__meta">{t("settings.general.note")}</p>
         <Show when={props.status === "error"}>
           <div class="settings-error-bar">
             <p class="panel__note">{t("settings.read.error")}</p>
@@ -168,18 +168,16 @@ export default function GeneralSection(props: {
               note={t("host.admin.admission.hint")}
               class="detail-row--inline"
             >
-              <select
-                class="input"
-                aria-label={t("host.admin.admission.mode")}
+              <SegmentedControl<RegistrationMode>
+                label={t("host.admin.admission.mode")}
                 value={admissionMode()}
                 disabled={admissionBusy()}
-                onChange={(event) =>
-                  void saveAdmission(event.currentTarget.value as RegistrationMode)
-                }
-              >
-                <option value="invite_only">{t("host.admin.admission.inviteOnly")}</option>
-                <option value="open">{t("host.admin.admission.open")}</option>
-              </select>
+                items={[
+                  { value: "invite_only", label: t("host.admin.admission.inviteOnly") },
+                  { value: "open", label: t("host.admin.admission.open") },
+                ]}
+                onChange={(value) => void saveAdmission(value)}
+              />
               <Show when={admissionError()}>
                 {(message) => (
                   <p class="form__error" role="alert">

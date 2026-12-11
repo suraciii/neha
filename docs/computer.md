@@ -205,7 +205,7 @@ A Local Space can run its Hosted Computers in containers on the same machine ins
 
 It needs a Docker-compatible engine: Docker Engine on Linux, or Docker Desktop, OrbStack, Colima, or Rancher Desktop on macOS. The engine must offer Docker API 1.45 or newer (Engine 26.0). `neha supervisor` uses `DOCKER_HOST` when it is set; otherwise it probes `/var/run/docker.sock`, `~/.orbstack/run/docker.sock`, `~/.colima/default/docker.sock`, and `~/.rd/docker.sock` in that order. If no endpoint answers, or the daemon is older than API 1.45, it prints an actionable error and exits with status 2; it never starts a partial backend, and the Local Space keeps its process-local Hosted Computers.
 
-The desktop app runs this sequence for you. Turn on **Use isolated Hosted Computers (Docker)** under **This computer** in the launcher; the choice is saved with the Local Space. The app then starts the Supervisor before the Space, registers the Space's port once it listens, and stops the Supervisor after the Space when the Local Space stops, Neha quits, or an update installs. Without the checkbox the app starts no Supervisor and needs no container engine. When the Supervisor cannot start, the app says so in a dialog and the Local Space keeps running with its Hosted Computers offline: the Space is started with `NEHA_WORKERS_DISABLED=true`, so their Docker Workspaces are kept and never mistaken for this computer's files. A saved Local Space can change the choice under **Local Space settings** in the launcher; the change applies the next time that Space starts, so a running Space never moves a Computer between its Docker Workspace and this computer's files. If the Supervisor starts but cannot register the Space's new address, the app keeps the worker-backed Space and reports its Hosted Computers offline rather than restarting it without a Supervisor and silently switching their Workspace. The steps below are for running the sequence by hand.
+The desktop app does not bundle or start a Docker Supervisor. For isolated, worker-backed Hosted Computers, prefer deploying a Hosted Space with `deploy/compose.yml` or Kubernetes; if you want to attach a local Supervisor to a CLI `neha serve` Local Space by hand, follow the steps below.
 
 ### Start the Supervisor
 
@@ -560,7 +560,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - A Hosted Computer runs its sandbox actions without asking unless an Ask rule names one; [Approvals](approvals.md) covers the gate for an action it runs.
 - An independent reviewer of approvals is not available.
 - The screen and process streams are not shown or carried by this channel yet.
-- The desktop app starts the Local Computer when you select **This computer** with the Local Computer checkbox and sign in to the Local Space. Startup requires a working [platform write fence](#the-local-computers-workspace-and-the-write-fence).
+- The desktop app enables this computer's fenced Local Computer by default when you start **This computer** and sign in to the Local Space. Startup requires a working [platform write fence](#the-local-computers-workspace-and-the-write-fence).
 - Local application control has no completed real-machine acceptance. Background operation and macOS TCC responsible-process behavior must be checked for each supported launch path.
 
 ## File access and a run's directory

@@ -7,10 +7,10 @@ use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::CommandCall;
-use neha_space::commands::responses::UserRoleResult;
-use neha_space::hosting::{
+use neha_host::hosting::{
     AuthenticatorSetup, DeploymentConfig, DeviceApprovalResponse, SessionView,
 };
+use neha_space::commands::responses::UserRoleResult;
 use neha_space::server::{SpaceDirectoryInvitation, SpaceDirectoryMember};
 use neha_space::state::UserView;
 
@@ -132,6 +132,20 @@ pub(super) enum PasswordSubcommand {
 pub(super) enum EmailCommand {
     /// Verify this deployment Account's email address.
     Verify {
+        /// Read the six-digit code from this argument instead of the terminal.
+        #[arg(long, hide = true)]
+        code: Option<String>,
+    },
+    /// Change this deployment Account's email address.
+    Change {
+        /// The new address.
+        email: String,
+        /// Read the current password from this argument instead of the terminal.
+        #[arg(long, hide = true)]
+        password: Option<String>,
+        /// Read the Authenticator code from this argument instead of the terminal.
+        #[arg(long, hide = true)]
+        totp: Option<String>,
         /// Read the six-digit code from this argument instead of the terminal.
         #[arg(long, hide = true)]
         code: Option<String>,
@@ -1001,32 +1015,115 @@ pub(super) async fn password(command: Option<PasswordSubcommand>) -> Result<()> 
 }
 
 pub(super) async fn email(command: EmailCommand) -> Result<()> {
-    let EmailCommand::Verify { code } = command;
+    match command {
+        EmailCommand::Verify { code } => {
+            let mut credential = HostCredential::load()?;
+            if credential.account.email_verified {
+                println!(
+                    "{} is already verified; no email verification is needed.",
+                    host::identifier(&credential.account)
+                );
+                return Ok(());
+            }
+            host::request_email_verification(&credential).await?;
+            println!(
+                "Sent a verification code to {}.",
+                host::identifier(&credential.account)
+            );
+            std::io::stdout()
+                .flush()
+                .context("cannot write the verification prompt")?;
+            let code = read_secret_input(
+                "Email verification code: ",
+                "NEHA_EMAIL_CODE",
+                code.as_deref(),
+                "email verification",
+            )?;
+            credential.account = host::verify_email(&credential, &code).await?;
+            credential.save()?;
+            println!("Verified {}.", host::identifier(&credential.account));
+            Ok(())
+        }
+        EmailCommand::Change {
+            email,
+            password,
+            totp,
+            code,
+        } => {
+            change_email(
+                &email,
+                password.as_deref(),
+                totp.as_deref(),
+                code.as_deref(),
+            )
+            .await
+        }
+    }
+}
+
+/// Changes the Account's email, proving the code the deployment sends.
+async fn change_email(
+    email: &str,
+    password: Option<&str>,
+    totp: Option<&str>,
+    code: Option<&str>,
+) -> Result<()> {
+    let email = email.trim();
     let mut credential = HostCredential::load()?;
-    if credential.account.email_verified {
-        println!(
-            "{} is already verified; no email verification is needed.",
-            host::identifier(&credential.account)
-        );
+    let me = host::account_security(&credential).await?;
+    if me
+        .account
+        .email
+        .as_deref()
+        .is_some_and(|current| current.eq_ignore_ascii_case(email))
+    {
+        bail!("that is already this Account's email");
+    }
+    let mut body = serde_json::Map::new();
+    body.insert(
+        "email".to_owned(),
+        serde_json::Value::String(email.to_owned()),
+    );
+    if me.has_password {
+        let password = read_secret_input(
+            "Current password: ",
+            "NEHA_CURRENT_PASSWORD",
+            password,
+            "current password",
+        )?;
+        body.insert("password".to_owned(), serde_json::Value::String(password));
+    }
+    if me.has_authenticator {
+        let totp = read_secret_input(
+            "Authenticator code: ",
+            "NEHA_AUTHENTICATOR_CODE",
+            totp,
+            "authenticator code",
+        )?;
+        body.insert("totp".to_owned(), serde_json::Value::String(totp));
+    }
+    let answer = host::request_email_change(&credential, &serde_json::Value::Object(body)).await?;
+    if let Some(account) = answer.account {
+        credential.account = account;
+        credential.save()?;
+        println!("Changed the email to {}.", crate::cli::escape_text(email));
         return Ok(());
     }
-    host::request_email_verification(&credential).await?;
-    println!(
-        "Sent a verification code to {}.",
-        host::identifier(&credential.account)
-    );
+    if !answer.sent {
+        bail!("the deployment did not answer the email change");
+    }
+    println!("Sent a code to {}.", crate::cli::escape_text(email));
     std::io::stdout()
         .flush()
-        .context("cannot write the verification prompt")?;
-    let code = read_secret_input(
-        "Email verification code: ",
-        "NEHA_EMAIL_CODE",
-        code.as_deref(),
-        "email verification",
-    )?;
-    credential.account = host::verify_email(&credential, &code).await?;
+        .context("cannot write the email-change prompt")?;
+    let code = read_secret_input("Email code: ", "NEHA_EMAIL_CODE", code, "email change")?;
+    host::confirm_email_change(&credential, email, &code).await?;
+    credential.account = host::me(&credential).await?;
     credential.save()?;
-    println!("Verified {}.", host::identifier(&credential.account));
+    println!(
+        "Changed the email to {}. Other sessions were ended.",
+        crate::cli::escape_text(email)
+    );
     Ok(())
 }
 
@@ -1107,7 +1204,7 @@ fn read_identifier(config: &DeploymentConfig) -> Result<String> {
 
 fn read_password() -> Result<String> {
     let password = read_secret("Password: ", "NEHA_PASSWORD")?;
-    if password.len() < neha_space::identity::MIN_PASSWORD_BYTES {
+    if password.len() < neha_host::MIN_PASSWORD_BYTES {
         bail!("a password is at least 8 characters");
     }
     Ok(password)
@@ -1287,7 +1384,36 @@ fn print_credential_isolation_notice() {
 mod tests {
     use std::time::Duration;
 
-    use super::{DEVICE_REPORT_INTERVAL, DeviceLiveness, InvitationKind, invitation_link};
+    use clap::Parser as _;
+
+    use super::{
+        DEVICE_REPORT_INTERVAL, DeviceLiveness, EmailCommand, InvitationKind, invitation_link,
+    };
+    use crate::cli::{Cli, Top};
+
+    #[test]
+    fn email_change_parses_the_new_address_and_the_code() {
+        assert!(matches!(
+            Cli::try_parse_from([
+                "neha",
+                "email",
+                "change",
+                "new@example.com",
+                "--code",
+                "123456",
+            ])
+            .unwrap()
+            .command,
+            Top::Email {
+                command: EmailCommand::Change {
+                    email,
+                    password: None,
+                    totp: None,
+                    code: Some(code),
+                },
+            } if email == "new@example.com" && code == "123456"
+        ));
+    }
 
     #[test]
     fn one_join_command_recognizes_each_invitation_link() {

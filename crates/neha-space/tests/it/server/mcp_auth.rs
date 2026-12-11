@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// The bearer token one server's stored credential would send.
+async fn stored_bearer(running: &Running, server: Id) -> Option<String> {
+    running
+        .test_fields()
+        .secrets
+        .stored_mcp_credential(server, None)
+        .await
+        .unwrap()
+        .map(|stored| stored.bearer().to_owned())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_sign_in_connects_a_new_mcp_server() {
     let (mcp_url, authorization_server, tokens, forms, calls, _registrations, mcp_task, as_task) =
@@ -461,15 +472,19 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
     assert_eq!(status["connected"], json!(true));
     assert_eq!(status["reason"], json!(null));
     assert_eq!(
+        stored_bearer(&running, server).await.as_deref(),
+        Some("token-1"),
+        "an Admin's Space sign-in stores the Space's credential"
+    );
+    assert_eq!(
         running
             .test_fields()
             .secrets
             .mcp_credential(server, None)
             .await
-            .unwrap()
-            .as_deref(),
-        Some("token-1"),
-        "an Admin's Space sign-in stores the Space's credential"
+            .unwrap(),
+        None,
+        "the OAuth envelope stays out of the row an earlier release reads"
     );
     let events = running
         .test_fields()
@@ -756,13 +771,7 @@ async fn a_command_line_sign_in_finishes_with_the_loopback_code() {
     let server: Id = serde_json::from_value(finished["server"].clone()).unwrap();
     assert_eq!(finished["connected"], json!(true));
     assert_eq!(
-        running
-            .test_fields()
-            .secrets
-            .mcp_credential(server, None)
-            .await
-            .unwrap()
-            .as_deref(),
+        stored_bearer(&running, server).await.as_deref(),
         Some("token-1"),
         "the command line's sign-in stores the Space's credential"
     );
@@ -827,13 +836,7 @@ async fn a_command_line_sign_in_finishes_with_the_loopback_code() {
         "a repeated finish appends no event"
     );
     assert_eq!(
-        running
-            .test_fields()
-            .secrets
-            .mcp_credential(server, None)
-            .await
-            .unwrap()
-            .as_deref(),
+        stored_bearer(&running, server).await.as_deref(),
         Some("token-1"),
         "a repeated finish rewrites no credential"
     );
@@ -1023,13 +1026,7 @@ async fn an_expired_command_line_flow_cannot_exchange_its_code() {
         "an expired flow appends no event"
     );
     assert_eq!(
-        running
-            .test_fields()
-            .secrets
-            .mcp_credential(server, None)
-            .await
-            .unwrap()
-            .as_deref(),
+        stored_bearer(&running, server).await.as_deref(),
         Some("old-token"),
         "an expired flow leaves the Vault unchanged"
     );
@@ -1850,13 +1847,7 @@ async fn a_replaced_flow_discards_the_token_its_exchange_returns() {
     // B's exchange was the second one: its numbered token is the newer
     // credential, and the Vault holds it now.
     assert_eq!(
-        running
-            .test_fields()
-            .secrets
-            .mcp_credential(server, None)
-            .await
-            .unwrap()
-            .as_deref(),
+        stored_bearer(&running, server).await.as_deref(),
         Some("token-2"),
         "the winning flow's credential is in the Vault"
     );
@@ -1879,13 +1870,7 @@ async fn a_replaced_flow_discards_the_token_its_exchange_returns() {
         "a replaced flow's late exchange appends no event"
     );
     assert_eq!(
-        running
-            .test_fields()
-            .secrets
-            .mcp_credential(server, None)
-            .await
-            .unwrap()
-            .as_deref(),
+        stored_bearer(&running, server).await.as_deref(),
         Some("token-2"),
         "a replaced flow's late token does not overwrite the newer credential"
     );

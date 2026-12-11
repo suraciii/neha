@@ -6,11 +6,13 @@
 //! forced row-level-security policy. Neither mechanism uses session state, so
 //! PgBouncer transaction pooling can reuse any connection.
 
-pub(crate) mod cluster;
-pub(crate) mod lease;
-mod migrate_schema;
+#[doc(hidden)]
+pub mod cluster;
+#[doc(hidden)]
+pub mod lease;
 mod query;
-mod schema;
+#[doc(hidden)]
+pub mod schema;
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -25,19 +27,16 @@ use crate::config::DeploymentMode;
 use crate::config::Storage;
 use crate::home::Home;
 
-#[cfg(test)]
-pub(crate) use migrate_schema::expand;
-pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema};
 #[allow(unused_imports)]
-pub(crate) use query::{
+#[doc(hidden)]
+pub use query::{
     PgQuery, pg_query, pg_query_as, pg_query_scalar, space_query, space_query_control,
     space_query_scalar, space_raw_query, space_raw_query_as, space_raw_query_scalar,
 };
-pub(crate) use schema::{
-    RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables, host_v11_schema_present,
-    host_v12_schema_present, initialize, v37_tables_present, v38_tables_present,
-    v40_tables_present,
-};
+#[doc(hidden)]
+pub use schema::initialize;
+pub(crate) use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
+pub(crate) use schema::{v37_tables_present, v38_tables_present, v40_tables_present};
 
 static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -59,7 +58,8 @@ pub fn space_semaphore(space_id: Id) -> Arc<tokio::sync::Semaphore> {
         .clone()
 }
 
-fn pool_max_connections() -> u32 {
+#[doc(hidden)]
+pub fn pool_max_connections() -> u32 {
     std::env::var("NEHA_PG_MAX_CONNECTIONS")
         .ok()
         .and_then(|value| value.trim().parse().ok())
@@ -93,15 +93,25 @@ pub enum Database {
 }
 
 /// Physically separated business and control-plane connection pools.
-pub(crate) struct PgPools {
+#[doc(hidden)]
+pub struct PgPools {
     /// The pool used by Record, Identity, and Hosting queries.
     pub business: Arc<PgPool>,
     /// The two-connection pool used by lease heartbeats and maintenance locks.
     pub control: Arc<PgPool>,
 }
 
-/// Reads and validates `NEHA_DATABASE_URL` for the selected topology.
-pub async fn database_from_env(deployment: DeploymentMode) -> Result<Database, PostgresError> {
+/// Reads and validates `NEHA_DATABASE_URL` for the selected topology, running
+/// `init_owner` when `NEHA_PG_INIT_DATABASE_URL` is configured.
+#[doc(hidden)]
+pub async fn database_from_env_with_init<F, Fut>(
+    deployment: DeploymentMode,
+    init_owner: F,
+) -> Result<Database, PostgresError>
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: std::future::Future<Output = Result<(), crate::schema::SchemaError>>,
+{
     let Some(value) = std::env::var_os("NEHA_DATABASE_URL") else {
         if deployment.is_cluster() {
             return Err(PostgresError::Config(
@@ -135,28 +145,25 @@ pub async fn database_from_env(deployment: DeploymentMode) -> Result<Database, P
     let pools = shared_pools(value).await?;
     if let Ok(init_url) = std::env::var("NEHA_PG_INIT_DATABASE_URL") {
         let owner = build_pool(init_url.trim(), None).await?;
-        initialize(&owner).await?;
+        let init_result = init_owner(owner.clone()).await;
         owner.close().await;
+        init_result?;
     }
     verify_runtime_role(&pools.business).await?;
     Ok(Database::Postgres(pools))
 }
 
-/// Validates the production deployment matrix shared by both server entries.
+/// Reads and validates `NEHA_DATABASE_URL` for a standalone Space deployment.
+pub async fn database_from_env(deployment: DeploymentMode) -> Result<Database, PostgresError> {
+    database_from_env_with_init(deployment, |owner| async move { initialize(&owner).await }).await
+}
+
+/// Validates and starts the Space database for a standalone Space server.
 pub async fn startup_database(
     deployment: DeploymentMode,
     storage: Option<&Storage>,
 ) -> Result<Database, PostgresError> {
-    startup_database_with_resources(deployment, storage, true).await
-}
-
-/// Starts the database after validating one Hosting request plane.
-pub async fn startup_database_with_resources(
-    deployment: DeploymentMode,
-    storage: Option<&Storage>,
-    space_resources: bool,
-) -> Result<Database, PostgresError> {
-    crate::config::validate_startup_config_with_resources(deployment, storage, space_resources)
+    crate::config::validate_startup_config_with_resources(deployment, storage, true)
         .map_err(|error| PostgresError::Config(error.to_string()))?;
     let database = database_from_env(deployment).await?;
     verify_schema_versions(match &database {
@@ -174,117 +181,109 @@ pub fn validate_cluster_config(storage: Option<&Storage>) -> Result<(), Postgres
         .map_err(|error| PostgresError::Config(error.to_string()))
 }
 
-/// Reads the baseline versions without performing owner DDL.
-pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> {
-    let mut connection = pool.acquire().await?;
-    for (table, supported, current) in [
-        (
-            "neha_schema",
-            crate::schema::build_schema_version(),
-            crate::schema::SCHEMA_VERSION,
-        ),
-        (
-            "host_schema",
-            crate::hosting::store::build_schema_version(),
-            crate::hosting::store::SCHEMA_VERSION,
-        ),
-    ] {
-        let found: i64 =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
-                .fetch_one(&mut *connection)
-                .await?;
-        if found > current {
-            return Err(crate::schema::SchemaError::TooNew { found, supported }.into());
-        }
-        let oldest_supported = if table == "neha_schema" {
-            schema::OLDEST_SUPPORTED_SPACE_VERSION
-        } else {
-            schema::OLDEST_SUPPORTED_HOST_VERSION
-        };
-        if found < oldest_supported {
-            return Err(PostgresError::Config(format!(
-                "{table} schema version {found} is older than {oldest_supported}; supported {table} versions are {oldest_supported} through {current}; restore a supported backup or migrate it offline"
-            )));
-        }
-        let has_minimum =
-            schema::column_exists(&mut connection, table, "min_reader_version").await?;
-        if has_minimum {
-            let minimum: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT min_reader_version FROM {table}"
-            )))
+/// Verifies one baseline schema version table and its `min_reader_version` gate.
+#[doc(hidden)]
+pub async fn verify_version_table(
+    connection: &mut sqlx::PgConnection,
+    table: &'static str,
+    supported: i64,
+    current: i64,
+    oldest_supported: i64,
+) -> Result<i64, PostgresError> {
+    let found: i64 =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
             .fetch_one(&mut *connection)
             .await?;
-            match minimum {
-                Some(minimum) if minimum <= supported => {}
-                Some(minimum) => {
-                    return Err(crate::schema::SchemaError::ReaderTooNew {
-                        found: minimum,
-                        supported,
-                    }
-                    .into());
+    if found > current {
+        return Err(crate::schema::SchemaError::TooNew { found, supported }.into());
+    }
+    if found < oldest_supported {
+        return Err(PostgresError::Config(format!(
+            "{table} schema version {found} is older than {oldest_supported}; supported {table} versions are {oldest_supported} through {current}; restore a supported backup or migrate it offline"
+        )));
+    }
+    let has_minimum = schema::column_exists(connection, table, "min_reader_version").await?;
+    if has_minimum {
+        let minimum: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT min_reader_version FROM {table}"
+        )))
+        .fetch_one(&mut *connection)
+        .await?;
+        match minimum {
+            Some(minimum) if minimum <= supported => {}
+            Some(minimum) => {
+                return Err(crate::schema::SchemaError::ReaderTooNew {
+                    found: minimum,
+                    supported,
                 }
-                None => {
-                    return Err(PostgresError::Config(format!(
-                        "{table} has no minimum reader version; restore a supported baseline or run owner-side schema setup"
-                    )));
-                }
+                .into());
             }
-        } else if found < current {
-            return Err(PostgresError::Config(format!(
-                "{table} schema version {found} has no minimum reader version; restore a supported baseline or run owner-side schema setup"
-            )));
+            None => {
+                return Err(PostgresError::Config(format!(
+                    "{table} has no minimum reader version; restore a supported baseline or run owner-side schema setup"
+                )));
+            }
         }
-        if table == "neha_schema"
-            && supported == crate::schema::SCHEMA_VERSION
-            && (!schema::v37_tables_present(&mut connection).await?
-                || !schema::v38_tables_present(&mut connection).await?
-                || !schema::v40_tables_present(&mut connection).await?)
+    } else if found < current {
+        return Err(PostgresError::Config(format!(
+            "{table} schema version {found} has no minimum reader version; restore a supported baseline or run owner-side schema setup"
+        )));
+    }
+    Ok(found)
+}
+
+/// Reads the Space baseline version without performing owner DDL.
+pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> {
+    let mut connection = pool.acquire().await?;
+    let supported = crate::schema::build_schema_version();
+    let current = crate::schema::SCHEMA_VERSION;
+    verify_version_table(
+        &mut connection,
+        "neha_schema",
+        supported,
+        current,
+        schema::OLDEST_SUPPORTED_SPACE_VERSION,
+    )
+    .await?;
+    if supported == current {
+        if !schema::v37_tables_present(&mut connection).await?
+            || !schema::v38_tables_present(&mut connection).await?
+            || !schema::v40_tables_present(&mut connection).await?
         {
             return Err(PostgresError::Config(
                 "the PostgreSQL schema has no schema 37, 38, or 40 objects; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }
-        if table == "neha_schema" && supported == crate::schema::SCHEMA_VERSION {
-            // Resolve the guard in the active schema, not through an
-            // unqualified search-path lookup that another schema could satisfy.
-            let guard: Option<(bool, bool)> = sqlx::query_as(
-                "SELECT p.prosecdef, \
-                        pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE') \
-                 FROM pg_catalog.pg_proc p \
-                 WHERE p.oid = pg_catalog.to_regprocedure( \
-                     pg_catalog.quote_ident(current_schema()) \
-                     || '.neha_purge_space_events(uuid)')",
-            )
-            .fetch_optional(&mut *connection)
-            .await?;
-            let Some((security_definer, executable)) = guard else {
-                return Err(PostgresError::Config(
-                    "the active PostgreSQL schema has no event-delete guard; run owner-side schema setup or migrate-schema --expand"
-                        .to_owned(),
-                ));
-            };
-            if !security_definer {
-                return Err(PostgresError::Config(
-                    "the PostgreSQL event-delete guard is not SECURITY DEFINER; run owner-side schema setup or migrate-schema --expand"
-                        .to_owned(),
-                ));
-            }
-            if !executable {
-                return Err(PostgresError::Config(
-                    "the PostgreSQL runtime role cannot execute the event-delete guard; run owner-side schema setup or migrate-schema --expand"
-                        .to_owned(),
-                ));
-            }
+        // Resolve the guard in the active schema, not through an
+        // unqualified search-path lookup that another schema could satisfy.
+        let guard: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT p.prosecdef, \
+                    pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE') \
+             FROM pg_catalog.pg_proc p \
+             WHERE p.oid = pg_catalog.to_regprocedure( \
+                 pg_catalog.quote_ident(current_schema()) \
+                 || '.neha_purge_space_events(uuid)')",
+        )
+        .fetch_optional(&mut *connection)
+        .await?;
+        let Some((security_definer, executable)) = guard else {
+            return Err(PostgresError::Config(
+                "the active PostgreSQL schema has no event-delete guard; run owner-side schema setup or migrate-schema --expand"
+                    .to_owned(),
+            ));
+        };
+        if !security_definer {
+            return Err(PostgresError::Config(
+                "the PostgreSQL event-delete guard is not SECURITY DEFINER; run owner-side schema setup or migrate-schema --expand"
+                    .to_owned(),
+            ));
         }
-        if table == "host_schema" && supported == crate::hosting::store::SCHEMA_VERSION {
-            let v11_ready = found != crate::hosting::store::SCHEMA_VERSION - 2
-                || schema::host_v11_schema_present(&mut connection).await?;
-            if !v11_ready || !schema::host_v12_schema_present(&mut connection).await? {
-                return Err(PostgresError::Config(format!(
-                    "{table} schema version {found} has no Host schema 11/12 objects; run migrate-schema --expand before startup"
-                )));
-            }
+        if !executable {
+            return Err(PostgresError::Config(
+                "the PostgreSQL runtime role cannot execute the event-delete guard; run owner-side schema setup or migrate-schema --expand"
+                    .to_owned(),
+            ));
         }
     }
     Ok(())
@@ -364,7 +363,8 @@ pub async fn control_pool_from(pool: &PgPool) -> Result<PgPool, PostgresError> {
         .await?)
 }
 
-pub(crate) async fn build_pool(
+#[doc(hidden)]
+pub async fn build_pool(
     url: &str,
     options: Option<PgConnectOptions>,
 ) -> Result<PgPool, PostgresError> {
@@ -462,9 +462,17 @@ async fn ensure_test_runtime_role(
     Ok(())
 }
 
-/// Creates an isolated schema and pool for contract tests.
+/// Creates an isolated schema and pool using a caller-supplied owner initializer.
 #[cfg(any(test, feature = "test-support"))]
-pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+pub async fn test_pool_with<F>(url: &str, init: F) -> Result<(Arc<PgPool>, String), PostgresError>
+where
+    F: for<'a> FnOnce(
+        &'a mut sqlx::PgConnection,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<(), crate::schema::SchemaError>,
+    >,
+{
     let schema = format!("neha_test_{}", uuid::Uuid::new_v4().simple());
     let parsed = url.parse::<PgConnectOptions>()?;
     let admin_options = parsed.clone().statement_cache_capacity(0);
@@ -479,7 +487,7 @@ pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError
         .fetch_one(&mut connection)
         .await?;
     assert_eq!(admin_schema, schema);
-    schema::initialize_connection(&mut connection).await?;
+    init(&mut connection).await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT USAGE ON SCHEMA {schema} TO neha_runtime;\n\
          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\
@@ -509,6 +517,15 @@ pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError
     Ok((pool, schema))
 }
 
+/// Creates an isolated Space-only schema and pool for contract tests.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+    test_pool_with(url, |connection| {
+        Box::pin(schema::initialize_connection(connection))
+    })
+    .await
+}
+
 /// Opens an owner-role pool for failure-injection tests in one fixture schema.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn test_admin_pool(url: &str, schema: &str) -> Result<PgPool, PostgresError> {
@@ -518,10 +535,20 @@ pub async fn test_admin_pool(url: &str, schema: &str) -> Result<PgPool, Postgres
     build_pool(url, Some(options)).await
 }
 
-/// Creates one shared contract schema for transaction poolers that do not
-/// preserve per-client `options` startup parameters.
-#[cfg(test)]
-pub async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+/// Creates one shared contract schema using a caller-supplied owner initializer.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool_shared_with<F>(
+    url: &str,
+    init: F,
+) -> Result<(Arc<PgPool>, String), PostgresError>
+where
+    F: for<'a> FnOnce(
+        &'a mut sqlx::PgConnection,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<(), crate::schema::SchemaError>,
+    >,
+{
     let schema = "neha_contract".to_owned();
     let parsed = url.parse::<PgConnectOptions>()?;
     let admin_base = parsed.clone().statement_cache_capacity(0);
@@ -545,7 +572,7 @@ pub async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), Postgr
         .options([("search_path", "neha_contract,public")])
         .statement_cache_capacity(0);
     let mut scoped = sqlx::postgres::PgConnection::connect_with(&admin_scoped).await?;
-    schema::initialize_connection(&mut scoped).await?;
+    init(&mut scoped).await?;
     sqlx::raw_sql(
         "GRANT USAGE ON SCHEMA neha_contract TO neha_runtime;\n\
          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA neha_contract TO neha_runtime;\n\
@@ -563,6 +590,14 @@ pub async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), Postgr
         .statement_cache_capacity(0);
     let pool = Arc::new(build_pool(url, Some(runtime_options)).await?);
     Ok((pool, schema))
+}
+
+#[cfg(test)]
+pub(crate) async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+    test_pool_shared_with(url, |connection| {
+        Box::pin(schema::initialize_connection(connection))
+    })
+    .await
 }
 
 /// Returns the persistent Space id for a single-Space PostgreSQL deployment.
@@ -598,7 +633,6 @@ mod tests {
     use serde_json::json;
 
     use super::{PgConnectOptions, build_pool, schema, test_pool, verify_runtime_role};
-    use crate::hosting::HostStore;
     use crate::identity::Identity;
     use crate::store::{AppendRequest, Store};
 
@@ -633,21 +667,9 @@ mod tests {
                 .fetch_one(&admin)
                 .await
                 .unwrap();
-        let host: (i64, i64) =
-            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-                .fetch_one(&admin)
-                .await
-                .unwrap();
         assert_eq!(
             space,
             (crate::schema::SCHEMA_VERSION, crate::schema::SCHEMA_VERSION)
-        );
-        assert_eq!(
-            host,
-            (
-                crate::hosting::store::SCHEMA_VERSION,
-                crate::hosting::store::SCHEMA_VERSION
-            )
         );
 
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
@@ -661,11 +683,6 @@ mod tests {
                 .fetch_one(&admin)
                 .await
                 .unwrap();
-        let host: (i64, i64) =
-            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-                .fetch_one(&admin)
-                .await
-                .unwrap();
         assert_eq!(
             expanded,
             (
@@ -673,191 +690,6 @@ mod tests {
                 crate::schema::SCHEMA_VERSION - 1
             )
         );
-        assert_eq!(
-            host,
-            (
-                crate::hosting::store::SCHEMA_VERSION,
-                crate::hosting::store::SCHEMA_VERSION
-            )
-        );
-    }
-
-    #[tokio::test]
-    async fn postgres_login_rechecks_the_password_under_the_account_lock() {
-        use sqlx::Connection as _;
-
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let store = HostStore::open_postgres((*pool).clone()).await.unwrap();
-        let options = url.parse::<PgConnectOptions>().unwrap().options([
-            ("search_path", format!("{_schema},public")),
-            ("lock_timeout", "100ms".to_owned()),
-            ("statement_timeout", "2s".to_owned()),
-        ]);
-        let blocked_pool = build_pool(&url, Some(options)).await.unwrap();
-        let blocked_store = HostStore::open_postgres(blocked_pool.clone())
-            .await
-            .unwrap();
-        let account = store
-            .create_account("race@example.com", "Race", "old-hash", false, 1)
-            .await
-            .unwrap();
-        let mut locker = (*pool).clone().acquire().await.unwrap();
-        let mut transaction = locker.begin().await.unwrap();
-        sqlx::query("SELECT password_hash FROM host_accounts WHERE id = $1 FOR UPDATE")
-            .bind(account.id.to_string())
-            .fetch_one(&mut *transaction)
-            .await
-            .unwrap();
-        let blocked = blocked_store
-            .create_session_checked(account.id, "old-hash", "browser", "", &[12; 32])
-            .await
-            .unwrap_err();
-        match blocked {
-            crate::hosting::HostError::Database(sqlx::Error::Database(error)) => {
-                assert_eq!(error.code().as_deref(), Some("55P03"), "{error}");
-            }
-            other => panic!("the checked login must block on the Account lock: {other:?}"),
-        }
-        sqlx::query("UPDATE host_accounts SET password_hash = 'new-hash' WHERE id = $1")
-            .bind(account.id.to_string())
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        transaction.commit().await.unwrap();
-        let result = store
-            .create_session_checked(account.id, "old-hash", "browser", "", &[12; 32])
-            .await;
-        assert!(matches!(
-            result,
-            Err(crate::hosting::HostError::AccountDisabled)
-        ));
-        assert!(store.authenticate(&[12; 32]).await.unwrap().is_none());
-        blocked_pool.close().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
-        use sqlx::Connection as _;
-
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let store = HostStore::open_postgres((*pool).clone()).await.unwrap();
-        let account = store
-            .create_account("logout-race@example.com", "Race", "hash", false, 1)
-            .await
-            .unwrap();
-        let caller = store
-            .create_session(account.id, "browser", "", &[20; 32])
-            .await
-            .unwrap();
-        let other = store
-            .create_session(account.id, "cli", "Other", &[21; 32])
-            .await
-            .unwrap();
-        let space = Id::new();
-        store
-            .reserve_space(space, "logout-race", "Race", account.id, 1, None)
-            .await
-            .unwrap();
-        store.activate_space(space).await.unwrap();
-        store
-            .ensure_space_member(space, account.id, "owner")
-            .await
-            .unwrap();
-        store
-            .issue_space_session(space, account.id, caller.id)
-            .await
-            .unwrap();
-        store
-            .issue_space_session(space, account.id, other.id)
-            .await
-            .unwrap();
-
-        let mut locker = (*pool).clone().acquire().await.unwrap();
-        let mut transaction = locker.begin().await.unwrap();
-        sqlx::query("SELECT id FROM host_accounts WHERE id = $1 FOR UPDATE")
-            .bind(account.id.to_string())
-            .fetch_one(&mut *transaction)
-            .await
-            .unwrap();
-        let revoke_pool = (*pool).clone();
-        let revoke = tokio::spawn(async move {
-            let store = HostStore::open_postgres(revoke_pool).await?;
-            store.revoke_all_for_caller(account.id, caller.id).await
-        });
-        let observation = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                let blocked: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
-                     WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid())",
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .unwrap();
-                if blocked {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-        if observation.is_err() {
-            let waiting: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT query, wait_event_type, wait_event FROM pg_stat_activity \
-                 WHERE wait_event_type IS NOT NULL AND pid <> pg_backend_pid()",
-            )
-            .fetch_all(&mut *transaction)
-            .await
-            .unwrap();
-            panic!(
-                "logout-all must wait for the Account lock; finished={}, waiting={waiting:?}",
-                revoke.is_finished()
-            );
-        }
-
-        let login_pool = (*pool).clone();
-        let login = tokio::spawn(async move {
-            let store = HostStore::open_postgres(login_pool).await?;
-            let session = store
-                .create_session_checked(account.id, "hash", "browser", "", &[22; 32])
-                .await?;
-            let token = store
-                .issue_space_session(space, account.id, session.id)
-                .await?;
-            Ok::<_, crate::hosting::HostError>((session.id, token))
-        });
-        transaction.commit().await.unwrap();
-        let revoked = tokio::time::timeout(std::time::Duration::from_secs(5), revoke)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let (survivor, token) = tokio::time::timeout(std::time::Duration::from_secs(5), login)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        for (_, session_id) in &revoked.credentials {
-            assert!(
-                revoked.sessions.contains(session_id),
-                "a notification named a root Session that survived"
-            );
-        }
-        let resolved = store.resolve_space_session(space, &token).await.unwrap();
-        if revoked.sessions.contains(&survivor) {
-            assert!(resolved.is_none());
-        } else {
-            assert_eq!(
-                resolved.map(|session| session.host_session_id),
-                Some(survivor)
-            );
-        }
     }
 
     #[tokio::test]
@@ -936,20 +768,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(account.role, Role::Owner);
-        let host = HostStore::open_postgres((*pool).clone()).await.unwrap();
-        let account = host
-            .create_account("host@example.com", "Host", "password-hash", true, 3)
-            .await
-            .unwrap();
-        assert_eq!(
-            host.account(account.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .email
-                .as_deref(),
-            Some("host@example.com")
-        );
         let user = Id::new();
         store
             .append(AppendRequest::new(
@@ -1342,71 +1160,5 @@ mod tests {
             .unwrap();
         assert_eq!(heartbeat, 1);
         drop(held);
-    }
-
-    #[tokio::test]
-    async fn control_pool_survives_a_full_business_pool() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL control-pool test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let max = super::pool_max_connections() as usize;
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let control_pool = super::control_pool_from(&pool).await.unwrap();
-        let first = Id::new();
-        let second = Id::new();
-        let node = super::cluster::ClusterNode::start(control_pool.clone(), "test".to_owned())
-            .await
-            .unwrap();
-        let first_lease =
-            super::lease::SpaceLease::acquire(control_pool.clone(), first, node.clone())
-                .await
-                .unwrap();
-        let second_lease = super::lease::SpaceLease::acquire(control_pool.clone(), second, node)
-            .await
-            .unwrap();
-        let host = crate::hosting::HostStore::open_postgres_with_control(
-            (*pool).clone(),
-            control_pool.clone(),
-        )
-        .await
-        .unwrap();
-        let first_permit = super::space_semaphore(first)
-            .clone()
-            .acquire_owned()
-            .await
-            .unwrap();
-        let second_permit = super::space_semaphore(second)
-            .clone()
-            .acquire_owned()
-            .await
-            .unwrap();
-        let mut connections = vec![pool.acquire().await.unwrap(), pool.acquire().await.unwrap()];
-        while connections.len() < max {
-            connections.push(pool.acquire().await.unwrap());
-        }
-        let maintenance = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                if let Some(lock) = host.try_maintenance_lock().await.unwrap() {
-                    break lock;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("maintenance must not wait for the full business pool");
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                super::lease::renew_for_test(&first_lease).await.unwrap()
-                    && super::lease::renew_for_test(&second_lease).await.unwrap()
-            })
-            .await
-            .expect("heartbeats must not wait for the full business pool")
-        );
-        drop(maintenance);
-        drop(connections);
-        drop((first_permit, second_permit));
-        first_lease.release().await.unwrap();
-        second_lease.release().await.unwrap();
     }
 }

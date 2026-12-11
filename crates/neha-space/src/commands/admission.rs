@@ -71,6 +71,7 @@ pub(super) async fn admit(
     let fingerprint = match command {
         CommandCall::VaultSet(_)
         | CommandCall::VaultSubmit { .. }
+        | CommandCall::VaultSubmitScoped(_)
         | CommandCall::VaultReplace { .. } => {
             bound_fingerprint(context.secrets, "vault", command_id, account.id, command)?
         }
@@ -215,6 +216,9 @@ command_specs! {
         // may change data.
         CommandCall::McpAppResource(_) => Spec::read(),
         CommandCall::McpSignInStatus { .. } => Spec::read(),
+        // The info handler reads the projection and the server's public
+        // authorization metadata; it records nothing.
+        CommandCall::McpOAuthInfo { .. } => Spec::read(),
         CommandCall::SkillList { .. } => Spec::read(),
         // Showing a skill reads its stored document; it records no event.
         CommandCall::SkillDetail { .. } => Spec::read(),
@@ -313,6 +317,8 @@ command_specs! {
         CommandCall::McpConnect { .. } => Spec::write(),
         CommandCall::McpSignInStart(_) => Spec::write(),
         CommandCall::McpSignInFinish { .. } => Spec::write(),
+        CommandCall::McpOAuthClientSet { .. } => Spec::write(),
+        CommandCall::McpOAuthClientClear { .. } => Spec::write(),
         CommandCall::BotMcpEnable { .. } => Spec::write(),
         CommandCall::BotMcpDisable { .. } => Spec::write(),
         CommandCall::PluginInstall { .. } => Spec::write(),
@@ -326,6 +332,7 @@ command_specs! {
         CommandCall::VaultSet(_) => Spec::write(),
         CommandCall::VaultRemove { .. } => Spec::write(),
         CommandCall::VaultSubmit { .. } => Spec::write(),
+        CommandCall::VaultSubmitScoped(_) => Spec::write(),
         CommandCall::VaultDecline { .. } => Spec::write(),
         CommandCall::VaultUpdate(_) => Spec::write(),
         CommandCall::VaultReplace { .. } => Spec::write(),
