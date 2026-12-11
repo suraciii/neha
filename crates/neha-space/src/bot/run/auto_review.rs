@@ -265,7 +265,8 @@ pub(crate) fn run_tainted(state: &crate::state::State, run: &RunView) -> bool {
 /// Returns whether one recorded `subagent_list` answer is a detail read.
 ///
 /// A detail read answers with the Subagent's output or error. A plain list
-/// names the Subagents only, so it carries no text this Run did not write.
+/// keeps its per-Subagent summaries and has no detail answer, so it does not
+/// taint the Run.
 fn subagent_detail_answer(answer: &str) -> bool {
     serde_json::from_str::<Value>(answer)
         .is_ok_and(|value| value.get("subagent").is_some() && value.get("output").is_some())
@@ -771,7 +772,7 @@ mod tests {
 
     use super::{
         MAX_ACTION_CHARS, MAX_REASON_CHARS, ReviewDecision, action_taints, canvas_read_answer,
-        clip_action, mask_sensitive, parse_verdict, request_text,
+        clip_action, mask_sensitive, parse_verdict, request_text, subagent_detail_answer,
     };
 
     #[test]
@@ -897,6 +898,23 @@ mod tests {
         assert!(reason.chars().count() <= MAX_REASON_CHARS, "{reason}");
         assert!(!reason.contains('\n'), "{reason}");
         assert!(!reason.contains('\t'), "{reason}");
+    }
+
+    #[test]
+    fn only_a_subagent_detail_read_is_untrusted_text() {
+        assert!(subagent_detail_answer(
+            r#"{"subagent":"00000000-0000-0000-0000-000000000000","title":"Research","status":"succeeded","run":"00000000-0000-0000-0000-000000000001","started_at":null,"error":null,"steps":1,"plan":[],"runs":1,"output":"the child found 42"}"#
+        ));
+        assert!(
+            !subagent_detail_answer(
+                r#"{"subagents":[{"subagent":"x","title":"Research","status":"succeeded","run":"y","error":null,"runs":1}]}"#
+            ),
+            "a plain list has no detail answer"
+        );
+        assert!(
+            !subagent_detail_answer("No such Subagent belongs to this Conversation."),
+            "a not-found answer carries no child output"
+        );
     }
 
     #[test]

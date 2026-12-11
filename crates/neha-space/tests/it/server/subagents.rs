@@ -190,10 +190,26 @@ async fn a_finished_child_wakes_a_delivery_run_after_its_parent_stopped() {
     running.shutdown().await;
 }
 
-/// Learns the Subagent id a parent Run spawned, before the child leaves Hot.
+/// Learns the Subagent id a parent Run spawned.
+///
+/// A child that finished before the test read Hot is still in the projection,
+/// so the replayed record answers the same way.
 async fn subagent_of(running: &Running, child: Id) -> Id {
-    let state = running.test_fields().state.read().unwrap();
-    state
+    {
+        let state = running.test_fields().state.read().unwrap();
+        if let Some(subagent) = state.runs.get(&child).and_then(|run| run.subagent) {
+            return subagent;
+        }
+    }
+    let mut replayed = neha_space::State::default();
+    running
+        .test_fields()
+        .store
+        .replay(&mut replayed)
+        .await
+        .unwrap();
+
+    replayed
         .runs
         .get(&child)
         .and_then(|run| run.subagent)
@@ -310,8 +326,8 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
     decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
     assert_eq!(wait_run(&mut socket, tainted).await["status"], "succeeded");
 
-    // Run C lists the Subagents without naming one: the plain list carries no
-    // untrusted text, so its Standing Work write runs without a card.
+    // Run C lists the Subagents without naming one: a plain list has no
+    // detail answer, so its Standing Work write runs without a card.
     let clean = run_of(
         &submit(
             &mut socket,
@@ -330,4 +346,178 @@ async fn a_subagent_detail_read_taints_the_parent_run_across_a_restart() {
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
+}
+
+/// What one crash test needs after the Space stops in the window where a
+/// `subagent_list` reply is recorded but its answer is not.
+struct PausedList {
+    directory: tempfile::TempDir,
+    running: Running,
+    socket: Socket,
+    token: String,
+    run: Id,
+    provider_task: tokio::task::JoinHandle<()>,
+    release: std::sync::Arc<tokio::sync::Notify>,
+}
+
+/// Spawns the child, waits for its delivery, and starts a Run paused just
+/// before its `subagent_list` call runs. `detail` asks for one Subagent.
+async fn pause_before_subagent_list(detail: bool) -> PausedList {
+    let (directory, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded, script) = gated_provider_with_script(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent acknowledged"),
+        text("the child found 42"),
+        text("the delivery was noted"),
+        tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
+        tool("automation_create", draft_automation()),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: neha::record::ApprovalMode::Standard,
+        },
+    )
+    .await;
+
+    let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
+    let child = wait_for_child(&running, chat).await;
+    let subagent = subagent_of(&running, child).await;
+    wait_status(&mut socket, child, "succeeded").await;
+    assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
+    wait_delivered(&running, child).await;
+    let arguments = if detail {
+        json!({"subagent": subagent})
+    } else {
+        json!({})
+    };
+    script.lock().unwrap()[4] = tool(neha_loop::tools::SUBAGENT_LIST, arguments);
+
+    // The Model reply is recorded before the list runs; the pause is the
+    // crash window the answer and its taint must survive.
+    let (reached, release) = neha_space::test_support::pause_subagent_call_for_test(bot);
+    let run = run_of(
+        &submit(
+            &mut socket,
+            chat,
+            "Read the research and create the follow-up.",
+            None,
+        )
+        .await,
+    );
+    reached.notified().await;
+
+    PausedList {
+        directory,
+        running,
+        socket,
+        token,
+        run,
+        provider_task,
+        release,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_before_a_subagent_detail_answer_keeps_the_parent_tainted() {
+    let paused = pause_before_subagent_list(true).await;
+    let PausedList {
+        directory,
+        running,
+        mut socket,
+        token,
+        run,
+        provider_task,
+        release,
+    } = paused;
+    let root = running.server_home();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    release.notify_one();
+
+    // The detail read has no recorded answer, so recovery runs it, records the
+    // answer, and taints the Run: the Standing Work write asks under Standard.
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
+    let mut socket = open_socket(&restarted, &token).await;
+    wait_status(&mut socket, run, "waiting").await;
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "the recovered detail read taints the Run before its Standing Work write"
+    );
+
+    let events = restarted
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::SubagentAnswered && event.data["run"] == json!(run)
+        }),
+        "recovery records the detail answer"
+    );
+    let mut replayed = neha_space::State::default();
+    restarted
+        .test_fields()
+        .store
+        .replay(&mut replayed)
+        .await
+        .unwrap();
+    assert!(
+        neha_space::test_support::run_tainted(&replayed, run),
+        "the replayed record alone marks the Run tainted"
+    );
+
+    decide_approval(&mut socket, id_of(&approval["approval"]), false, false).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    drop(directory);
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_before_a_plain_subagent_list_answer_keeps_the_parent_clean() {
+    let paused = pause_before_subagent_list(false).await;
+    let PausedList {
+        directory,
+        running,
+        mut socket,
+        token,
+        run,
+        provider_task,
+        release,
+    } = paused;
+    let root = running.server_home();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    release.notify_one();
+
+    // A plain list has no detail answer, so recovery records it without
+    // tainting the Run: the Standing Work write runs without a card.
+    let restarted = crate::start(test_home(&root), 0).await.unwrap();
+    let mut socket = open_socket(&restarted, &token).await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        requested_approvals(&restarted, run).await.is_empty(),
+        "a plain subagent_list taints nothing after a restart"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    drop(directory);
+    restarted.shutdown().await;
 }

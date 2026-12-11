@@ -85,6 +85,11 @@ fn is_subagent_call(call: &neha::record::RecordedCall) -> bool {
     call.server.is_none() && neha_loop::tools::is_subagent(&call.tool)
 }
 
+/// Returns whether one recorded call lists the Subagents without an effect.
+fn is_subagent_list(call: &neha::record::RecordedCall) -> bool {
+    call.server.is_none() && call.tool == neha_loop::tools::SUBAGENT_LIST
+}
+
 /// Returns the answer the Model reads for one replayed Subagent call.
 ///
 /// A spawn is derived from the child Run the deterministic name finds. A list
@@ -172,7 +177,13 @@ fn replayed_subagent_answer(
     })
 }
 
-/// Whether one in-flight Subagent call already has its effect in the record.
+/// Whether one in-flight Subagent call already has its evidence in the record.
+///
+/// A spawn, send, or stop has its effect once the child Run (or, for a stop,
+/// the child's terminal status) is recorded. A list has no effect: its only
+/// evidence is its `neha.subagent.answered` answer. Without one the resumed
+/// step runs the list again, which records the answer the taint check needs,
+/// instead of replaying a snapshot answer the Model alone would see.
 fn subagent_call_finished(
     state: &State,
     snapshot: &HistorySnapshot,
@@ -201,7 +212,7 @@ fn subagent_call_finished(
         neha_loop::tools::SubagentCall::Spawn { .. } => snapshot
             .run(super::journal::subagent_run_id(run, step, &call.call))
             .is_some(),
-        neha_loop::tools::SubagentCall::List { .. } => true,
+        neha_loop::tools::SubagentCall::List { .. } => false,
         neha_loop::tools::SubagentCall::Stop { subagent } => {
             super::journal::snapshot_subagent_latest_run(
                 snapshot,
@@ -1109,7 +1120,10 @@ pub(crate) fn prepare_resume(
                     after_wait = true;
                     continue;
                 }
-                if after_wait {
+                // A list has no effect to repeat: running it answers it and
+                // records the answer. A spawn, send, or stop without its
+                // effect still fails closed.
+                if after_wait || is_subagent_list(call) {
                     from = index;
                     break;
                 }

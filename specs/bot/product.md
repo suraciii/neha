@@ -365,7 +365,7 @@ Auto review considers an MCP write no lasting Allow covers and a Space managemen
 
 Auto review with no configured review Model MUST behave as Standard.
 
-A Run is tainted once it reads text it did not write. That covers a server's tool answer, shell output, a file read, a skill's script, a screen or app snapshot, a Canvas read, a Subagent delivery or answer, and another person's Message in a Group. The record rebuilds it, so a restart never launders a tainted Run.
+A Run is tainted once it reads text it did not write. That covers a server's tool answer, shell output, a file read, a skill's script, a screen or app snapshot, a Canvas read, a Subagent delivery or detail read, and another person's Message in a Group. The record rebuilds it, so a restart never launders a tainted Run.
 
 A tainted Run MUST have a Standing Work creation or update approved before it runs, in every approval mode. Under Auto review or Minimal prompts a configured review Model judges it in every Run, and an allow runs it; any other answer keeps a card.
 
