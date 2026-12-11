@@ -1,0 +1,362 @@
+//! Wire shapes for the Control Plane's HTTP endpoints (`/api/host/*`).
+
+use neha::id::Id;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::RegistrationMode;
+use crate::providers::{
+    AdminCatalogVendor, AdminModelView, AdminPreviewModelView, AdminProviderView,
+};
+use crate::store::{
+    HostAccount, HostDeploymentConfig, HostInvitation, HostSpace, HostSpaceInvitation,
+    HostSpaceInvitationSummary,
+};
+
+/// The Deployment's public configuration, and the signed-in Account when one exists.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct DeploymentConfig {
+    pub initialized: bool,
+    pub ux_mode: String,
+    pub address_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mode: Option<String>,
+    pub require_email: bool,
+    pub email_delivery: bool,
+    pub email_otp_enabled: bool,
+    pub registration_mode: RegistrationMode,
+    pub default_space_quota: u32,
+    /// Whether the deployment grants a new Account an initial credit once it
+    /// verifies its email. Optional on the wire so an N-1 client still decodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub initial_credit_enabled: Option<bool>,
+    pub passkey_enabled: bool,
+    pub default_space_id: Option<Id>,
+    /// The default Space's readable name, when one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub space_name: Option<String>,
+    pub root_origin: String,
+    pub domain: String,
+    pub origin: String,
+    /// The external HTTPS origin a Local Space also serves, when its operator
+    /// configured a trusted TLS proxy. Absent on every other deployment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub external_origin: Option<String>,
+    /// `local`, `standalone`, or `cluster`. A server that predates the field
+    /// sends none; the client treats that as hosted, never as Local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deployment_mode: Option<String>,
+    /// Whether this Deployment offers Browser connect. A server that predates
+    /// the field sends none, and the client offers nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub connect_enabled: Option<bool>,
+    pub email_verification: bool,
+    pub account: Option<HostAccount>,
+}
+
+/// The answer to an Operator's mail-delivery test.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct MailTestResponse {
+    /// Whether the gateway accepted the message.
+    pub sent: bool,
+}
+
+/// The signed-in Account plus the security facts its account page reads.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct HostMe {
+    #[serde(flatten)]
+    pub account: HostAccount,
+    pub has_authenticator: bool,
+    pub has_password: bool,
+}
+
+/// The one-time Authenticator enrollment a client scans or types.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AuthenticatorSetup {
+    pub uri: String,
+    pub secret: String,
+    pub algorithm: String,
+    pub digits: u32,
+    pub period: u32,
+}
+
+/// The Account a terminal device code was approved for.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct DeviceApprovalResponse {
+    pub account: HostAccount,
+    pub already_bound: bool,
+}
+
+/// One Account row in the Operator's account list.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminAccountView {
+    #[serde(flatten)]
+    pub account: HostAccount,
+    pub has_authenticator: bool,
+}
+
+/// One Space Member as the Space Owner's member listing reports it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct HostSpaceMemberView {
+    pub account_id: Id,
+    pub email: Option<String>,
+    pub username: Option<String>,
+    pub display_name: String,
+    pub role: String,
+    pub joined_at: i64,
+    pub has_authenticator: bool,
+}
+
+/// The Space Owner's member listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct HostSpaceMembersResponse {
+    pub members: Vec<HostSpaceMemberView>,
+}
+
+/// The Operator's account listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminAccountsResponse {
+    pub accounts: Vec<AdminAccountView>,
+}
+
+/// One Space in the signed-in Account's Space list.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct SpaceView {
+    #[serde(flatten)]
+    pub space: HostSpace,
+    pub role: Option<String>,
+    pub url: String,
+}
+
+/// The signed-in Account's Space listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct SpacesResponse {
+    pub spaces: Vec<SpaceView>,
+}
+
+/// The answer that creates one Space.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct CreatedSpaceResponse {
+    pub space: HostSpace,
+}
+
+/// One Space row in the Operator's Space list.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminSpaceView {
+    pub id: Id,
+    pub address: String,
+    pub name: String,
+    pub owner_email: String,
+    pub status: String,
+    pub created_at: i64,
+    pub deleted_at: Option<i64>,
+}
+
+/// The Operator's Space listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminSpacesResponse {
+    pub spaces: Vec<AdminSpaceView>,
+}
+
+/// One signed-in client as the Account security page lists it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SessionView {
+    pub id: Id,
+    pub kind: String,
+    pub name: String,
+    pub created_at: i64,
+    pub last_seen: i64,
+    pub current: bool,
+}
+
+/// One Account invitation and its one-time link.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct CreatedInvitation {
+    pub url: String,
+    pub invitation: HostInvitation,
+}
+
+/// The Operator's Account invitation listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct InvitationsResponse {
+    pub invitations: Vec<HostInvitation>,
+}
+
+/// One Space invitation and its one-time link, when the answer creates it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct CreatedSpaceInvitation {
+    pub url: String,
+    pub invitation: HostSpaceInvitation,
+}
+
+/// The Owner's Space invitation listing.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct SpaceInvitationsResponse {
+    pub invitations: Vec<HostSpaceInvitationSummary>,
+}
+
+/// The Deployment hosted Provider listing and its billing configuration.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminProvidersResponse {
+    pub config: HostDeploymentConfig,
+    pub providers: Vec<AdminProviderView>,
+}
+
+/// The Deployment hosted Model listing and its billing configuration.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminModelsResponse {
+    pub config: HostDeploymentConfig,
+    pub models: Vec<AdminModelView>,
+}
+
+/// The catalog vendors a Deployment Provider can connect.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminCatalogResponse {
+    pub vendors: Vec<AdminCatalogVendor>,
+}
+
+/// The answer that connects one Deployment hosted Provider.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminProviderCreatedResponse {
+    pub provider: AdminProviderView,
+    pub models: Vec<AdminModelView>,
+}
+
+/// The Models one endpoint listed in a read-only preview.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminPreviewModelsResponse {
+    pub models: Vec<AdminPreviewModelView>,
+}
+
+/// The answer that updates one Deployment hosted Model.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminModelUpdatedResponse {
+    pub model: AdminModelView,
+}
+
+/// The Deployment billing configuration.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct BillingConfigResponse {
+    pub config: HostDeploymentConfig,
+}
+
+/// The answer that accepts an Account invitation.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AcceptInvitationResponse {
+    pub account: HostAccount,
+    pub consumed: bool,
+}
+
+/// One registration that completed a Space invitation.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct SpaceInvitationComplete {
+    pub account: HostAccount,
+    pub url: String,
+}
+
+/// A handoff URL the Space page follows.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct UrlResponse {
+    pub url: String,
+}
+
+/// The QR link a desktop hands to a phone.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ConnectPairResponse {
+    /// The one-time nonce riding in the link.
+    pub nonce: String,
+    /// The external URL the phone opens.
+    pub connect_url: String,
+    /// How long the nonce stays usable.
+    pub expires_in: u64,
+}
+
+/// The state of one desktop pairing nonce.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ConnectPairState {
+    /// `idle`, `waiting`, `approved`, `denied`, or `expired`.
+    pub state: String,
+    /// The code the phone displays, while a request waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub code: Option<String>,
+    /// The phone's derived client name, while a request waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client: Option<String>,
+    /// The request's remaining lifetime.
+    pub expires_in: u64,
+}
+
+/// One phone's request to connect.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct BrowserConnectStart {
+    /// The desktop nonce the scan carried, when it carried one.
+    #[serde(default)]
+    pub pair: Option<String>,
+}
+
+/// The answer that starts one browser connection.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct BrowserConnectStarted {
+    /// The poll identifier.
+    pub device: String,
+    /// The normalized code the phone shows.
+    pub code: String,
+    /// How long the request stays open.
+    pub expires_in: u64,
+    /// How often the phone should poll, in seconds.
+    pub interval: u64,
+}
+
+/// What one phone poll answers.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct BrowserConnectPolled {
+    /// `pending`, `approved`, or `denied`.
+    pub status: String,
+    /// The Account that approved, once it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account: Option<HostAccount>,
+}

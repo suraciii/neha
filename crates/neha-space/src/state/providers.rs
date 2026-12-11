@@ -10,18 +10,6 @@ use neha::record::{ProviderAdded, ProviderKeyReplaced, ProviderModelsUpdated, Pr
 
 use super::*;
 
-/// The thinking levels a record written before `off` existed knows.
-///
-/// Such a record accepts only these five; replaying it must never add `off`,
-/// which that record never named.
-pub(crate) const LEGACY_THINKING_LEVELS: [neha::surface::ThinkingLevel; 5] = [
-    neha::surface::ThinkingLevel::Minimal,
-    neha::surface::ThinkingLevel::Low,
-    neha::surface::ThinkingLevel::Medium,
-    neha::surface::ThinkingLevel::High,
-    neha::surface::ThinkingLevel::Max,
-];
-
 /// Returns the accepted-level list an older reader expects.
 ///
 /// Such a reader knows the five levels before `off` and reads an empty list as

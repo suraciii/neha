@@ -3105,7 +3105,7 @@ impl DeploymentRuntime {
             None => crate::config::private_endpoints_override_from_env()
                 .map_err(|error| HostingError::Message(error.to_string()))?,
         };
-        let env_registration_mode = crate::config::RegistrationMode::from_env()
+        let env_registration_mode = crate::config::registration_mode_from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
         let env_default_space_quota = crate::config::default_space_quota_from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?

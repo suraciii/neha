@@ -13,9 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use neha::id::Id;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use thiserror::Error;
-use ts_rs::TS;
 
 use crate::home::Home;
 use crate::kek;
@@ -102,49 +101,17 @@ impl DeploymentMode {
 /// The address one deployment gives its only Space when it hosts one.
 pub const DEFAULT_SPACE_ADDRESS: &str = "default";
 
-/// Who may register a new Account on a Deployment.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-#[serde(rename_all = "snake_case")]
-pub enum RegistrationMode {
-    /// Accounts are admitted only through invitations.
-    #[default]
-    InviteOnly,
-    /// Anyone may create an Account without an invitation.
-    Open,
-}
+pub use neha_host_api::RegistrationMode;
 
-impl RegistrationMode {
-    /// Parses a registration mode from its wire or configuration spelling.
-    pub fn parse(value: &str) -> Result<Self, ConfigError> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "invite_only" | "invite-only" => Ok(Self::InviteOnly),
-            "open" => Ok(Self::Open),
-            _ => Err(ConfigError::Invalid(
-                "NEHA_REGISTRATION_MODE must be \"invite_only\" or \"open\"".to_owned(),
-            )),
-        }
-    }
-
-    /// Reads `NEHA_REGISTRATION_MODE`; an unset value defaults to `invite_only`.
-    pub fn from_env() -> Result<Self, ConfigError> {
-        let Some(value) = std::env::var_os("NEHA_REGISTRATION_MODE") else {
-            return Ok(Self::default());
-        };
-        let value = value.to_str().ok_or_else(|| {
-            ConfigError::Invalid("NEHA_REGISTRATION_MODE is not UTF-8".to_owned())
-        })?;
-        Self::parse(value)
-    }
-
-    /// Returns the canonical wire spelling.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::InviteOnly => "invite_only",
-            Self::Open => "open",
-        }
-    }
+/// Reads `NEHA_REGISTRATION_MODE`; an unset value defaults to `invite_only`.
+pub fn registration_mode_from_env() -> Result<RegistrationMode, ConfigError> {
+    let Some(value) = std::env::var_os("NEHA_REGISTRATION_MODE") else {
+        return Ok(RegistrationMode::default());
+    };
+    let value = value
+        .to_str()
+        .ok_or_else(|| ConfigError::Invalid("NEHA_REGISTRATION_MODE is not UTF-8".to_owned()))?;
+    RegistrationMode::parse(value).map_err(|message| ConfigError::Invalid(message.to_owned()))
 }
 
 /// Reads the optional `NEHA_DEFAULT_SPACE_QUOTA` environment default for open registration.

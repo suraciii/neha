@@ -713,7 +713,7 @@ draining_reason?: string | null,
  * Whether its owner may grant it folders and name a run's directory.
  *
  * A real Computer declares this in its channel greeting; the projection
- * keeps the broad default and [`crate::commands`] overlays what the
+ * keeps the broad default and command handlers overlay what the
  * machine said.
  */
 supports_grants: boolean, 

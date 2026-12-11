@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use super::SqliteHostStore;
-use crate::hosting::store::{HostDeploymentConfig, HostError, SCHEMA_VERSION};
+use crate::hosting::store::{
+    HostDeploymentConfig, HostDeploymentConfigExt as _, HostError, SCHEMA_VERSION,
+};
 
 #[tokio::test]
 async fn a_v1_database_gains_account_status_and_invitations() {

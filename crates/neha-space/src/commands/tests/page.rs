@@ -228,10 +228,8 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
 
     // Departure preview and Page reads use the Hot ACL, not Hot Page bodies.
     assert!(space.plane.state.read().unwrap().pages.is_empty());
-    let impact = crate::commands::plane::DepartureImpact::for_state(
-        &space.plane.state.read().unwrap(),
-        owner,
-    );
+    let impact =
+        crate::space_backend::departure_impact_for_state(&space.plane.state.read().unwrap(), owner);
     assert_eq!(impact.private_pages_deleted, 1);
     assert_eq!(impact.shared_pages_to_archive, 0);
     assert!(

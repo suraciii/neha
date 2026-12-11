@@ -25,9 +25,8 @@ use futures_util::StreamExt as _;
 use futures_util::future::join_all;
 use neha::time::Timestamp;
 use reqwest::Url;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use ts_rs::TS;
 
 use crate::net::{EgressResolver, destination_is_allowed};
 
@@ -656,45 +655,7 @@ fn cached_document(
     document.map(|document| (document, fetched_at_wall))
 }
 
-/// One configured package index, as a browse page states it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "surface.ts")]
-pub struct PackageIndexView {
-    /// The configured base URL, or the built-in official directory's URI.
-    pub url: String,
-    /// `"ready"` when the index was read, `"unavailable"` otherwise.
-    pub state: String,
-    /// Why the index is unavailable, when it is.
-    pub error: Option<String>,
-    /// When the index was fetched, when it was read.
-    pub fetched_at: Option<Timestamp>,
-}
-
-/// One package an index offers, as a browse page states it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "surface.ts")]
-pub struct IndexEntryView {
-    /// The position of the index in [`PackageBrowseView::indexes`].
-    pub index: usize,
-    /// The package's name in the index.
-    pub name: String,
-    /// The version the index declares.
-    pub version: Option<String>,
-    /// What the package is, clipped to what a page shows.
-    pub description: Option<String>,
-    /// The shelf the index files it under.
-    pub category: Option<String>,
-    /// The search words the index gives it.
-    pub keywords: Vec<String>,
-    /// Whether the Space holds a package under the same name.
-    pub installed: bool,
-    /// The icon as a data URL for a built-in package; remote entries have none.
-    pub icon: Option<String>,
-    /// The installed package's version under the same name, when it names one.
-    pub installed_version: Option<String>,
-    /// Whether the same source identity offers a parseable newer SemVer version.
-    pub update_available: bool,
-}
+pub use neha_space_api::plugins::{IndexEntryView, PackageBrowseView, PackageIndexView};
 
 /// What the Space holds under one package name, for Browse's derived fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -709,21 +670,6 @@ pub struct InstalledPackage {
     pub source: String,
     /// The exact index, repository, or directory identity its record names.
     pub source_identity: Option<String>,
-}
-
-/// The built-in directory and configured indexes, with the packages they offer.
-///
-/// When enabled, the built-in directory comes first, followed by the configured
-/// indexes in their configured order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "surface.ts")]
-pub struct PackageBrowseView {
-    /// One entry per available directory or configured index, built-in first.
-    pub indexes: Vec<PackageIndexView>,
-    /// The packages of the directories that answered, in the same order.
-    pub packages: Vec<IndexEntryView>,
-    /// Whether some package the indexes offer is not in `packages`.
-    pub truncated: bool,
 }
 
 /// Reads every configured index and assembles one browse page.
