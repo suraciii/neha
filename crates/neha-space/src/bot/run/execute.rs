@@ -404,6 +404,14 @@ pub(crate) async fn finish_recovered_final(
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
     }
+    // A Board Task waits for the Subagents its bound Run spawned. The answer
+    // is decided once, here, because only the delivery queue can see both the
+    // active child Runs and the finished children still awaiting delivery.
+    let subagents_pending = if succeeded {
+        super::queue::subagents_pending(store, state, run.id).await?
+    } else {
+        false
+    };
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,
@@ -417,6 +425,7 @@ pub(crate) async fn finish_recovered_final(
         usage,
         (!succeeded).then(|| "the Model returned an empty reply".to_owned()),
         Some(tainted),
+        subagents_pending,
     ));
     let confirmation = serde_json::json!({
         "run": run.id,
@@ -554,8 +563,23 @@ pub(crate) async fn finish_completion(
     let (text, silent) =
         settle_completion(state, pending.run, pending.allow_silent, text, succeeded)?;
     let silent = silent || pending.subagent.is_some();
-    let (drafts, result) =
-        completion_drafts(state, pending, text, usage, succeeded, silent, tainted)?;
+    // A Board Task waits for the Subagents its bound Run spawned; only the
+    // natural end of the Run decides that once, and the end record carries it.
+    let subagents_pending = if succeeded {
+        super::queue::subagents_pending(store, state, pending.run).await?
+    } else {
+        false
+    };
+    let (drafts, result) = completion_drafts(
+        state,
+        pending,
+        text,
+        usage,
+        succeeded,
+        silent,
+        tainted,
+        subagents_pending,
+    )?;
     let completion = append(
         store,
         Id::new(),
@@ -618,6 +642,7 @@ fn settle_completion(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn completion_drafts(
     state: crate::state::StateRef<'_>,
     pending: &PendingRun,
@@ -626,6 +651,7 @@ fn completion_drafts(
     succeeded: bool,
     silent: bool,
     tainted: Option<bool>,
+    subagents_pending: bool,
 ) -> Result<(Vec<EventDraft>, Value), ApiError> {
     let usage = state
         .read()
@@ -662,6 +688,7 @@ fn completion_drafts(
         usage,
         (!succeeded).then(|| text.clone()),
         tainted,
+        subagents_pending,
     ));
     let result = json!({
         "run": pending.run,

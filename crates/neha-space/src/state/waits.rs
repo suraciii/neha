@@ -897,8 +897,10 @@ pub(crate) fn run_is_attended(state: &State, run: &RunView) -> bool {
 /// Single authoritative expiry policy deciding whether a Run's requests expire.
 ///
 /// - `RunOrigin::BoardTask` never expires (a blocked Task waits indefinitely).
-/// - `RunOrigin::StandingWork`, `Subagent`, and `SubagentDelivery` are always
-///   unattended and carry the Space's unattended expiry deadline.
+/// - `Subagent` and `SubagentDelivery` Runs of a live Board Task Thread never
+///   expire: the Task's request waits for a person like the Task itself.
+/// - `RunOrigin::StandingWork`, and Subagent Runs outside a Board Task Thread,
+///   are unattended and carry the Space's unattended expiry deadline.
 /// - `RunOrigin::User` expires only when its initiating Message was not written
 ///   by a User (for example, a Bot handoff).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -915,8 +917,13 @@ impl WaitExpiryPolicy {
     pub(crate) fn for_run(state: &State, run: &RunView) -> Self {
         match run.origin {
             RunOrigin::BoardTask => Self::NoExpiry,
-            RunOrigin::StandingWork | RunOrigin::Subagent | RunOrigin::SubagentDelivery => {
-                Self::Unattended
+            RunOrigin::StandingWork => Self::Unattended,
+            RunOrigin::Subagent | RunOrigin::SubagentDelivery => {
+                if board_task_thread(state, run) {
+                    Self::NoExpiry
+                } else {
+                    Self::Unattended
+                }
             }
             RunOrigin::User => {
                 if run_is_attended(state, run) {
@@ -939,6 +946,23 @@ impl WaitExpiryPolicy {
             }
         }
     }
+}
+
+/// Whether a Run works a Thread a Board Task still owns.
+///
+/// A finished or canceled Task no longer protects its Thread: a request left
+/// there is an ordinary unattended request and expires like one.
+fn board_task_thread(state: &State, run: &RunView) -> bool {
+    state
+        .task_for_thread(run.chat, state.run_thread(run))
+        .is_some_and(|task| {
+            !matches!(
+                task.state,
+                neha::record::TaskState::Completed
+                    | neha::record::TaskState::Failed
+                    | neha::record::TaskState::Canceled
+            )
+        })
 }
 
 /// Why one account may not answer a takeover request, when it may not.
@@ -1544,6 +1568,42 @@ mod tests {
             RunOrigin::Subagent,
             RunOrigin::SubagentDelivery,
         ] {
+            assert_eq!(
+                WaitExpiryPolicy::for_run(&state, &make(origin, user_msg)),
+                WaitExpiryPolicy::Unattended
+            );
+        }
+
+        // A Subagent of a live Board Task Thread waits like the Task: the Task
+        // answered by a person has no unattended expiry.
+        let task = Id::new();
+        state.tasks.insert(
+            task,
+            crate::state::TaskView {
+                task,
+                group: chat,
+                root_message: user_msg,
+                thread: user_msg,
+                owner: user,
+                assignee: Some(bot),
+                tags: Vec::new(),
+                needs: Vec::new(),
+                state: neha::record::TaskState::Claimed,
+                active_run: Some(Id::new()),
+                claimed_by: Some(bot),
+                created: Timestamp::UNIX_EPOCH,
+                changed_seq: Seq::ZERO,
+            },
+        );
+        for origin in [RunOrigin::Subagent, RunOrigin::SubagentDelivery] {
+            assert_eq!(
+                WaitExpiryPolicy::for_run(&state, &make(origin, user_msg)),
+                WaitExpiryPolicy::NoExpiry
+            );
+        }
+        // Once the Task is done, the same Thread is an ordinary unattended one.
+        state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Completed;
+        for origin in [RunOrigin::Subagent, RunOrigin::SubagentDelivery] {
             assert_eq!(
                 WaitExpiryPolicy::for_run(&state, &make(origin, user_msg)),
                 WaitExpiryPolicy::Unattended

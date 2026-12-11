@@ -360,55 +360,68 @@ async fn stop_target(
 ///
 /// The caller holds the Bot's gate from this read through the append that
 /// records these drafts, so the Run's own loop cannot write between them.
-pub(crate) fn stop_end_events(
-    context: &CommandContext<'_>,
+/// Records one Run's stopped end and the Actions it left unfinished.
+///
+/// This is the one draft builder for ending a Run early, so the Run's own
+/// subtree and the Subagents its Task owns end the same way.
+pub(crate) fn stop_run_drafts(
+    state: &crate::state::State,
     run: &crate::state::RunView,
-) -> Result<(Vec<EventDraft>, Value), ApiError> {
-    let usage = known_usage(context.state, run.id);
-    let mut drafts = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .runs
-            .get(&run.id)
-            .map(|view| {
-                view.actions
-                    .iter()
-                    .filter(|action| !action.finished)
-                    .map(|action| {
-                        EventDraft::new(
-                            EventKind::ActionFinished,
-                            Author::Bot(run.bot),
-                            json!({
-                                "run": run.id,
-                                "step": action.step,
-                                "action": action.id,
-                                "tool": action.tool,
-                                "status": neha::record::ActionStatus::Unknown,
-                                "output": "",
-                                "truncated": false,
-                                "omitted_bytes": 0,
-                                "error": null,
-                            }),
-                        )
-                        .acting(run.acting)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    };
+) -> Vec<EventDraft> {
+    let mut drafts: Vec<EventDraft> = state
+        .runs
+        .get(&run.id)
+        .map(|view| {
+            view.actions
+                .iter()
+                .filter(|action| !action.finished)
+                .map(|action| {
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(run.bot),
+                        json!({
+                            "run": run.id,
+                            "step": action.step,
+                            "action": action.id,
+                            "tool": action.tool,
+                            "status": neha::record::ActionStatus::Unknown,
+                            "output": "",
+                            "truncated": false,
+                            "omitted_bytes": 0,
+                            "error": null,
+                        }),
+                    )
+                    .acting(run.acting)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,
         run.id,
         RunStatus::Cancelled,
         None,
-        usage,
+        state.run_usage(run.id),
         None,
         run.tainted,
+        false,
     ));
+    drafts
+}
+
+pub(crate) fn stop_end_events(
+    context: &CommandContext<'_>,
+    run: &crate::state::RunView,
+) -> Result<(Vec<EventDraft>, Value), ApiError> {
+    let usage = known_usage(context.state, run.id);
+    let drafts = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        stop_run_drafts(&state, run)
+    };
     // A historical command that still settles with its run settles with the
     // stopped outcome, so a client that waits for it reads how the run ended.
     let confirmation = json!({

@@ -226,12 +226,13 @@ async fn replay_record(
             .map(|snapshot| (snapshot.run.id, snapshot.run.status))
             .collect()
     };
+    let held_tasks = held_board_tasks(store, &projected_runs).await?;
     let recorded = {
         let shared = store.shared_state();
         let mut state = shared.write().map_err(|_| {
             ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
         })?;
-        state.reconcile_board_tasks_with(&projected_runs);
+        state.reconcile_board_tasks_with(&projected_runs, &held_tasks);
         state
             .users
             .iter()
@@ -255,6 +256,87 @@ async fn replay_record(
             .hosted_workspaces = workspaces;
     }
     Ok(())
+}
+
+/// Collects the claimed Board Tasks a restart must leave claimed.
+///
+/// A Task whose bound Run ended while a Subagent it spawned was still working,
+/// or still owed a delivery, is not done: the queue's delivery reconciliation
+/// finishes that work after the restart and settles the Task then. The
+/// reconciliation that follows this check reads Run statuses only, so the
+/// Subagent question is answered here, where the projection is reachable.
+async fn held_board_tasks(
+    store: &ProjectedStore,
+    projected_runs: &HashMap<Id, crate::state::RunStatus>,
+) -> Result<std::collections::HashSet<Id>, ServerError> {
+    let tasks = {
+        let shared = store.shared_state();
+        let state = shared.read().map_err(|_| {
+            ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+        })?;
+        state
+            .tasks
+            .values()
+            .filter(|task| task.state == neha::record::TaskState::Claimed)
+            .filter_map(|task| {
+                task.active_run
+                    .map(|run| (task.task, task.group, task.thread, task.claimed_by, run))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut held = std::collections::HashSet::new();
+    for (task, group, thread, claimed_by, run) in tasks {
+        let status = {
+            let shared = store.shared_state();
+            let state = shared.read().map_err(|_| {
+                ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+            })?;
+            state
+                .runs
+                .get(&run)
+                .map(|run| run.status)
+                .or_else(|| projected_runs.get(&run).copied())
+        };
+        if status != Some(crate::state::RunStatus::Succeeded) {
+            continue;
+        }
+        let Some(bot) = claimed_by else {
+            continue;
+        };
+        {
+            let shared = store.shared_state();
+            let state = shared.read().map_err(|_| {
+                ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+            })?;
+            if crate::bot::run::queue::active_thread_child(&state, bot, group, thread).is_some() {
+                held.insert(task);
+                continue;
+            }
+        }
+        let pending = store
+            .reader()
+            .pending_deliveries(crate::store::read::PendingDeliveryQuery {
+                bot,
+                chat: Some(group),
+                acting: None,
+                cancelled: false,
+            })
+            .await
+            .map_err(ServerError::Store)?;
+        let waiting = {
+            let shared = store.shared_state();
+            let state = shared.read().map_err(|_| {
+                ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+            })?;
+            pending
+                .iter()
+                .any(|child| !child.delivered && state.run_thread(child) == thread)
+        };
+        if waiting {
+            held.insert(task);
+        }
+    }
+    Ok(held)
 }
 
 /// Builds the process-local Hosted Workspace overlay one start installs.
@@ -2479,6 +2561,7 @@ async fn fail_interrupted(
             usage,
             Some(error.clone()),
             run.tainted,
+            false,
         ),
     ];
     let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);

@@ -17,11 +17,11 @@ use std::sync::Arc;
 
 use neha::id::Id;
 use neha::record::{
-    Author, EventDraft, EventKind, RunStatus, RunWaitReason, TaskState, TaskStateChanged,
+    Author, EventDraft, EventKind, RunOrigin, RunStatus, RunWaitReason, TaskState, TaskStateChanged,
 };
 use serde_json::Value;
 
-use crate::state::SharedState;
+use crate::state::{RunView, SharedState, State, TaskView};
 use crate::store::{CommitReactor, Store, StoreError};
 
 /// Returns the Space's Board commit reactor for [`crate::store::ProjectedStore`].
@@ -68,13 +68,11 @@ pub(crate) async fn derive_task_transitions(
             | EventKind::VaultRequested => {
                 if let Some(run_id) = parse_id(&draft.data, "run")
                     && !finished_runs.contains(&run_id)
-                    && let Some(task_draft) = single_task_draft(
+                    && let Some(task_draft) = block_task_draft(
                         store,
                         state,
                         run_id,
-                        None,
                         draft.acting,
-                        TaskState::Blocked,
                         &mut transitioned_tasks,
                     )
                     .await?
@@ -94,13 +92,11 @@ pub(crate) async fn derive_task_transitions(
                 if is_takeover_wait
                     && let Some(run_id) = parse_id(&draft.data, "run")
                     && !finished_runs.contains(&run_id)
-                    && let Some(task_draft) = single_task_draft(
+                    && let Some(task_draft) = block_task_draft(
                         store,
                         state,
                         run_id,
-                        None,
                         draft.acting,
-                        TaskState::Blocked,
                         &mut transitioned_tasks,
                     )
                     .await?
@@ -119,13 +115,12 @@ pub(crate) async fn derive_task_transitions(
                         .get(&run_id)
                         .is_some_and(|run| run.quiet);
                     if !quiet
-                        && let Some(task_draft) = single_task_draft(
+                        && let Some(task_draft) = resume_task_draft(
                             store,
                             state,
                             run_id,
                             None,
                             draft.acting,
-                            TaskState::Claimed,
                             &mut transitioned_tasks,
                         )
                         .await?
@@ -137,13 +132,12 @@ pub(crate) async fn derive_task_transitions(
             EventKind::QuestionDecided | EventKind::RunResumed => {
                 if let Some(run_id) = parse_id(&draft.data, "run")
                     && !finished_runs.contains(&run_id)
-                    && let Some(task_draft) = single_task_draft(
+                    && let Some(task_draft) = resume_task_draft(
                         store,
                         state,
                         run_id,
                         None,
                         draft.acting,
-                        TaskState::Claimed,
                         &mut transitioned_tasks,
                     )
                     .await?
@@ -166,13 +160,12 @@ pub(crate) async fn derive_task_transitions(
                     };
                     if let Some((run_id, bot, acting)) = resolved
                         && !finished_runs.contains(&run_id)
-                        && let Some(task_draft) = single_task_draft(
+                        && let Some(task_draft) = resume_task_draft(
                             store,
                             state,
                             run_id,
                             Some((bot, acting)),
                             draft.acting,
-                            TaskState::Claimed,
                             &mut transitioned_tasks,
                         )
                         .await?
@@ -190,15 +183,26 @@ pub(crate) async fn derive_task_transitions(
                 {
                     match status {
                         RunStatus::Succeeded => {
-                            let derived = completion_task_drafts(
-                                store,
-                                state,
-                                run_id,
-                                draft.acting,
-                                &mut transitioned_tasks,
-                            )
-                            .await?;
-                            enriched.extend(derived);
+                            // A Run that still owns active or undelivered
+                            // Subagents leaves its Task claimed and bound: the
+                            // deliveries settle it once the last child result
+                            // has reached the parent.
+                            let subagents_pending = draft
+                                .data
+                                .get("subagents_pending")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            if !subagents_pending {
+                                let derived = completion_task_drafts(
+                                    store,
+                                    state,
+                                    run_id,
+                                    draft.acting,
+                                    &mut transitioned_tasks,
+                                )
+                                .await?;
+                                enriched.extend(derived);
+                            }
                         }
                         RunStatus::Failed => {
                             if let Some(task_draft) = single_task_draft(
@@ -234,6 +238,18 @@ pub(crate) async fn derive_task_transitions(
                     }
                 }
             }
+            EventKind::RunStarted => {
+                // A delivery Run queued while its parent was still waiting
+                // starts after the parent ended; it takes the Task binding
+                // over then, in the same transaction that records its start,
+                // so its own end can settle the Task.
+                if let Some(run_id) = parse_id(&draft.data, "run")
+                    && let Some(task_draft) =
+                        delivery_rebind_draft(state, run_id, &mut transitioned_tasks)?
+                {
+                    enriched.push(task_draft);
+                }
+            }
             _ => {}
         }
         enriched.push(draft);
@@ -254,6 +270,7 @@ fn may_affect_task(draft: &EventDraft) -> bool {
             | EventKind::VaultSaved
             | EventKind::RunResumed
             | EventKind::RunFinished
+            | EventKind::RunStarted
     )
 }
 
@@ -316,6 +333,12 @@ async fn single_task_draft(
     if !transitions {
         return Ok(None);
     }
+    // Resolving one request returns the Task to claimed only when the Thread
+    // has no other request pending: a parent Run and its Subagents share one
+    // Task, so any one of them still waiting keeps the Task blocked.
+    if target == TaskState::Claimed && thread_waits(&state, task, run_id) {
+        return Ok(None);
+    }
     let Some((bot, acting)) = resolve_actor(&state, run_id, fallback_actor, task, draft_acting)
     else {
         return Ok(None);
@@ -331,6 +354,211 @@ async fn single_task_draft(
     })
     .map_err(|error| StoreError::Corrupt(error.to_string()))?;
     transitioned_tasks.insert(task.task);
+    Ok(Some(
+        EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(acting),
+    ))
+}
+
+/// Blocks the Task a child Run's request belongs to.
+///
+/// A Subagent is not a Task's `active_run`, so the projection index cannot find
+/// its Task: the Thread it works names the Task instead.
+async fn block_task_draft(
+    store: &Store,
+    state: &SharedState,
+    run_id: Id,
+    draft_acting: Option<Id>,
+    transitioned_tasks: &mut HashSet<Id>,
+) -> Result<Option<EventDraft>, StoreError> {
+    if let Some(draft) = single_task_draft(
+        store,
+        state,
+        run_id,
+        None,
+        draft_acting,
+        TaskState::Blocked,
+        transitioned_tasks,
+    )
+    .await?
+    {
+        return Ok(Some(draft));
+    }
+    child_task_draft(
+        state,
+        run_id,
+        draft_acting,
+        TaskState::Blocked,
+        transitioned_tasks,
+    )
+}
+
+/// Returns the Task a resolved request releases to claimed.
+///
+/// The parent Run is found through the Task binding; a child Subagent through
+/// the Thread it works.
+async fn resume_task_draft(
+    store: &Store,
+    state: &SharedState,
+    run_id: Id,
+    fallback_actor: Option<(Id, Id)>,
+    draft_acting: Option<Id>,
+    transitioned_tasks: &mut HashSet<Id>,
+) -> Result<Option<EventDraft>, StoreError> {
+    if let Some(draft) = single_task_draft(
+        store,
+        state,
+        run_id,
+        fallback_actor,
+        draft_acting,
+        TaskState::Claimed,
+        transitioned_tasks,
+    )
+    .await?
+    {
+        return Ok(Some(draft));
+    }
+    child_task_draft(
+        state,
+        run_id,
+        draft_acting,
+        TaskState::Claimed,
+        transitioned_tasks,
+    )
+}
+
+/// Builds the Task transition a child Run's lifecycle implies.
+///
+/// The Task keeps its binding: a child blocks and releases the parent's claim,
+/// it never becomes the Task's `active_run`. Its request also cannot move a
+/// Task whose Thread still waits on another Run.
+fn child_task_draft(
+    state: &SharedState,
+    run_id: Id,
+    draft_acting: Option<Id>,
+    target: TaskState,
+    transitioned_tasks: &mut HashSet<Id>,
+) -> Result<Option<EventDraft>, StoreError> {
+    let state = state
+        .read()
+        .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+    let Some(run) = state.runs.get(&run_id) else {
+        return Ok(None);
+    };
+    if run.subagent.is_none() {
+        return Ok(None);
+    }
+    let Some(task) = child_task(&state, run) else {
+        return Ok(None);
+    };
+    let transitions = matches!(
+        (task.state, target),
+        (TaskState::Claimed, TaskState::Blocked) | (TaskState::Blocked, TaskState::Claimed)
+    );
+    if !transitions || transitioned_tasks.contains(&task.task) {
+        return Ok(None);
+    }
+    if target == TaskState::Claimed && thread_waits(&state, task, run_id) {
+        return Ok(None);
+    }
+    let (task_id, active_run, claimed_by, owner) =
+        (task.task, task.active_run, task.claimed_by, task.owner);
+    let Some(bot) = claimed_by else {
+        return Ok(None);
+    };
+    let acting = draft_acting.unwrap_or(owner);
+    transitioned_tasks.insert(task_id);
+    let data = serde_json::to_value(TaskStateChanged {
+        task: task_id,
+        state: target,
+        run: active_run,
+        bot: Some(bot),
+        by: owner,
+        reason: None,
+    })
+    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    Ok(Some(
+        EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(acting),
+    ))
+}
+
+/// Returns the Task a child Run works, when the child's Bot is its claimant.
+fn child_task<'a>(state: &'a State, run: &RunView) -> Option<&'a TaskView> {
+    let task = state.task_for_thread(run.chat, state.run_thread(run))?;
+    (task.claimed_by == Some(run.bot)).then_some(task)
+}
+
+/// Whether a Task Thread still waits for an answer other than `except`.
+fn thread_waits(state: &State, task: &TaskView, except: Id) -> bool {
+    state.runs.values().any(|run| {
+        run.id != except
+            && run.status == RunStatus::Waiting
+            && run.chat == task.group
+            && state.run_thread(run) == task.thread
+    })
+}
+
+/// Rebinds a Task to the Subagent delivery Run that takes its settlement over.
+///
+/// The delivery Run is queued once its parent ends, but it can wait in the
+/// queue behind a parent that was only waiting when the child finished. When it
+/// starts after that parent is terminal, the Task would otherwise keep a bound
+/// Run that can never settle it, so the start moves the binding.
+fn delivery_rebind_draft(
+    state: &SharedState,
+    run_id: Id,
+    transitioned_tasks: &mut HashSet<Id>,
+) -> Result<Option<EventDraft>, StoreError> {
+    let (task_id, bot, owner, acting) = {
+        let state = state
+            .read()
+            .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+        let Some(run) = state.runs.get(&run_id) else {
+            return Ok(None);
+        };
+        if run.origin != RunOrigin::SubagentDelivery {
+            return Ok(None);
+        }
+        let Some(task) = child_task(&state, run) else {
+            return Ok(None);
+        };
+        let bound_terminal = task.active_run.is_none_or(|bound| {
+            state
+                .runs
+                .get(&bound)
+                .is_none_or(|bound| bound.status.is_terminal())
+        });
+        if task.state != TaskState::Claimed
+            || task.active_run == Some(run_id)
+            || !bound_terminal
+            || transitioned_tasks.contains(&task.task)
+        {
+            return Ok(None);
+        }
+        let acting = state.runs.get(&run_id).map_or(task.owner, |run| run.acting);
+        (task.task, run.bot, task.owner, acting)
+    };
+    task_binding_draft(task_id, run_id, bot, owner, acting, transitioned_tasks)
+}
+
+/// Writes the `claimed` binding of one Task to one delivery Run.
+fn task_binding_draft(
+    task: Id,
+    run: Id,
+    bot: Id,
+    owner: Id,
+    acting: Id,
+    transitioned_tasks: &mut HashSet<Id>,
+) -> Result<Option<EventDraft>, StoreError> {
+    transitioned_tasks.insert(task);
+    let data = serde_json::to_value(TaskStateChanged {
+        task,
+        state: TaskState::Claimed,
+        run: Some(run),
+        bot: Some(bot),
+        by: owner,
+        reason: None,
+    })
+    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
     Ok(Some(
         EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(acting),
     ))
@@ -434,9 +662,58 @@ mod tests {
         store: Arc<ProjectedStore>,
         owner: Id,
         bot: Id,
+        group: Id,
+        root: Id,
         task: Id,
         dependent: Id,
         run: Id,
+    }
+
+    impl Fixture {
+        /// Queues and starts one Subagent Run of the fixture's parent Run.
+        async fn queue_child(&self, child: Id, subagent: Id) {
+            let command = Id::new();
+            self.store
+                .append(AppendRequest::new(
+                    Id::new(),
+                    "queue-child",
+                    vec![
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(self.bot),
+                            json!({
+                                "run": child,
+                                "chat": self.group,
+                                "bot": self.bot,
+                                "command": command,
+                                "message": self.root,
+                                "settles_command": false,
+                                "allow_silent": true,
+                                "origin": "subagent",
+                                "subagent": subagent,
+                                "subagent_title": "Child",
+                                "subagent_parent": self.run,
+                                "input": "do it",
+                            }),
+                        )
+                        .acting(self.owner),
+                        EventDraft::new(
+                            EventKind::RunStarted,
+                            Author::Bot(self.bot),
+                            json!({
+                                "run": child,
+                                "chat": self.group,
+                                "bot": self.bot,
+                                "command": command,
+                                "message": self.root,
+                            }),
+                        )
+                        .acting(self.owner),
+                    ],
+                ))
+                .await
+                .unwrap();
+        }
     }
 
     async fn setup_claimed_task() -> Fixture {
@@ -607,6 +884,8 @@ mod tests {
             store,
             owner,
             bot,
+            group,
+            root: root_a,
             task,
             dependent,
             run,
@@ -859,5 +1138,328 @@ mod tests {
             fx2.store.shared_state().read().unwrap().tasks[&fx2.task].state,
             TaskState::Canceled
         );
+    }
+
+    /// Runs the reactor over `drafts` without committing them.
+    async fn derive(fx: &Fixture, drafts: Vec<EventDraft>) -> Vec<EventDraft> {
+        derive_task_transitions(fx.store.as_ref(), &fx.store.shared_state(), drafts)
+            .await
+            .unwrap()
+    }
+
+    fn task(fx: &Fixture) -> crate::state::TaskView {
+        fx.store.shared_state().read().unwrap().tasks[&fx.task].clone()
+    }
+
+    /// Queues and starts one delivery Run of the fixture's Bot.
+    async fn queue_delivery(fx: &Fixture, run: Id) {
+        fx.store
+            .append(AppendRequest::new(
+                Id::new(),
+                "queue-delivery",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(fx.bot),
+                        json!({
+                            "run": run,
+                            "chat": fx.group,
+                            "bot": fx.bot,
+                            "command": run,
+                            "message": fx.root,
+                            "settles_command": false,
+                            "allow_silent": true,
+                            "origin": "subagent_delivery",
+                        }),
+                    )
+                    .acting(fx.owner),
+                ],
+            ))
+            .await
+            .unwrap();
+    }
+
+    /// Ends the fixture's parent Run with Subagents still pending.
+    async fn finish_parent_with_pending_subagents(fx: &Fixture) -> Vec<neha::record::Event> {
+        fx.store
+            .append(AppendRequest::new(
+                Id::new(),
+                "finish-pending",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(fx.bot),
+                        json!({
+                            "run": fx.run,
+                            "status": RunStatus::Succeeded,
+                            "reply": null,
+                            "usage": neha::usage::Usage::default(),
+                            "error": null,
+                            "subagents_pending": true,
+                        }),
+                    )
+                    .acting(fx.owner),
+                ],
+            ))
+            .await
+            .unwrap()
+            .events
+    }
+
+    #[tokio::test]
+    async fn a_parent_that_still_owns_subagents_leaves_the_task_claimed() {
+        let fx = setup_claimed_task().await;
+        let events = finish_parent_with_pending_subagents(&fx).await;
+
+        assert_eq!(events.len(), 1, "the reactor settles nothing");
+        assert_eq!(events[0].kind, EventKind::RunFinished);
+        let task = task(&fx);
+        assert_eq!(task.state, TaskState::Claimed);
+        assert_eq!(task.active_run, Some(fx.run));
+        assert_eq!(
+            fx.store.shared_state().read().unwrap().tasks[&fx.dependent].state,
+            TaskState::Waiting,
+            "a dependent of an unsettled Task cannot start"
+        );
+
+        // The end record carries the answer, so a cold replay reaches the same
+        // claimed Task without a delivery queue to ask.
+        let mut replayed = crate::state::State::default();
+        fx.store.replay(&mut replayed).await.unwrap();
+        assert_eq!(replayed.tasks[&fx.task].state, TaskState::Claimed);
+        assert_eq!(replayed.tasks[&fx.task].active_run, Some(fx.run));
+    }
+
+    #[tokio::test]
+    async fn a_delivery_run_takes_the_binding_and_settles_the_task() {
+        let fx = setup_claimed_task().await;
+        finish_parent_with_pending_subagents(&fx).await;
+        let delivery = Id::new();
+        queue_delivery(&fx, delivery).await;
+
+        // The delivery was queued while its parent was still waiting: its
+        // start moves the binding, in the same transaction as the start.
+        let derived = derive(
+            &fx,
+            vec![
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(fx.bot),
+                    json!({
+                        "run": delivery,
+                        "chat": fx.group,
+                        "bot": fx.bot,
+                        "command": delivery,
+                        "message": fx.root,
+                    }),
+                )
+                .acting(fx.owner),
+            ],
+        )
+        .await;
+        let binding = derived
+            .iter()
+            .find(|draft| draft.kind == EventKind::TaskStateChanged)
+            .expect("the delivery Run start rebinds the Task")
+            .clone();
+        assert_eq!(binding.data["state"], json!("claimed"));
+        assert_eq!(binding.data["run"], json!(delivery));
+        assert_eq!(binding.data["bot"], json!(fx.bot));
+
+        let started = derived
+            .into_iter()
+            .find(|draft| draft.kind == EventKind::RunStarted)
+            .expect("the Run start is still recorded");
+        fx.store
+            .append(AppendRequest::new(
+                Id::new(),
+                "delivery-start",
+                vec![binding.clone(), started],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(task(&fx).active_run, Some(delivery));
+
+        // The delivery delivered the last child, so its end settles the Task.
+        let events = fx
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "delivery-finish",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(fx.bot),
+                        json!({
+                            "run": delivery,
+                            "status": RunStatus::Succeeded,
+                            "reply": null,
+                            "usage": neha::usage::Usage::default(),
+                            "error": null,
+                            "subagents_pending": false,
+                        }),
+                    )
+                    .acting(fx.owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        let task_events: Vec<&str> = events
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::TaskStateChanged)
+            .filter_map(|event| event.data["state"].as_str())
+            .collect();
+        assert_eq!(task_events, vec!["completed", "ready"]);
+        {
+            let state = fx.store.shared_state();
+            let state = state.read().unwrap();
+            assert_eq!(state.tasks[&fx.task].state, TaskState::Completed);
+            assert_eq!(state.tasks[&fx.task].active_run, None);
+            assert_eq!(state.tasks[&fx.dependent].state, TaskState::Ready);
+        }
+
+        let mut replayed = crate::state::State::default();
+        fx.store.replay(&mut replayed).await.unwrap();
+        assert_eq!(replayed.tasks[&fx.task].state, TaskState::Completed);
+        assert_eq!(replayed.tasks[&fx.dependent].state, TaskState::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_child_approval_blocks_the_task_without_taking_its_binding() {
+        let fx = setup_claimed_task().await;
+        let child = Id::new();
+        fx.queue_child(child, Id::new()).await;
+
+        let derived = derive(
+            &fx,
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(fx.bot),
+                    json!({"run": child}),
+                )
+                .acting(fx.owner),
+            ],
+        )
+        .await;
+        let blocked = derived
+            .iter()
+            .find(|draft| draft.kind == EventKind::TaskStateChanged)
+            .expect("a child Approval blocks its Board Task");
+        assert_eq!(blocked.data["state"], json!("blocked"));
+        assert_eq!(
+            blocked.data["run"],
+            json!(fx.run),
+            "the child is never the Task's binding"
+        );
+        assert_eq!(blocked.data["bot"], json!(fx.bot));
+        assert_eq!(blocked.data["task"], json!(fx.task));
+    }
+
+    #[tokio::test]
+    async fn a_child_resume_reclaims_only_after_every_thread_request_is_answered() {
+        let fx = setup_claimed_task().await;
+        let child_a = Id::new();
+        let child_b = Id::new();
+        fx.queue_child(child_a, Id::new()).await;
+        fx.queue_child(child_b, Id::new()).await;
+
+        // The Task is blocked, and child A and the parent Run both wait.
+        fx.store
+            .append(AppendRequest::new(
+                Id::new(),
+                "block-and-wait",
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::Bot(fx.bot),
+                        serde_json::to_value(TaskStateChanged {
+                            task: fx.task,
+                            state: TaskState::Blocked,
+                            run: Some(fx.run),
+                            bot: Some(fx.bot),
+                            by: fx.owner,
+                            reason: None,
+                        })
+                        .unwrap(),
+                    )
+                    .acting(fx.owner),
+                    EventDraft::new(
+                        EventKind::RunWaiting,
+                        Author::Bot(fx.bot),
+                        json!({"run": child_a, "reason": RunWaitReason::Control, "text": null}),
+                    )
+                    .acting(fx.owner),
+                    EventDraft::new(
+                        EventKind::RunWaiting,
+                        Author::Bot(fx.bot),
+                        json!({"run": fx.run, "reason": RunWaitReason::Control, "text": null}),
+                    )
+                    .acting(fx.owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(task(&fx).state, TaskState::Blocked);
+
+        // Answering the child leaves the parent's request pending.
+        let decided = derive(
+            &fx,
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(fx.owner),
+                    json!({"run": child_a, "approval": Id::new(), "allow": true}),
+                )
+                .acting(fx.owner),
+            ],
+        )
+        .await;
+        assert!(
+            !decided
+                .iter()
+                .any(|draft| draft.kind == EventKind::TaskStateChanged),
+            "the Task stays blocked while the parent Run still waits"
+        );
+
+        // The child resumes, and answering the parent releases the Task.
+        fx.store
+            .append(AppendRequest::new(
+                Id::new(),
+                "child-resume",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunResumed,
+                        Author::Bot(fx.bot),
+                        json!({
+                            "run": child_a,
+                            "reason": RunResumeReason::Control,
+                            "instruction": "resumed",
+                        }),
+                    )
+                    .acting(fx.owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        let decided = derive(
+            &fx,
+            vec![
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(fx.owner),
+                    json!({"run": fx.run, "approval": Id::new(), "allow": true}),
+                )
+                .acting(fx.owner),
+            ],
+        )
+        .await;
+        let claimed = decided
+            .iter()
+            .find(|draft| draft.kind == EventKind::TaskStateChanged)
+            .expect("the last answered request reclaims the Task");
+        assert_eq!(claimed.data["state"], json!("claimed"));
+        assert_eq!(claimed.data["run"], json!(fx.run));
     }
 }

@@ -85,6 +85,7 @@ pub(crate) fn finish_run(
     usage: neha::usage::Usage,
     error: Option<String>,
     tainted: Option<bool>,
+    subagents_pending: bool,
 ) -> EventDraft {
     let data = RunFinished {
         run,
@@ -93,6 +94,7 @@ pub(crate) fn finish_run(
         usage: Some(usage),
         error,
         tainted,
+        subagents_pending,
     };
     EventDraft::new(
         EventKind::RunFinished,
@@ -4827,6 +4829,7 @@ mod tests {
             usage,
             None,
             None,
+            false,
         );
 
         assert_eq!(draft.kind, EventKind::RunFinished);
