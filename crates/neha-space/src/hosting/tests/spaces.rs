@@ -2808,6 +2808,8 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
                     online: false,
                     workspace: format!("workspaces/{computer}"),
                     name: "Worker".to_owned(),
+                    home_bots: Vec::new(),
+                    granted_bots: Vec::new(),
                     sharing: neha::record::ComputerSharing::Exclusive,
                     space: true,
                     screen: false,

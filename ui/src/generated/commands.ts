@@ -5,7 +5,7 @@ import type { FileSummary, MessageSendResult, PackageBrowseView, PackageView, Pa
 import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from "./usage";
 import type { PathStyle } from "./folder";
 import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind } from "./record";
-import type { ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
+import type { ApprovalAudienceView, BotUsage, BotView, ChatView, ComputerAccess, ComputerView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
@@ -485,6 +485,21 @@ grants: Array<string>,
  */
 read_grants: Array<string>, 
 /**
+ * The file access its owner granted on each Computer it may use.
+ *
+ * The Home Computer's entry mirrors the three fields above. A Bot that
+ * may use only its Home Computer has one entry, and a reader written
+ * before this map existed reads the top-level fields.
+ */
+computer_access: { [key in string]: ComputerAccess }, 
+/**
+ * The Computers a Computer Grant lets this Bot use beside its Home.
+ *
+ * The projection leaves it empty; a command fills it for the Bot's owner,
+ * because a non-owner must never learn the owner's other machines.
+ */
+granted_computers?: Array<string>, 
+/**
  * Its thinking level; absent uses the Space's default.
  */
 thinking: ThinkingLevel | null, 
@@ -621,6 +636,21 @@ grants: Array<string>,
  */
 read_grants: Array<string>, 
 /**
+ * The file access its owner granted on each Computer it may use.
+ *
+ * The Home Computer's entry mirrors the three fields above. A Bot that
+ * may use only its Home Computer has one entry, and a reader written
+ * before this map existed reads the top-level fields.
+ */
+computer_access: { [key in string]: ComputerAccess }, 
+/**
+ * The Computers a Computer Grant lets this Bot use beside its Home.
+ *
+ * The projection leaves it empty; a command fills it for the Bot's owner,
+ * because a non-owner must never learn the owner's other machines.
+ */
+granted_computers?: Array<string>, 
+/**
  * Its thinking level; absent uses the Space's default.
  */
 thinking: ThinkingLevel | null, 
@@ -752,6 +782,21 @@ grants: Array<string>,
  * Extra folders outside its Workspace it may read but not write.
  */
 read_grants: Array<string>, 
+/**
+ * The file access its owner granted on each Computer it may use.
+ *
+ * The Home Computer's entry mirrors the three fields above. A Bot that
+ * may use only its Home Computer has one entry, and a reader written
+ * before this map existed reads the top-level fields.
+ */
+computer_access: { [key in string]: ComputerAccess }, 
+/**
+ * The Computers a Computer Grant lets this Bot use beside its Home.
+ *
+ * The projection leaves it empty; a command fills it for the Bot's owner,
+ * because a non-owner must never learn the owner's other machines.
+ */
+granted_computers?: Array<string>, 
 /**
  * Its thinking level; absent uses the Space's default.
  */
@@ -1003,6 +1048,23 @@ export type ComputerDeleteResult = {
 computer: string, 
 /**
  * Its owner.
+ */
+owner: string, };
+
+/**
+ * One Computer Grant and the Computer it now covers.
+ */
+export type ComputerGrantResult = { 
+/**
+ * The Computer as its owner reads it, with its Bot roster.
+ */
+computer: ComputerView, 
+/**
+ * The Bot the grant names.
+ */
+bot: string, 
+/**
+ * The Computer's owner, which a replayed command reads.
  */
 owner: string, };
 
@@ -2608,6 +2670,13 @@ screen: boolean,
  */
 app_computer?: string, 
 /**
+ * The Computer whose actions this rule covers.
+ *
+ * Absent covers the Bot's Home Computer only, so a rule written before a
+ * Bot could use a second Computer never reaches a granted one.
+ */
+computer?: string | null, 
+/**
  * The cursor of `rule.added`.
  */
 seq: string, };
@@ -3719,6 +3788,8 @@ export type CommandResultMap = {
   computer_rename: ComputerView;
   computer_reset: ComputerResetResult;
   computer_revoke: ComputerView;
+  computer_grant_add: ComputerGrantResult;
+  computer_grant_remove: ComputerGrantResult;
   computer_capabilities: ComputerCapability;
   computer_wake: ComputerMachineResult;
   computer_stop: ComputerMachineResult;

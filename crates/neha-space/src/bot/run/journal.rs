@@ -4507,6 +4507,7 @@ mod tests {
                 grants: Vec::new(),
                 read_grants: Vec::new(),
                 cwd_writable: false,
+                computers: Vec::new(),
             },
             cards: Arc::new(Mutex::new(std::collections::HashMap::new())),
             attempted: Arc::new(AtomicBool::new(false)),
