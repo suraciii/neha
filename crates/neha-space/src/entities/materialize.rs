@@ -896,6 +896,24 @@ fn collect_set_entities(
             output.delete(EntityKindName::LocalRun, run.to_string(), *seq);
         }
     }
+    for ((computer, bot), inserted, seq) in &delta.computer_grants.changes {
+        let id = tuple_json(&[
+            serde_json::to_value(computer).expect("id serializes"),
+            serde_json::to_value(bot).expect("id serializes"),
+        ]);
+        if *inserted {
+            output.upsert(
+                &EntityPayload::ComputerGrant(ComputerGrantDto {
+                    computer: *computer,
+                    bot: *bot,
+                }),
+                id,
+                *seq,
+            )?;
+        } else {
+            output.delete(EntityKindName::ComputerGrant, id, *seq);
+        }
+    }
     for (run, change) in &delta.run_denied_calls.changes {
         match change {
             Change::Upsert(touch) => output.upsert(
@@ -922,15 +940,22 @@ fn collect_set_entities(
             output.delete(EntityKindName::ScreenRun, run.to_string(), *seq);
         }
     }
-    for (run, inserted, seq) in &delta.app_control_runs.changes {
+    for ((run, computer), inserted, seq) in &delta.app_control_runs.changes {
+        let id = tuple_json(&[
+            serde_json::to_value(run).expect("id serializes"),
+            serde_json::to_value(computer).expect("id serializes"),
+        ]);
         if *inserted {
             output.upsert(
-                &EntityPayload::AppControlRun(RunIdDto { run: *run }),
-                run.to_string(),
+                &EntityPayload::AppControlRun(RunComputerDto {
+                    run: *run,
+                    computer: *computer,
+                }),
+                id,
                 *seq,
             )?;
         } else {
-            output.delete(EntityKindName::AppControlRun, run.to_string(), *seq);
+            output.delete(EntityKindName::AppControlRun, id, *seq);
         }
     }
     Ok(())

@@ -28,10 +28,12 @@ pub const PROTOCOL_VERSION: u16 = 29;
 /// It names the oldest reader whose decoder accepts everything this build
 /// sends. A release advances it when it removes a field, changes one's
 /// meaning, or adds a closed-enum value an earlier reader cannot decode;
-/// version 28 added such values, so this build serves `28..=28`. The window
-/// widens in a later release once the previous reader is proven to read the
-/// current payloads. An additive server-to-client field does not move it.
-pub const MIN_PROTOCOL_VERSION: u16 = 28;
+/// version 29 added the closed `ComputerGrantAdded`/`Removed` event kinds and
+/// the `CrossComputerPivot` approval reason, so this build serves `29..=29`.
+/// The window widens in a later release once the previous reader is proven to
+/// read the current payloads. An additive server-to-client field does not move
+/// it.
+pub const MIN_PROTOCOL_VERSION: u16 = 29;
 
 /// Whether `version` falls inside the inclusive protocol window `min..=max`.
 ///

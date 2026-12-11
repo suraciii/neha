@@ -234,7 +234,11 @@ impl RedactingRuntime<'_> {
     /// The audit is written before the action runs: a use that cannot be
     /// recorded stops the action, so a credential never runs unaudited. An
     /// action whose selection is empty records nothing.
-    pub(crate) async fn audit_vault_use(&self, entries: &[Id]) -> Result<(), LoopError> {
+    pub(crate) async fn audit_vault_use(
+        &self,
+        entries: &[Id],
+        computer: Id,
+    ) -> Result<(), LoopError> {
         if entries.is_empty() {
             return Ok(());
         }
@@ -248,7 +252,7 @@ impl RedactingRuntime<'_> {
             .map(|entry| {
                 log.bot_draft(
                     EventKind::VaultUsed,
-                    json!({"entry": entry, "bot": self.bot, "computer": self.computer}),
+                    json!({"entry": entry, "bot": self.bot, "computer": computer}),
                 )
             })
             .collect();
@@ -851,6 +855,24 @@ impl RedactingRuntime<'_> {
 }
 
 impl RedactingRuntime<'_> {
+    /// Returns why this Run may no longer act on one granted Computer.
+    ///
+    /// Dispatch calls it immediately before the action leaves, so a Grant
+    /// revoked while a card or a waking Worker waited cannot execute.
+    fn grant_denial(&self, target: Id) -> Option<String> {
+        if target == self.computer {
+            return None;
+        }
+        let state = self.state.read().ok()?;
+        let run = state.runs.get(&self.run)?;
+        let bot = state.bots.get(&run.bot)?;
+        match crate::bot::computer_access::resolve_run_computer_use(&state, run, bot, target) {
+            Ok(crate::bot::computer_access::ComputerUseKind::Granted) => None,
+            Ok(crate::bot::computer_access::ComputerUseKind::Home) => None,
+            Err(error) => Some(error.message().to_owned()),
+        }
+    }
+
     /// Runs one Computer action, binding the target Computer on first use.
     ///
     /// An action that names no Computer runs on the Run's Home Computer, which
@@ -874,28 +896,8 @@ impl RedactingRuntime<'_> {
         // The grant is checked again here, after the answer and before the
         // bytes leave: an owner who revoked it while the card waited must not
         // see the action run.
-        if target != self.computer {
-            let verdict = {
-                let Ok(state) = self.state.read() else {
-                    return neha_computer::ActionResult::failed("the Space state is locked");
-                };
-                let Some(run) = state.runs.get(&self.run) else {
-                    return neha_computer::ActionResult::failed("the run is gone");
-                };
-                let Some(bot) = state.bots.get(&run.bot) else {
-                    return neha_computer::ActionResult::failed("the Bot is gone");
-                };
-                crate::bot::computer_access::resolve_run_computer_use(&state, run, bot, target)
-            };
-            if verdict != Ok(crate::bot::computer_access::ComputerUseKind::Granted) {
-                return neha_computer::ActionResult::failed(
-                    verdict
-                        .err()
-                        .map_or("the Computer is not granted to this Bot", |error| {
-                            error.message()
-                        }),
-                );
-            }
+        if let Some(reason) = self.grant_denial(target) {
+            return neha_computer::ActionResult::failed(reason);
         }
         // The last word on a screen input belongs to the screen's guard: a
         // handoff that landed after the loop's generation check means the
@@ -948,7 +950,7 @@ impl RedactingRuntime<'_> {
         runtime.set_env(selection.environment.clone());
         // A refused call never reaches here, so the audit marks only the
         // actions that actually run.
-        if let Err(error) = self.audit_vault_use(&selection.entries).await {
+        if let Err(error) = self.audit_vault_use(&selection.entries, target).await {
             return neha_computer::ActionResult::failed(format!(
                 "the Vault's use could not be recorded: {error}"
             ));
@@ -959,6 +961,12 @@ impl RedactingRuntime<'_> {
         if let Ok(mut last) = self.last.lock() {
             *last = Some(target);
         }
+        // The final check: everything the action needed to build is ready,
+        // and a revocation that landed while a Worker woke or the Vault was
+        // read still stops it here.
+        if let Some(reason) = self.grant_denial(target) {
+            return neha_computer::ActionResult::failed(reason);
+        }
         let result = runtime.execute_screen(action, screen_generation).await;
 
         self.finalize_result(result, &selection).await
@@ -968,6 +976,12 @@ impl RedactingRuntime<'_> {
     async fn runtime_for(&self, computer: Id) -> Result<Arc<RunRuntime>, String> {
         if computer == self.computer {
             return Ok(Arc::clone(&self.inner));
+        }
+        // A granted Computer is checked again when its runtime is bound: a
+        // skill's script reaches this path after the answer, and the owner may
+        // have revoked the Grant while the card waited.
+        if let Some(reason) = self.grant_denial(computer) {
+            return Err(reason);
         }
         if let Ok(granted) = self.granted.lock()
             && let Some(runtime) = granted.get(&computer)
@@ -1040,7 +1054,7 @@ impl RedactingRuntime<'_> {
         let access = self
             .log
             .as_ref()
-            .map(|log| log.access.scoped(computer))
+            .map(|log| log.access.scoped(self.computer, computer))
             .unwrap_or_default();
         let timeout = self
             .deps
@@ -1184,7 +1198,27 @@ impl RedactingRuntime<'_> {
                 "transfer_file needs two different Computers",
             ));
         }
-        let _ = home;
+        // The destination write fence is checked before any bytes cross: the
+        // channel's write frame carries no folder roots, so the Space must
+        // refuse a path outside the Bot's grants itself.
+        if let Some(log) = self.log.as_ref() {
+            let access = log.access.scoped(home, to);
+            if !access.full_access {
+                let style = log.links().path_style(to);
+                let mut roots = access.grants.clone();
+                if access.cwd_writable && log.cwd.is_some() && to == home {
+                    roots.extend(log.cwd.clone());
+                }
+                if !roots
+                    .iter()
+                    .any(|root| crate::bot::approval::under_root_for(&call.to_path, root, style))
+                {
+                    return Ok(neha_computer::ActionResult::failed(
+                        "the destination path is outside what this Bot may write on that Computer",
+                    ));
+                }
+            }
+        }
         let source = match self.runtime_for(from).await {
             Ok(runtime) => runtime,
             Err(error) => return Ok(neha_computer::ActionResult::failed(error)),
@@ -1326,7 +1360,18 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
         action: Id,
         call: SpaceCall,
     ) -> impl std::future::Future<Output = Result<ActionResult, LoopError>> + Send {
+        self.serve_on(None, action, call)
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn serve_on(
+        &self,
+        computer: Option<Id>,
+        action: Id,
+        call: SpaceCall,
+    ) -> impl std::future::Future<Output = Result<ActionResult, LoopError>> + Send {
         async move {
+            let target = computer.unwrap_or(self.computer);
             match call {
                 SpaceCall::ListComputers => Ok(self.list_computers()),
                 SpaceCall::TransferFile(call) => self.transfer_file(&call).await,
@@ -1538,14 +1583,20 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Ok(selection) => selection,
                         Err(error) => return Ok(ActionResult::failed(error)),
                     };
-                    self.inner.set_env(selection.environment.clone());
-                    if let Err(error) = self.audit_vault_use(&selection.entries).await {
+                    let runtime = match self.runtime_for(target).await {
+                        Ok(runtime) => runtime,
+                        Err(error) => return Ok(ActionResult::failed(error)),
+                    };
+                    runtime.set_env(selection.environment.clone());
+                    if let Err(error) = self.audit_vault_use(&selection.entries, target).await {
                         return Ok(ActionResult::failed(format!(
                             "the Vault's use could not be recorded: {error}"
                         )));
                     }
-                    let result = self
-                        .inner
+                    if let Some(reason) = self.grant_denial(target) {
+                        return Ok(ActionResult::failed(reason));
+                    }
+                    let result = runtime
                         .execute(Action::RunScript {
                             name: identity.name,
                             content,

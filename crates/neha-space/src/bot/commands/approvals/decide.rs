@@ -523,9 +523,18 @@ fn check_lasting_grant(
             .bots
             .get(&view.bot)
             .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
-        if bot.computer != view.computer {
+        // The card may name the Home Computer or any Computer the owner still
+        // grants this Bot; a revoked Grant fails the lasting answer.
+        let uses_target = bot.computer == view.computer
+            || (bot.owner == view.acting
+                && state.has_computer_grant(view.computer, bot.id)
+                && state
+                    .computers
+                    .get(&view.computer)
+                    .is_some_and(|computer| computer.owner == view.acting));
+        if !uses_target {
             return Err(ApiError::invalid_argument(
-                "the Bot moved to another Computer; this approval can only allow this action once",
+                "the Bot no longer uses that Computer; this approval can only allow this action once",
             ));
         }
     }
@@ -745,13 +754,24 @@ fn lasting_consequences(
                 .bots
                 .get(&view.bot)
                 .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
-            grants_with_for(&bot.grants, folder, path_style)?
+            let current = if bot.computer == view.computer {
+                &bot.grants
+            } else {
+                bot.computer_access
+                    .get(&view.computer)
+                    .map_or(&[] as &[String], |access| access.grants.as_slice())
+            };
+            grants_with_for(current, folder, path_style)?
         };
         result["grant"] = json!(folder);
         drafts.push(EventDraft::new(
             EventKind::BotUpdated,
             Author::User(view.acting),
-            json!({"bot": view.bot, "grants": grants}),
+            json!({
+                "bot": view.bot,
+                "computer": view.computer,
+                "grants": grants,
+            }),
         ));
     }
     if let Some(folder) = folders.read {
@@ -766,13 +786,24 @@ fn lasting_consequences(
                 .bots
                 .get(&view.bot)
                 .ok_or_else(|| ApiError::internal("the Bot is gone"))?;
-            grants_with_for(&bot.read_grants, folder, path_style)?
+            let current = if bot.computer == view.computer {
+                &bot.read_grants
+            } else {
+                bot.computer_access
+                    .get(&view.computer)
+                    .map_or(&[] as &[String], |access| access.read_grants.as_slice())
+            };
+            grants_with_for(current, folder, path_style)?
         };
         result["read_grant"] = json!(folder);
         drafts.push(EventDraft::new(
             EventKind::BotUpdated,
             Author::User(view.acting),
-            json!({"bot": view.bot, "read_grants": grants}),
+            json!({
+                "bot": view.bot,
+                "computer": view.computer,
+                "read_grants": grants,
+            }),
         ));
     }
     Ok(drafts)

@@ -23,8 +23,8 @@ use crate::state::{BotUsage, BotView, ModelView, State, primary_bot_offer_comman
 use crate::store::Store;
 
 use crate::commands::{
-    CommandContext, Outcome, append, append_confirming, bots_on, check_thinking_capability,
-    checked_grant, discard_hosted_workspace, effective_space_default_model_id,
+    CommandContext, Outcome, append, append_confirming, check_thinking_capability, checked_grant,
+    computer_users, discard_hosted_workspace, effective_space_default_model_id,
     ensure_space_computer, existing, existing_outcome, fresh_hosted, hosted_workspace, json_error,
     load_deployment_catalog, local_computer, normalized_grants_for, read, recorded_outcome,
     replay_owned, stop_end_events, store_error, viewed_computer, viewed_computer_for,
@@ -385,7 +385,9 @@ pub(crate) async fn bot_create(
                 if view.owner != account.id {
                     return Err(ApiError::not_found("no such Computer"));
                 }
-                if view.sharing == ComputerSharing::Exclusive && bots_on(&state, computer) > 0 {
+                if view.sharing == ComputerSharing::Exclusive
+                    && !computer_users(&state, computer).is_empty()
+                {
                     return Err(ApiError::invalid_argument(
                         "that Computer is exclusive and already has a Bot; make it shared first",
                     ));
@@ -831,7 +833,7 @@ pub(crate) async fn bot_move(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if bots_on(&state, computer) > 0 {
+        if !computer_users(&state, computer).is_empty() {
             return Err(ApiError::invalid_argument(
                 "that Computer is exclusive and already has a Bot; make it shared first",
             ));

@@ -177,8 +177,19 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
     let Some(view) = state.runs.get(&run.id) else {
         return false;
     };
+    // A Home action records no target, so an action without one belongs to the
+    // Run's Home Computer; a record written before Grants existed has no target
+    // on any action and every one of them is the Home Computer's.
+    let home = state
+        .bots
+        .get(&run.bot)
+        .map(|bot| run.computer.unwrap_or(bot.computer));
     view.actions.iter().any(|action| {
-        action.server.is_some() || action.computer.is_some_and(|computer| computer != target)
+        action.server.is_some()
+            || match action.computer {
+                Some(computer) => computer != target,
+                None => home.is_none_or(|home| home != target),
+            }
     })
 }
 

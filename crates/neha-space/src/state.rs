@@ -1283,7 +1283,7 @@ impl AccessView {
     /// A Computer the run recorded no access for falls back to the top-level
     /// fields, which is the whole answer for an older record.
     #[must_use]
-    pub fn access_for(&self, computer: Id) -> neha::record::RunComputerAccess {
+    pub fn access_for(&self, home: Id, computer: Id) -> neha::record::RunComputerAccess {
         if let Some(access) = self
             .computers
             .iter()
@@ -1295,7 +1295,7 @@ impl AccessView {
         // top-level fields: they are the Home Computer's access, never a
         // granted Computer's. A Run whose snapshot lacks this target reaches it
         // with no grants and no full access.
-        if self.computers.is_empty() {
+        if self.computers.is_empty() && computer == home {
             neha::record::RunComputerAccess {
                 computer,
                 full_access: self.full_access,
@@ -1319,8 +1319,8 @@ impl AccessView {
     /// The returned value keeps the top-level shape every older reader knows,
     /// with the fields scoped to `computer` and its entry beside them.
     #[must_use]
-    pub fn scoped(&self, computer: Id) -> Self {
-        let entry = self.access_for(computer);
+    pub fn scoped(&self, home: Id, computer: Id) -> Self {
+        let entry = self.access_for(home, computer);
         Self {
             full_access: entry.full_access,
             grants: entry.grants.clone(),
@@ -2398,8 +2398,11 @@ pub struct State {
     /// covers every later screen action of that run, so the record's decision
     /// is enough and no second card appears.
     pub screen_runs: HashSet<Id>,
-    /// Local application consent within an individual run.
-    pub app_control_runs: HashSet<Id>,
+    /// Local application consent within an individual run, for one Computer.
+    ///
+    /// A consent on one Local Computer never reaches another: the same Run may
+    /// name a second machine later.
+    pub app_control_runs: HashSet<(Id, Id)>,
     /// Local Computer first-use consent within an individual run, when the
     /// machine owner answered in a Group and no lasting rule could be made.
     pub local_runs: HashSet<Id>,

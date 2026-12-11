@@ -803,6 +803,12 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
         json!({"owner":user,"computer":computer}),
         &tuple_json(&[json!(user), json!(computer)])
     );
+    roundtrip!(
+        ComputerGrant,
+        ComputerGrantDto,
+        json!({"computer":computer,"bot":bot}),
+        &tuple_json(&[json!(computer), json!(bot)])
+    );
     roundtrip!(LocalRun, RunIdDto, json!({"run":run}), &run.to_string());
     roundtrip!(
         RunDeniedCalls,
@@ -813,9 +819,9 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
     roundtrip!(ScreenRun, RunIdDto, json!({"run":run}), &run.to_string());
     roundtrip!(
         AppControlRun,
-        RunIdDto,
-        json!({"run":run}),
-        &run.to_string()
+        RunComputerDto,
+        json!({"run":run,"computer":computer}),
+        &tuple_json(&[json!(run), json!(computer)])
     );
     roundtrip!(
         ScreenGeneration,

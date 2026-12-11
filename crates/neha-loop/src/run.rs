@@ -814,6 +814,21 @@ pub trait Runtime: ComputerRuntime {
         call: SpaceCall,
     ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send;
 
+    /// Serves one Space call on the Computer the Space resolved.
+    ///
+    /// A skill's script runs as a Computer action, so the target the answer
+    /// selected must reach it. The default serves on the Run's Home Computer,
+    /// which is right for every runtime that serves one Computer.
+    fn serve_on(
+        &self,
+        computer: Option<neha::id::Id>,
+        action: Id,
+        call: SpaceCall,
+    ) -> impl Future<Output = Result<ActionResult, LoopError>> + Send {
+        let _ = computer;
+        self.serve(action, call)
+    }
+
     /// Runs one Computer action on the Computer the Space resolved.
     ///
     /// The default answers on the Run's Home Computer, which is what every
@@ -1338,7 +1353,9 @@ where
                         // the same runtime slot a plain screenshot uses; the
                         // Model reads it beside the batch's result.
                         let is_screen_act = matches!(&space_call, tools::SpaceCall::ScreenAct(_));
-                        let result = runtime.serve(action, space_call).await?;
+                        let result = runtime
+                            .serve_on(dispatched.computer, action, space_call)
+                            .await?;
                         aside = runtime.standing_aside();
                         if is_screen_act {
                             picture = runtime.take_picture();

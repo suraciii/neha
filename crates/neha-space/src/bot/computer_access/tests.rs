@@ -235,6 +235,13 @@ fn taint_tracks_mcp_and_other_computers() {
     assert!(!tainted_outside_computer(&state, &run, laptop));
 
     let view = state.runs.get_mut(&run.id).unwrap();
+    // A Home action records no target; it must still taint another Computer.
+    view.actions.push(action(None, None));
+    run = view.clone();
+    assert!(tainted_outside_computer(&state, &run, laptop));
+
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
     view.actions.push(action(Some(home), None));
     run = view.clone();
     assert!(tainted_outside_computer(&state, &run, laptop));

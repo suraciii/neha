@@ -613,7 +613,7 @@ pub(crate) trait StateAccess: StateCollections {
         // Every Run-scoped consent and denial record goes with its Run; the
         // manifest bump rebuilds older entities that still hold terminal rows.
         self.remove_screen_run(&run);
-        self.remove_app_control_run(&run);
+        self.retain_app_control_runs(|(run_id, _)| *run_id != run);
         self.remove_local_run(&run);
         self.remove_run_denied_calls(&run);
         self.retain_vault_answers(|(run_id, _, _), _| *run_id != run);
@@ -1536,8 +1536,8 @@ define_state_access! {
     set screen_runs : ScreenRuns, Id {
         insert insert_screen_run; remove remove_screen_run; retain retain_screen_runs;
     };
-    set app_control_runs : AppControlRuns, Id {
-        insert insert_app_control_run; remove remove_app_control_run; retain retain_app_control_runs;
+    set app_control_runs : AppControlRuns, (Id, Id) {
+        insert insert_app_control_run; retain retain_app_control_runs;
     };
     set local_runs : LocalRuns, Id {
         contains local_run_contains; insert insert_local_run; remove remove_local_run;

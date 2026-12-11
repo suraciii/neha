@@ -296,16 +296,83 @@ fn a_run_access_event_scopes_each_computer() {
         .unwrap();
     let access = state.runs[&run].access.as_ref().unwrap();
     assert_eq!(
-        access.access_for(home).grants,
+        access.access_for(home, home).grants,
         vec!["/home/data".to_owned()]
     );
-    assert!(access.access_for(laptop).full_access);
+    assert!(access.access_for(home, laptop).full_access);
     assert_eq!(
-        access.access_for(laptop).read_grants,
+        access.access_for(home, laptop).read_grants,
         vec!["/laptop/read".to_owned()]
     );
     // A Computer the record never named gets no grants.
-    let other = access.access_for(Id::new());
+    let other = access.access_for(home, Id::new());
     assert!(!other.full_access);
     assert!(other.grants.is_empty());
+}
+
+#[test]
+fn an_approval_may_name_a_granted_computer() {
+    let owner = Id::new();
+    let mut state = State::default();
+    let home = create_computer(&mut state, owner, "local", 1);
+    let laptop = create_computer(&mut state, owner, "local", 2);
+    let bot = create_bot(&mut state, owner, home, 3);
+    let chat = state.bots[&bot].chat;
+    state
+        .apply(&event(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            4,
+        ))
+        .unwrap();
+    let run = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            5,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+            6,
+        ))
+        .unwrap();
+    apply_grant(&mut state, owner, laptop, bot, 7).unwrap();
+    let approval = Id::new();
+    let data = super::approval_requested(chat, bot, laptop, owner, run, approval);
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            data,
+            8,
+        ))
+        .unwrap();
+    assert!(
+        state
+            .approvals
+            .iter()
+            .any(|view| view.approval == approval && view.computer == laptop)
+    );
 }

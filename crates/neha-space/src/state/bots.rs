@@ -24,7 +24,10 @@ where
         .computer(&data.computer)
         .ok_or("a Bot is created on an existing Computer")?;
     if computer.sharing == ComputerSharing::Exclusive
-        && state.bots().any(|bot| bot.computer == data.computer)
+        && (state.bots().any(|bot| bot.computer == data.computer)
+            || state
+                .computer_grants_iter()
+                .any(|(granted, _)| *granted == data.computer))
     {
         return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
     }
@@ -79,7 +82,10 @@ pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Resu
         .ok_or("a move goes to an existing Computer")?;
     let occupied = state
         .bots()
-        .any(|bot| bot.computer == data.to && bot.id != data.bot);
+        .any(|bot| bot.computer == data.to && bot.id != data.bot)
+        || state
+            .computer_grants_iter()
+            .any(|(granted, bot)| *granted == data.to && *bot != data.bot);
     let exclusive = target.sharing == ComputerSharing::Exclusive;
     let target_access = state
         .bot(&data.bot)

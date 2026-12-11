@@ -102,7 +102,7 @@ pub(super) fn plan_approval(
     let access = run
         .access
         .as_ref()
-        .map(|access| access.scoped(computer))
+        .map(|access| access.scoped(home, computer))
         .unwrap_or_default();
     let computer_view = state
         .computers
@@ -179,7 +179,7 @@ pub(super) fn plan_approval(
     // lasting rule the answer to that consent wrote. A rule that merely shares
     // a screen tool's name is no consent.
     let app_allowed = app_tool
-        && (state.app_control_runs.contains(&log.run)
+        && (state.app_control_runs.contains(&(log.run, computer))
             || matching.iter().any(|r| {
                 r.computer.or(r.app_computer) == Some(computer) && r.effect == RuleEffect::Allow
             }));
