@@ -1634,3 +1634,148 @@ async fn a_finished_sign_in_records_the_planned_client_source() {
     );
     server_task.abort();
 }
+
+#[tokio::test]
+async fn a_signed_in_confidential_client_refreshes_with_its_own_secret() {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{HeaderMap, header::AUTHORIZATION};
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let app = Router::new().route(
+        "/token",
+        post(move |headers: HeaderMap| {
+            let log = log.clone();
+            async move {
+                log.lock().unwrap().push(
+                    headers
+                        .get(AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned(),
+                );
+                Response::builder()
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "access_token": "refreshed",
+                            "refresh_token": "refresh-2",
+                            "expires_in": 3600,
+                            "token_type": "Bearer",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    space
+        .plane
+        .secrets
+        .store_mcp_oauth_client_secret(
+            server,
+            "space-client",
+            neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+            "space-secret",
+        )
+        .await
+        .unwrap();
+    let mut plan = sign_in_plan();
+    plan.token_endpoint = reqwest::Url::parse(&format!("{base}/token")).unwrap();
+    plan.client_id = "space-client".to_owned();
+    plan.client_secret = Some("space-secret".to_owned());
+    plan.auth_method = neha::record::OAuthTokenAuthMethod::ClientSecretBasic;
+    plan.client_source = crate::secrets::OAuthClientSource::Space;
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: admin.id,
+        server: Some(server),
+        name: None,
+        url,
+        scope: neha::record::McpScope::Space,
+        plan,
+    };
+    let context = space.context();
+    let writes = super::super::SignInWrites {
+        store: context.store,
+        state: context.state,
+        secrets: context.secrets,
+        locks: context.locks,
+        mcp_tools: context.mcp_tools,
+    };
+    super::super::complete_sign_in(
+        writes,
+        &pending,
+        &crate::oauth::OAuthTokenResponse {
+            access_token: "first".to_owned(),
+            refresh_token: Some("refresh-1".to_owned()),
+            expires_in: Some(3600),
+            scope: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .oauth()
+            .unwrap()
+            .client_source,
+        crate::secrets::OAuthClientSource::Space
+    );
+
+    let resolved = super::super::selected_mcp_credential(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
+        space.plane.config.policy.security,
+        server,
+        admin.id,
+    )
+    .await
+    .unwrap();
+    let refreshed = crate::mcp::refresh_after_rejection(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        server,
+        admin.id,
+        space.plane.config.policy.security,
+        &space.plane.config.mcp.oauth_clients,
+        &resolved,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(refreshed.token(), Some("refreshed"));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    use base64::Engine as _;
+    let expected = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("space-client:space-secret")
+    );
+    assert_eq!(
+        seen[0], expected,
+        "the real sign-in envelope refreshes with the Space client's secret"
+    );
+    task.abort();
+    server_task.abort();
+}
