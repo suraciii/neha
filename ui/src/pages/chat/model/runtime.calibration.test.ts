@@ -4,11 +4,13 @@ import { createRecordFeed } from "@/app/model/record";
 import type {
   Account,
   Approval,
+  AttentionListResult,
   Chat,
   Commands,
+  Group,
+  QuestionView,
   RecordEvent,
   SubscriptionHandlers,
-  VaultList,
 } from "@/shared/api";
 import { createChatRuntime } from "./runtime";
 import { emptyChatState } from "./store";
@@ -19,7 +21,7 @@ const chat = {
   bot: "b1",
   bot_usable: false,
   status: "idle",
-  active_run: "r1",
+  active_run: null,
 } as Chat;
 const approval = {
   approval: "a1",
@@ -27,7 +29,38 @@ const approval = {
   chat: "c1",
   run: "r1",
   bot: "b1",
+  acting: "u1",
+  tool: "shell",
+  summary: "run pwd",
+  reason: "rule",
 } as Approval;
+const group = {
+  id: "g1",
+  owner: "u1",
+  name: "Work",
+  created: "2026-01-01T00:00:00.000Z",
+  members: [],
+  status: "waiting",
+  active_runs: [{ run: "gr1", bot: "b2", status: "waiting" }],
+} as Group;
+const question = {
+  question: "q1",
+  message: "m1",
+  run: "r1",
+  chat: "c1",
+  bot: "b1",
+  acting: "u1",
+  step: 1,
+  index: 0,
+  call: "call-0",
+  input: { text: "Which environment?" },
+  decision: null,
+  answer: null,
+  expired: false,
+  closed: false,
+  expires_at: null,
+  seq: "3",
+} as QuestionView;
 
 const disposers: (() => void)[] = [];
 
@@ -47,85 +80,111 @@ function event(kind: RecordEvent["kind"], data: Record<string, unknown>, seq = "
   } as unknown as RecordEvent;
 }
 
-describe("calibration across a sign-out", () => {
+/// Builds one runtime over a fake command surface.
+function runtimeWith(command: ReturnType<typeof vi.fn>) {
+  let handlers = {} as SubscriptionHandlers;
+  const commands = {
+    command,
+    subscribe: vi.fn(async (value: SubscriptionHandlers) => {
+      handlers = value;
+    }),
+    supportsStandingWork: () => true,
+  } as unknown as Commands;
+  const [chatState, setChatState] = createStore(emptyChatState());
+  let value!: ReturnType<typeof createChatRuntime>;
+  let record!: ReturnType<typeof createRecordFeed>;
+  const dispose = createRoot((end) => {
+    value = createChatRuntime({
+      account: () => account,
+      adoptVaultEntries: vi.fn(),
+      chatState,
+      commands,
+      errorText: () => null,
+      isMobile: () => false,
+      providers: () => [],
+      readComputers: async () => [],
+      remember: vi.fn(),
+      screenOf: () => ({ chat: null }),
+      setChatState,
+      setLibraryEvents: vi.fn(),
+      setPeopleEvents: vi.fn(),
+      setProviderEvents: vi.fn(),
+      setComputerEvents: vi.fn(),
+      setTaskEvents: vi.fn(),
+      setView: vi.fn(),
+      settingsOpen: () => false,
+      searchOpen: () => false,
+      updateChat: vi.fn(),
+      updateSettings: vi.fn(),
+      updateShell: vi.fn(),
+      view: () => "chats",
+      record: () => record,
+    });
+    record = createRecordFeed(value.recordHooks);
+    return () => {
+      value.dispose();
+      end();
+    };
+  });
+  disposers.push(dispose);
+  return { value, chatState, setChatState, handlers: () => handlers };
+}
+
+/// The commands every runtime start reads before calibration.
+function baseCommands(name: string) {
+  if (name === "notification_list") return { mutes: [] };
+  if (name === "presence_report") return {};
+  return undefined;
+}
+
+describe("calibration", () => {
   it("does not restore the old account's approvals after the session ends", async () => {
-    let handlers = {} as SubscriptionHandlers;
-    let resolveVault!: (value: VaultList) => void;
-    let vaultAsked!: () => void;
+    let resolveAttention!: (value: AttentionListResult) => void;
+    let attentionAsked!: () => void;
     const asked = new Promise<void>((resolve) => {
-      vaultAsked = resolve;
+      attentionAsked = resolve;
     });
     const command = vi.fn(async (name: string) => {
-      if (name === "notification_list") return { mutes: [] };
-      if (name === "presence_report") return {};
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
       if (name === "chat_list") return [chat];
       if (name === "group_list") return [];
-      if (name === "approval_list") return [approval];
-      if (name === "vault_list") {
-        vaultAsked();
-        return new Promise<VaultList>((resolve) => {
-          resolveVault = resolve;
+      if (name === "attention_list") {
+        attentionAsked();
+        return new Promise<AttentionListResult>((resolve) => {
+          resolveAttention = resolve;
         });
       }
       throw new Error(`unexpected command ${name}`);
     });
-    const commands = {
-      command,
-      subscribe: vi.fn(async (value: SubscriptionHandlers) => {
-        handlers = value;
-      }),
-      supportsStandingWork: () => true,
-    } as unknown as Commands;
-    const [chatState, setChatState] = createStore(emptyChatState());
-    let value!: ReturnType<typeof createChatRuntime>;
-    let record!: ReturnType<typeof createRecordFeed>;
-    const dispose = createRoot((end) => {
-      value = createChatRuntime({
-        account: () => account,
-        adoptVaultEntries: vi.fn(),
-        chatState,
-        commands,
-        errorText: () => null,
-        isMobile: () => false,
-        providers: () => [],
-        readComputers: async () => [],
-        remember: vi.fn(),
-        screenOf: () => ({ chat: null }),
-        setChatState,
-        setLibraryEvents: vi.fn(),
-        setPeopleEvents: vi.fn(),
-        setProviderEvents: vi.fn(),
-        setComputerEvents: vi.fn(),
-        setTaskEvents: vi.fn(),
-        setView: vi.fn(),
-        settingsOpen: () => false,
-        searchOpen: () => false,
-        updateChat: vi.fn(),
-        updateSettings: vi.fn(),
-        updateShell: vi.fn(),
-        view: () => "chats",
-        record: () => record,
-      });
-      record = createRecordFeed(value.recordHooks);
-      return () => {
-        value.dispose();
-        end();
-      };
-    });
-    disposers.push(dispose);
+    const { value, chatState, setChatState, handlers } = runtimeWith(command);
 
     await value.startFollowing();
-    handlers.onSnapshot?.([], "1", false);
+    handlers().onSnapshot?.([], "1", false);
     await asked;
-
-    // The User signs out while the Vault read still waits: session.ts resets the
-    // runtime and then clears the stores.
+    // The User signs out while the attention read is still in flight: the
+    // runtime resets and the stores clear. The answer about the old session
+    // must not put its approvals back.
     value.resetSession();
     setChatState(() => emptyChatState());
-    resolveVault({ entries: [], requests: [] });
-
+    resolveAttention({
+      items: [
+        {
+          kind: "approval",
+          conversation: "c1",
+          conversation_kind: "chat",
+          bot: "b1",
+          run: "r1",
+          id: "a1",
+          created_at: "2026-01-01T00:00:00.000Z",
+          waiting_on: "u1",
+          summary: "run pwd",
+          approval: approval,
+        },
+      ],
+    });
     await vi.waitFor(() => {
-      expect(command).toHaveBeenCalledWith("vault_list", {});
+      expect(command).toHaveBeenCalledWith("attention_list");
     });
     // Yield past every microtask the deferred read's answer releases.
     await new Promise((resolve) => setImmediate(resolve));
@@ -135,5 +194,62 @@ describe("calibration across a sign-out", () => {
     expect(value.focus()).toBeNull();
     // The page still owns the event route after the reset.
     value.handleRecordEvent(event("neha.notification.muted", {}));
+  });
+
+  it("hydrates an open Question and a Group Approval before any Conversation is read", async () => {
+    let asked!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      asked = resolve;
+    });
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        asked();
+        return {
+          items: [
+            {
+              kind: "question",
+              conversation: "c1",
+              conversation_kind: "chat",
+              bot: "b1",
+              run: "r1",
+              id: "q1",
+              created_at: "2026-01-01T00:00:00.000Z",
+              waiting_on: "u1",
+              summary: "Which environment?",
+              question,
+            },
+            {
+              kind: "approval",
+              conversation: "g1",
+              conversation_kind: "group",
+              bot: "b2",
+              run: "gr1",
+              id: "a2",
+              created_at: "2026-01-01T00:00:01.000Z",
+              waiting_on: "u1",
+              summary: "run pwd",
+              approval: { ...approval, approval: "a2", chat: "g1", run: "gr1", bot: "b2" },
+            },
+          ],
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, handlers } = runtimeWith(command);
+
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await reading;
+    await vi.waitFor(() => {
+      expect(value.attentionEntries().map((entry) => entry.kind)).toEqual(["approval", "question"]);
+    });
+    // No Conversation was read: both entries come from the one list, and the
+    // waiting-Bot count names both Bots.
+    expect(value.waitingBots()).toBe(2);
+    expect(value.attentionEntries().map((entry) => entry.bot)).toEqual(["b2", "b1"]);
   });
 });

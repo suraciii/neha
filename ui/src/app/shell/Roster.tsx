@@ -1091,7 +1091,7 @@ export default function Roster(props: RosterProps) {
                   const entry = () => {
                     const known = chat();
                     return known
-                      ? props.attention.find((candidate) => candidate.chat.id === known.id)
+                      ? props.attention.find((candidate) => candidate.conversation?.id === known.id)
                       : undefined;
                   };
                   const state = () => stateOf(chat(), entry());

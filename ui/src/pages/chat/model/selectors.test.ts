@@ -333,16 +333,31 @@ describe("chat selectors", () => {
         setup(
           {
             chats: [chat("h1", { bot: "b1" }), chat("h2", { bot: "b2" })],
+            groups: [group("g1")],
             bots: [bot("b1", "One"), bot("b2", "Two")],
             questions: {
               q1: question("q1"),
               q2: question("q2", { acting: "u2" }),
               q3: question("q3", { closed: true }),
+              // Another member's Group Question counts only when the Space's
+              // authoritative list marked it answerable for this viewer.
+              q4: question("q4", { chat: "g1", acting: "u2", answerable: true }),
+              q5: question("q5", { chat: "g1", acting: "u2" }),
             },
             pending: {
               a1: approval("a1"),
               a2: approval("a2", { chat: "h2", bot: "b2" }),
               a3: approval("a3", { chat: "missing", bot: "b3" }),
+            },
+            groupApprovals: {
+              g1: [
+                {
+                  ...approval("a4", { chat: "g1", bot: "b1" }),
+                  conversation: "g1",
+                  waiting_on: "u2",
+                  can_answer: true,
+                },
+              ],
             },
             requests: {
               v1: request("v1"),
@@ -358,16 +373,42 @@ describe("chat selectors", () => {
         ),
       ({ selectors }) => {
         const entries = selectors.attentionEntries();
-        expect(entries.map(attentionId)).toEqual(["a1", "a2", "q1", "t1", "v1"]);
+        expect(entries.map(attentionId)).toEqual(["a1", "a2", "a3", "a4", "q1", "q4", "t1", "v1"]);
         expect(entries.map((entry) => entry.kind)).toEqual([
           "approval",
           "approval",
+          "approval",
+          "approval",
+          "question",
           "question",
           "takeover",
           "credential",
         ]);
-        expect(entries.map((entry) => entry.botName)).toEqual(["One", "Two", "One", "One", "One"]);
-        // The unplaceable approval has no row, but its Bot still waits.
+        expect(entries.map((entry) => entry.botName)).toEqual([
+          "One",
+          "Two",
+          "Bot",
+          "One",
+          "One",
+          "One",
+          "One",
+          "One",
+        ]);
+        // A Chat Conversation and a Group both place their entries; the
+        // unplaceable approval keeps a null Conversation but its Bot still
+        // waits.
+        expect(entries.map((entry) => entry.conversation?.id ?? null)).toEqual([
+          "h1",
+          "h2",
+          null,
+          "g1",
+          "h1",
+          "g1",
+          "h1",
+          "h1",
+        ]);
+        // The Group's own approval and the other member's answerable Question
+        // count the same as a Chat's.
         expect(selectors.waitingBots()).toBe(3);
       },
     );

@@ -21,7 +21,7 @@ import {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { actionDetail } from "@/shared/lib/toolNames";
-import { isAudienceApproval, isWaitingApproval } from "./approvals";
+import { approvalConversation, isAudienceApproval, isWaitingApproval } from "./approvals";
 import { attentionId } from "./attention";
 import { isRequestAnswered } from "./credentials";
 import { planProgress, type RunStep } from "./runs";
@@ -260,95 +260,124 @@ export function createChatSelectors({
     return isAudienceApproval(another) ? another.waiting_on : (another.acting ?? null);
   };
 
-  // Every approval, credential request, and takeover request that waits for the
-  // User, one entry each. Opening its Chat does not answer it, so a Chat the
-  // User is reading stays listed until its answer is sent; a takeover leaves
-  // when it is answered or the claim takes the screen.
+  // The Chat or Group one waiting request landed in. A request whose
+  // Conversation list has not answered yet keeps a null Conversation but still
+  // counts, because its Bot is behind it.
+  const conversationOf = (id: string | undefined): Chat | Group | null =>
+    id === undefined
+      ? null
+      : (chatState.chats.find((known) => known.id === id) ??
+        chatState.groups.find((known) => known.id === id) ??
+        null);
+  const conversationBot = (conversation: Chat | Group | null): string | null =>
+    conversation !== null && !isGroup(conversation) ? conversation.bot : null;
+  const botNameOf = (bot: string | null): string =>
+    bot === null ? "Bot" : (chatState.bots.find((known) => known.id === bot)?.name ?? "Bot");
+  // The Bot behind one Run: the Chat it works in names it, and a Group names it
+  // in the summary of the Run the Space follows.
+  const runBot = (run: string): string | null => {
+    const chat = chatState.chats.find((known) => known.id === runChatOf(run));
+    if (chat) return chat.bot;
+    for (const group of chatState.groups) {
+      const summary = group.active_runs.find((known) => known.run === run);
+      if (summary) return summary.bot;
+    }
+    return null;
+  };
+
+  // Every Question, Approval, credential request, and takeover request that
+  // waits for the User in a Chat or a Group, one entry each. Opening its
+  // Conversation does not answer it, so a Conversation the User is reading
+  // stays listed until its answer is sent; a takeover leaves when it is
+  // answered or the claim takes the screen.
   const attentionEntries = createMemo<AttentionEntry[]>(() => {
-    const questions: AttentionEntry[] = Object.values(chatState.questions)
-      .filter(
-        (question) =>
-          question.acting === account()?.id &&
-          !question.decision &&
-          !question.expired &&
-          question.closed !== true,
-      )
-      .flatMap((question): AttentionEntry[] => {
-        const chat = chatState.chats.find((known) => known.id === question.chat);
-        if (!chat) return [];
-        return [
-          {
-            kind: "question",
-            question,
-            chat,
-            botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
-            detail: t("chat.waiting.question"),
-          },
-        ];
+    const mine = account()?.id;
+    const entries: AttentionEntry[] = [];
+    const seen = new Set<string>();
+    const push = (entry: AttentionEntry) => {
+      const id = attentionId(entry);
+      if (seen.has(id)) return;
+      seen.add(id);
+      entries.push(entry);
+    };
+    for (const question of Object.values(chatState.questions)) {
+      if (question.decision || question.expired || question.closed === true) continue;
+      // A Chat Question belongs to its acting User. A Group Question belongs to
+      // any member with Post; the Space's attention list marks those.
+      if (question.acting !== mine && question.answerable !== true) continue;
+      const conversation = conversationOf(question.chat);
+      push({
+        kind: "question",
+        question,
+        conversation,
+        bot: question.bot,
+        botName: botNameOf(question.bot),
+        detail: t("chat.waiting.question"),
       });
-    const approvals: AttentionEntry[] = Object.values(chatState.pending)
-      .sort((left, right) => left.approval.localeCompare(right.approval))
-      .flatMap((approval): AttentionEntry[] => {
-        const chat = chatState.chats.find((known) => known.id === approval.chat);
-        if (!chat) return [];
-        return [
-          {
-            kind: "approval",
-            approval,
-            chat,
-            botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
-            detail: actionDetail(approval.tool, approval.summary, Boolean(approval.server)),
-          },
-        ];
+    }
+    for (const approval of Object.values(chatState.pending)) {
+      if (!isWaitingApproval(approval) || approval.expired === true) continue;
+      push({
+        kind: "approval",
+        approval,
+        conversation: conversationOf(approval.chat),
+        bot: approval.bot,
+        botName: botNameOf(approval.bot),
+        detail: actionDetail(approval.tool, approval.summary, Boolean(approval.server)),
       });
-    const requests: AttentionEntry[] = Object.values(chatState.requests)
-      .filter((request) => !isRequestAnswered(request))
-      .flatMap((request): AttentionEntry[] => {
-        const chat = chatState.chats.find((known) => known.id === request.chat);
-        if (!chat) return [];
-        return [
-          {
-            kind: "credential",
-            request,
-            chat,
-            botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
-            detail: request.label,
-          },
-        ];
+    }
+    for (const cards of Object.values(chatState.groupApprovals)) {
+      for (const card of cards) {
+        if (!isWaitingApproval(card) || card.expired === true) continue;
+        // The bounded projection says whether this member may answer; a full
+        // Card is the Acting User's own.
+        if (isAudienceApproval(card) ? card.can_answer !== true : card.acting !== mine) continue;
+        push({
+          kind: "approval",
+          approval: card,
+          conversation: conversationOf(approvalConversation(card)),
+          bot: card.bot ?? null,
+          botName: botNameOf(card.bot ?? null),
+          detail: actionDetail(card.tool, card.summary ?? "", Boolean(card.server)),
+        });
+      }
+    }
+    for (const request of Object.values(chatState.requests)) {
+      if (isRequestAnswered(request)) continue;
+      push({
+        kind: "credential",
+        request,
+        conversation: conversationOf(request.chat),
+        bot: request.bot,
+        botName: botNameOf(request.bot),
+        detail: request.label,
       });
-    // A takeover request in a Chat the User is not reading is still theirs to
-    // answer: the roster names it by the request's identity, so it leaves only
-    // when the User answers or the claim takes the screen. A claim turns the
-    // wait into a wait for control, which is no request to answer.
-    const takeovers: AttentionEntry[] = Object.entries(chatState.waits)
-      .filter(([, wait]) => wait.reason === "takeover" && wait.answer !== "not_now")
-      .sort(([left], [right]) => left.localeCompare(right))
-      .flatMap(([run, wait]) => {
-        const chat = chatState.chats.find((known) => known.id === runChatOf(run));
-        if (!chat) return [];
-        return [
-          {
-            kind: "takeover" as const,
-            run,
-            wait,
-            chat,
-            botName: chatState.bots.find((bot) => bot.id === chat.bot)?.name ?? "Bot",
-            detail: t("attention.takeover.detail"),
-          },
-        ];
+    }
+    // A takeover request is always the acting User's; a claim turns the wait
+    // into a wait for control, which is no request to answer.
+    for (const [run, wait] of Object.entries(chatState.waits)) {
+      if (wait.reason !== "takeover" || wait.answer === "not_now") continue;
+      const conversation = conversationOf(runChatOf(run));
+      const bot = runBot(run) ?? conversationBot(conversation);
+      push({
+        kind: "takeover",
+        run,
+        wait,
+        conversation,
+        bot,
+        botName: botNameOf(bot),
+        detail: t("attention.takeover.detail"),
       });
-    return [...approvals, ...questions, ...requests, ...takeovers].sort((left, right) =>
-      attentionId(left).localeCompare(attentionId(right)),
-    );
+    }
+    return entries.sort((left, right) => attentionId(left).localeCompare(attentionId(right)));
   });
 
   // How many Bots wait on the User: one Bot with an approval and a credential
   // request is one Bot waiting, not two requests. An entry the page cannot
-  // place in a Chat still counts once, because a Bot is behind it.
+  // place in a Conversation still counts once, because a Bot is behind it.
   const waitingBots = createMemo(() => {
     const bots = new Set<string>();
-    for (const entry of attentionEntries()) bots.add(entry.chat.bot);
-    for (const approval of Object.values(chatState.pending)) bots.add(approval.bot);
+    for (const entry of attentionEntries()) if (entry.bot !== null) bots.add(entry.bot);
     return bots.size;
   });
 

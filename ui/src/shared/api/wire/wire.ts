@@ -340,7 +340,14 @@ export type Card = CardData;
 // The Space's projections are generated from Rust; re-export them here.
 export type { BoardView, TaskView };
 
-export type QuestionView = WireQuestionView & { closed?: boolean };
+export type QuestionView = WireQuestionView & {
+  closed?: boolean;
+  // Whether this client's authoritative attention list names the Question, so
+  // a Group member who may answer another User's Question counts it without
+  // deriving the Group's role rule in the browser. A Question event carries it
+  // for its acting User, and calibration sets it for every listed Question.
+  answerable?: boolean;
+};
 
 // Chat and Group are distinct Conversation kinds. The tag is optional because
 // the Chat and Group read commands answer the untagged view shapes.
@@ -471,14 +478,16 @@ export type AttentionEntry =
   | {
       kind: "question";
       question: QuestionView;
-      chat: ChatView;
+      conversation: Chat | Group | null;
+      bot: string | null;
       botName: string;
       detail: string;
     }
   | {
       kind: "approval";
-      approval: Approval;
-      chat: ChatView;
+      approval: GroupApproval;
+      conversation: Chat | Group | null;
+      bot: string | null;
       botName: string;
       // What the approval asks for, in the record's words.
       detail: string;
@@ -486,7 +495,8 @@ export type AttentionEntry =
   | {
       kind: "credential";
       request: VaultRequest;
-      chat: ChatView;
+      conversation: Chat | Group | null;
+      bot: string | null;
       botName: string;
       // What the request asks for, in the User's words.
       detail: string;
@@ -496,7 +506,8 @@ export type AttentionEntry =
       // The Run that stands aside, and the wait that says why.
       run: string;
       wait: RunWaitView;
-      chat: ChatView;
+      conversation: Chat | Group | null;
+      bot: string | null;
       botName: string;
       // What the request needs, in the User's words.
       detail: string;
@@ -626,6 +637,10 @@ export type {
   ApprovalCard,
   ApprovalDecisionResult as Decision,
   ApprovalScopeDisplay,
+  AttentionConversationKind,
+  AttentionItem,
+  AttentionKind,
+  AttentionListResult,
   BotCreateResult,
   BotListEntry,
   BotMoveResult,
