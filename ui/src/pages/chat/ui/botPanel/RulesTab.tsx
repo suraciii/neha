@@ -98,6 +98,15 @@ export default function RulesTab(props: RulesTabProps) {
     const computer = ruleComputerName(rule);
     return computer === null ? tool : `${computer} · ${tool}`;
   };
+  // A new Bot starts with the Home Computer; another Bot's choice never
+  // travels with the page.
+  createEffect(
+    () => props.bot().id,
+    () => {
+      setRuleComputer("");
+    },
+  );
+
   // A Computer that left the Bot is no longer offered, so the add form falls
   // back to the Home Computer rather than sending a Computer it cannot name.
   createEffect(

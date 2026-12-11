@@ -728,6 +728,11 @@ function startControllerDaemon(controller, spaceUrl) {
       noteRemoteAction(controller);
       return;
     }
+    if (phase === "cancelled") {
+      clearRemoteAction(controller);
+      ctx.installMenu();
+      return;
+    }
     const status = localComputerStatus(line);
     if (status) ctx.setControllerStatus(controller, status);
   });

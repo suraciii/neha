@@ -125,6 +125,7 @@ function setup(
   onOpenRun?: (run: string, trigger: HTMLElement) => void,
   onOpenSettingsModels?: () => void,
   known: Computer[] = [],
+  homeComputer: string | null = null,
 ) {
   const calls: Array<{ name: string; args: unknown }> = [];
   const command = vi.fn(async (name: string, args?: object) => {
@@ -149,6 +150,7 @@ function setup(
       run="r1"
       commands={commands}
       computers={known}
+      homeComputer={homeComputer}
       onClose={onClose}
       onOpenRun={onOpenRun}
       onOpenSettingsModels={onOpenSettingsModels}
@@ -273,11 +275,11 @@ describe("RunDetailsView", () => {
         }),
       ],
     });
-    const h = setup(initial, undefined, undefined, undefined, computers);
+    const h = setup(initial, undefined, undefined, undefined, computers, "c1");
     await waitFor(() => expect(h.view.container.querySelector('[data-action="a1"]')).toBeTruthy());
 
     const home = element<HTMLElement>(h.view.container, '[data-action="a1"]');
-    expect(element(home, ".run-details__computer").textContent).toBe("on Default Computer");
+    expect(home.querySelector(".run-details__computer")).toBeNull();
     const local = element<HTMLElement>(h.view.container, '[data-action="a2"]');
     expect(element(local, ".run-details__computer").textContent).toBe("on My MacBook");
     // An MCP call or record operation runs on no Computer, so it claims none.

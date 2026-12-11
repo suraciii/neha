@@ -48,6 +48,9 @@ interface RunDetailsViewProps {
   // the reader it had.
   computers?: Computer[];
   computerNames?: Record<string, string>;
+  // The Bot's Home Computer. Its rows keep the plain tool line; only a granted
+  // machine adds a name.
+  homeComputer?: string | null;
 }
 
 // The name the page knows for a Computer. A full record names it best; a
@@ -912,7 +915,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                       action={action}
                                       actionRun={shown().run.run}
                                       computer={
-                                        action.computer
+                                        action.computer && action.computer !== props.homeComputer
                                           ? computerNameOf(
                                               action.computer,
                                               props.computers,

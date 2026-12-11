@@ -785,6 +785,27 @@ describe("ComputerPanel Computer targets", () => {
     expect(detail?.querySelector(".computer__watch")).toBeNull();
   });
 
+  it("returns to Home when the newest Computer action ran there", () => {
+    const activity = activityAt("p2");
+    activity.actions.push({
+      action: "a2",
+      step: 1,
+      tool: "shell",
+      server: null,
+      status: "running",
+      error: null,
+      image: null,
+      computer: null,
+    } as ToolAction);
+    const panel = view({}, null, grantedBot, {
+      computers: [computer, grantedComputer, otherGrantedComputer],
+      status: "working",
+      activity,
+    });
+    expect(targetPills(panel.container)[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(panel.container.querySelector(".computer__target-detail")).toBeNull();
+  });
+
   it("keeps the reader's pick when the Run moves, and marks the machine it works on", () => {
     const [activity, setActivity] = createSignal<RunActivity | null>(activityAt("p2"));
     const panel = render(() => (

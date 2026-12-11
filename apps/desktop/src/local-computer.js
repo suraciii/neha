@@ -614,7 +614,8 @@ function localComputerActionPhase(line) {
     return null;
   }
   // A daemon that predates the phase field reported only finished actions.
-  return record.phase === "started" ? "started" : "finished";
+  if (record.phase === "started" || record.phase === "cancelled") return record.phase;
+  return "finished";
 }
 
 /** Whether one daemon stderr line records a remote Action. */

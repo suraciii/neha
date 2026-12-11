@@ -2162,10 +2162,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (
       event.kind === "neha.computer.updated" ||
       event.kind === "neha.computer.renamed" ||
-      event.kind === "neha.computer.deleted"
+      event.kind === "neha.computer.deleted" ||
+      event.kind === "neha.computer.grant.added" ||
+      event.kind === "neha.computer.grant.removed"
     ) {
       setComputerEvents((count) => count + 1);
       void refreshComputers();
+      // A Grant also changes the Bot's own view, and the Chat's selector reads
+      // it from there.
+      void refreshBots();
       const opened = pageBotId();
       if (opened) void botPage.reloadPageBot(opened);
       return;
@@ -3282,7 +3287,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Answers every card that still waits, one answer after another: the page
   // sends one decision at a time, and each card takes its own outcome.
   async function allowAllApprovals(cards: Approval[]) {
-    for (const approval of cards) await decideApproval(approval, true, false);
+    for (const approval of cards) {
+      // A cross-Computer pivot is a one-time consent by design; a bulk answer
+      // must not carry it, so its card stays for the User.
+      if (approval.reason !== "cross_computer_pivot") {
+        await decideApproval(approval, true, false);
+      }
+    }
   }
 
   // Applies the state a takeover answer leaves. The answer may have been

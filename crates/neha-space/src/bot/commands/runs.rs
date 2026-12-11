@@ -477,6 +477,8 @@ fn bounded_run(run: &crate::state::RunView) -> Result<Value, ApiError> {
                 "id": action["id"],
                 "step": action["step"],
                 "tool": action["tool"],
+                "computer": action["computer"],
+                "server": action["server"],
                 "status": action["status"],
                 "error": action["error"],
                 "image": action["image"],

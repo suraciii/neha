@@ -1017,6 +1017,57 @@ fn action_span(traceparent: Option<&str>, bot: &str) -> tracing::Span {
     span
 }
 
+/// Reports one Computer action's lifetime to the desktop shell.
+///
+/// A drop without a finish is a cancelled action: the reader drops the action
+/// future when the Space sends Cancel, so the shell must still see the end.
+struct ActionUse {
+    bot: String,
+    finished: bool,
+}
+
+impl ActionUse {
+    fn start(bot: &str) -> Self {
+        tracing::debug!(
+            target: "neha::computer",
+            event = "computer.action",
+            phase = "started",
+            bot_id = %bot,
+            "a Computer action started"
+        );
+        Self {
+            bot: bot.to_owned(),
+            finished: false,
+        }
+    }
+
+    fn finish(mut self) {
+        self.finished = true;
+        tracing::debug!(
+            target: "neha::computer",
+            event = "computer.action",
+            phase = "finished",
+            bot_id = %self.bot,
+            "a Computer action finished"
+        );
+    }
+}
+
+impl Drop for ActionUse {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        tracing::debug!(
+            target: "neha::computer",
+            event = "computer.action",
+            phase = "cancelled",
+            bot_id = %self.bot,
+            "a Computer action was cancelled"
+        );
+    }
+}
+
 /// Answers one frame from the Space.
 pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -> DeviceFrame {
     let FrameContext {
@@ -1063,6 +1114,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             traceparent,
             screen_generation,
         } => {
+            let activity = ActionUse::start(&bot);
             #[cfg(windows)]
             if !worker
                 && let Err(message) =
@@ -1073,7 +1125,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             // A screen action belongs to the daemon, which owns the desktops:
             // it never reaches a Bot's shell runtime.
             if let crate::channel::WireAction::Screen { command } = &action {
-                return super::screen::execute_screen_action(
+                let result = super::screen::execute_screen_action(
                     context,
                     id,
                     &bot,
@@ -1081,6 +1133,8 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                     screen_generation,
                 )
                 .await;
+                activity.finish();
+                return result;
             }
             let runtime = match bot_runtime(
                 &config.workspace,
@@ -1106,15 +1160,6 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             // away, so it can stop the child it owns.
             *current.lock().expect("current action lock") = Some(Arc::clone(&runtime));
             let span = action_span(traceparent.as_deref(), &bot);
-            // The desktop shell names this computer as in use from the start,
-            // not only after the action finishes.
-            tracing::debug!(
-                target: "neha::computer",
-                event = "computer.action",
-                phase = "started",
-                bot_id = %bot,
-                "a Computer action started"
-            );
             let result = {
                 use tracing::Instrument as _;
                 runtime
@@ -1123,16 +1168,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                     .await
             };
             let picture = runtime.take_picture().map(|picture| wire_picture(&picture));
-            span.in_scope(|| {
-                tracing::debug!(
-                    target: "neha::computer",
-                    event = "computer.action",
-                    phase = "finished",
-                    bot_id = %bot,
-                    status = ?result.status,
-                    "a Computer action finished"
-                );
-            });
+            activity.finish();
             *current.lock().expect("current action lock") = None;
             DeviceFrame::Result {
                 id,

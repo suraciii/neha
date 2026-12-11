@@ -488,13 +488,15 @@ test("a remote Action names its Space in the menu and keeps Stop available", asy
     true,
   );
 
-  await publish(spawned.children[0], "computer.disconnected");
-  assert.equal(controllerState(main, ACME, "activity"), undefined);
+  await publishAction(spawned.children[1], computerId("p-studio"), "cancelled", "cancelled");
+  assert.equal(controllerState(main, STUDIO, "activity"), undefined);
   assert.equal(
     vm.runInContext("aggregateComputerStatus()", main.context),
-    "In use by studio.example.com",
+    "In use by acme.example.com",
   );
+  await publish(spawned.children[0], "computer.disconnected");
   await publish(spawned.children[1], "computer.disconnected");
+  assert.equal(controllerState(main, ACME, "activity"), undefined);
   assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Offline");
 });
 

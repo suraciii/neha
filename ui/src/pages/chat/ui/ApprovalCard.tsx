@@ -474,7 +474,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
               >
                 {t("approval.stack.next")}
               </button>
-              <Show when={props.allowAllOffered !== false}>
+              <Show when={props.allowAllOffered !== false && !pivot()}>
                 <button
                   class="btn btn--quiet"
                   type="button"

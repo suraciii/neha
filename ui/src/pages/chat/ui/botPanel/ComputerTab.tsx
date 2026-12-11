@@ -297,7 +297,7 @@ export default function ComputerTab(props: ComputerTabProps) {
       {/* The Computers a Computer Grant lets this Bot use beside its Home. A Bot
           with no grant keeps the panel it always had, so a single-Computer owner
           never meets an empty area. */}
-      <Show when={props.isOwner() && grantedIds().length > 0}>
+      <Show when={props.isOwner() && (grantedIds().length > 0 || candidates().length > 0)}>
         <section class="bot-section" aria-label={t("botGrants.section")}>
           <h2 class="bot-section__title">{t("botGrants.section")}</h2>
           <p class="bot-section__note">{t("botGrants.note")}</p>
@@ -409,7 +409,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                   type="submit"
                   disabled={grantBusy() || grantChoice() === ""}
                 >
-                  {t("common.add")}
+                  {t("botGrants.add.action")}
                 </button>
               </div>
             </form>

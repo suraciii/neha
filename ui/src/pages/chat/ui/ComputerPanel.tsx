@@ -84,11 +84,26 @@ interface PanelTarget {
 // The Computer the followed Run's newest action names. Only a Computer action
 // carries a target; an MCP call or a record operation names none, so the newest
 // action with a target speaks for the Run.
-function latestActionComputer(activity: RunActivity | null): string | null {
+const COMPUTER_TOOL =
+  /^(shell|read_file|write_file|list_files|run_skill_script|screenshot|screen_act|app_)/;
+
+function latestActionComputer(activity: RunActivity | null, home: string | null): string | null {
   if (activity === null) return null;
   for (let index = activity.actions.length - 1; index >= 0; index -= 1) {
-    const target = (activity.actions[index] as { computer?: string | null } | undefined)?.computer;
-    if (typeof target === "string" && target !== "") return target;
+    const action = activity.actions[index] as
+      | { computer?: string | null; server?: string | null; tool?: string }
+      | undefined;
+    if (action === undefined) continue;
+    if (typeof action.computer === "string" && action.computer !== "") return action.computer;
+    // A Computer action with no recorded target ran on Home; it must speak for
+    // the Run instead of letting an older granted action stay selected.
+    if (
+      action.server == null &&
+      typeof action.tool === "string" &&
+      COMPUTER_TOOL.test(action.tool)
+    ) {
+      return home;
+    }
   }
   return null;
 }
@@ -211,7 +226,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // is in flight. No grant means the only target is the Home Computer.
   const actingId = (): string | null => {
     if (!activeWork()) return null;
-    const acting = latestActionComputer(props.activity);
+    const acting = latestActionComputer(props.activity, props.bot?.computer ?? null);
     return acting !== null && targets().some((target) => target.id === acting) ? acting : null;
   };
   // What the panel shows: the reader's pick, else the machine the Run follows,

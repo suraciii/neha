@@ -3,6 +3,7 @@ import type { BotGrantsKey } from "../en/botGrants";
 
 const botGrants: Record<BotGrantsKey, string> = {
   "botGrants.add": "添加计算机",
+  "botGrants.add.action": "添加授权",
   "botGrants.add.choose": "选择一台本地计算机",
   "botGrants.add.failed": "无法授权这台计算机。它可能离线，或只允许一个 Bot 使用。",
   "botGrants.add.none": "没有可添加的本地计算机。请先在设置中配对新计算机。",

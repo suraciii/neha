@@ -1,6 +1,7 @@
 // English copy for the Computer Grant surfaces.
 const botGrants = {
   "botGrants.add": "Add computer",
+  "botGrants.add.action": "Grant access",
   "botGrants.add.choose": "Choose a Local Computer",
   "botGrants.add.failed":
     "The Computer could not be granted. It may be offline, or set to one Bot only.",
