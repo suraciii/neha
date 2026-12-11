@@ -20,7 +20,7 @@ pub(super) struct MigrateDb {
 
 pub(super) async fn run(command: MigrateDb) -> Result<()> {
     let report =
-        neha_space::migrate_database(&command.data, command.dry_run, command.resume).await?;
+        neha_host::migrate_database(&command.data, command.dry_run, command.resume).await?;
     print!("{report}");
     Ok(())
 }

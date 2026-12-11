@@ -188,7 +188,7 @@ async fn reset_password(account: &str, data: Option<&Path>, password_stdin: bool
     let _ = database_url;
     let root = offline_root(data)?;
     ensure_stopped(&root)?;
-    let recovered = neha_space::hosting::recover_password(&root, account, &password)
+    let recovered = neha_host::hosting::recover_password(&root, account, &password)
         .await
         .context("the password could not be reset")?;
     print_password_recovery(&recovered, false);
@@ -206,7 +206,7 @@ async fn reset_authenticator(account: &str, data: Option<&Path>) -> Result<()> {
     let _ = database_url;
     let root = offline_root(data)?;
     ensure_stopped(&root)?;
-    let recovered = neha_space::hosting::recover_authenticator(&root, account)
+    let recovered = neha_host::hosting::recover_authenticator(&root, account)
         .await
         .context("the Authenticator could not be removed")?;
     print_authenticator_recovery(&recovered, false);
@@ -215,7 +215,7 @@ async fn reset_authenticator(account: &str, data: Option<&Path>) -> Result<()> {
 
 #[cfg(feature = "postgres")]
 async fn reset_password_in_postgres(url: &str, account: &str, password: &str) -> Result<()> {
-    let recovered = neha_space::hosting::recover_password_postgres(url, account, password)
+    let recovered = neha_host::hosting::recover_password_postgres(url, account, password)
         .await
         .context("the password could not be reset")?;
     print_password_recovery(&recovered, true);
@@ -224,7 +224,7 @@ async fn reset_password_in_postgres(url: &str, account: &str, password: &str) ->
 
 #[cfg(feature = "postgres")]
 async fn reset_authenticator_in_postgres(url: &str, account: &str) -> Result<()> {
-    let recovered = neha_space::hosting::recover_authenticator_postgres(url, account)
+    let recovered = neha_host::hosting::recover_authenticator_postgres(url, account)
         .await
         .context("the Authenticator could not be removed")?;
     print_authenticator_recovery(&recovered, true);
@@ -301,7 +301,7 @@ fn read_password_stdin() -> Result<String> {
     Ok(password)
 }
 
-fn print_password_recovery(recovered: &neha_space::hosting::RecoveredAccount, postgres: bool) {
+fn print_password_recovery(recovered: &neha_host::hosting::RecoveredAccount, postgres: bool) {
     print_recovery_account("Reset the password for", recovered);
     println!("Every existing Session, Space credential, and sign-in handoff was revoked.");
     if postgres {
@@ -313,7 +313,7 @@ fn print_password_recovery(recovered: &neha_space::hosting::RecoveredAccount, po
     }
 }
 
-fn print_authenticator_recovery(recovered: &neha_space::hosting::RecoveredAccount, postgres: bool) {
+fn print_authenticator_recovery(recovered: &neha_host::hosting::RecoveredAccount, postgres: bool) {
     print_recovery_account("Removed the Authenticator for", recovered);
     if !recovered.recovery.removed_authenticator {
         println!("That Account had no Authenticator to remove.");
@@ -328,7 +328,7 @@ fn print_authenticator_recovery(recovered: &neha_space::hosting::RecoveredAccoun
     }
 }
 
-fn print_recovery_account(prefix: &str, recovered: &neha_space::hosting::RecoveredAccount) {
+fn print_recovery_account(prefix: &str, recovered: &neha_host::hosting::RecoveredAccount) {
     let account = &recovered.account;
     let name = account
         .email
@@ -412,7 +412,7 @@ fn backup(data: &Path, to: &Path, allow_running: bool) -> Result<()> {
         source: source_text.to_owned(),
         files,
         neha_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        host_schema_version: Some(neha_space::hosting::HOST_SCHEMA_VERSION),
+        host_schema_version: Some(neha_host::hosting::HOST_SCHEMA_VERSION),
         space_schema_version: Some(neha_space::SCHEMA_VERSION),
         space_count: Some(count_spaces(&source)?),
         skipped,
@@ -905,7 +905,7 @@ fn extract_snapshot(
 }
 
 async fn invalidate_restored_credentials(root: &Path) -> Result<()> {
-    neha_space::hosting::invalidate_restored_host_credentials(root)
+    neha_host::hosting::invalidate_restored_host_credentials(root)
         .await
         .context("cannot clear the restored Host credentials")?;
     let spaces = root.join("spaces");
@@ -1112,12 +1112,12 @@ fn paths_overlap(left: &Path, right: &Path) -> bool {
 }
 
 fn host_database_relative() -> String {
-    format!("host/{}", neha_space::hosting::HOST_DATABASE_FILE)
+    format!("host/{}", neha_host::hosting::HOST_DATABASE_FILE)
 }
 
 fn host_database_path(root: &Path) -> PathBuf {
     root.join("host")
-        .join(neha_space::hosting::HOST_DATABASE_FILE)
+        .join(neha_host::hosting::HOST_DATABASE_FILE)
 }
 
 fn count_spaces(root: &Path) -> Result<u64> {

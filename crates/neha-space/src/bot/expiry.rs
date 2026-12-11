@@ -46,8 +46,9 @@ static STARTUP_GATE_PAUSES: std::sync::Mutex<
 > = std::sync::Mutex::new(None);
 
 /// Forces the next startup scan to carry one due Bot into the enqueue gate.
-#[cfg(all(test, feature = "test-support"))]
-pub(crate) fn force_startup_expiry_for_test(space: Id, bot: Id) {
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn force_startup_expiry_for_test(space: Id, bot: Id) {
     FORCED_STARTUP_EXPIRIES
         .lock()
         .expect("forced expiry lock")
@@ -58,8 +59,9 @@ pub(crate) fn force_startup_expiry_for_test(space: Id, bot: Id) {
 }
 
 /// Pauses the next startup scan at the enqueue gate for one Space.
-#[cfg(all(test, feature = "test-support"))]
-pub(crate) fn pause_startup_enqueue_for_test(space: Id) -> StartupGatePause {
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn pause_startup_enqueue_for_test(space: Id) -> StartupGatePause {
     let pause = (
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
@@ -88,8 +90,9 @@ static WATCHER_GATE_PAUSES: std::sync::Mutex<
 > = std::sync::Mutex::new(None);
 
 /// Forces the running watcher to carry one Bot into the enqueue gate.
-#[cfg(all(test, feature = "test-support"))]
-pub(crate) fn force_watcher_enqueue_for_test(space: Id, bot: Id) {
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn force_watcher_enqueue_for_test(space: Id, bot: Id) {
     FORCED_WATCHER_ENQUEUES
         .lock()
         .expect("forced watcher enqueue lock")
@@ -100,8 +103,9 @@ pub(crate) fn force_watcher_enqueue_for_test(space: Id, bot: Id) {
 }
 
 /// Pauses the running watcher at its enqueue gate for one Space.
-#[cfg(all(test, feature = "test-support"))]
-pub(crate) fn pause_watcher_enqueue_for_test(space: Id) -> StartupGatePause {
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn pause_watcher_enqueue_for_test(space: Id) -> StartupGatePause {
     let pause = (
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
@@ -115,8 +119,9 @@ pub(crate) fn pause_watcher_enqueue_for_test(space: Id) -> StartupGatePause {
 }
 
 /// Returns the Bots the watcher enqueued for one Space, and clears them.
-#[cfg(all(test, feature = "test-support"))]
-pub(crate) fn watcher_enqueues_for_test(space: Id) -> Vec<Id> {
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn watcher_enqueues_for_test(space: Id) -> Vec<Id> {
     let mut records = WATCHER_ENQUEUES.lock().expect("watcher enqueue record");
     let taken = records
         .iter()
@@ -166,8 +171,9 @@ fn record_watcher_enqueue(space: Option<Id>, bot: Id) {
 }
 
 /// Returns the Bots the startup scan enqueued for one Space, and clears them.
-#[cfg(all(test, feature = "test-support"))]
-pub(crate) fn startup_enqueues_for_test(space: Id) -> Vec<Id> {
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn startup_enqueues_for_test(space: Id) -> Vec<Id> {
     let mut records = STARTUP_ENQUEUES.lock().expect("startup enqueue record");
     let taken = records
         .iter()
@@ -377,7 +383,8 @@ fn next_backoff(current: Duration) -> Duration {
 ///
 /// The returned future resolves only after the first scan has committed its
 /// events, so the listener never serves a Space with an unscanned backlog.
-pub(crate) async fn spawn(
+#[doc(hidden)]
+pub async fn spawn(
     server: Arc<CommandPlane>,
     deps: RunDeps,
     stopping: tokio::sync::broadcast::Receiver<()>,
@@ -389,7 +396,8 @@ pub(crate) async fn spawn(
 ///
 /// The scan re-checks the gate before enqueueing a Bot: an open that a
 /// shutdown refuses must not start a Run pump on an unpublished runtime.
-pub(crate) async fn spawn_with_halt(
+#[doc(hidden)]
+pub async fn spawn_with_halt(
     server: Arc<CommandPlane>,
     deps: RunDeps,
     mut stopping: tokio::sync::broadcast::Receiver<()>,

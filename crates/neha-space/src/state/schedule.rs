@@ -7,8 +7,11 @@
 use neha::record::{RunOrigin, RunStatus, StandingSchedule, StandingTrigger, parse_standing_time};
 use neha::time::{Timestamp, time_zone};
 
+#[cfg(any(feature = "postgres", test))]
+use crate::state::State;
+#[cfg(any(feature = "postgres", test))]
 use crate::state::waits::ExpirableWait;
-use crate::state::{RunView, StandingWorkView, State};
+use crate::state::{RunView, StandingWorkView};
 
 /// A queued Standing Work Run older than 24 hours is treated as stale.
 pub(crate) const STALE_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
@@ -166,7 +169,8 @@ pub(crate) fn next_wakeup_at(state: &State, now: Timestamp) -> Option<Timestamp>
 /// migration has no live scanner, so an already-stale queued Standing Run must
 /// become due immediately instead of disappearing from the wakeup table.
 #[cfg(any(feature = "postgres", test))]
-pub(crate) fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) -> Option<Timestamp> {
+#[doc(hidden)]
+pub fn next_wakeup_at_including_overdue(state: &State, now: Timestamp) -> Option<Timestamp> {
     let mut next = next_wakeup_at(state, now);
     let mut overdue = false;
     for run in state.runs.values() {

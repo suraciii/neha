@@ -161,7 +161,8 @@ pub fn from_env() -> Result<Option<Arc<dyn KekProvider>>, KekError> {
 }
 
 /// Seals one Space master key with its persistent identity as associated data.
-pub(crate) fn seal_master_key(
+#[doc(hidden)]
+pub fn seal_master_key(
     kek: &[u8; KEY_BYTES],
     space_scope: &str,
     master_key: &[u8; KEY_BYTES],
@@ -171,7 +172,8 @@ pub(crate) fn seal_master_key(
 }
 
 /// Opens one Space master key only for the identity that sealed it.
-pub(crate) fn open_master_key(
+#[doc(hidden)]
+pub fn open_master_key(
     kek: &[u8; KEY_BYTES],
     space_scope: &str,
     sealed: &[u8],

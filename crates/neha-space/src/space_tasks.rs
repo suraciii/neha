@@ -1,7 +1,7 @@
 //! The background tasks one running Space owns.
 //!
 //! Both the single-Space [`Running`](crate::Running) path and the Hosted
-//! [`SpaceRuntime`](crate::hosting) path keep their tasks in one set, so a
+//! `SpaceRuntime` path keep their tasks in one set, so a
 //! fatal projection fault cancels them immediately and a normal stop cancels
 //! and joins them before the home is released. The set is shared by clone; the
 //! fatal handler only has to call [`SpaceTasks::abort_all`].
@@ -13,7 +13,8 @@ use tokio::task::{JoinHandle, JoinSet};
 
 /// The background tasks one running Space owns.
 #[derive(Clone, Default)]
-pub(crate) struct SpaceTasks(Arc<Mutex<Inner>>);
+#[doc(hidden)]
+pub struct SpaceTasks(Arc<Mutex<Inner>>);
 
 #[derive(Default)]
 struct Inner {
@@ -25,22 +26,26 @@ struct Inner {
 
 impl SpaceTasks {
     /// Builds an empty set.
-    pub(crate) fn new() -> Self {
+    #[doc(hidden)]
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// Spawns one task into the set.
-    pub(crate) fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
+    #[doc(hidden)]
+    pub fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
         self.0.lock().expect("space tasks").spawned.spawn(future);
     }
 
     /// Adopts an already spawned task, so this set can abort and join it too.
-    pub(crate) fn track(&self, task: JoinHandle<()>) {
+    #[doc(hidden)]
+    pub fn track(&self, task: JoinHandle<()>) {
         self.0.lock().expect("space tasks").tracked.push(task);
     }
 
     /// Cancels every task without waiting.
-    pub(crate) fn abort_all(&self) {
+    #[doc(hidden)]
+    pub fn abort_all(&self) {
         let mut inner = self.0.lock().expect("space tasks");
         inner.spawned.abort_all();
         for task in &inner.tracked {
@@ -49,7 +54,8 @@ impl SpaceTasks {
     }
 
     /// Cancels every task and waits until each one ends.
-    pub(crate) async fn shutdown(&self) {
+    #[doc(hidden)]
+    pub async fn shutdown(&self) {
         let (mut spawned, tracked) = {
             let mut inner = self.0.lock().expect("space tasks");
             (
@@ -67,7 +73,8 @@ impl SpaceTasks {
 
     /// Returns how many tasks are still running.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn running_for_test(&self) -> usize {
+    #[doc(hidden)]
+    pub fn running_for_test(&self) -> usize {
         let mut inner = self.0.lock().expect("space tasks");
         while inner.spawned.try_join_next().is_some() {}
         inner.spawned.len()
@@ -80,7 +87,8 @@ impl SpaceTasks {
 
     /// Waits for every task without aborting them.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn join_for_test(&self) {
+    #[doc(hidden)]
+    pub async fn join_for_test(&self) {
         let (mut spawned, tracked) = {
             let mut inner = self.0.lock().expect("space tasks");
             (

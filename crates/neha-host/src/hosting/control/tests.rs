@@ -1,0 +1,762 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::post;
+use neha::id::Id;
+use serde_json::json;
+use tokio::sync::Notify;
+use uuid::Uuid;
+
+use super::{ControlDelivery, ControlRequest, Owner};
+use crate::hosting::{Config, HostStore, Hosting, Mailer};
+use neha_space::config::Storage;
+use neha_space::postgres::cluster::ClusterNode;
+use neha_space::proxy::ProxyConfig;
+use neha_space::test_support::postgres as pg_test;
+
+struct Fixture {
+    _directory: tempfile::TempDir,
+    hosting: Arc<Hosting>,
+    pool: Arc<sqlx::PgPool>,
+    admin: sqlx::PgPool,
+    control: sqlx::PgPool,
+    account: Id,
+    space: Id,
+}
+
+impl Fixture {
+    async fn open() -> Option<Self> {
+        let url = neha_space::postgres::test_database_url()?;
+        let directory = tempfile::tempdir().unwrap();
+        let store = HostStore::open(directory.path()).await.unwrap();
+        let account = store
+            .create_account(
+                "freeze@example.com",
+                "Frozen",
+                "unused-password-hash",
+                false,
+                1,
+            )
+            .await
+            .unwrap();
+        assert!(
+            store
+                .set_account_status(account.id, "disabled")
+                .await
+                .unwrap()
+        );
+        let mut hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "neha.test".to_owned(),
+                origin: "https://neha.test".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let (pool, schema) = pg_test::test_pool(&url).await.unwrap();
+        let admin = pg_test::test_admin_pool(&url, &schema).await.unwrap();
+        let control = pg_test::control_pool_from(&pool).await.unwrap();
+        crate::hosting::with_control_plane_mut(&mut hosting, |cp| {
+            cp.cluster_pool = Some((*pool).clone());
+            cp.proxy =
+                ProxyConfig::cluster_for_test("control-test-secret", "127.0.0.1/32").unwrap();
+        });
+        Some(Self {
+            _directory: directory,
+            hosting,
+            pool,
+            admin,
+            control,
+            account: account.id,
+            space: Id::new(),
+        })
+    }
+
+    fn account_freeze(&self) -> ControlRequest {
+        ControlRequest::AccountFreeze {
+            space_id: self.space,
+            account_id: self.account,
+        }
+    }
+
+    async fn set_owner(&self, pod: Uuid, address: &str, epoch: i64) {
+        self.set_owner_for(self.space, pod, address, epoch).await;
+    }
+
+    async fn set_owner_for(&self, space: Id, pod: Uuid, address: &str, epoch: i64) {
+        sqlx::query(
+            "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
+             VALUES ($1, $2, now(), false) \
+             ON CONFLICT(pod_id) DO UPDATE SET pod_addr = excluded.pod_addr, \
+             last_heartbeat = now(), draining = false",
+        )
+        .bind(pod)
+        .bind(address)
+        .execute(&*self.pool)
+        .await
+        .unwrap();
+        neha_space::postgres::space_query(
+            space,
+            "INSERT INTO space_leases (owner_pod_id, fencing_token) VALUES (?, ?) \
+             ON CONFLICT(space_id) DO UPDATE SET owner_pod_id = excluded.owner_pod_id, \
+             fencing_token = excluded.fencing_token",
+        )
+        .bind(pod)
+        .bind(epoch)
+        .execute(&*self.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn seed_space(&self, space: Id, address: &str, account: Id) {
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at, deleted_at) \
+             VALUES ($1, $2, $2, $3, 'active', 1, NULL)",
+        )
+        .bind(space.to_string())
+        .bind(address)
+        .bind(account.to_string())
+        .execute(&self.admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO space_members (space_id, account_id, role, created_at, left_at) \
+             VALUES ($1, $2, 'owner', 1, NULL)",
+        )
+        .bind(space.to_string())
+        .bind(account.to_string())
+        .execute(&self.admin)
+        .await
+        .unwrap();
+    }
+
+    async fn add_space_member(&self, space: Id, account: Id) {
+        sqlx::query(
+            "INSERT INTO space_members (space_id, account_id, role, created_at, left_at) \
+             VALUES ($1, $2, 'member', 1, NULL) \
+             ON CONFLICT(space_id, account_id) DO NOTHING",
+        )
+        .bind(space.to_string())
+        .bind(account.to_string())
+        .execute(&self.admin)
+        .await
+        .unwrap();
+    }
+
+    async fn set_cold(&self, epoch: i64) {
+        neha_space::postgres::space_query(
+            self.space,
+            "INSERT INTO space_leases (owner_pod_id, fencing_token) VALUES (NULL, ?) \
+             ON CONFLICT(space_id) DO UPDATE SET owner_pod_id = NULL, \
+             fencing_token = excluded.fencing_token",
+        )
+        .bind(epoch)
+        .execute(&*self.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn expire(&self, pod: Uuid) {
+        sqlx::query("UPDATE cluster_nodes SET last_heartbeat = now() - interval '16 seconds' WHERE pod_id = $1")
+            .bind(pod)
+            .execute(&*self.pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[derive(Clone, Default)]
+struct MockState {
+    calls: Arc<Mutex<Vec<String>>>,
+    bodies: Arc<Mutex<Vec<String>>>,
+    reached: Arc<Notify>,
+    release: Arc<Notify>,
+    block: bool,
+}
+
+struct MockOwner {
+    base: String,
+    state: MockState,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl MockOwner {
+    async fn start(block: bool) -> Self {
+        let state = MockState {
+            block,
+            ..MockState::default()
+        };
+        let app = Router::new()
+            .route(
+                "/internal/spaces/{space}/{action}",
+                post(
+                    |State(state): State<MockState>,
+                     Path((space, action)): Path<(String, String)>,
+                     body: String| async move {
+                        state.bodies.lock().unwrap().push(body.clone());
+                        state
+                            .calls
+                            .lock()
+                            .unwrap()
+                            .push(format!("{space}/{action}"));
+                        state.reached.notify_one();
+                        if state.block {
+                            state.release.notified().await;
+                        }
+                        StatusCode::NO_CONTENT
+                    },
+                ),
+            )
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self { base, state, task }
+    }
+
+    fn authority(&self) -> &str {
+        self.base.strip_prefix("http://").unwrap()
+    }
+}
+
+impl Drop for MockOwner {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::test]
+async fn retry_rediscovers_a_new_owner_after_the_old_pod_dies() {
+    let Some(fixture) = Fixture::open().await else {
+        return;
+    };
+    let owner = MockOwner::start(false).await;
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let old_pod = Uuid::new_v4();
+    let new_pod = Uuid::new_v4();
+    fixture.set_owner(old_pod, &dead.to_string(), 1).await;
+    assert!(
+        fixture
+            .hosting
+            .deliver_control(fixture.account_freeze())
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
+
+    fixture.expire(old_pod).await;
+    fixture.set_owner(new_pod, owner.authority(), 2).await;
+    fixture.hosting.retry_control_round().await.unwrap();
+
+    assert_eq!(owner.state.calls.lock().unwrap().len(), 1);
+    assert!(fixture.hosting.control_retries.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn cold_account_freeze_waits_for_activation() {
+    let Some(fixture) = Fixture::open().await else {
+        return;
+    };
+    let owner = MockOwner::start(false).await;
+    fixture.set_cold(9).await;
+    assert_eq!(
+        fixture
+            .hosting
+            .deliver_control(fixture.account_freeze())
+            .await
+            .unwrap(),
+        ControlDelivery::Cold
+    );
+    assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
+
+    fixture
+        .set_owner(Uuid::new_v4(), owner.authority(), 10)
+        .await;
+    fixture.hosting.retry_control_round().await.unwrap();
+    assert_eq!(owner.state.calls.lock().unwrap().len(), 1);
+    assert!(fixture.hosting.control_retries.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn retry_preserves_controls_enqueued_while_it_waits() {
+    let Some(fixture) = Fixture::open().await else {
+        return;
+    };
+    let owner = MockOwner::start(true).await;
+    fixture
+        .set_owner(Uuid::new_v4(), owner.authority(), 1)
+        .await;
+    let first = ControlRequest::SessionRevoke {
+        space_id: fixture.space,
+        account_id: fixture.account,
+        session_id: Id::new(),
+        stop_work: false,
+    };
+    let second = ControlRequest::SessionRevoke {
+        space_id: fixture.space,
+        account_id: fixture.account,
+        session_id: Id::new(),
+        stop_work: false,
+    };
+    fixture
+        .hosting
+        .enqueue_control(
+            first,
+            Some(Owner::Remote {
+                address: owner.authority().to_owned(),
+            }),
+        )
+        .await;
+    let hosting = Arc::clone(&fixture.hosting);
+    let retry = tokio::spawn(async move { hosting.retry_control_round().await });
+    tokio::time::timeout(Duration::from_secs(5), owner.state.reached.notified())
+        .await
+        .unwrap();
+    fixture.hosting.enqueue_control(second.clone(), None).await;
+    owner.state.release.notify_one();
+    retry.await.unwrap().unwrap();
+    assert!(
+        fixture
+            .hosting
+            .control_retries
+            .lock()
+            .await
+            .iter()
+            .any(|pending| pending.request == second)
+    );
+}
+
+#[tokio::test]
+async fn host_role_without_a_node_still_retries_controls() {
+    let Some(fixture) = Fixture::open().await else {
+        return;
+    };
+    let owner = MockOwner::start(false).await;
+    fixture
+        .set_owner(Uuid::new_v4(), owner.authority(), 1)
+        .await;
+    fixture
+        .hosting
+        .enqueue_control(fixture.account_freeze(), None)
+        .await;
+    fixture.hosting.cluster_round(false).await.unwrap();
+    assert_eq!(owner.state.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn non_cluster_account_freeze_without_a_runtime_is_a_noop() {
+    let Some(mut fixture) = Fixture::open().await else {
+        return;
+    };
+    crate::hosting::with_control_plane_mut(&mut fixture.hosting, |cp| {
+        cp.proxy = ProxyConfig::local_for_test();
+    });
+    assert_eq!(
+        fixture
+            .hosting
+            .deliver_control(fixture.account_freeze())
+            .await
+            .unwrap(),
+        ControlDelivery::Completed
+    );
+}
+
+#[tokio::test]
+async fn local_apply_failure_is_queued_with_its_target() {
+    let Some(mut fixture) = Fixture::open().await else {
+        return;
+    };
+    let node = ClusterNode::start(fixture.control.clone(), "127.0.0.1:1".to_owned())
+        .await
+        .unwrap();
+    crate::hosting::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        runtime.cluster_node = Some(Arc::clone(&node));
+    });
+    fixture.set_owner(node.pod_id(), "127.0.0.1:1", 4).await;
+    assert!(
+        fixture
+            .hosting
+            .deliver_control(fixture.account_freeze())
+            .await
+            .is_err()
+    );
+    let queue = fixture.hosting.control_retries.lock().await;
+    assert_eq!(queue.len(), 1);
+    assert!(matches!(queue[0].target, Some(Owner::Local { epoch: 4 })));
+}
+
+#[tokio::test]
+async fn owner_lookup_failure_keeps_the_retry_queue() {
+    let Some(fixture) = Fixture::open().await else {
+        return;
+    };
+    let request = ControlRequest::Freeze {
+        space_id: fixture.space,
+        epoch: 1,
+    };
+    fixture.hosting.enqueue_control(request, None).await;
+    sqlx::query("ALTER TABLE space_leases RENAME TO space_leases_unavailable")
+        .execute(&fixture.admin)
+        .await
+        .unwrap();
+    fixture.hosting.retry_control_round().await.unwrap();
+    assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
+}
+
+#[tokio::test]
+async fn expired_worker_cleanup_controls_live_until_postgres_confirms_them() {
+    let Some(fixture) = Fixture::open().await else {
+        return;
+    };
+    fixture.set_cold(1).await;
+    let mut transaction = fixture.pool.begin().await.unwrap();
+    neha_space::postgres::cluster::record_worker_cleanup_in(
+        &mut transaction,
+        fixture.space,
+        1,
+        true,
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+    fixture
+        .hosting
+        .enqueue_control(
+            ControlRequest::Freeze {
+                space_id: fixture.space,
+                epoch: 1,
+            },
+            None,
+        )
+        .await;
+    {
+        let mut queue = fixture.hosting.control_retries.lock().await;
+        queue[0].attempts = super::CONTROL_RETRY_MAX_ATTEMPTS;
+        queue[0].expires_at = 0;
+    }
+
+    fixture.hosting.retry_control_round().await.unwrap();
+    assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
+
+    sqlx::query("DELETE FROM space_worker_cleanups WHERE space_id = $1")
+        .bind(fixture.space.as_uuid())
+        .execute(&fixture.admin)
+        .await
+        .unwrap();
+    fixture.hosting.retry_control_round().await.unwrap();
+    assert!(fixture.hosting.control_retries.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn postgres_session_revocation_stays_committed_when_owner_lookup_fails() {
+    let Some(fixture) = Fixture::open().await else {
+        return;
+    };
+    let store = fixture.hosting.cp.store();
+    let account = store
+        .create_local_account("revocation-owner", "Owner", "hash", false, 1)
+        .await
+        .unwrap();
+    let session = store
+        .create_session(account.id, "browser", "", &[13; 32])
+        .await
+        .unwrap();
+    let space = fixture.space;
+    store
+        .reserve_space(space, "revocation", "Revocation", account.id, 1, None)
+        .await
+        .unwrap();
+    store.activate_space(space).await.unwrap();
+    store
+        .ensure_space_member(space, account.id, "owner")
+        .await
+        .unwrap();
+    store
+        .issue_space_session(space, account.id, session.id)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE space_leases RENAME TO space_leases_unavailable")
+        .execute(&fixture.admin)
+        .await
+        .unwrap();
+
+    let error = fixture
+        .hosting
+        .cp
+        .revoke_session_for_account(account.id, session.id)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        crate::hosting::HostingError::NotificationPending
+    ));
+    assert!(!store.session_active(session.id).await.unwrap());
+    assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
+
+    sqlx::query("ALTER TABLE space_leases_unavailable RENAME TO space_leases")
+        .execute(&fixture.admin)
+        .await
+        .unwrap();
+    let owner = MockOwner::start(false).await;
+    fixture
+        .set_owner(uuid::Uuid::new_v4(), owner.authority(), 1)
+        .await;
+    fixture.hosting.retry_control_round().await.unwrap();
+    assert_eq!(
+        owner.state.calls.lock().unwrap().as_slice(),
+        [format!("{space}/session-revoke")]
+    );
+    assert!(fixture.hosting.control_retries.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn postgres_discovery_failure_commits_no_password_change() {
+    let Some(fixture) = Fixture::open().await else {
+        return;
+    };
+    let store = fixture.hosting.cp.store();
+    let password_hash = crate::password::hash_password("current password").unwrap();
+    let account = store
+        .create_local_account("discovery-owner", "Owner", &password_hash, false, 1)
+        .await
+        .unwrap();
+    let caller = store
+        .create_session(account.id, "browser", "", &[14; 32])
+        .await
+        .unwrap();
+    let other = store
+        .create_session(account.id, "cli", "Other", &[15; 32])
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE space_members RENAME TO space_members_unavailable")
+        .execute(&fixture.admin)
+        .await
+        .unwrap();
+
+    let error = fixture
+        .hosting
+        .cp
+        .change_password(
+            account.id,
+            caller.id,
+            "current password",
+            "replacement password",
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        crate::hosting::HostingError::AccountDirectoryUnavailable(_)
+    ));
+    assert_eq!(
+        store
+            .account_password_hash(account.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(password_hash.as_str())
+    );
+    assert!(store.session_active(caller.id).await.unwrap());
+    assert!(store.session_active(other.id).await.unwrap());
+    assert!(fixture.hosting.control_retries.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn postgres_single_session_stop_retries_only_the_failed_space() {
+    let Some(fixture) = Fixture::open().await else {
+        return;
+    };
+    let store = fixture.hosting.cp.store();
+    let account = store
+        .create_local_account("stop-owner", "Owner", "hash", false, 1)
+        .await
+        .unwrap();
+    let session = store
+        .create_session(account.id, "browser", "", &[16; 32])
+        .await
+        .unwrap();
+    let healthy = fixture.space;
+    let failing = Id::new();
+    fixture.seed_space(healthy, "healthy", account.id).await;
+    fixture.seed_space(failing, "failing", account.id).await;
+    let healthy_owner = MockOwner::start(false).await;
+    fixture
+        .set_owner_for(healthy, uuid::Uuid::new_v4(), healthy_owner.authority(), 1)
+        .await;
+    fixture
+        .set_owner_for(failing, uuid::Uuid::new_v4(), "127.0.0.1:1", 1)
+        .await;
+
+    let error = fixture
+        .hosting
+        .cp
+        .revoke_session_for_account(account.id, session.id)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        crate::hosting::HostingError::NotificationPending
+    ));
+    assert!(!store.session_active(session.id).await.unwrap());
+    assert_eq!(
+        healthy_owner.state.calls.lock().unwrap().as_slice(),
+        [format!("{healthy}/session-revoke")]
+    );
+    assert!(
+        healthy_owner
+            .state
+            .bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| {
+                serde_json::from_str::<serde_json::Value>(body)
+                    .map(|body| body["stop_work"] == json!(false))
+                    .unwrap_or(false)
+            })
+    );
+    assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
+
+    let failing_owner = MockOwner::start(false).await;
+    fixture
+        .set_owner_for(failing, uuid::Uuid::new_v4(), failing_owner.authority(), 2)
+        .await;
+    fixture.hosting.retry_control_round().await.unwrap();
+    assert_eq!(
+        failing_owner.state.calls.lock().unwrap().as_slice(),
+        [format!("{failing}/session-revoke")]
+    );
+    assert_eq!(
+        healthy_owner.state.calls.lock().unwrap().len(),
+        1,
+        "the healthy Space must not receive a duplicate stop"
+    );
+    assert!(fixture.hosting.control_retries.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
+    let Some(mut fixture) = Fixture::open().await else {
+        return;
+    };
+    let store = fixture.hosting.cp.store();
+    let single = store
+        .create_local_account("single-stop", "Single", "hash", false, 1)
+        .await
+        .unwrap();
+    let logout = store
+        .create_local_account("logout-stop", "Logout", "hash", false, 1)
+        .await
+        .unwrap();
+    let reset_email = "reset-stop@example.com";
+    let reset = store
+        .create_account(reset_email, "Reset", "hash", false, 1)
+        .await
+        .unwrap();
+    let spaces = [fixture.space, Id::new()];
+    for (index, space) in spaces.into_iter().enumerate() {
+        fixture
+            .seed_space(space, &format!("space-{index}"), single.id)
+            .await;
+        fixture.add_space_member(space, logout.id).await;
+        fixture.add_space_member(space, reset.id).await;
+    }
+    let owners = [MockOwner::start(false).await, MockOwner::start(false).await];
+    for (space, owner) in spaces.into_iter().zip(&owners) {
+        fixture
+            .set_owner_for(space, uuid::Uuid::new_v4(), owner.authority(), 1)
+            .await;
+    }
+
+    let single_session = store
+        .create_session(single.id, "browser", "", &[17; 32])
+        .await
+        .unwrap();
+    fixture
+        .hosting
+        .cp
+        .revoke_session_for_account(single.id, single_session.id)
+        .await
+        .unwrap();
+    for owner in &owners {
+        assert_eq!(owner.state.calls.lock().unwrap().len(), 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&owner.state.bodies.lock().unwrap()[0])
+                .unwrap()["stop_work"],
+            json!(false)
+        );
+    }
+
+    let logout_session = store
+        .create_session(logout.id, "browser", "", &[18; 32])
+        .await
+        .unwrap();
+    fixture
+        .hosting
+        .cp
+        .revoke_all_sessions(logout.id, logout_session.id)
+        .await
+        .unwrap();
+    for owner in &owners {
+        assert_eq!(owner.state.calls.lock().unwrap().len(), 2);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&owner.state.bodies.lock().unwrap()[1])
+                .unwrap()["stop_work"],
+            json!(true)
+        );
+    }
+
+    let verification = store
+        .create_email_code("account", reset_email, Duration::from_secs(60))
+        .await
+        .unwrap();
+    store
+        .verify_account_email(reset.id, reset_email, &verification)
+        .await
+        .unwrap();
+    let reset_code = store
+        .create_email_code("reset", reset_email, Duration::from_secs(60))
+        .await
+        .unwrap();
+    store
+        .create_session(reset.id, "browser", "", &[19; 32])
+        .await
+        .unwrap();
+    crate::hosting::with_control_plane_mut(&mut fixture.hosting, |cp| {
+        cp.config.mailer = Some(Mailer {
+            url: "http://127.0.0.1:1".to_owned(),
+            token: None,
+            from: "no-reply@neha.test".to_owned(),
+        });
+    });
+    fixture
+        .hosting
+        .cp
+        .reset_password(reset_email, &reset_code, "replacement password")
+        .await
+        .unwrap();
+    for owner in &owners {
+        assert_eq!(owner.state.calls.lock().unwrap().len(), 3);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&owner.state.bodies.lock().unwrap()[2])
+                .unwrap()["stop_work"],
+            json!(true)
+        );
+    }
+}

@@ -7,9 +7,6 @@ use std::sync::Arc;
 use crate::config::DeploymentMode;
 use crate::{Home, Secrets, Store, StoreError};
 
-#[cfg(feature = "postgres")]
-pub mod migrate;
-
 /// Opens a restored Space, migrates its database, and clears every credential
 /// that could authenticate a Client or Worker from before the restore.
 ///
@@ -28,7 +25,8 @@ pub async fn invalidate_restored_credentials(
 ///
 /// The layout and the current or legacy database file are validated before the
 /// one legacy rename runs, so a symlinked `db` directory cannot redirect it.
-pub(crate) async fn prepare_restored_credentials(
+#[doc(hidden)]
+pub async fn prepare_restored_credentials(
     root: &Path,
     space_id: Option<&str>,
 ) -> Result<(), StoreError> {
@@ -142,7 +140,8 @@ fn ensure_database_present(home: &Home) -> Result<(), StoreError> {
     ))
 }
 
-pub(crate) fn ensure_real_directory(path: &Path) -> Result<(), StoreError> {
+#[doc(hidden)]
+pub fn ensure_real_directory(path: &Path) -> Result<(), StoreError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(()),
         Ok(_) => Err(StoreError::Corrupt(

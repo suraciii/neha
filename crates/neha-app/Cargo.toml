@@ -9,9 +9,9 @@ publish.workspace = true
 [features]
 # What the integration tests need from inside the crate. `cargo test --all-features`
 # turns it on; a production build does not compile it.
-test-support = ["neha-space/test-support", "neha-computer/test-support"]
+test-support = ["neha-host/test-support", "neha-space/test-support", "neha-computer/test-support"]
 # Server builds can forward this explicitly; desktop builds leave it off.
-postgres = ["neha-space/postgres", "gateway"]
+postgres = ["neha-host/postgres", "neha-space/postgres", "gateway"]
 gateway = ["dep:neha-gateway", "neha-gateway/postgres"]
 
 [[bin]]
@@ -38,6 +38,7 @@ libc.workspace = true
 neha = { path = "../neha" }
 neha-computer = { path = "../neha-computer", features = ["daemon"] }
 neha-gateway = { path = "../neha-gateway", optional = true }
+neha-host = { path = "../neha-host" }
 neha-space = { path = "../neha-space" }
 neha-supervisor-docker = { path = "../neha-supervisor-docker", features = ["bin"] }
 qrcodegen = "1.8.0"

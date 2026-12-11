@@ -1,10 +1,10 @@
 //! The Bot Run engine: the queue, execution, recording, and recovery of Runs.
 //!
 //! A Run is one persistent `(Bot, Conversation, Acting User)` execution. The
-//! record is the queue: [`queue`] owns the per-Bot pump, [`lifecycle`] owns the
-//! queue-side start and failure writes, [`execute`] owns the Model loop's
-//! request lifecycle, [`journal`] records each step and tool answer, and
-//! [`prompt`], [`action`], [`recovery`], and [`canvas`] build what the Model
+//! record is the queue: [`queue`] owns the per-Bot pump, `lifecycle` owns the
+//! queue-side start and failure writes, `execute` owns the Model loop's
+//! request lifecycle, `journal` records each step and tool answer, and
+//! `prompt`, `action`, `recovery`, and `canvas` build what the Model
 //! reads and answers. The command surface supplies its MCP capabilities,
 //! recovery planner, and Computer runtime through narrow traits.
 
@@ -16,7 +16,11 @@ mod execute;
 pub(crate) mod journal;
 mod lifecycle;
 mod prompt;
-pub(crate) mod queue;
+#[doc(hidden)]
+pub mod queue;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use queue::pause_work_for_test;
 pub(crate) use queue::*;
 mod recovery;
 

@@ -7,10 +7,10 @@ use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::CommandCall;
-use neha_space::commands::responses::UserRoleResult;
-use neha_space::hosting::{
+use neha_host::hosting::{
     AuthenticatorSetup, DeploymentConfig, DeviceApprovalResponse, SessionView,
 };
+use neha_space::commands::responses::UserRoleResult;
 use neha_space::server::{SpaceDirectoryInvitation, SpaceDirectoryMember};
 use neha_space::state::UserView;
 

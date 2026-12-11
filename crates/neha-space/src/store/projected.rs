@@ -240,12 +240,14 @@ impl ProjectedStore {
 
     /// Injects a post-COMMIT projection failure after the State was applied.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn fail_after_apply_for_test(&self) {
+    #[doc(hidden)]
+    pub fn fail_after_apply_for_test(&self) {
         self.inner.fail_after_apply.store(true, Ordering::SeqCst);
     }
 
     /// Adds a synchronous fatal-close hook without replacing the server signal.
-    pub(crate) fn add_fatal_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+    #[doc(hidden)]
+    pub fn add_fatal_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
         self.inner.fatal.add(handler);
     }
 
@@ -310,7 +312,8 @@ impl ProjectedStore {
     }
 
     /// Stops admission and waits for every owned commit task to finish.
-    pub(crate) async fn drain(&self) {
+    #[doc(hidden)]
+    pub async fn drain(&self) {
         let tasks = {
             let mut in_flight = self.inner.in_flight.lock().expect("in-flight commits");
             self.inner.closed.store(true, Ordering::SeqCst);
@@ -353,13 +356,15 @@ impl ProjectedStore {
     /// ordinary [`Self::checkpoint`] reads the record's own schedule and never
     /// forces one. The drain checkpoint writes the wakeup and releases the
     /// writer lease in one transaction, so a crash leaves both or neither.
-    pub(crate) async fn checkpoint_for_drain(&self) -> Result<bool, StoreError> {
+    #[doc(hidden)]
+    pub async fn checkpoint_for_drain(&self) -> Result<bool, StoreError> {
         self.checkpoint_with(true).await
     }
 
     /// Makes the next checkpoint fail before it writes, for drain tests.
-    #[cfg(test)]
-    pub(crate) fn fail_next_checkpoint_for_test(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn fail_next_checkpoint_for_test(&self) {
         self.inner
             .fail_next_checkpoint
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -373,7 +378,8 @@ impl ProjectedStore {
     /// owner without a due-now wake and a released lease; a new owner rebuilds
     /// the projection. Returns an error only when this transaction could not
     /// commit, which the caller must treat as a lease-expiry fallback.
-    pub(crate) async fn settle_handoff(&self) -> Result<(), StoreError> {
+    #[doc(hidden)]
+    pub async fn settle_handoff(&self) -> Result<(), StoreError> {
         self.drain().await;
         self.inner.record.settle_handoff(Timestamp::now()).await
     }
@@ -450,7 +456,8 @@ impl ProjectedStore {
     }
 
     /// Passivation uses the same single final checkpoint as ordinary shutdown.
-    pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
+    #[doc(hidden)]
+    pub async fn prepare_passivation(&self) -> Result<(), StoreError> {
         self.checkpoint().await
     }
 
@@ -2403,7 +2410,7 @@ mod tests {
             .find("pub(crate) async fn checkpoint(")
             .expect("checkpoint function");
         let checkpoint_end = projected[checkpoint_start..]
-            .find("pub(crate) async fn prepare_passivation(")
+            .find("pub async fn prepare_passivation(")
             .map(|offset| checkpoint_start + offset)
             .expect("end of checkpoint");
         let checkpoint = &projected[checkpoint_start..checkpoint_end];

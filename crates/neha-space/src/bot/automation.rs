@@ -33,7 +33,8 @@ use crate::store::read::StandingBaselineRequest;
 use crate::store::{AppendRequest, AppendResult, ProjectedStore, StoreError};
 
 /// The record seam Standing Operations use in production and focused tests.
-pub(crate) trait StandingAppend: Send + Sync {
+#[doc(hidden)]
+pub trait StandingAppend: Send + Sync {
     /// Appends and reports whether the store already applied and published it.
     fn append_for_standing(
         &self,
@@ -114,7 +115,8 @@ impl StandingAppend for Arc<ProjectedStore> {
 }
 
 /// The Standing Work limits and the lock that serializes every firing decision.
-pub(crate) struct StandingControl {
+#[doc(hidden)]
+pub struct StandingControl {
     /// The configured numerical limits.
     pub limits: LimitsConfig,
     /// Serializes create, update, remove, Run now, and scheduler decisions.
@@ -177,7 +179,8 @@ async fn check_handoff_pause(check: Id) {
 }
 
 /// The billing and quota seams used when gating Standing Work runs.
-pub(crate) struct StandingQuota<'a> {
+#[doc(hidden)]
+pub struct StandingQuota<'a> {
     /// The projected store used for local usage and quota policy lookups.
     pub store: &'a crate::store::ProjectedStore,
     /// Deployment Models and credit accounting when hosted under a Control Plane.
@@ -190,7 +193,8 @@ pub(crate) struct StandingQuota<'a> {
 }
 
 /// The record seams Standing Work operations share.
-pub(crate) struct StandingOps<'a> {
+#[doc(hidden)]
+pub struct StandingOps<'a> {
     /// The append-only record.
     pub store: &'a dyn StandingAppend,
     /// The projection.
@@ -1630,7 +1634,8 @@ impl<'a> StandingOps<'a> {
 
 /// The result of admitting one occurrence.
 #[derive(Debug)]
-pub(crate) enum FireResult {
+#[doc(hidden)]
+pub enum FireResult {
     /// A firing was recorded.
     Fired(StandingOutcome),
     /// A quiet check is queued or already exists.
@@ -1748,7 +1753,8 @@ pub(crate) use crate::state::schedule::latest_due;
 pub(crate) use crate::state::schedule::{STALE_MICROS, latest_due_with, next_due};
 
 /// A gate the hosting open provides: true once the deployment stopped opening.
-pub(crate) type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;
+#[doc(hidden)]
+pub type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Test-only synthetic wake Bot that reaches the startup wake gate.
 #[cfg(feature = "test-support")]
@@ -1770,8 +1776,9 @@ static STARTUP_WAKE_PAUSES: std::sync::Mutex<
 > = std::sync::Mutex::new(None);
 
 /// Forces the next startup wake to carry one Bot into the wake gate.
-#[cfg(all(test, feature = "test-support"))]
-pub(crate) fn force_startup_wake_for_test(space: Id, bot: Id) {
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn force_startup_wake_for_test(space: Id, bot: Id) {
     FORCED_STARTUP_WAKES
         .lock()
         .expect("forced standing wake lock")
@@ -1782,8 +1789,9 @@ pub(crate) fn force_startup_wake_for_test(space: Id, bot: Id) {
 }
 
 /// Pauses the next startup wake at its gate for one Space.
-#[cfg(all(test, feature = "test-support"))]
-pub(crate) fn pause_startup_wake_for_test(space: Id) -> StartupWakePause {
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn pause_startup_wake_for_test(space: Id) -> StartupWakePause {
     let pause = (
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
@@ -1797,8 +1805,9 @@ pub(crate) fn pause_startup_wake_for_test(space: Id) -> StartupWakePause {
 }
 
 /// Returns the Bots the startup scan woke for one Space, and clears them.
-#[cfg(all(test, feature = "test-support"))]
-pub(crate) fn startup_wakes_for_test(space: Id) -> Vec<Id> {
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn startup_wakes_for_test(space: Id) -> Vec<Id> {
     let mut records = STARTUP_WAKES.lock().expect("startup wake record");
     let taken = records
         .iter()
@@ -1873,7 +1882,8 @@ fn next_backoff(current: Duration) -> Duration {
 }
 
 /// Runs the startup scan and then the record-driven deadline watcher.
-pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, String> {
+#[doc(hidden)]
+pub async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, String> {
     spawn_with_halt(server, None).await
 }
 
@@ -1881,7 +1891,8 @@ pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, St
 ///
 /// The scan re-checks the gate before firing or waking Standing Work: an open
 /// that a shutdown refuses must not start a Run pump on an unpublished runtime.
-pub(crate) async fn spawn_with_halt(
+#[doc(hidden)]
+pub async fn spawn_with_halt(
     server: Arc<SpaceServer>,
     halt: Option<StartupHalt>,
 ) -> Result<JoinHandle<()>, String> {
@@ -2183,7 +2194,8 @@ fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
 
 impl SpaceServer {
     /// Builds the shared Standing Work operation seam.
-    pub(crate) fn standing_ops(&self) -> StandingOps<'_> {
+    #[doc(hidden)]
+    pub fn standing_ops(&self) -> StandingOps<'_> {
         StandingOps {
             store: &self.store,
             state: &self.state,

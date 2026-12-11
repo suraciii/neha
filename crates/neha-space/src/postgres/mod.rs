@@ -6,11 +6,15 @@
 //! forced row-level-security policy. Neither mechanism uses session state, so
 //! PgBouncer transaction pooling can reuse any connection.
 
-pub(crate) mod cluster;
-pub(crate) mod lease;
-mod migrate_schema;
+#[doc(hidden)]
+pub mod cluster;
+#[doc(hidden)]
+pub mod lease;
+#[doc(hidden)]
+pub mod migrate_schema;
 mod query;
-mod schema;
+#[doc(hidden)]
+pub mod schema;
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -29,14 +33,16 @@ use crate::home::Home;
 pub(crate) use migrate_schema::expand;
 pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema};
 #[allow(unused_imports)]
-pub(crate) use query::{
+#[doc(hidden)]
+pub use query::{
     PgQuery, pg_query, pg_query_as, pg_query_scalar, space_query, space_query_control,
     space_query_scalar, space_raw_query, space_raw_query_as, space_raw_query_scalar,
 };
-pub(crate) use schema::{
-    RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables, host_v11_schema_present,
-    host_v12_schema_present, initialize, v37_tables_present, v38_tables_present,
-    v40_tables_present,
+pub(crate) use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
+#[doc(hidden)]
+pub use schema::{
+    host_v11_schema_present, host_v12_schema_present, initialize, v37_tables_present,
+    v38_tables_present, v40_tables_present,
 };
 
 static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
@@ -59,7 +65,8 @@ pub fn space_semaphore(space_id: Id) -> Arc<tokio::sync::Semaphore> {
         .clone()
 }
 
-fn pool_max_connections() -> u32 {
+#[doc(hidden)]
+pub fn pool_max_connections() -> u32 {
     std::env::var("NEHA_PG_MAX_CONNECTIONS")
         .ok()
         .and_then(|value| value.trim().parse().ok())
@@ -93,7 +100,8 @@ pub enum Database {
 }
 
 /// Physically separated business and control-plane connection pools.
-pub(crate) struct PgPools {
+#[doc(hidden)]
+pub struct PgPools {
     /// The pool used by Record, Identity, and Hosting queries.
     pub business: Arc<PgPool>,
     /// The two-connection pool used by lease heartbeats and maintenance locks.
@@ -185,8 +193,8 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
         ),
         (
             "host_schema",
-            crate::hosting::store::build_schema_version(),
-            crate::hosting::store::SCHEMA_VERSION,
+            crate::schema::host_build_schema_version(),
+            crate::schema::HOST_SCHEMA_VERSION,
         ),
     ] {
         let found: i64 =
@@ -277,8 +285,8 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
                 ));
             }
         }
-        if table == "host_schema" && supported == crate::hosting::store::SCHEMA_VERSION {
-            let v11_ready = found != crate::hosting::store::SCHEMA_VERSION - 2
+        if table == "host_schema" && supported == crate::schema::HOST_SCHEMA_VERSION {
+            let v11_ready = found != crate::schema::HOST_SCHEMA_VERSION - 2
                 || schema::host_v11_schema_present(&mut connection).await?;
             if !v11_ready || !schema::host_v12_schema_present(&mut connection).await? {
                 return Err(PostgresError::Config(format!(
@@ -364,7 +372,8 @@ pub async fn control_pool_from(pool: &PgPool) -> Result<PgPool, PostgresError> {
         .await?)
 }
 
-pub(crate) async fn build_pool(
+#[doc(hidden)]
+pub async fn build_pool(
     url: &str,
     options: Option<PgConnectOptions>,
 ) -> Result<PgPool, PostgresError> {
@@ -520,7 +529,8 @@ pub async fn test_admin_pool(url: &str, schema: &str) -> Result<PgPool, Postgres
 
 /// Creates one shared contract schema for transaction poolers that do not
 /// preserve per-client `options` startup parameters.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
     let schema = "neha_contract".to_owned();
     let parsed = url.parse::<PgConnectOptions>()?;
@@ -598,7 +608,6 @@ mod tests {
     use serde_json::json;
 
     use super::{PgConnectOptions, build_pool, schema, test_pool, verify_runtime_role};
-    use crate::hosting::HostStore;
     use crate::identity::Identity;
     use crate::store::{AppendRequest, Store};
 
@@ -645,8 +654,8 @@ mod tests {
         assert_eq!(
             host,
             (
-                crate::hosting::store::SCHEMA_VERSION,
-                crate::hosting::store::SCHEMA_VERSION
+                crate::schema::HOST_SCHEMA_VERSION,
+                crate::schema::HOST_SCHEMA_VERSION
             )
         );
 
@@ -676,188 +685,10 @@ mod tests {
         assert_eq!(
             host,
             (
-                crate::hosting::store::SCHEMA_VERSION,
-                crate::hosting::store::SCHEMA_VERSION
+                crate::schema::HOST_SCHEMA_VERSION,
+                crate::schema::HOST_SCHEMA_VERSION
             )
         );
-    }
-
-    #[tokio::test]
-    async fn postgres_login_rechecks_the_password_under_the_account_lock() {
-        use sqlx::Connection as _;
-
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let store = HostStore::open_postgres((*pool).clone()).await.unwrap();
-        let options = url.parse::<PgConnectOptions>().unwrap().options([
-            ("search_path", format!("{_schema},public")),
-            ("lock_timeout", "100ms".to_owned()),
-            ("statement_timeout", "2s".to_owned()),
-        ]);
-        let blocked_pool = build_pool(&url, Some(options)).await.unwrap();
-        let blocked_store = HostStore::open_postgres(blocked_pool.clone())
-            .await
-            .unwrap();
-        let account = store
-            .create_account("race@example.com", "Race", "old-hash", false, 1)
-            .await
-            .unwrap();
-        let mut locker = (*pool).clone().acquire().await.unwrap();
-        let mut transaction = locker.begin().await.unwrap();
-        sqlx::query("SELECT password_hash FROM host_accounts WHERE id = $1 FOR UPDATE")
-            .bind(account.id.to_string())
-            .fetch_one(&mut *transaction)
-            .await
-            .unwrap();
-        let blocked = blocked_store
-            .create_session_checked(account.id, "old-hash", "browser", "", &[12; 32])
-            .await
-            .unwrap_err();
-        match blocked {
-            crate::hosting::HostError::Database(sqlx::Error::Database(error)) => {
-                assert_eq!(error.code().as_deref(), Some("55P03"), "{error}");
-            }
-            other => panic!("the checked login must block on the Account lock: {other:?}"),
-        }
-        sqlx::query("UPDATE host_accounts SET password_hash = 'new-hash' WHERE id = $1")
-            .bind(account.id.to_string())
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-        transaction.commit().await.unwrap();
-        let result = store
-            .create_session_checked(account.id, "old-hash", "browser", "", &[12; 32])
-            .await;
-        assert!(matches!(
-            result,
-            Err(crate::hosting::HostError::AccountDisabled)
-        ));
-        assert!(store.authenticate(&[12; 32]).await.unwrap().is_none());
-        blocked_pool.close().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
-        use sqlx::Connection as _;
-
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let store = HostStore::open_postgres((*pool).clone()).await.unwrap();
-        let account = store
-            .create_account("logout-race@example.com", "Race", "hash", false, 1)
-            .await
-            .unwrap();
-        let caller = store
-            .create_session(account.id, "browser", "", &[20; 32])
-            .await
-            .unwrap();
-        let other = store
-            .create_session(account.id, "cli", "Other", &[21; 32])
-            .await
-            .unwrap();
-        let space = Id::new();
-        store
-            .reserve_space(space, "logout-race", "Race", account.id, 1, None)
-            .await
-            .unwrap();
-        store.activate_space(space).await.unwrap();
-        store
-            .ensure_space_member(space, account.id, "owner")
-            .await
-            .unwrap();
-        store
-            .issue_space_session(space, account.id, caller.id)
-            .await
-            .unwrap();
-        store
-            .issue_space_session(space, account.id, other.id)
-            .await
-            .unwrap();
-
-        let mut locker = (*pool).clone().acquire().await.unwrap();
-        let mut transaction = locker.begin().await.unwrap();
-        sqlx::query("SELECT id FROM host_accounts WHERE id = $1 FOR UPDATE")
-            .bind(account.id.to_string())
-            .fetch_one(&mut *transaction)
-            .await
-            .unwrap();
-        let revoke_pool = (*pool).clone();
-        let revoke = tokio::spawn(async move {
-            let store = HostStore::open_postgres(revoke_pool).await?;
-            store.revoke_all_for_caller(account.id, caller.id).await
-        });
-        let observation = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                let blocked: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
-                     WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid())",
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .unwrap();
-                if blocked {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-        if observation.is_err() {
-            let waiting: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT query, wait_event_type, wait_event FROM pg_stat_activity \
-                 WHERE wait_event_type IS NOT NULL AND pid <> pg_backend_pid()",
-            )
-            .fetch_all(&mut *transaction)
-            .await
-            .unwrap();
-            panic!(
-                "logout-all must wait for the Account lock; finished={}, waiting={waiting:?}",
-                revoke.is_finished()
-            );
-        }
-
-        let login_pool = (*pool).clone();
-        let login = tokio::spawn(async move {
-            let store = HostStore::open_postgres(login_pool).await?;
-            let session = store
-                .create_session_checked(account.id, "hash", "browser", "", &[22; 32])
-                .await?;
-            let token = store
-                .issue_space_session(space, account.id, session.id)
-                .await?;
-            Ok::<_, crate::hosting::HostError>((session.id, token))
-        });
-        transaction.commit().await.unwrap();
-        let revoked = tokio::time::timeout(std::time::Duration::from_secs(5), revoke)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let (survivor, token) = tokio::time::timeout(std::time::Duration::from_secs(5), login)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        for (_, session_id) in &revoked.credentials {
-            assert!(
-                revoked.sessions.contains(session_id),
-                "a notification named a root Session that survived"
-            );
-        }
-        let resolved = store.resolve_space_session(space, &token).await.unwrap();
-        if revoked.sessions.contains(&survivor) {
-            assert!(resolved.is_none());
-        } else {
-            assert_eq!(
-                resolved.map(|session| session.host_session_id),
-                Some(survivor)
-            );
-        }
     }
 
     #[tokio::test]
@@ -936,20 +767,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(account.role, Role::Owner);
-        let host = HostStore::open_postgres((*pool).clone()).await.unwrap();
-        let account = host
-            .create_account("host@example.com", "Host", "password-hash", true, 3)
-            .await
-            .unwrap();
-        assert_eq!(
-            host.account(account.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .email
-                .as_deref(),
-            Some("host@example.com")
-        );
         let user = Id::new();
         store
             .append(AppendRequest::new(
@@ -1342,71 +1159,5 @@ mod tests {
             .unwrap();
         assert_eq!(heartbeat, 1);
         drop(held);
-    }
-
-    #[tokio::test]
-    async fn control_pool_survives_a_full_business_pool() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL control-pool test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let max = super::pool_max_connections() as usize;
-        let (pool, _schema) = test_pool(&url).await.unwrap();
-        let control_pool = super::control_pool_from(&pool).await.unwrap();
-        let first = Id::new();
-        let second = Id::new();
-        let node = super::cluster::ClusterNode::start(control_pool.clone(), "test".to_owned())
-            .await
-            .unwrap();
-        let first_lease =
-            super::lease::SpaceLease::acquire(control_pool.clone(), first, node.clone())
-                .await
-                .unwrap();
-        let second_lease = super::lease::SpaceLease::acquire(control_pool.clone(), second, node)
-            .await
-            .unwrap();
-        let host = crate::hosting::HostStore::open_postgres_with_control(
-            (*pool).clone(),
-            control_pool.clone(),
-        )
-        .await
-        .unwrap();
-        let first_permit = super::space_semaphore(first)
-            .clone()
-            .acquire_owned()
-            .await
-            .unwrap();
-        let second_permit = super::space_semaphore(second)
-            .clone()
-            .acquire_owned()
-            .await
-            .unwrap();
-        let mut connections = vec![pool.acquire().await.unwrap(), pool.acquire().await.unwrap()];
-        while connections.len() < max {
-            connections.push(pool.acquire().await.unwrap());
-        }
-        let maintenance = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                if let Some(lock) = host.try_maintenance_lock().await.unwrap() {
-                    break lock;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("maintenance must not wait for the full business pool");
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                super::lease::renew_for_test(&first_lease).await.unwrap()
-                    && super::lease::renew_for_test(&second_lease).await.unwrap()
-            })
-            .await
-            .expect("heartbeats must not wait for the full business pool")
-        );
-        drop(maintenance);
-        drop(connections);
-        drop((first_permit, second_permit));
-        first_lease.release().await.unwrap();
-        second_lease.release().await.unwrap();
     }
 }

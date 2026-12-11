@@ -99,7 +99,8 @@ pub(crate) struct HandoffBudgetRequest {
 
 /// The Hot Run identity one projected Watcher baseline lookup compares against.
 #[derive(Clone, Debug)]
-pub(crate) struct StandingBaselineRequest {
+#[doc(hidden)]
+pub struct StandingBaselineRequest {
     pub(crate) work: Id,
     pub(crate) current_run: Id,
     pub(crate) command: Option<String>,

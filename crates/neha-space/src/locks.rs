@@ -52,7 +52,8 @@ use order::RankGuard;
 /// The declaration order is the rank order. The two documented paths are both
 /// increasing in it, so a single table covers them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Rank {
+#[doc(hidden)]
+pub enum Rank {
     /// Role changes and the ownership transfer.
     Roles,
     /// Space management writes.
@@ -88,7 +89,8 @@ pub(crate) enum Rank {
 /// id, so a key is unique and an acquisition of the same key again is a
 /// re-entry that would deadlock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct LockKey {
+#[doc(hidden)]
+pub struct LockKey {
     rank: Rank,
     id: Option<Id>,
 }
@@ -120,7 +122,8 @@ enum Domain {
 /// methods are the only acquisition surface, so the rank check cannot be
 /// skipped by taking an inner mutex directly.
 #[derive(Debug, Default)]
-pub(crate) struct Locks {
+#[doc(hidden)]
+pub struct Locks {
     roles: tokio::sync::Mutex<()>,
     management: tokio::sync::Mutex<()>,
     library: tokio::sync::Mutex<()>,
@@ -135,7 +138,8 @@ pub(crate) struct Locks {
 
 impl Locks {
     /// Serializes role changes and the transfer.
-    pub(crate) async fn roles(&self) -> LockGuard<'_> {
+    #[doc(hidden)]
+    pub async fn roles(&self) -> LockGuard<'_> {
         LockGuard::single(&self.roles, Rank::Roles).await
     }
 
@@ -204,7 +208,8 @@ impl Locks {
 }
 
 /// A held command-plane lock with its place in the global order.
-pub(crate) struct LockGuard<'a> {
+#[doc(hidden)]
+pub struct LockGuard<'a> {
     // Declared first so the lock is released before its rank leaves the stack.
     guard: tokio::sync::MutexGuard<'a, ()>,
     _order: RankGuard,
@@ -281,7 +286,8 @@ impl<T> DerefMut for OwnedLockGuard<T> {
 
 /// Per-Group locks held across a membership decision and its record append.
 #[derive(Debug, Default)]
-pub(crate) struct GroupLocks {
+#[doc(hidden)]
+pub struct GroupLocks {
     locks: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
 }
 
@@ -313,7 +319,8 @@ impl GroupLocks {
 /// handler does not reset the order. `tokio::spawn` does not inherit
 /// task-locals: every spawned task that may reach a lock calls this (or
 /// [`pump_root`]) itself, or is left unchecked.
-pub(crate) async fn command_root<F: Future>(future: F) -> F::Output {
+#[doc(hidden)]
+pub async fn command_root<F: Future>(future: F) -> F::Output {
     order::root(Domain::Command, future).await
 }
 
@@ -321,7 +328,8 @@ pub(crate) async fn command_root<F: Future>(future: F) -> F::Output {
 ///
 /// The same global order applies; entering a pump root only labels diagnostics
 /// so a pump inversion names the pump that took it.
-pub(crate) async fn pump_root<F: Future>(future: F) -> F::Output {
+#[doc(hidden)]
+pub async fn pump_root<F: Future>(future: F) -> F::Output {
     order::root(Domain::Pump, future).await
 }
 
@@ -877,7 +885,7 @@ mod tests {
         }
         let run_deps = include_str!("bot/run/queue.rs");
         let deps = run_deps
-            .split("pub(crate) struct RunDeps")
+            .split("pub struct RunDeps")
             .nth(1)
             .and_then(|rest| rest.split("impl RunDeps").next())
             .expect("RunDeps is declared in bot/run/queue.rs");
@@ -911,17 +919,9 @@ mod tests {
         // A release build must not pay a middleware layer for a guard that is
         // compiled out. The handler is defined under the same cfg, so an
         // ungated installation would be a release compile error as well.
-        for (name, source) in [
-            ("server/startup.rs", include_str!("server/startup.rs")),
-            (
-                "hosting/space_routes.rs",
-                include_str!("hosting/space_routes.rs"),
-            ),
-        ] {
-            assert!(
-                middleware_gated(source),
-                "{name} installs the lock-order middleware without the debug/test cfg"
-            );
-        }
+        assert!(
+            middleware_gated(include_str!("server/startup.rs")),
+            "server/startup.rs installs the lock-order middleware without the debug/test cfg"
+        );
     }
 }

@@ -38,9 +38,8 @@ pub(super) fn public_url_from_env() -> Result<Option<String>, ServerError> {
 ///
 /// `--domain` builds `https://<domain>`; `NEHA_PUBLIC_URL` supplies a full
 /// origin. Both end here, so the Space stores one canonical origin.
-pub(crate) fn normalize_public_url(
-    public_url: Option<String>,
-) -> Result<Option<String>, ServerError> {
+#[doc(hidden)]
+pub fn normalize_public_url(public_url: Option<String>) -> Result<Option<String>, ServerError> {
     let Some(value) = public_url else {
         return Ok(None);
     };
@@ -64,7 +63,8 @@ pub(crate) fn normalize_public_url(
     Ok(Some(url.origin().ascii_serialization()))
 }
 
-pub(crate) fn loopback_host(value: &str) -> bool {
+#[doc(hidden)]
+pub fn loopback_host(value: &str) -> bool {
     let Some((host, port)) = split_authority(value) else {
         return false;
     };
@@ -125,7 +125,8 @@ pub(super) fn path_identity(path: &Path) -> Vec<u8> {
 /// A cookie is scoped to a host but not a port. A dedicated `*.localhost`
 /// hostname keeps the browser session off shared loopback aliases and other
 /// local services.
-pub(crate) fn browser_host(home: &Path) -> String {
+#[doc(hidden)]
+pub fn browser_host(home: &Path) -> String {
     let digest = Sha256::digest(path_identity(home));
     let suffix: String = digest
         .iter()

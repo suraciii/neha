@@ -24,7 +24,8 @@ pub(crate) use self::read::{fill_run_summaries, run_item_detail, run_list, run_t
 pub(crate) use self::recovery::prepare_recovery;
 #[cfg(test)]
 pub(crate) use self::recovery::prepare_recovery_for_test as prepare_recovery;
-pub(crate) use self::recovery::resume_run;
+#[doc(hidden)]
+pub use self::recovery::resume_run;
 #[cfg(test)]
 pub(crate) use self::recovery::{
     prepare_resume_for_test as prepare_resume, record_recovered_action,

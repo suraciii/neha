@@ -5,7 +5,8 @@
 //! append transaction. Trust markers certify those writes; no read-path switch
 //! lives here.
 
-mod manifest;
+#[doc(hidden)]
+pub mod manifest;
 mod mutate;
 #[cfg(feature = "postgres")]
 mod postgres;
@@ -13,28 +14,34 @@ mod sqlite;
 #[cfg(test)]
 mod tests;
 
+#[doc(hidden)]
+pub use manifest::HOT_STATE_MANIFEST_VERSION;
 #[cfg(feature = "postgres")]
 pub(crate) use manifest::MARKER_KEYS;
 #[cfg(any(test, feature = "postgres"))]
-pub(crate) use manifest::ProjectionTrust;
+#[doc(hidden)]
+pub use manifest::ProjectionTrust;
 pub(crate) use manifest::validate_append_marker;
 #[cfg(test)]
 pub(crate) use manifest::validate_legacy_append_marker;
 pub(crate) use manifest::{
-    HOT_STATE_MANIFEST_VERSION, HotProjectionRows, HydratedProjectionTrust,
-    MAX_AUTHORITY_KIND_VERSION, ProjectionMetadata, StoredActiveRunChildrenRow, StoredApprovalRow,
-    StoredEntityRow, StoredPageAclRow, StoredTaskRow,
+    HotProjectionRows, HydratedProjectionTrust, MAX_AUTHORITY_KIND_VERSION, ProjectionMetadata,
+    StoredActiveRunChildrenRow, StoredApprovalRow, StoredEntityRow, StoredPageAclRow,
+    StoredTaskRow,
 };
 pub(crate) use mutate::ProjectionBase;
 pub(crate) use mutate::{ProjectionMaterializeError, ProjectionPlanner};
 #[cfg(feature = "postgres")]
-pub(crate) use postgres::write_projections as write_postgres_projections;
+#[doc(hidden)]
+pub use postgres::write_projections as write_postgres_projections;
 #[cfg(feature = "postgres")]
 pub(crate) use postgres::{
     invalidate_postgres_marker, reset_postgres_projections, write_postgres_marker,
 };
-pub(crate) use sqlite::write_projections as write_sqlite_projections;
-pub(crate) use sqlite::{invalidate_sqlite_marker, reset_sqlite_projections, write_sqlite_marker};
+#[doc(hidden)]
+pub use sqlite::write_projections as write_sqlite_projections;
+#[doc(hidden)]
+pub use sqlite::{invalidate_sqlite_marker, reset_sqlite_projections, write_sqlite_marker};
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -272,7 +279,8 @@ impl ProjectionRowKey {
 /// The Runs one cascade event removes, as a predicate the SQL writers apply
 /// without a Run view from Hot State.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum RunScope {
+#[doc(hidden)]
+pub enum RunScope {
     /// Every Run of one Bot, and every Run in a private Chat that Bot owns.
     ///
     /// The reducer removes `run.bot == bot || bot_chats.contains(run.chat)`.
@@ -476,7 +484,8 @@ macro_rules! projection_row {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct MessageRow {
+#[doc(hidden)]
+pub struct MessageRow {
     pub(crate) message_id: String,
     pub(crate) chat_id: String,
     pub(crate) thread_id: Option<String>,
@@ -527,7 +536,8 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct ThreadRow {
+#[doc(hidden)]
+pub struct ThreadRow {
     pub(crate) thread_id: String,
     pub(crate) group_id: String,
     pub(crate) author: String,
@@ -566,7 +576,8 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct FileRow {
+#[doc(hidden)]
+pub struct FileRow {
     pub(crate) file_id: String,
     pub(crate) chat_id: String,
     pub(crate) name: String,
@@ -604,7 +615,8 @@ projection_row!(
 /// File ID may legitimately exist in several Conversations. This row is keyed
 /// by both, so a preload restores the exact FileView one Conversation holds.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct FileScopeRow {
+#[doc(hidden)]
+pub struct FileScopeRow {
     pub(crate) chat_id: String,
     pub(crate) file_id: String,
     pub(crate) name: String,
@@ -643,7 +655,8 @@ projection_row!(
 /// boundary and a Thread's handoff budget keep addressing the Message they
 /// name. Writing the same `(chat, message, seq)` again is idempotent.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct MessageCursorRow {
+#[doc(hidden)]
+pub struct MessageCursorRow {
     pub(crate) chat_id: String,
     pub(crate) message_id: String,
     pub(crate) seq: i64,
@@ -679,7 +692,8 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct RunRow {
+#[doc(hidden)]
+pub struct RunRow {
     pub(crate) run_id: String,
     pub(crate) chat_id: String,
     pub(crate) thread_id: Option<String>,
@@ -778,7 +792,8 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct ActionRow {
+#[doc(hidden)]
+pub struct ActionRow {
     pub(crate) action_id: String,
     pub(crate) run_id: String,
     pub(crate) step: i64,
@@ -827,7 +842,8 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct ApprovalRow {
+#[doc(hidden)]
+pub struct ApprovalRow {
     pub(crate) approval_id: String,
     pub(crate) run_id: String,
     pub(crate) chat_id: String,
@@ -866,7 +882,8 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct QuestionRow {
+#[doc(hidden)]
+pub struct QuestionRow {
     pub(crate) question_id: String,
     pub(crate) message_id: Option<String>,
     pub(crate) run_id: String,
@@ -907,7 +924,8 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct PageRow {
+#[doc(hidden)]
+pub struct PageRow {
     pub(crate) page_id: String,
     pub(crate) chat_id: String,
     pub(crate) owner_id: String,
@@ -946,7 +964,8 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct PageVersionRow {
+#[doc(hidden)]
+pub struct PageVersionRow {
     pub(crate) page_id: String,
     pub(crate) version: i64,
     pub(crate) media_type: String,
@@ -963,7 +982,8 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct CompactionRow {
+#[doc(hidden)]
+pub struct CompactionRow {
     pub(crate) chat_id: String,
     pub(crate) thread_id: Option<String>,
     pub(crate) thread_key: String,
@@ -982,7 +1002,8 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct TaskRow {
+#[doc(hidden)]
+pub struct TaskRow {
     pub(crate) task_id: String,
     pub(crate) group_id: String,
     pub(crate) root_message_id: String,
@@ -1019,7 +1040,8 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct StandingFiringRow {
+#[doc(hidden)]
+pub struct StandingFiringRow {
     pub(crate) work_id: String,
     pub(crate) scheduled_at: i64,
     pub(crate) fired_at: i64,
@@ -1046,7 +1068,8 @@ projection_row!(
 );
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct GroupBotActivityRow {
+#[doc(hidden)]
+pub struct GroupBotActivityRow {
     pub(crate) group_id: String,
     pub(crate) bot_id: String,
     pub(crate) last_message_id: String,
@@ -1061,7 +1084,8 @@ projection_row!(
 
 /// One coalesced backend-neutral projection change.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ProjectionMutation {
+#[doc(hidden)]
+pub enum ProjectionMutation {
     MessageUpsert(Box<MessageRow>),
     MessageDelete(Id),
     /// Appends one cursor row, or rewrites the row at the same cursor.
