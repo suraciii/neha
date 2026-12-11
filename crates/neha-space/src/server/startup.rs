@@ -871,6 +871,24 @@ impl SpaceServer {
         self.closed.load(Ordering::SeqCst)
     }
 
+    /// Starts the Pod drain: the Space keeps serving, but its Runs stop at
+    /// their next safe point.
+    ///
+    /// This is intentionally separate from [`Self::close`]: a drain must not
+    /// set `closed`, stop the Run pumps, or tell accepted sockets to end. The
+    /// current Model attempt or Action finishes, no retry or next Step starts,
+    /// and every Run stays `Running` in the record for the new owner to
+    /// resume. The marker is never cleared, so it remains readable while the
+    /// Space unloads.
+    pub(crate) fn begin_pod_drain(&self) {
+        self.runs.begin_drain();
+    }
+
+    /// Returns whether this Pod began draining the Space.
+    pub(crate) fn pod_draining(&self) -> bool {
+        self.runs.draining()
+    }
+
     /// Returns the Hosted Compute meter, when this Space bills worker run time.
     pub(crate) fn compute_meter(&self) -> Option<&Arc<crate::compute_meter::ComputeMeter>> {
         self.plane.compute_meter.as_ref()
@@ -2621,6 +2639,26 @@ mod projected_store_tests {
         let store = Store::open(&home).await.unwrap();
         assert_eq!(index_count().await, 1);
         store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_pod_drain_keeps_the_space_open_until_the_handoff_ends() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let server = Arc::new(SpaceServer::open(home).await.unwrap());
+
+        server.begin_pod_drain();
+        assert!(server.pod_draining());
+        assert!(
+            !server.is_closed(),
+            "a drain keeps the Space serving; only close() refuses work"
+        );
+
+        // The unload closes last, and a socket handler still reads the marker
+        // to choose the standard 1012 answer.
+        server.close();
+        assert!(server.is_closed());
+        assert!(server.pod_draining(), "the drain marker survives the close");
     }
 }
 

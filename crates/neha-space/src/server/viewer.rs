@@ -390,6 +390,14 @@ async fn serve_viewer(
             return;
         }
         LinkWait::Unavailable => {
+            if server.pod_draining() {
+                // The Space is draining while this watch still waits for its
+                // Computer: answer the restart code so the page reconnects to
+                // the new Owner instead of reporting an offline Computer.
+                let _ = write_viewer(&mut sink, super::socket::stopping_close(true)).await;
+                end_session(&server, &session).await;
+                return;
+            }
             // The wait ends on a timeout, a stop, or a move that cancelled the
             // session. Only the Bot's assignment says which reason the viewer
             // gets: a Bot that left is not an offline Computer.
@@ -522,7 +530,13 @@ async fn serve_viewer(
     // broadcast usually ends the watch first, but an absolute expiry has no
     // broadcast; this read-only check catches it.
     let mut liveness = tokio::time::interval(std::time::Duration::from_secs(30));
+    // The unload path closes the runtime only after the Space's checkpoint is
+    // durable; this stop then ends the watch with a 1012 below.
+    let mut stopping = server.subscribe_stopping();
     loop {
+        if server.is_closed() {
+            break;
+        }
         tokio::select! {
             _ = liveness.tick() => {
                 if watch.refuse_if_ended(account).await {
@@ -612,6 +626,7 @@ async fn serve_viewer(
                 break;
             }
             _ = link_closed.changed() => break,
+            _ = stopping.recv() => break,
             _ = cancelled.changed() => {
                 // A move ends the session by cancelling it. Tell a viewer
                 // that was already watching why, instead of dropping its
@@ -672,6 +687,11 @@ async fn serve_viewer(
         }
     }
     drop(local_viewer);
+    // A draining Space ends the watch with the standard 1012, so the browser
+    // reconnects silently to the new Owner instead of showing a drop.
+    if server.pod_draining() {
+        let _ = write_viewer(&mut watch.sink, super::socket::stopping_close(true)).await;
+    }
     // The session leaves with the connection: nothing a viewer's watch
     // registered may outlive it. Control its account holds starts its grace
     // instead of ending: a reload or a network drop keeps the screen.

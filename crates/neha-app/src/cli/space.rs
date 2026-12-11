@@ -219,7 +219,22 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         uptime_s = running_since.elapsed().as_secs(),
         "the deployment is stopping"
     );
-    running.shutdown().await;
+    if deployment == neha_space::DeploymentMode::Standalone {
+        // A Hosted single-Space deployment drains for one Model attempt. A
+        // user who presses Ctrl-C again during that wait means "stop now":
+        // exit 130 at once instead of making them wait the drain out.
+        tracing::info!(
+            target: "neha::space",
+            event = "space.stop.force_hint",
+            "press Ctrl-C again to stop without waiting for the drain"
+        );
+        tokio::select! {
+            _ = stop.force_on_second_interrupt() => {}
+            () = running.shutdown() => {}
+        }
+    } else {
+        running.shutdown().await;
+    }
     Ok(())
 }
 

@@ -127,6 +127,19 @@ impl ProxyConfig {
         }
     }
 
+    /// Builds the loopback-only policy with a Gateway secret, for wake tests
+    /// that must not switch the deployment to Cluster.
+    #[cfg(all(test, feature = "test-support"))]
+    pub(crate) fn local_with_gateway_for_test(secret: &str) -> Self {
+        Self {
+            deployment: DeploymentMode::Local,
+            trusted: None,
+            gateway: Some(GatewayAuth {
+                signature: Arc::new(GatewaySignature::new(secret.as_bytes().to_vec())),
+            }),
+        }
+    }
+
     /// Builds a signed Cluster policy without process-wide environment state.
     #[cfg(feature = "test-support")]
     pub(crate) fn cluster_for_test(secret: &str, trusted: &str) -> Result<Self, String> {

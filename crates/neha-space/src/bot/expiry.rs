@@ -23,6 +23,210 @@ use crate::state::{RunStatus, RunView, State};
 use crate::store::{AppendRequest, ProjectedStore};
 use neha::diagnostics::scrub_error;
 
+/// A gate the hosting open provides: true once the deployment stopped opening.
+pub(crate) type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Test-only synthetic due Bot that reaches the startup enqueue gate.
+#[cfg(feature = "test-support")]
+static FORCED_STARTUP_EXPIRIES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
+    std::sync::Mutex::new(None);
+
+/// Test-only record of the Bots the startup scan enqueued.
+#[cfg(feature = "test-support")]
+static STARTUP_ENQUEUES: std::sync::Mutex<Vec<(Id, Id)>> = std::sync::Mutex::new(Vec::new());
+
+/// One installed startup scan pause.
+#[cfg(feature = "test-support")]
+type StartupGatePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+/// Test-only pauses at the startup enqueue gate.
+#[cfg(feature = "test-support")]
+static STARTUP_GATE_PAUSES: std::sync::Mutex<
+    Option<std::collections::HashMap<Id, StartupGatePause>>,
+> = std::sync::Mutex::new(None);
+
+/// Forces the next startup scan to carry one due Bot into the enqueue gate.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn force_startup_expiry_for_test(space: Id, bot: Id) {
+    FORCED_STARTUP_EXPIRIES
+        .lock()
+        .expect("forced expiry lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .entry(space)
+        .or_default()
+        .push(bot);
+}
+
+/// Pauses the next startup scan at the enqueue gate for one Space.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn pause_startup_enqueue_for_test(space: Id) -> StartupGatePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    STARTUP_GATE_PAUSES
+        .lock()
+        .expect("startup gate pause lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(space, pause.clone());
+    pause
+}
+
+/// Test-only synthetic due Bot that reaches the watcher enqueue gate.
+#[cfg(feature = "test-support")]
+static FORCED_WATCHER_ENQUEUES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
+    std::sync::Mutex::new(None);
+
+/// Test-only record of the Bots the watcher enqueued.
+#[cfg(feature = "test-support")]
+static WATCHER_ENQUEUES: std::sync::Mutex<Vec<(Id, Id)>> = std::sync::Mutex::new(Vec::new());
+
+/// Test-only pauses at the watcher enqueue gate.
+#[cfg(feature = "test-support")]
+static WATCHER_GATE_PAUSES: std::sync::Mutex<
+    Option<std::collections::HashMap<Id, StartupGatePause>>,
+> = std::sync::Mutex::new(None);
+
+/// Forces the running watcher to carry one Bot into the enqueue gate.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn force_watcher_enqueue_for_test(space: Id, bot: Id) {
+    FORCED_WATCHER_ENQUEUES
+        .lock()
+        .expect("forced watcher enqueue lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .entry(space)
+        .or_default()
+        .push(bot);
+}
+
+/// Pauses the running watcher at its enqueue gate for one Space.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn pause_watcher_enqueue_for_test(space: Id) -> StartupGatePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    WATCHER_GATE_PAUSES
+        .lock()
+        .expect("watcher gate pause lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(space, pause.clone());
+    pause
+}
+
+/// Returns the Bots the watcher enqueued for one Space, and clears them.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn watcher_enqueues_for_test(space: Id) -> Vec<Id> {
+    let mut records = WATCHER_ENQUEUES.lock().expect("watcher enqueue record");
+    let taken = records
+        .iter()
+        .filter(|(recorded, _)| *recorded == space)
+        .map(|(_, bot)| *bot)
+        .collect();
+    records.retain(|(recorded, _)| *recorded != space);
+    taken
+}
+
+/// Pauses at the watcher enqueue gate, when a test installed a pause.
+#[cfg(feature = "test-support")]
+async fn pause_watcher_enqueue(space: Option<Id>) {
+    let Some(space) = space else { return };
+    let pause = WATCHER_GATE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&space)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Takes the forced watcher enqueue Bots for one Space.
+#[cfg(feature = "test-support")]
+fn take_forced_watcher_enqueues(space: Option<Id>) -> Vec<Id> {
+    let Some(space) = space else {
+        return Vec::new();
+    };
+    FORCED_WATCHER_ENQUEUES
+        .lock()
+        .ok()
+        .and_then(|mut forced| forced.as_mut().and_then(|forced| forced.remove(&space)))
+        .unwrap_or_default()
+}
+
+/// Records one watcher enqueue for the test assertion.
+#[cfg(feature = "test-support")]
+fn record_watcher_enqueue(space: Option<Id>, bot: Id) {
+    if let Some(space) = space {
+        WATCHER_ENQUEUES
+            .lock()
+            .expect("watcher enqueue record")
+            .push((space, bot));
+    }
+}
+
+/// Returns the Bots the startup scan enqueued for one Space, and clears them.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn startup_enqueues_for_test(space: Id) -> Vec<Id> {
+    let mut records = STARTUP_ENQUEUES.lock().expect("startup enqueue record");
+    let taken = records
+        .iter()
+        .filter(|(recorded, _)| *recorded == space)
+        .map(|(_, bot)| *bot)
+        .collect();
+    records.retain(|(recorded, _)| *recorded != space);
+    taken
+}
+
+/// Pauses at the startup enqueue gate, when a test installed a pause.
+#[cfg(feature = "test-support")]
+async fn pause_startup_enqueue(space: Option<Id>) {
+    let Some(space) = space else { return };
+    let pause = STARTUP_GATE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&space)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Takes the forced startup Bots for one Space.
+#[cfg(feature = "test-support")]
+fn take_forced_startup_expiries(space: Option<Id>) -> Vec<Id> {
+    let Some(space) = space else {
+        return Vec::new();
+    };
+    FORCED_STARTUP_EXPIRIES
+        .lock()
+        .ok()
+        .and_then(|mut forced| forced.as_mut().and_then(|forced| forced.remove(&space)))
+        .unwrap_or_default()
+}
+
+/// Records one startup enqueue for the test assertion.
+#[cfg(feature = "test-support")]
+fn record_startup_enqueue(space: Option<Id>, bot: Id) {
+    if let Some(space) = space {
+        STARTUP_ENQUEUES
+            .lock()
+            .expect("startup enqueue record")
+            .push((space, bot));
+    }
+}
+
+/// Returns the Space identifier a test hook keys on.
+#[cfg(feature = "test-support")]
+fn startup_space(server: &CommandPlane) -> Option<Id> {
+    server.space_id.parse().ok()
+}
+
+/// Returns whether a startup scan must stop before enqueueing or waking.
+fn startup_stopped(server: &CommandPlane, halt: Option<&StartupHalt>) -> bool {
+    server.is_closed() || halt.is_some_and(|halt| halt())
+}
+
 /// How often the expiry cycle checks for a Run whose pump disappeared.
 const STALE_SCAN_INTERVAL: Duration = Duration::from_secs(30);
 /// The minimum age of a Run's last event before a missing pump can close it.
@@ -176,9 +380,22 @@ fn next_backoff(current: Duration) -> Duration {
 pub(crate) async fn spawn(
     server: Arc<CommandPlane>,
     deps: RunDeps,
-    mut stopping: tokio::sync::broadcast::Receiver<()>,
+    stopping: tokio::sync::broadcast::Receiver<()>,
 ) -> Result<JoinHandle<()>, String> {
-    if server.is_closed() {
+    spawn_with_halt(server, deps, stopping, None).await
+}
+
+/// Runs the startup expiry scan behind a hosting stop gate, then the watcher.
+///
+/// The scan re-checks the gate before enqueueing a Bot: an open that a
+/// shutdown refuses must not start a Run pump on an unpublished runtime.
+pub(crate) async fn spawn_with_halt(
+    server: Arc<CommandPlane>,
+    deps: RunDeps,
+    mut stopping: tokio::sync::broadcast::Receiver<()>,
+    halt: Option<StartupHalt>,
+) -> Result<JoinHandle<()>, String> {
+    if startup_stopped(&server, halt.as_ref()) {
         return Ok(tokio::spawn(async {}));
     }
     // The caller subscribes before spawning: a request committed between the
@@ -198,17 +415,21 @@ pub(crate) async fn spawn(
         .filter(|(at, _)| *at <= now)
         .map(|(_, request)| request)
         .collect();
-    if !due.is_empty() {
+    #[cfg(feature = "test-support")]
+    let forced = take_forced_startup_expiries(startup_space(&server));
+    #[cfg(not(feature = "test-support"))]
+    let forced: Vec<Id> = Vec::new();
+    if !due.is_empty() || !forced.is_empty() {
         // The startup scan runs in the starting task; a spawn does not inherit
         // task-locals, so it enters its own command root here.
         let closed = crate::commands::command_root(async {
             let _answers = server.locks.approvals().await;
             for request in due {
-                if server.is_closed() {
+                if startup_stopped(&server, halt.as_ref()) {
                     return Ok::<bool, String>(true);
                 }
                 let _gate = server.runs.gate(request.bot).await;
-                if server.is_closed() {
+                if startup_stopped(&server, halt.as_ref()) {
                     return Ok(true);
                 }
                 let first_use = approval_first_use(&server.state, request.wait);
@@ -219,8 +440,28 @@ pub(crate) async fn spawn(
                     if let Some(key) = first_use {
                         server.runs.release_first_use(key);
                     }
+                    // The expiry event is durable; the enqueue is not owed once
+                    // the deployment stopped: the new owner resumes the work.
+                    #[cfg(feature = "test-support")]
+                    pause_startup_enqueue(startup_space(&server)).await;
+                    if startup_stopped(&server, halt.as_ref()) {
+                        return Ok(true);
+                    }
+                    #[cfg(feature = "test-support")]
+                    record_startup_enqueue(startup_space(&server), request.bot);
                     server.runs.enqueue_deps(&deps, request.bot);
                 }
+            }
+            for bot in forced {
+                #[cfg(feature = "test-support")]
+                pause_startup_enqueue(startup_space(&server)).await;
+                if startup_stopped(&server, halt.as_ref()) {
+                    return Ok(true);
+                }
+                #[cfg(feature = "test-support")]
+                record_startup_enqueue(startup_space(&server), bot);
+                #[cfg(not(feature = "test-support"))]
+                let _ = bot;
             }
             Ok(false)
         })
@@ -229,12 +470,24 @@ pub(crate) async fn spawn(
             return Ok(tokio::spawn(async {}));
         }
     }
+    // A stop that began after the scan must not start the watcher either.
+    if startup_stopped(&server, halt.as_ref()) {
+        return Ok(tokio::spawn(async {}));
+    }
     Ok(tokio::spawn(crate::commands::command_root(async move {
         let mut backoff = Duration::ZERO;
         let mut next_stale_scan = server.expiry.clock().now();
         loop {
-            if server.is_closed() {
+            if startup_stopped(&server, halt.as_ref()) {
                 return;
+            }
+            #[cfg(feature = "test-support")]
+            for bot in take_forced_watcher_enqueues(startup_space(&server)) {
+                pause_watcher_enqueue(startup_space(&server)).await;
+                if startup_stopped(&server, halt.as_ref()) {
+                    return;
+                }
+                record_watcher_enqueue(startup_space(&server), bot);
             }
             let now = server.expiry.clock().now();
             let due = take_due(&mut deadlines, now);
@@ -264,6 +517,13 @@ pub(crate) async fn spawn(
                             if let Some(key) = first_use {
                                 server.runs.release_first_use(key);
                             }
+                            // A hosting stop must not wake a pump on a runtime
+                            // that was never published or is handing off.
+                            if startup_stopped(&server, halt.as_ref()) {
+                                return;
+                            }
+                            #[cfg(feature = "test-support")]
+                            record_watcher_enqueue(startup_space(&server), bot);
                             server.runs.enqueue_deps(&deps, bot);
                         }
                         Ok(None) => {}

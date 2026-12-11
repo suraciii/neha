@@ -59,9 +59,58 @@ pub(crate) struct ControlPlane {
     pub(super) cluster_pool: Option<sqlx::PgPool>,
     /// The deployment runtime installed behind the seam, once it exists.
     pub(super) space_control: std::sync::Mutex<Option<Arc<dyn SpaceControl>>>,
+    /// Whether this deployment started shutting down its listener and Spaces.
+    ///
+    /// Readiness answers `503` from the first stop request on, so a Service
+    /// removes this Pod before its Spaces release their leases.
+    pub(super) draining: std::sync::atomic::AtomicBool,
+    /// The listener's graceful-shutdown signal, installed once it starts.
+    pub(super) shutdown: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>,
 }
 
 impl ControlPlane {
+    /// Installs the listener's graceful-shutdown receiver.
+    ///
+    /// The start path calls this once before the listener accepts requests, so
+    /// the stop can end it without dropping in-flight HTTP connections.
+    pub(super) fn install_shutdown_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        *self
+            .shutdown
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sender);
+        receiver
+    }
+
+    /// Marks this deployment as shutting down.
+    ///
+    /// Idempotent, and deliberately separate from the listener stop: readiness
+    /// must answer `503` for the whole drain, while the listener keeps serving
+    /// the Spaces this Pod still holds until they are released.
+    pub(super) fn begin_shutdown(&self) {
+        self.draining
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Returns whether this deployment stopped taking new work.
+    pub(super) fn is_shutting_down(&self) -> bool {
+        self.draining.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Ends the listener's graceful accept loop.
+    ///
+    /// Called once every Space is released, so the last in-flight HTTP request
+    /// finishes instead of being reset by an abort.
+    pub(super) fn stop_listener(&self) {
+        let sender = self
+            .shutdown
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(sender) = sender.as_ref() {
+            let _ = sender.send(true);
+        }
+    }
+
     /// Installs the running Deployment behind the Control Plane seam.
     pub(super) fn install_space_control(&self, control: Arc<dyn SpaceControl>) {
         *self

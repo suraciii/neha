@@ -10,6 +10,14 @@ const MAX_ATTEMPTS: u32 = 5;
 const BASE_DELAY: Duration = Duration::from_millis(500);
 const MAX_DELAY: Duration = Duration::from_secs(10);
 
+/// The longest one Model attempt may take: the client timeout of a single
+/// Provider call.
+///
+/// A Pod drain waits at most this long for a Run's in-flight attempt to
+/// finish, so the drain budget is derived from this constant rather than
+/// configured separately.
+pub(crate) const MODEL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(120);
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use neha::error::ErrorCode;
@@ -260,7 +268,7 @@ impl ModelClient {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
-            .timeout(Duration::from_secs(120));
+            .timeout(MODEL_ATTEMPT_TIMEOUT);
         if !security.allow_private_endpoints && !private_endpoints_for_test() {
             builder = builder
                 .no_proxy()
@@ -483,6 +491,23 @@ impl ModelClient {
             } else {
                 None
             };
+            // The billing reservation can wait on the ledger. A guard that now
+            // refuses (a drained Pod, a spent Run budget) stops before the
+            // Provider request, with the same outcome as the top check.
+            if let Some(guard) = guard
+                && let Err(message) = guard()
+            {
+                drop(reservation);
+                let error = ModelError::BudgetExceeded(message);
+                return Err(if reported == Usage::default() {
+                    error
+                } else {
+                    ModelError::Retried {
+                        usage: reported,
+                        source: Box::new(error),
+                    }
+                });
+            }
             match self.attempt(request).await {
                 Ok(mut reply) => {
                     if let Some(meter) = meter {
@@ -511,6 +536,23 @@ impl ModelClient {
                             model_error_kind(&error),
                         );
                         reported += attempt_usage;
+                        // A guard that refuses the next attempt (an exhausted
+                        // Run budget, a draining Pod, or a closed Space) stops
+                        // the retry now instead of sleeping toward a refusal
+                        // the next iteration would report.
+                        if let Some(guard) = guard
+                            && let Err(message) = guard()
+                        {
+                            let error = ModelError::BudgetExceeded(message);
+                            return Err(if reported == Usage::default() {
+                                error
+                            } else {
+                                ModelError::Retried {
+                                    usage: reported,
+                                    source: Box::new(error),
+                                }
+                            });
+                        }
                         let delay = error.retry_after().unwrap_or_else(|| self.backoff(attempt));
                         tokio::time::sleep(delay.min(self.policy.max_delay)).await;
                         attempt += 1;
@@ -1578,6 +1620,127 @@ mod tests {
 
         assert!(matches!(error, Err(ModelError::StreamEnded { .. })));
         assert_eq!(attempts.load(Ordering::SeqCst), 5);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_guard_that_refuses_the_next_attempt_stops_retrying() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::INTERNAL_SERVER_ERROR, "provider unavailable").into_response()
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        // The Pod begins draining while the first attempt is in flight: the
+        // guard refuses the retry, so the Provider is asked exactly once and
+        // the Run stops at this attempt instead of sleeping toward a refusal.
+        let seen = Arc::clone(&attempts);
+        let guard = move || {
+            if seen.load(Ordering::SeqCst) == 0 {
+                Ok(())
+            } else {
+                Err("the Pod is draining".to_owned())
+            }
+        };
+
+        let error = client
+            .chat_with_guard(request(&base, "sk-test"), &guard)
+            .await;
+
+        assert!(
+            error.is_err_and(|error| error.is_budget_exceeded()),
+            "the refusal is the call's outcome"
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_guard_that_refuses_during_the_billing_reservation_starts_no_provider_attempt() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use crate::billing::{BoxMeterFuture, CallEstimate, ReservationGuard, UsageMeter};
+
+        /// A meter whose quota reservation is where the Pod starts draining.
+        struct DrainingDuringBilling {
+            draining: Arc<AtomicBool>,
+        }
+
+        impl UsageMeter for DrainingDuringBilling {
+            fn scope(&self) -> neha::usage::ProviderScope {
+                neha::usage::ProviderScope::Space
+            }
+
+            fn begin_attempt(
+                &self,
+                _estimate: CallEstimate,
+            ) -> BoxMeterFuture<'_, Result<Option<ReservationGuard>, String>> {
+                self.draining.store(true, Ordering::SeqCst);
+                Box::pin(async { Ok(None) })
+            }
+
+            fn record_attempt(
+                &self,
+                _attempt: u32,
+                _usage: neha::usage::Usage,
+                _reported_cost_micro_usd: Option<u64>,
+            ) -> BoxMeterFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    event_stream(sse(&[json!({"choices":[{"delta":{"content":"unused"}}]})]))
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let draining = Arc::new(AtomicBool::new(false));
+        let meter = DrainingDuringBilling {
+            draining: Arc::clone(&draining),
+        };
+        let guard_draining = Arc::clone(&draining);
+        let guard = move || {
+            if guard_draining.load(Ordering::SeqCst) {
+                Err("the Pod is draining".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+
+        let error = client
+            .chat_with_controls(request(&base, "sk-test"), Some(&guard), Some(&meter))
+            .await;
+
+        assert!(
+            error.is_err_and(|error| error.is_budget_exceeded()),
+            "the refusal is the call's outcome"
+        );
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            0,
+            "a drain that begins during billing starts no Provider request"
+        );
         task.abort();
     }
 

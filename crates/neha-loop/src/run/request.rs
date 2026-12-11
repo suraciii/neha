@@ -120,6 +120,9 @@ where
         // Compaction and a context-too-large retry can both wait on the record.
         // Recheck immediately before every request, including the retried one,
         // rather than only at step top.
+        if recorder.draining().await {
+            return Ok(RequestStep::Finished(RunOutcome::Draining));
+        }
         if let Some(outcome) = budget_outcome(recorder, *usage).await {
             return Ok(RequestStep::Finished(outcome));
         }
@@ -136,6 +139,12 @@ where
         {
             Ok(reply) => break reply,
             Err(failure) => {
+                // A drain that landed during the failed attempt (or stopped
+                // its retry) leaves the Run Running for its new owner: the
+                // failure this Pod saw is not the Run's end.
+                if recorder.draining().await {
+                    return Ok(RequestStep::Finished(RunOutcome::Draining));
+                }
                 if failure.budget_exceeded {
                     return Ok(RequestStep::Finished(RunOutcome::Reply {
                         text: failure.detail,

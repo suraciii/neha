@@ -95,6 +95,155 @@ async fn a_single_reply_cannot_exceed_the_action_budget() {
 }
 
 #[tokio::test]
+async fn a_drain_before_the_next_step_starts_no_model_request() {
+    let model = FakeModel::with(vec![reply("unused")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        drains: VecDeque::from([true]),
+        ..TestRecorder::default()
+    };
+
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        matches!(outcome, RunOutcome::Draining),
+        "a drain parks the Run instead of failing it: {outcome:?}"
+    );
+    assert!(
+        model.requests.lock().unwrap().is_empty(),
+        "no new Model attempt starts after the drain begins"
+    );
+    assert!(recorder.replies.is_empty());
+    assert!(recorder.steps.is_empty());
+}
+
+#[tokio::test]
+async fn a_drain_after_the_reply_starts_no_action() {
+    let model = FakeModel::with(vec![calls_reply(shell_calls(2))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        // Step top, request loop, then the first tool call.
+        drains: VecDeque::from([false, false, true]),
+        ..TestRecorder::default()
+    };
+
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        matches!(outcome, RunOutcome::Draining),
+        "the recorded reply is kept and the Run parks: {outcome:?}"
+    );
+    assert_eq!(
+        recorder.replies.len(),
+        1,
+        "the finished Model attempt's reply stays recorded"
+    );
+    assert!(recorder.started.is_empty());
+    assert!(recorder.steps.is_empty(), "no step is completed");
+    assert!(runtime.actions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_drain_after_one_action_starts_no_next_action() {
+    let model = FakeModel::with(vec![calls_reply(shell_calls(2))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        // Step top, request loop, the first tool call, its post-approval
+        // recheck, then the second tool call.
+        drains: VecDeque::from([false, false, false, false, true]),
+        ..TestRecorder::default()
+    };
+
+    let outcome = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        matches!(outcome, RunOutcome::Draining),
+        "the finished Action is kept and the Run parks: {outcome:?}"
+    );
+    assert_eq!(recorder.started.len(), 1);
+    assert_eq!(recorder.finished.len(), 1);
+    assert_eq!(runtime.actions.lock().unwrap().len(), 1);
+    assert!(recorder.steps.is_empty(), "no step is completed");
+}
+
+#[tokio::test]
+async fn a_drain_during_approval_starts_no_action() {
+    let model = FakeModel::with(vec![call_reply("shell", json!({"command": "true"}))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        approve_drains: true,
+        ..TestRecorder::default()
+    };
+
+    let error = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .expect_err("a drain during approval stops the run");
+
+    assert!(matches!(error, LoopError::Draining), "{error:?}");
+    assert_eq!(
+        recorder.replies.len(),
+        1,
+        "the finished Model attempt's reply stays recorded"
+    );
+    assert_eq!(recorder.approvals.len(), 1);
+    assert!(recorder.started.is_empty());
+    assert!(runtime.actions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_drain_before_action_started_stops_the_run_without_recording_it() {
+    let model = FakeModel::with(vec![call_reply("shell", json!({"command": "true"}))]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        action_start_drains: true,
+        ..TestRecorder::default()
+    };
+
+    let error = run(
+        &runtime,
+        &model,
+        &mut recorder,
+        RunRequest::new("system", Vec::new(), 100),
+    )
+    .await
+    .expect_err("a drain at action start stops the run cleanly");
+
+    assert!(matches!(error, LoopError::Draining), "{error:?}");
+    assert_eq!(recorder.replies.len(), 1, "the reply stays recorded");
+    assert!(
+        recorder.started.is_empty(),
+        "an Action that will not run is not recorded as started"
+    );
+    assert!(runtime.actions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_deadline_that_passes_during_the_model_request_stops_the_first_action() {
     let model = FakeModel::with(vec![calls_reply(shell_calls(3))]);
     let runtime = FakeRuntime::default();
@@ -475,6 +624,8 @@ struct TestRecorder {
     instructions: VecDeque<Option<String>>,
     /// The answers `cancelled` returns, in order; `false` once it runs out.
     stops: VecDeque<bool>,
+    /// The answers `draining` returns, in order; `false` once it runs out.
+    drains: VecDeque<bool>,
     /// Whether the Run budget is already exhausted.
     over_budget: bool,
     /// The Action limit the fake recorder enforces after each dispatch.
@@ -489,6 +640,10 @@ struct TestRecorder {
     wall_clock_after_approval: bool,
     /// The reason the next action start is refused with, once.
     refuse_action: Option<String>,
+    /// Whether `approve` reports that the Pod began draining.
+    approve_drains: bool,
+    /// Whether `action_started` reports that the Pod began draining.
+    action_start_drains: bool,
     /// The method that fails, named by its entry in `order`.
     fail_at: Option<&'static str>,
     order: Vec<&'static str>,
@@ -515,6 +670,10 @@ impl TestRecorder {
 impl Recorder for TestRecorder {
     async fn cancelled(&mut self) -> bool {
         self.stops.pop_front().unwrap_or(false)
+    }
+
+    async fn draining(&mut self) -> bool {
+        self.drains.pop_front().unwrap_or(false)
     }
 
     async fn budget_exceeded(&mut self) -> Option<BudgetExceeded> {
@@ -589,6 +748,9 @@ impl Recorder for TestRecorder {
     ) -> Result<Authorization, LoopError> {
         self.record("approve")?;
         self.approvals.push((step, call.tool.clone(), action));
+        if self.approve_drains {
+            return Err(LoopError::Draining);
+        }
         Ok(self
             .decisions
             .pop_front()
@@ -615,6 +777,9 @@ impl Recorder for TestRecorder {
         self.record("action_started")?;
         if let Some(reason) = self.refuse_action.take() {
             return Err(LoopError::Refused(reason));
+        }
+        if self.action_start_drains {
+            return Err(LoopError::Draining);
         }
         self.started.push((step, tool, action));
         self.start_skips.push((step, skipped.to_vec()));
@@ -731,6 +896,7 @@ fn reply_outcome(outcome: Result<RunOutcome, LoopError>) -> (String, Usage, bool
         } => (text, usage, succeeded),
         RunOutcome::Waiting { waiting } => panic!("the run waited for {waiting:?}"),
         RunOutcome::Cancelled => panic!("the run was stopped"),
+        RunOutcome::Draining => panic!("the run drained"),
         RunOutcome::StandingAside { reason, .. } => {
             panic!("the run stood aside for {reason:?}")
         }
@@ -759,6 +925,7 @@ fn waiting(outcome: Result<RunOutcome, LoopError>) -> WaitingApproval {
         } => panic!("the run waited for a Question: {question:?}"),
         RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
         RunOutcome::Cancelled => panic!("the run was stopped"),
+        RunOutcome::Draining => panic!("the run drained"),
         RunOutcome::StandingAside { reason, .. } => {
             panic!("the run stood aside for {reason:?}")
         }
@@ -779,6 +946,7 @@ fn waiting_credential(outcome: Result<RunOutcome, LoopError>) -> WaitingCredenti
         } => panic!("the run waited for a Question: {question:?}"),
         RunOutcome::Reply { text, .. } => panic!("the run replied {text:?}"),
         RunOutcome::Cancelled => panic!("the run was stopped"),
+        RunOutcome::Draining => panic!("the run drained"),
         RunOutcome::StandingAside { reason, .. } => {
             panic!("the run stood aside for {reason:?}")
         }

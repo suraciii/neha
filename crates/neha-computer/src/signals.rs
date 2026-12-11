@@ -75,4 +75,30 @@ impl Stop {
             Ok(StopReason::CtrlC)
         }
     }
+
+    /// Exits immediately on a second Ctrl-C.
+    ///
+    /// The first stop request starts a graceful shutdown, which may wait for a
+    /// Pod drain to reach its safe point (up to one Model attempt). A user who
+    /// presses Ctrl-C again means "stop now", so the process exits with the
+    /// conventional `130` instead of waiting the budget out. SIGTERM is not
+    /// treated this way: a service manager sends it once and expects the
+    /// graceful path.
+    pub async fn force_on_second_interrupt(&mut self) {
+        #[cfg(unix)]
+        {
+            // The stream is the one installed with this `Stop`, so this is the
+            // interrupt after the one `wait` returned.
+            if self.interrupt.recv().await.is_some() {
+                std::process::exit(130);
+            }
+        }
+
+        #[cfg(not(unix))]
+        {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                std::process::exit(130);
+            }
+        }
+    }
 }

@@ -2736,3 +2736,144 @@ async fn host_spaces_batch_syncs_only_drifted_spaces_and_skips_watermark_clean_s
         "steady-state GET /api/host/spaces must perform zero Host DB writes"
     );
 }
+
+/// A Standalone stop has no successor Owner, so its drain must stop external
+/// Hosted Workers; a Cluster handoff must leave them to the Pod that takes over.
+#[tokio::test]
+async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
+    use crate::hosting::runtime::SpaceDrain;
+
+    let stops = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = Arc::clone(&stops);
+    let supervisor = Router::new()
+        .route(
+            "/v1/workers",
+            post(|Json(_body): Json<Value>| async { Json(json!({"container": "fake-worker"})) }),
+        )
+        .route(
+            "/v1/workers/{computer}/stop",
+            post(
+                move |axum::extract::Path(computer): axum::extract::Path<String>| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded.lock().unwrap().push(computer);
+                        StatusCode::NO_CONTENT
+                    }
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a Supervisor listener");
+    let address = listener.local_addr().expect("an address");
+    tokio::spawn(axum::serve(listener, supervisor).into_future());
+
+    let config = crate::workers::WorkerConfig::for_test(
+        format!("http://{address}"),
+        "supervisor-token",
+        false,
+        Duration::from_millis(100),
+    );
+    let fixture = Fixture::start_with(Some(config)).await;
+    let account = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .create_account("worker-drain@example.com", "Worker", "hash", false, 10)
+        .await
+        .expect("an account");
+    let hosting = Arc::clone(&fixture._running.hosting);
+    let hosted_computer = |runtime: &crate::hosting::SpaceRuntime| {
+        let computer = Id::new();
+        runtime
+            .server
+            .state
+            .write()
+            .expect("state lock")
+            .computers
+            .insert(
+                computer,
+                crate::state::ComputerView {
+                    id: computer,
+                    owner: account.id,
+                    kind: "hosted".to_owned(),
+                    online: false,
+                    workspace: format!("workspaces/{computer}"),
+                    name: "Worker".to_owned(),
+                    sharing: neha::record::ComputerSharing::Exclusive,
+                    space: true,
+                    screen: false,
+                    supports_local_viewing: false,
+                    supports_local_control: false,
+                    screen_viewers: None,
+                    app_control: false,
+                    permissions: vec![],
+                    asleep: true,
+                    starting: false,
+                    awake_since: None,
+                    draining_reason: None,
+                    supports_grants: true,
+                    supports_full_access: true,
+                    supports_cwd: true,
+                    path_style: Default::default(),
+                    sandboxed: None,
+                },
+            );
+        computer
+    };
+
+    // A Standalone stop: the local process is going away, so its workers stop.
+    let restart = hosting
+        .create_space(&account, "Restart Drain", None)
+        .await
+        .expect("a Space");
+    let restart_runtime = hosting
+        .spaces
+        .lock()
+        .await
+        .get(&restart.id)
+        .cloned()
+        .expect("the open Space");
+    let restart_computer = hosted_computer(&restart_runtime);
+    hosting
+        .drain_space(
+            restart.id,
+            Some(SpaceDrain::restart(Duration::from_millis(50))),
+        )
+        .await;
+    assert!(
+        stops
+            .lock()
+            .expect("stop calls")
+            .contains(&restart_computer.to_string()),
+        "a Standalone drain stops its Hosted Worker"
+    );
+
+    // A Cluster handoff: the successor Owner keeps running the same Worker.
+    let handoff = hosting
+        .create_space(&account, "Handoff Drain", None)
+        .await
+        .expect("a second Space");
+    let handoff_runtime = hosting
+        .spaces
+        .lock()
+        .await
+        .get(&handoff.id)
+        .cloned()
+        .expect("the open second Space");
+    let handoff_computer = hosted_computer(&handoff_runtime);
+    hosting
+        .drain_space(
+            handoff.id,
+            Some(SpaceDrain::handoff(Duration::from_millis(50))),
+        )
+        .await;
+    assert!(
+        !stops
+            .lock()
+            .expect("stop calls")
+            .contains(&handoff_computer.to_string()),
+        "a Cluster handoff leaves its Hosted Worker to the new Owner"
+    );
+}

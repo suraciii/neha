@@ -346,6 +346,12 @@ pub enum RunOutcome {
         /// is not recorded with an action of its own.
         skipped: Vec<neha::record::SkippedCall>,
     },
+    /// The Pod owning this Run began draining.
+    ///
+    /// The current Model attempt or Action was allowed to finish, and nothing
+    /// more starts. The Run is neither cancelled nor failed: it stays Running
+    /// in the record, and its new owner resumes it from the next step or call.
+    Draining,
 }
 
 /// What a waiting run waits for.
@@ -704,6 +710,17 @@ pub trait Recorder {
         std::future::ready(false)
     }
 
+    /// Returns whether the Pod owning this Run began draining.
+    ///
+    /// A drain lets the current Model attempt or Action finish, then stops
+    /// before the next one. The loop asks before each step and each tool
+    /// call, so the Run ends with [`RunOutcome::Draining`] and stays Running
+    /// in the record for its new owner to resume. A recorder with no drain
+    /// channel never drains.
+    fn draining(&mut self) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
     /// Returns the Run budget reached at this safe step boundary, if any.
     /// The loop asks before each Model request and stops with an explanation
     /// rather than starting another request or Action.
@@ -896,6 +913,12 @@ where
         if recorder.cancelled().await {
             return Ok(RunOutcome::Cancelled);
         }
+        // The Pod is handing this Run to a new owner: start no new step, and
+        // leave the record as the new owner reads it. A stop above is still
+        // the User's end; draining only parks the Run.
+        if recorder.draining().await {
+            return Ok(RunOutcome::Draining);
+        }
         if let Some(outcome) = budget_outcome(recorder, usage).await {
             return Ok(outcome);
         }
@@ -952,6 +975,12 @@ where
         // action left to run; record the step and continue with the next one.
         if !(all_done && from >= calls.len()) {
             for (index, call) in calls.into_iter().enumerate().skip(from) {
+                // A drain lets the Action already in flight finish, but not
+                // the next one: the reply and every finished Action stay in
+                // the record, and the new owner resumes at this call.
+                if recorder.draining().await {
+                    return Ok(RunOutcome::Draining);
+                }
                 // A memory call never asks, starts no action, and never
                 // reaches the Computer: its entry is what the record keeps.
                 // A server's tool may share a built-in name, and the record
@@ -1218,6 +1247,13 @@ where
                         Authorization::Allow(identity) => dispatched = identity,
                     }
                 }
+                // The approval gate may have waited on Auto review, a
+                // first-use claim, or the record. A Pod that began draining
+                // meanwhile starts no Action: the reply and every finished
+                // call stay recorded for the new owner to resume.
+                if recorder.draining().await {
+                    return Ok(RunOutcome::Draining);
+                }
                 // Approval and screen-yield checks can wait. Recheck the
                 // deadline after authorization and before the Action starts.
                 if let Some(outcome) = budget_outcome(recorder, usage).await {
@@ -1466,6 +1502,12 @@ pub enum LoopError {
     /// must not be recorded.
     #[error("the run was stopped")]
     Cancelled,
+    /// The Pod owning this Run began draining before a call could start.
+    ///
+    /// Nothing is recorded: the Run keeps its place in the record, and its new
+    /// owner resumes from this call without a cancel or failure event.
+    #[error("the Space is draining")]
+    Draining,
     /// The record could not hold an event.
     #[error("the record failed: {0}")]
     Record(String),
