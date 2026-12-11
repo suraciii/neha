@@ -57,10 +57,11 @@ export default function FileLightbox(props: FileLightboxProps) {
             {props.name}
           </h2>
           <button
-            class="dialog__close"
+            class="icon-btn dialog__close"
             type="button"
             ref={closeButton}
             aria-label={t("chat.file.close")}
+            title={t("chat.file.close")}
             onClick={props.onClose}
           >
             <Icon name="x" size="sm" />

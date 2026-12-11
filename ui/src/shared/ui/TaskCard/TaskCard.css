@@ -118,10 +118,6 @@
     padding-top: var(--sp-1);
   }
 
-  .task-card__cancel {
-    color: var(--danger);
-  }
-
   .task-card__error {
     margin: 0;
     color: var(--danger);

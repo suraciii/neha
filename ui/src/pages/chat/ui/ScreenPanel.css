@@ -74,25 +74,8 @@
     color: var(--bg);
   }
 
-  .screen__back,
   .screen__close {
-    display: grid;
-    flex: none;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 0;
     border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-2);
-    cursor: pointer;
-  }
-
-  .screen__back:hover,
-  .screen__close:hover {
-    color: var(--ink);
-    background: var(--sunken);
   }
 
   /* The display's own coordinate space. The stage is transformed; the viewport
@@ -189,8 +172,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 32px;
-    padding: 3px 12px;
+    min-height: var(--h-ctl-sm);
+    padding: 0 12px;
     border: 1px solid var(--screen-line);
     border-radius: var(--r-sm);
     background: var(--screen-control);
@@ -198,6 +181,18 @@
     font: inherit;
     text-decoration: none;
     cursor: pointer;
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .screen__retry:hover:not(:disabled) {
+    border-color: var(--screen-note);
+  }
+
+  .screen__retry:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   /* Who holds the screen, and the one action that changes it: Take control, or
@@ -262,29 +257,37 @@
     display: grid;
     flex: none;
     place-items: center;
-    width: 36px;
-    height: 36px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     padding: 0;
     border: 0;
     border-radius: var(--r-sm);
     background: transparent;
-    color: var(--ink-2);
+    color: var(--ink-3);
     cursor: pointer;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .screen__tool .icon {
+    width: 16px;
+    height: 16px;
   }
 
   .screen__tool:hover:not(:disabled) {
     color: var(--ink);
-    background: var(--sunken);
+    background: var(--ink-hover-soft);
   }
 
-  .screen__tool:disabled {
-    opacity: 0.35;
-    cursor: default;
+  .screen__tool:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .screen__fit {
     min-width: 56px;
-    height: 36px;
+    height: var(--h-ctl-sm);
     padding: 0 10px;
     border: 1px solid var(--line);
     border-radius: 999px;
@@ -293,6 +296,21 @@
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
     cursor: pointer;
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft),
+      transform 140ms var(--ease-soft);
+  }
+
+  .screen__fit:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .screen__fit:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .screen__fit--on {
@@ -300,6 +318,10 @@
     background: var(--accent-soft);
     color: var(--ink);
     font-weight: 500;
+  }
+
+  .screen__fit--on:hover:not(:disabled) {
+    background: var(--accent-soft);
   }
 
   /* The room's head and foot carry the device's safe areas; the picture keeps
@@ -325,6 +347,17 @@
     border: 1px solid var(--line);
     border-radius: 999px;
     background: var(--raised);
+    color: var(--ink);
+  }
+
+  .screen--room .screen__back .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .screen--room .screen__back:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--sunken);
     color: var(--ink);
   }
 

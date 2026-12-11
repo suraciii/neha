@@ -17,21 +17,6 @@
     border-bottom: 1px solid var(--line);
   }
 
-  .group-canvas__back {
-    display: grid;
-    flex: none;
-    width: 32px;
-    height: 32px;
-    place-items: center;
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-  }
-
-  .group-canvas__back:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
   .group-canvas__titles {
     display: flex;
     flex: 1;
@@ -143,11 +128,6 @@
   }
 
   @media (max-width: 900px) {
-    .group-canvas__back {
-      width: 44px;
-      height: 44px;
-    }
-
     .group-canvas__body {
       padding: var(--sp-3) var(--sp-4) var(--sp-5);
     }

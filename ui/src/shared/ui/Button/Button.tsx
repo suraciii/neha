@@ -8,6 +8,7 @@ export type ButtonSize = "sm" | "md" | "lg";
 
 export interface ButtonProps {
   variant?: ButtonVariant;
+  tone?: "neutral" | "danger";
   size?: ButtonSize;
   wide?: boolean;
   href?: string;
@@ -25,6 +26,7 @@ export function buttonClass(props: ButtonProps): string {
   return [
     "btn",
     `btn--${props.variant ?? "quiet"}`,
+    props.variant === "ghost" && props.tone === "danger" ? "btn--ghost-danger" : "",
     props.size && props.size !== "md" ? `btn--${props.size}` : "",
     props.wide ? "btn--wide" : "",
     props.class ?? "",

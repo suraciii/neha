@@ -127,7 +127,7 @@ Controls MUST use one height scale across every surface (4px-grid steps plus 34p
 | 52px / 56px | Chat and Thread header (52px); management, details, and dialog header (56px) | 56px; phone Chat header uses floating controls with no bar |
 
 - Text buttons use four variants: primary (ink), quiet (bordered), danger, and ghost (borderless row action with a 40px minimum hit width). Links styled as buttons MUST NOT show an underline.
-- Icon buttons use two desktop sizes: 32px squares (8px corner) for every 56px page Back, dialog Close, row edit, and help control, and 40px for search-adjacent actions such as catalog Refresh. On a phone, non-navigation icon actions keep 40px targets while Back, Close, and attachment circles use 44px (with the documented 40px exceptions at 560px and narrower).
+- Icon buttons use three desktop sizes: 28px for dense inline triggers, 32px (8px corner) for page Back, dialog Close, row edit, and help, and 40px beside inputs such as catalog Refresh. On a phone, icon actions keep 40px targets while Back, Close, and attachment circles use 44px (with the 40px exceptions at 560px and narrower).
 - Multi-line textareas grow from an 88px minimum height and MUST NOT inherit the 40px single-line field height. Native `<select>` controls MUST inherit the interface font.
 
 #### Dialogs and popovers
@@ -409,7 +409,7 @@ The reference's panel, dialog, and card values the client applies:
 | Computer panel | 320px collapsible panel beside the Chat; white surface; 1px `--line` column border; 16px section rhythm; Current work sits above Details, and long Workspace paths truncate to one line with a copy control |
 | Panel head | One 52px line aligned with the Chat header: 13px medium tertiary title and a 32px Close control |
 | Screen frame | A clickable horizontal Computer card with a 3:1 `--control-line` border and a 16:10 thumbnail for a Computer with a screen that opens the Screen and collapses while the Screen is open. The compact status row uses the sunken ground |
-| Screen card | The inline card on the reading column: the picture fills a frame of at most 60vh or 520px, and a 36px foot holds the gesture hint, Fit, zoom out, zoom in, and Full screen |
+| Screen card | The inline card on the reading column: the picture fills a frame of at most 60vh or 520px, and a 32px foot holds the gesture hint, Fit, zoom out, zoom in, and Full screen |
 | Screen room | One full-viewport surface over the Chat: a safe-area head with a 44px Back circle, then the picture between the head and a safe-area foot with 44px Fit and zoom controls |
 | Screen caption | Start-aligned under the frame with balanced wrapping, 13px `--ink-4` |
 | Panel section label | 13px medium `--ink-4` |
@@ -480,7 +480,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - Run details entries: the reply entry reveals with opacity only. Activity and Recent runs entries stay quiet, and every entry keeps a 40px touch target.
 - Screen: a phone gives the screen its own room with Back, while a wider card stays in the stream and expands to Full screen. Fit is the first view, and the foot names the gesture the current control allows.
 - Mobile controls: 40px primary and row-action controls, including the screen's Take control and I'm done, the Control request Card's actions, the Group view pills, the Bot model row and trigger, and the Tool fold. The screen room's Fit and zoom controls take 44px.
-- Mobile rows: 40px row Remove, Spaces Close, Space-list actions, and field rows. Bot details keeps its tabs on one scrollable row.
+- Mobile rows: 40px row Remove, Space-list actions, and field rows, with Spaces Close using the 44px Close circle. Bot details keeps its tabs on one scrollable row.
 - Mobile navigation: 44px circles for navigation and attachment, a 44px Page Back, a 44px attachment row, and safe-area padding. The Chat header's Back circle and the compact composer's `+` are 40px exceptions at a 560px viewport and narrower.
 - Mobile fields: form fields use at least 16px text so the browser does not zoom on focus, including the Search select, the Group member role, the Task assignee, the Board attach field, and the Space rename field.
 - Installed: the client fills the dynamic viewport and keeps the composer above the keyboard.
@@ -494,7 +494,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 - A control answers a press with a pressed state.
 - A row action's accessible name includes its visible action and the row item's name.
 - Primary touch controls meet the 40px target.
-- Navigation and attachment circles use 44px, except the Chat header's Back circle and the compact composer's `+` at 560px and narrower. The compact language switch uses its 36px target.
+- Navigation and attachment circles use 44px, except the Chat header's Back circle and the compact composer's `+` at 560px and narrower. The language switch uses the 40px touch floor on a phone.
 - A controlled Screen takes the keyboard focus, so keys reach the Screen without first clicking it.
 - A watched Screen offers Fit and zoom buttons, and the arrow keys pan a focused picture. Those local gestures never send input to the Screen.
 - Reduced motion is honored.
@@ -530,7 +530,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 | Container adaptation | Narrow containers inside wide viewports adapt inline cards and forms via CSS container queries. | `@container` rules in client stylesheets |
 | Picture | Neha's own d20 engine, not generic dice art: a front-facing d20 icon with a central triangular face and a faceted surround, a cream numeral, and eleven die colors (dark-theme black die softened). The create dialog rolls 1 through 20 and persists the result; a new create with no picture gets one from the Space, and only a historical picture without a result derives one from the name. Identity surfaces use the still die; the create preview runs the live layer with body motion and reduced-motion support. A corner dot (5px sm, 6px md, 7px lg) with a 2px surface cutout ring marks a wait, an unread answer, or a block; no ring or halo is drawn around the body. | `--bav-c-*`, `--die-ink`, `--die-number` in [tokens.css](../../ui/src/shared/styles/tokens.css); [BotAvatar/diceArt.ts](../../ui/src/shared/ui/BotAvatar/diceArt.ts); [BotAvatar/DiceAvatar.tsx](../../ui/src/shared/ui/BotAvatar/DiceAvatar.tsx) |
 | Motion | One easing token; 140ms for hover and press feedback. | `--ease-soft` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
-| Touch | 40px primary and row-action controls; 44px navigation and attachment circles on a phone, including the screen room's Back circle and its Fit and zoom controls, except the Chat header's 40px Back circle and the compact composer's 40px `+` at 560px and narrower; 40px hit areas around the 28px die-colour swatches; 36px compact language switch. | [tokens.css](../../ui/src/shared/styles/tokens.css) |
+| Touch | 40px primary, row-action, and language-switch controls; 44px navigation and attachment circles on a phone, including the screen room's Back circle and its Fit and zoom controls, except the Chat header's 40px Back circle and the compact composer's 40px `+` at 560px and narrower; 40px hit areas around the 28px die-colour swatches. | [tokens.css](../../ui/src/shared/styles/tokens.css) |
 | Link | A link inherits the ink and carries its underline in `--line-strong`; the browser's blue and a visited hue never appear. | the `a` rule in [reset.css](../../ui/src/shared/styles/reset.css) |
 | Breakpoints | 900px product boundary; 1280px Computer panel boundary; 1080, 560, and 360px visual breakpoints. | [product.md](product.md), [ComputerPanel.tsx](../../ui/src/pages/chat/ui/ComputerPanel.tsx), [tokens.css](../../ui/src/shared/styles/tokens.css) |
 

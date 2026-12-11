@@ -3,11 +3,12 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/shortcuts";
+import ActionMenu from "@/shared/ui/ActionMenu";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import IconButton from "@/shared/ui/IconButton";
 import Popover from "@/shared/ui/Popover";
-import { button, element } from "@/test/view";
+import { element } from "@/test/view";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -52,13 +53,33 @@ describe("the button primitives", () => {
   it("labels an icon-only control for a reader", () => {
     const onClick = vi.fn();
     const view = render(() => (
-      <IconButton icon="more" label="More actions for Design" onClick={onClick} />
+      <IconButton
+        icon="more"
+        label="More actions for Design"
+        size="sm"
+        tone="danger"
+        onClick={onClick}
+      />
     ));
     const control = element(view, "button");
     expect(control.getAttribute("aria-label")).toBe("More actions for Design");
     expect(control.className).toContain("icon-btn");
+    expect(control.className).toContain("icon-btn--sm");
+    expect(control.className).toContain("icon-btn--danger");
     fireEvent.click(control);
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders ActionMenu with the quiet icon-btn trigger by default", () => {
+    const view = render(() => (
+      <ActionMenu
+        label="More actions for Alpha"
+        items={[{ label: "Rename", onSelect: () => undefined }]}
+      />
+    ));
+    const trigger = element(view, 'button[aria-label="More actions for Alpha"]');
+    expect(trigger.className).toContain("icon-btn");
+    expect(trigger.className).not.toContain("btn--quiet");
   });
 });
 

@@ -128,7 +128,7 @@ export default function TaskCard(props: TaskCardProps) {
           <Show when={cancellable()}>
             <InlineConfirm
               armed={armedCancel()}
-              actionClass="btn btn--quiet task-card__cancel"
+              actionClass="btn btn--danger task-card__cancel"
               label={t("task.cancel")}
               confirmLabel={t("task.cancel")}
               hint={t("approval.caution.notUndoable")}

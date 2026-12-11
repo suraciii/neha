@@ -85,9 +85,10 @@ export default function ActionMenu(props: {
           trigger = element;
           props.onTrigger?.(element);
         }}
-        class={props.actionClass ?? "btn btn--quiet"}
+        class={props.actionClass ?? "icon-btn"}
         type="button"
         aria-label={props.label}
+        title={props.label}
         aria-haspopup="menu"
         aria-expanded={open() ? "true" : "false"}
         aria-controls={open() ? id : undefined}
