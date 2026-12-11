@@ -3,6 +3,7 @@ import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { Account, Bot, Commands, IndexEntryView, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import TabBar from "@/shared/ui/TabBar";
 import { type BrowseFilter, browseFilterStart } from "../model/browseFilter";
 import { createInstallFlow } from "../model/installFlow";
 import { createLibrary, type LibrarySection, type PluginsTab } from "../model/library";
@@ -512,8 +513,7 @@ export default function LibraryPage(props: LibraryPageProps) {
           </button>
           <h1>{title()}</h1>
           <Show when={!nested()}>
-            {/* biome-ignore lint/a11y/useSemanticElements: these are tab pills, not a form fieldset. */}
-            <div class="library__tabs" role="group" aria-label={t("plugins.tabs")}>
+            <TabBar class="library__tabs" label={t("plugins.tabs")}>
               <button
                 class={`tab-pill${props.tab() === "discover" ? " is-active" : ""}`}
                 type="button"
@@ -533,7 +533,7 @@ export default function LibraryPage(props: LibraryPageProps) {
                 {t("plugins.tab.added")}
                 <span class="chip__count">{addedCount()}</span>
               </button>
-            </div>
+            </TabBar>
             <button
               class="btn plugin-manual-add"
               type="button"

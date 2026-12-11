@@ -2,6 +2,7 @@ import { Show } from "solid-js";
 
 import { t } from "@/shared/i18n";
 import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
+import "./ApprovalCard.css";
 
 interface TakeoverCardProps {
   // The Bot that asks.
@@ -31,56 +32,57 @@ interface TakeoverCardProps {
 // without them. The Card stays until the Space answers.
 export default function TakeoverCard(props: TakeoverCardProps) {
   return (
-    <article class="msg msg--bot approval takeover" tabindex="-1" aria-live="polite">
-      <BotAvatar
-        name={props.botName}
-        shape={props.botPicture?.shape}
-        colour={props.botPicture?.colour}
-        value={props.botPicture?.value ?? undefined}
-        size="sm"
-      />
-      <div class="msg__body">
-        <div class="approval__head">
-          <b>{props.botName}</b>
-          <span>{t("chat.takeover.heading")}</span>
+    <article class="approval takeover" tabindex="-1" aria-live="polite">
+      <header class="approval__head">
+        <BotAvatar
+          name={props.botName}
+          shape={props.botPicture?.shape}
+          colour={props.botPicture?.colour}
+          value={props.botPicture?.value ?? undefined}
+          size="sm"
+        />
+        <div class="approval__head-text">
+          <h2>
+            {props.botName} · {t("chat.takeover.heading")}
+          </h2>
         </div>
-        <p class="takeover__text">{props.text || t("chat.takeover.text")}</p>
-        <Show when={props.accepted && !props.readOnly}>
-          <p class="takeover__note">{t("chat.takeover.accepted")}</p>
-        </Show>
-        <Show when={!props.canControl && !props.readOnly}>
-          <p class="takeover__note" role="status">
-            {t("chat.takeover.unavailable")}
+      </header>
+      <p class="takeover__text">{props.text || t("chat.takeover.text")}</p>
+      <Show when={props.accepted && !props.readOnly}>
+        <p class="takeover__note">{t("chat.takeover.accepted")}</p>
+      </Show>
+      <Show when={!props.canControl && !props.readOnly}>
+        <p class="takeover__note" role="status">
+          {t("chat.takeover.unavailable")}
+        </p>
+      </Show>
+      <Show
+        when={!props.readOnly}
+        fallback={
+          <p class="approval__reason" role="status">
+            {t("roster.noLongerAvailable")}
           </p>
-        </Show>
-        <Show
-          when={!props.readOnly}
-          fallback={
-            <p class="approval__reason" role="status">
-              {t("roster.noLongerAvailable")}
-            </p>
-          }
-        >
-          <div class="approval__actions">
-            <button
-              class="btn btn--primary"
-              type="button"
-              disabled={props.pending || !props.canControl}
-              onClick={() => props.onDecide(true)}
-            >
-              {t("chat.takeover.take")}
-            </button>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={props.pending}
-              onClick={() => props.onDecide(false)}
-            >
-              {t("chat.takeover.notNow")}
-            </button>
-          </div>
-        </Show>
-      </div>
+        }
+      >
+        <div class="approval__actions">
+          <button
+            class="btn btn--primary"
+            type="button"
+            disabled={props.pending || !props.canControl}
+            onClick={() => props.onDecide(true)}
+          >
+            {t("chat.takeover.take")}
+          </button>
+          <button
+            class="btn btn--quiet"
+            type="button"
+            disabled={props.pending}
+            onClick={() => props.onDecide(false)}
+          >
+            {t("chat.takeover.notNow")}
+          </button>
+        </div>
+      </Show>
     </article>
   );
 }

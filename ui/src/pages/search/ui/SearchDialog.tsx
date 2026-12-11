@@ -14,6 +14,7 @@ import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dayLabel, plainPreview, timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import "./SearchDialog.css";
 
@@ -327,17 +328,15 @@ export default function SearchDialog(props: SearchDialogProps) {
               </select>
             </label>
           </Show>
-          <button
-            class={`chip chip--button${fileOnly() ? " is-active" : ""}`}
-            type="button"
-            aria-pressed={fileOnly() ? "true" : "false"}
+          <FilterChip
+            active={fileOnly()}
             onClick={() => {
               setFileOnly(!fileOnly());
               narrow();
             }}
           >
             {t("search.filter.file")}
-          </button>
+          </FilterChip>
           <label class="search__filter">
             <span class="search__filter-label">{t("search.filter.range")}</span>
             <select

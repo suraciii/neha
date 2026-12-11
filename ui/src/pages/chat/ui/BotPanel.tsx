@@ -1,5 +1,4 @@
 import {
-  type Accessor,
   createEffect,
   createMemo,
   createSignal,
@@ -35,15 +34,11 @@ import type {
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { rollD20 } from "@/shared/lib/d20";
-import BotAvatar, {
-  BOT_PICTURE_COLOURS,
-  botColour,
-  botColourLabel,
-  botShape,
-  botValue,
-} from "@/shared/ui/BotAvatar";
+import BotAvatar, { botColour, botShape, botValue } from "@/shared/ui/BotAvatar";
+import BotColourPicker from "@/shared/ui/BotColourPicker";
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { MemorySave } from "../model/botPage";
 import { accepted, type Draft, draftOf, inUse, nearestLevel } from "../model/botPanel";
 import { createNotificationMuteToggle } from "../model/notifications";
@@ -82,6 +77,12 @@ const TAB_LABELS: Record<Tab, MessageKey> = {
   library: "bot.tab.library",
   standing: "bot.tab.standing",
 };
+
+const ACCESS_CHOICES: readonly { value: BotAccess["kind"]; label: MessageKey }[] = [
+  { value: "owner_only", label: "bot.access.ownerOnly" },
+  { value: "everyone", label: "bot.access.everyone" },
+  { value: "named", label: "bot.access.named" },
+];
 
 interface BotPanelProps {
   account: Account;
@@ -168,26 +169,6 @@ interface BotPanelProps {
   // Whether this Bot currently belongs to any Group (disables Personal Models).
   inGroup?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
-}
-
-function PictureColour(props: {
-  colour: BotPicture["colour"];
-  picture: Accessor<BotPicture | null>;
-  disabled: Accessor<boolean>;
-  onPick: (colour: BotPicture["colour"]) => void;
-}) {
-  const selected = () => props.colour === props.picture()?.colour;
-  return (
-    <button
-      class={`create-bot__colour${selected() ? " is-selected" : ""}`}
-      type="button"
-      aria-label={botColourLabel(props.colour)}
-      aria-pressed={selected() ? "true" : "false"}
-      disabled={props.disabled()}
-      style={`--swatch: var(--bav-c-${props.colour})`}
-      onClick={() => props.onPick(props.colour)}
-    />
-  );
 }
 
 export default function BotPanel(props: BotPanelProps) {
@@ -390,15 +371,14 @@ export default function BotPanel(props: BotPanelProps) {
     return mode === "all" ? t("bot.response.all") : t("bot.response.mentions");
   }
 
-  function responseChanged(): boolean {
-    return draft().responseMode !== (props.bot?.response_mode ?? "mentions");
-  }
-
-  async function saveResponseMode() {
-    if (props.busy || !responseChanged()) return;
-    const wanted = draft().responseMode;
-    const saved = await props.onResponseMode(wanted);
-    if (!saved) patch({ responseMode: props.bot?.response_mode ?? "mentions" });
+  async function chooseResponseMode(next: ResponseMode) {
+    if (props.busy || next === draft().responseMode) return;
+    const botId = props.bot?.id;
+    patch({ responseMode: next });
+    const saved = await props.onResponseMode(next);
+    if (!saved && props.bot?.id === botId) {
+      patch({ responseMode: props.bot?.response_mode ?? "mentions" });
+    }
   }
 
   // The Users the owner may name: everyone in the Space but the owner, who may
@@ -876,19 +856,11 @@ export default function BotPanel(props: BotPanelProps) {
                             })}
                           />
                           <div class="detail-row__picture-tools">
-                            <fieldset class="create-bot__colours">
-                              <legend class="create-bot__legend">{t("bots.new.colour")}</legend>
-                              <For each={BOT_PICTURE_COLOURS}>
-                                {(colour) => (
-                                  <PictureColour
-                                    colour={colour}
-                                    picture={picture}
-                                    disabled={pictureBusy}
-                                    onPick={(picked) => void savePicture(picked)}
-                                  />
-                                )}
-                              </For>
-                            </fieldset>
+                            <BotColourPicker
+                              colour={picture()?.colour ?? botColour(bot().name)}
+                              disabled={pictureBusy()}
+                              onPick={(picked) => void savePicture(picked)}
+                            />
                             <button
                               class="btn btn--quiet"
                               type="button"
@@ -1115,20 +1087,27 @@ export default function BotPanel(props: BotPanelProps) {
                           <p class="detail-row__note">{t("bot.access.note")}</p>
                         </Show>
                         <Row label={t("bot.access.mode")}>
-                          <select
-                            class="input"
-                            name="bot_access"
+                          <div
+                            class="bot-access__radios"
+                            role="radiogroup"
                             aria-label={t("bot.access.mode")}
-                            disabled={props.busy}
-                            value={draft().access.kind}
-                            onChange={(event) =>
-                              setAccess(event.currentTarget.value as BotAccess["kind"])
-                            }
                           >
-                            <option value="owner_only">{t("bot.access.ownerOnly")}</option>
-                            <option value="everyone">{t("bot.access.everyone")}</option>
-                            <option value="named">{t("bot.access.named")}</option>
-                          </select>
+                            <For each={ACCESS_CHOICES}>
+                              {(choice) => (
+                                <label class="bot-access__choice">
+                                  <input
+                                    type="radio"
+                                    name="bot_access"
+                                    value={choice.value}
+                                    checked={draft().access.kind === choice.value}
+                                    disabled={props.busy}
+                                    onChange={() => setAccess(choice.value)}
+                                  />
+                                  <span class="bot-access__label">{t(choice.label)}</span>
+                                </label>
+                              )}
+                            </For>
+                          </div>
                         </Row>
                         <Show when={draft().access.kind === "named"}>
                           <div class="detail-list">
@@ -1180,39 +1159,25 @@ export default function BotPanel(props: BotPanelProps) {
                         </Show>
                       </div>
                     </Show>
-                    <Row label={t("bot.response.group")} note={t("bot.response.note")}>
+                    <Row
+                      label={t("bot.response.group")}
+                      note={t("bot.response.note")}
+                      inline={isOwner()}
+                    >
                       <Show
                         when={isOwner()}
                         fallback={<span>{responseLabel(bot().response_mode ?? "mentions")}</span>}
                       >
-                        <form
-                          class="detail-row__form"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            void saveResponseMode();
-                          }}
-                        >
-                          <select
-                            class="input"
-                            name="bot_response_mode"
-                            aria-label={t("bot.response.group")}
-                            disabled={props.busy}
-                            value={draft().responseMode}
-                            onChange={(event) =>
-                              patch({ responseMode: event.currentTarget.value as ResponseMode })
-                            }
-                          >
-                            <option value="mentions">{t("bot.response.mentions")}</option>
-                            <option value="all">{t("bot.response.all")}</option>
-                          </select>
-                          <button
-                            class="btn btn--primary"
-                            type="submit"
-                            disabled={props.busy || !responseChanged()}
-                          >
-                            {props.busy ? t("bot.response.saving") : t("bot.response.save")}
-                          </button>
-                        </form>
+                        <SegmentedControl<ResponseMode>
+                          label={t("bot.response.group")}
+                          value={draft().responseMode}
+                          disabled={props.busy}
+                          items={[
+                            { value: "mentions", label: t("bot.response.mentions") },
+                            { value: "all", label: t("bot.response.all") },
+                          ]}
+                          onChange={(next) => void chooseResponseMode(next)}
+                        />
                       </Show>
                     </Row>
                     {/* The skills and MCP servers are the owner's library reads,

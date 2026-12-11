@@ -197,7 +197,7 @@ describe("App Tasks and Boards", () => {
     expect(space.asked.filter((name) => name === "task_list")).toHaveLength(reads);
 
     flush(() => fireEvent.click(button(view, "All tags")));
-    expect(button(view, "All tags").classList.contains("is-active")).toBe(true);
+    expect(button(view, "All tags").getAttribute("aria-pressed")).toBe("true");
     flush(() =>
       fireEvent.change(element<HTMLSelectElement>(view, ".task-list__assignee select"), {
         target: { value: "any" },

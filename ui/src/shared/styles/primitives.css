@@ -46,6 +46,10 @@
     gap: 7px;
   }
 
+  .field > .segmented {
+    justify-self: start;
+  }
+
   .field-row {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -528,6 +532,13 @@
     display: grid;
     gap: var(--sp-4);
     padding: var(--sp-5);
+  }
+
+  .confirm-dialog__list {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+    padding-left: 18px;
   }
 
   .confirm-dialog__text {
@@ -1978,6 +1989,8 @@
     gap: 2px;
     height: var(--h-ctl-sm);
     min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
     margin: 0;
     padding: 2px;
     border: 0;
