@@ -3,6 +3,7 @@ import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { Skill, SkillUpdateInput } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { SkillDetailRead } from "../model/capabilities";
 
 export interface SkillEditorProps {
@@ -201,31 +202,21 @@ export default function SkillEditor(props: SkillEditorProps) {
             <Show when={props.read?.detail?.truncated}>
               <p class="muted">{t("plugins.skills.truncated")}</p>
             </Show>
-            <fieldset class="plugin-skill-editor__script-modes">
-              <legend class="field__label">{t("skills.scripts")}</legend>
-              <div class="chips">
-                <Show when={props.read?.detail?.scripts.length}>
-                  <button
-                    class={`chip chip--button${editScripts() ? "" : " is-active"}`}
-                    type="button"
-                    aria-pressed={editScripts() ? "false" : "true"}
-                    disabled={props.busy || saving()}
-                    onClick={() => setEditScripts(false)}
-                  >
-                    {t("skills.edit.keepScripts")}
-                  </button>
-                </Show>
-                <button
-                  class={`chip chip--button${editScripts() ? " is-active" : ""}`}
-                  type="button"
-                  aria-pressed={editScripts() ? "true" : "false"}
+            <div class="field plugin-skill-editor__script-modes">
+              <span class="field__label">{t("skills.scripts")}</span>
+              <Show when={props.read?.detail?.scripts.length}>
+                <SegmentedControl<"keep" | "edit">
+                  label={t("skills.scripts")}
+                  value={editScripts() ? "edit" : "keep"}
                   disabled={props.busy || saving()}
-                  onClick={() => setEditScripts(true)}
-                >
-                  {t("skills.edit.editScripts")}
-                </button>
-              </div>
-            </fieldset>
+                  items={[
+                    { value: "keep", label: t("skills.edit.keepScripts") },
+                    { value: "edit", label: t("skills.edit.editScripts") },
+                  ]}
+                  onChange={(mode) => setEditScripts(mode === "edit")}
+                />
+              </Show>
+            </div>
             <Show when={editScripts()}>
               <For each={scripts()}>
                 {(script, index) => (

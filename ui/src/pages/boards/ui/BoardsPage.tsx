@@ -154,7 +154,7 @@ function BoardFormSheet(props: {
             <legend class="field__label">{t("boards.claimants")}</legend>
             <For each={props.bots}>
               {(bot) => (
-                <label class="board-form__choice">
+                <label class="check board-form__choice">
                   <input
                     type="checkbox"
                     checked={claimants().includes(bot.id)}

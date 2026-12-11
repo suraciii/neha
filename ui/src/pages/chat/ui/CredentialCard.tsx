@@ -9,7 +9,6 @@ import {
   vaultValidationErrors,
 } from "@/shared/lib/vault";
 import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
-import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
 import VaultFieldForm from "@/shared/ui/VaultFieldForm";
 
@@ -252,15 +251,16 @@ export default function CredentialCard(props: CredentialCardProps) {
                 )}
               </Show>
               <Show when={!replacing()}>
-                <CheckRow
-                  label={t("chat.credential.save")}
-                  note={saveToVault() ? undefined : t("chat.credential.ephemeral")}
-                  name="vault_save"
-                  checked={saveToVault()}
-                  status=""
-                  disabled={props.pending}
-                  onChange={setSaveToVault}
-                />
+                <label class="check">
+                  <input
+                    type="checkbox"
+                    name="vault_save"
+                    checked={saveToVault()}
+                    disabled={props.pending}
+                    onChange={(event) => setSaveToVault(event.currentTarget.checked)}
+                  />
+                  <span>{t("chat.credential.save")}</span>
+                </label>
               </Show>
               <div class="approval__actions">
                 <button

@@ -87,13 +87,15 @@ export default function DeleteBotDialog(props: DeleteBotDialogProps) {
           </button>
         </header>
         <div class="confirm-dialog__body">
-          <For each={consequences()}>
-            {(line, index) => (
-              <p class="confirm-dialog__text" data-delete-consequence={index()}>
-                {t(line.key, line.values)}
-              </p>
-            )}
-          </For>
+          <ul class="confirm-dialog__list">
+            <For each={consequences()}>
+              {(line, index) => (
+                <li class="confirm-dialog__text" data-delete-consequence={index()}>
+                  {t(line.key, line.values)}
+                </li>
+              )}
+            </For>
+          </ul>
           <Show when={error()}>
             {(said) => (
               <p class="roster__form-error" role="alert">

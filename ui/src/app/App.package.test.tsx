@@ -95,7 +95,10 @@ describe("installed package details", () => {
   it("attaches an Admin's Space token with mcp_add", async () => {
     const view = renderApp();
     await openDetails(view);
-    expect(element<HTMLSelectElement>(view, 'select[name="connection_scope"]').value).toBe("space");
+    const scopeGroup = element(view, 'fieldset[aria-label="Connection access"]');
+    const scopeButtons = Array.from(scopeGroup.querySelectorAll<HTMLButtonElement>("button"));
+    expect(scopeButtons[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(scopeButtons[1]?.getAttribute("aria-pressed")).toBe("false");
 
     click(button(view, "Use access token"));
     const token = element<HTMLInputElement>(view, 'input[name="connection_token_s2"]');
@@ -117,11 +120,9 @@ describe("installed package details", () => {
   it("uses mcp_connect when an Admin chooses a personal token", async () => {
     const view = renderApp();
     await openDetails(view);
-    flush(() =>
-      fireEvent.change(element<HTMLSelectElement>(view, 'select[name="connection_scope"]'), {
-        target: { value: "user" },
-      }),
-    );
+    const scopeGroup = element(view, ".plugin-connections__scope fieldset.segmented");
+    const personalBtn = Array.from(scopeGroup.querySelectorAll<HTMLButtonElement>("button"))[1];
+    flush(() => fireEvent.click(personalBtn as HTMLButtonElement));
 
     click(button(view, "Use access token"));
     type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "admin-token");
@@ -138,7 +139,7 @@ describe("installed package details", () => {
     space.users = [{ id: "u1", display_name: "Ada", role: "owner", authenticator: false }];
     const view = renderApp();
     await openDetails(view);
-    expect(view.container.querySelector('select[name="connection_scope"]')).toBeNull();
+    expect(view.container.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
 
     click(button(view, "Use access token"));
     type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "solo-token");
@@ -159,7 +160,7 @@ describe("installed package details", () => {
     );
     const view = renderApp();
     await openDetails(view);
-    expect(view.container.querySelector('select[name="connection_scope"]')).toBeNull();
+    expect(view.container.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
 
     click(button(view, "Use access token"));
     type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "user-server-token");
@@ -268,8 +269,9 @@ describe("installed package details", () => {
     await openDetails(view);
     await waitFor(() => expect(botSwitch(view, "b1").disabled).toBe(false));
 
-    // The package-level control is the client's shared check row.
-    expect(element(view, '[data-plugin-bot="b1"]').classList.contains("check")).toBe(true);
+    // The package-level control is the client's shared monochrome switch.
+    expect(element(view, '[data-plugin-bot="b1"] .switch')).toBeTruthy();
+    expect(botSwitch(view, "b1").getAttribute("role")).toBe("switch");
     expect(botSwitch(view, "b1").checked).toBe(false);
     click(botSwitch(view, "b1"));
     await waitFor(() => expect(space.asked).toContain("bot_mcp_enable"));

@@ -213,15 +213,16 @@ describe("who may use a Bot", () => {
 
     // The owner starts with the Bot alone, and the editor offers the three
     // access modes.
-    const select = element<HTMLSelectElement>(view, 'select[name="bot_access"]');
-    expect(select.value).toBe("owner_only");
+    const accessRadio = (value: string) =>
+      element<HTMLInputElement>(view, `input[name="bot_access"][value="${value}"]`);
+    expect(accessRadio("owner_only").checked).toBe(true);
     expect(view.container.querySelector("input[name='access_user_u2']")).toBeNull();
     // No risk is stated while nobody else may use the Bot.
     expect(panelText(view, "Access")).not.toContain("computer");
 
     // Everyone in the Space: a Local Computer carries the machine risk, and
     // the owner saves it.
-    flush(() => fireEvent.change(select, { target: { value: "everyone" } }));
+    flush(() => fireEvent.click(accessRadio("everyone")));
     await waitFor(() =>
       expect(panelText(view, "Access")).toContain("This Bot runs on Ada's computer."),
     );
@@ -235,7 +236,7 @@ describe("who may use a Bot", () => {
 
     // Named Users: the Space's other Users are checkboxes, and the owner picks
     // the one the Bot is shared with.
-    flush(() => fireEvent.change(select, { target: { value: "named" } }));
+    flush(() => fireEvent.click(accessRadio("named")));
     await waitFor(() => expect(element(view, 'input[name="access_user_u2"]')).toBeTruthy());
     // A named access with no name is not worth sending.
     await waitFor(() => expect(button(view, "Save access").disabled).toBe(true));
@@ -250,9 +251,7 @@ describe("who may use a Bot", () => {
     );
     // The owner's page reads the access it saved back, with Grace named.
     await waitFor(() => expect(space.bot.access).toEqual({ kind: "named", users: ["u2"] }));
-    await waitFor(() =>
-      expect(element<HTMLSelectElement>(view, 'select[name="bot_access"]').value).toBe("named"),
-    );
+    await waitFor(() => expect(accessRadio("named").checked).toBe(true));
     expect(element<HTMLInputElement>(view, 'input[name="access_user_u2"]').checked).toBe(true);
   });
 
@@ -287,7 +286,7 @@ describe("who may use a Bot", () => {
       "Space default",
     );
     expect(element(view, '.bot-section[aria-label="Model"]').textContent).toContain("Thinking");
-    expect(view.container.querySelector('select[name="bot_access"]')).toBeNull();
+    expect(view.container.querySelector('input[name="bot_access"]')).toBeNull();
     expect(() => button(view, "Save access")).toThrow();
 
     // The Computer tab keeps what the Bot says and drops the owner's controls:

@@ -149,12 +149,13 @@ describe("App management", () => {
     const view = await openChat();
     await openBotPanel(view);
     await openBotTab(view, "info");
-    const select = field<HTMLSelectElement>(view, "bot_response_mode");
-    expect(select.value).toBe("mentions");
-    flush(() => fireEvent.change(select, { target: { value: "all" } }));
-    flush(() => fireEvent.click(button(view, "Save response mode")));
+    const group = element(view, 'fieldset[aria-label="Group response mode"]');
+    const modes = () => Array.from(group.querySelectorAll<HTMLButtonElement>("button"));
+    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(modes()[1]?.getAttribute("aria-pressed")).toBe("false");
+    flush(() => fireEvent.click(modes()[1] as HTMLButtonElement));
     await waitFor(() => expect(space.updates).toContainEqual({ bot: "b1", response_mode: "all" }));
-    await waitFor(() => expect(select.value).toBe("all"));
+    await waitFor(() => expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true"));
   });
 
   it("confirms before the owner deletes a Bot and promotes the next owned Bot", async () => {
@@ -620,7 +621,12 @@ describe("App management", () => {
     // A new rule names its effect, its tool, and what it covers. The tool comes
     // from the set every Bot has, so the page cannot name one the Space would
     // refuse.
-    choose(view, "rule_effect", "ask");
+    const effectGroup = element(view, 'fieldset[aria-label="Effect"]');
+    const effectButtons = Array.from(effectGroup.querySelectorAll<HTMLButtonElement>("button"));
+    flush(() => fireEvent.click(effectButtons[1] as HTMLButtonElement));
+    expect(effectButtons[1]?.getAttribute("aria-pressed")).toBe("true");
+    flush(() => fireEvent.click(effectButtons[0] as HTMLButtonElement));
+    expect(effectButtons[0]?.getAttribute("aria-pressed")).toBe("true");
     choose(view, "rule_tool", "write_file");
     type(view, "rule_path", "/data");
     await waitFor(() => expect(button(view, "Add rule").disabled).toBe(false));
@@ -901,7 +907,10 @@ describe("App management", () => {
     expect(memory).toContain(`${formatBytes(0)} / ${formatBytes(space.memoryLimits.note)}`);
     // The form takes a kind and the text, and names the two kinds the Space
     // keeps; its Save waits for text.
-    expect(field<HTMLSelectElement>(view, "memory_kind").value).toBe("rule");
+    const kindGroup = element(view, 'fieldset[aria-label="Kind"]');
+    const kindButtons = Array.from(kindGroup.querySelectorAll<HTMLButtonElement>("button"));
+    expect(kindButtons[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(kindButtons[1]?.getAttribute("aria-pressed")).toBe("false");
     expect(field<HTMLTextAreaElement>(view, "memory_text").value).toBe("");
     expect(button(view, "Add memory").disabled).toBe(true);
   });
@@ -3048,7 +3057,7 @@ describe("App management", () => {
     expect(rules).toContain("takes only rules for actions the Space answers");
     expect(rules).toContain("skills and MCP tools");
     expect(rules).not.toContain("applies no Ask or Allow rule");
-    expect(view.container.querySelector('[name="rule_effect"]')).toBeNull();
+    expect(view.container.querySelector('fieldset[aria-label="Effect"]')).toBeNull();
     expect(view.container.querySelector('[name="rule_tool"]')).toBeNull();
     expect(
       Array.from(view.container.querySelectorAll("button")).some(
