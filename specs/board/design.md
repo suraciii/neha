@@ -30,5 +30,6 @@ Owned by board. A Board depends on [Space](../space/design.md) for the Record, o
 ## Block, recovery, and filter boundaries
 
 - **Passive Take control**: Taking control without a Control request Card pauses the Run without emitting `neha.task.state_changed`, leaving the Task `claimed`. Board Credential and Control requests authorize the Acting User under Board authority rather than Bot sharing.
-- **Recovery and filters**: Without wall-clock leases, startup recovery holds a `claimed` Task while a child Subagent still works or owes delivery, returning Tasks with dead Runs and Subagents to `ready`. Client tag or assignee filters affect display only and never scheduling. A legacy Group-attached Board keeps its recorded tag filter on the unassigned candidates it schedules, so an upgraded record claims what it did before.
+- **Recovery and filters**: Without wall-clock leases, startup recovery holds a `claimed` Task while a child Subagent still works or owes delivery, returning Tasks with dead Runs and Subagents to `ready`. Client tag or assignee filters affect display only and never scheduling.
+- **Legacy filters**: A legacy Group-attached Board keeps its recorded tag filter on the unassigned candidates it schedules, so an upgraded record claims what it did before.
 
