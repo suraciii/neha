@@ -330,15 +330,6 @@ describe("the Spaces picker", () => {
     await waitFor(() => expect(api.add).toHaveBeenCalledWith("https://new.example"));
   });
 
-  it("shows Your Spaces when the shell knows a deployment root", async () => {
-    const api = picker();
-    const view = render(() => <SpacesMenu />);
-    await waitFor(() => expect(rows(view)).toHaveLength(3));
-    await waitFor(() => expect(api.hostedRoot).toHaveBeenCalledTimes(1));
-
-    await waitFor(() => expect(button(view, "Your Spaces")).toBeTruthy());
-  });
-
   it("shares the desktop update foot on the trusted picker", async () => {
     picker();
     const updater: DesktopUpdaterBridge = {
@@ -372,7 +363,7 @@ describe("the Spaces picker", () => {
     );
   });
 
-  it("opens Your Spaces from the foot", async () => {
+  it("opens Your Spaces when the shell knows a deployment root", async () => {
     const api = picker();
     const view = render(() => <SpacesMenu />);
     await waitFor(() => expect(rows(view)).toHaveLength(3));
@@ -402,7 +393,7 @@ describe("the Spaces picker", () => {
     await waitFor(() => expect(rows(view)).toHaveLength(3));
     await waitFor(() => expect(api.hostedRoot).toHaveBeenCalledTimes(1));
 
-    expect(view.container.querySelector(".spaces__foot")).toBeNull();
+    expect(view.queryByRole("button", { name: "Your Spaces" })).toBeNull();
   });
 
   it("says when the page is not the shell's picker", () => {

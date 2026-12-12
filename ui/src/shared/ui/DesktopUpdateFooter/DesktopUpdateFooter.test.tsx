@@ -82,7 +82,7 @@ describe("DesktopUpdateFooter", () => {
 
     flush(() => shell.emit({ ...idle, status: "checking" }));
     expect(view.container.textContent).toContain("Checking for updates…");
-    expect(view.container.querySelector("button")).toBeNull();
+    expect(view.queryByRole("button", { name: "Check for updates" })).toBeNull();
 
     flush(() =>
       shell.emit({ ...idle, status: "downloading", availableVersion: "0.2.1", progress: 42.4 }),
@@ -116,6 +116,29 @@ describe("DesktopUpdateFooter", () => {
     await waitFor(() => expect(shell.api.install).toHaveBeenCalledTimes(1));
     fireEvent.click(button(view, "Release notes"));
     await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps backup guidance with the Beta switch and shows it when previews are enabled", async () => {
+    const shell = bridge();
+    const view = render(() => <DesktopUpdateFooter />);
+    const toggle = await view.findByRole("switch", { name: "Receive Beta previews" });
+    const description = document.getElementById(toggle.getAttribute("aria-describedby") ?? "");
+    expect(description?.hidden).toBe(true);
+
+    const help = view.getByRole("button", { name: "About Beta previews" });
+    flush(() => fireEvent.click(help));
+    expect(description?.hidden).toBe(false);
+    expect(shell.api.setReceiveBeta).not.toHaveBeenCalled();
+    flush(() => fireEvent.click(help));
+    expect(description?.hidden).toBe(true);
+
+    fireEvent.click(toggle);
+    expect(shell.api.setReceiveBeta).toHaveBeenCalledWith(true);
+    flush(() => shell.emit({ ...idle, receiveBeta: true }));
+    expect(description?.hidden).toBe(false);
+    expect(description?.textContent).toContain("neha deployment backup");
+    flush(() => shell.emit(idle));
+    expect(description?.hidden).toBe(true);
   });
 
   it("offers a Beta download only after the User chooses it", async () => {

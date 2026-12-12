@@ -1,4 +1,4 @@
-import { createSignal, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, onSettled, Show } from "solid-js";
 import {
   type DesktopUpdateReason,
   type DesktopUpdaterBridge,
@@ -6,6 +6,7 @@ import {
   desktopUpdaterBridge,
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import "./DesktopUpdateFooter.css";
 
@@ -15,8 +16,21 @@ export default function DesktopUpdateFooter() {
   const bridge = desktopUpdaterBridge();
   if (!bridge) return null;
   const api: DesktopUpdaterBridge = bridge;
+  const betaSwitchId = createUniqueId();
+  const betaHintId = createUniqueId();
+  const [showBetaHelp, setShowBetaHelp] = createSignal(false);
 
   const [state, setState] = createSignal<DesktopUpdateState | null>(null);
+  const betaHelpVisible = () => state()?.receiveBeta || showBetaHelp();
+  let betaHint: HTMLParagraphElement | undefined;
+  // Only a disclosure within the open page should scroll the picker. A saved
+  // preference arriving on startup must leave the Space list in view.
+  createEffect(
+    () => (state() ? betaHelpVisible() : undefined),
+    (visible, previous) => {
+      if (visible && previous === false) betaHint?.scrollIntoView?.({ block: "nearest" });
+    },
+  );
   const [armed, setArmed] = createSignal(false);
   const [remoteSession, setRemoteSession] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
@@ -184,6 +198,7 @@ export default function DesktopUpdateFooter() {
 
   async function preferBeta(enabled: boolean) {
     setActionError(null);
+    setShowBetaHelp(false);
     try {
       const result = await api.setReceiveBeta(enabled);
       if (!result.ok) setActionError(t("desktop.update.failed"));
@@ -197,114 +212,129 @@ export default function DesktopUpdateFooter() {
       {(current) => (
         <footer class="desktop-update">
           <div class="desktop-update__row">
-            <span class="desktop-update__version">
-              {t("desktop.update.version", { version: current().currentVersion })}
-            </span>
-            <Show when={statusText(current())}>
-              {(status) => (
-                <span class="desktop-update__status" role="status">
-                  {status()}
-                </span>
-              )}
-            </Show>
-          </div>
-          <Show when={actionError() ?? errorText(current())}>
-            {(error) => (
-              <p class="desktop-update__error" role="alert">
-                {error()}
-              </p>
-            )}
-          </Show>
-          <div class="desktop-update__actions">
-            <Show when={!current().supported && current().manual}>
-              <button
-                class="link-btn desktop-update__action"
-                type="button"
-                onClick={() => void releaseNotes()}
+            <div class="desktop-update__summary">
+              <span class="desktop-update__version">
+                {t("desktop.update.version", { version: current().currentVersion })}
+              </span>
+              <Show when={statusText(current())}>
+                {(status) => (
+                  <span class="desktop-update__status" role="status">
+                    {status()}
+                  </span>
+                )}
+              </Show>
+              <Show when={actionError() ?? errorText(current())}>
+                {(error) => (
+                  <p class="desktop-update__error" role="alert">
+                    {error()}
+                  </p>
+                )}
+              </Show>
+            </div>
+            <div class="desktop-update__actions">
+              <Show when={!current().supported && current().manual}>
+                <button
+                  class="link-btn desktop-update__action"
+                  type="button"
+                  onClick={() => void releaseNotes()}
+                >
+                  {t("desktop.update.viewReleases")}
+                </button>
+              </Show>
+              <Show
+                when={
+                  (current().status === "idle" ||
+                    current().status === "upToDate" ||
+                    current().status === "error") &&
+                  (current().supported || !current().manual)
+                }
               >
-                {t("desktop.update.viewReleases")}
-              </button>
-            </Show>
-            <Show
-              when={
-                (current().status === "idle" ||
-                  current().status === "upToDate" ||
-                  current().status === "error") &&
-                (current().supported || !current().manual)
-              }
-            >
-              <button
-                class="link-btn desktop-update__action"
-                type="button"
-                onClick={() => void check()}
-              >
-                {current().status === "error"
-                  ? t("desktop.update.retry")
-                  : t("desktop.update.check")}
-              </button>
-            </Show>
-            <Show when={current().status === "ready"}>
-              <InlineConfirm
-                armed={armed()}
-                label={t("desktop.update.restart")}
-                confirmLabel={t("desktop.update.restart")}
-                hint={`${t("desktop.update.confirm", { version: current().availableVersion ?? "" })}${remoteSession() ? ` ${t("desktop.update.confirmRemote")}` : ""}`}
-                tone="neutral"
-                actionClass="link-btn desktop-update__action"
-                onArm={() => void restart()}
-                onCancel={() => setArmed(false)}
-                onConfirm={confirmInstall}
-              />
-              <button
-                class="link-btn desktop-update__action"
-                type="button"
-                onClick={() => void releaseNotes()}
-              >
-                {t("desktop.update.releaseNotes")}
-              </button>
-            </Show>
-            <Show when={current().status === "available"}>
-              <button
-                class="link-btn desktop-update__action"
-                type="button"
-                onClick={() => void download()}
-              >
-                {t("desktop.update.download", { version: current().availableVersion ?? "" })}
-              </button>
-              <button
-                class="link-btn desktop-update__action"
-                type="button"
-                onClick={() => void releaseNotes()}
-              >
-                {t("desktop.update.releaseNotes")}
-              </button>
-            </Show>
+                <button
+                  class="link-btn desktop-update__action"
+                  type="button"
+                  onClick={() => void check()}
+                >
+                  {current().status === "error"
+                    ? t("desktop.update.retry")
+                    : t("desktop.update.check")}
+                </button>
+              </Show>
+              <Show when={current().status === "ready"}>
+                <InlineConfirm
+                  armed={armed()}
+                  label={t("desktop.update.restart")}
+                  confirmLabel={t("desktop.update.restart")}
+                  hint={`${t("desktop.update.confirm", { version: current().availableVersion ?? "" })}${remoteSession() ? ` ${t("desktop.update.confirmRemote")}` : ""}`}
+                  tone="neutral"
+                  actionClass="link-btn desktop-update__action"
+                  onArm={() => void restart()}
+                  onCancel={() => setArmed(false)}
+                  onConfirm={confirmInstall}
+                />
+                <button
+                  class="link-btn desktop-update__action"
+                  type="button"
+                  onClick={() => void releaseNotes()}
+                >
+                  {t("desktop.update.releaseNotes")}
+                </button>
+              </Show>
+              <Show when={current().status === "available"}>
+                <button
+                  class="link-btn desktop-update__action"
+                  type="button"
+                  onClick={() => void download()}
+                >
+                  {t("desktop.update.download", { version: current().availableVersion ?? "" })}
+                </button>
+                <button
+                  class="link-btn desktop-update__action"
+                  type="button"
+                  onClick={() => void releaseNotes()}
+                >
+                  {t("desktop.update.releaseNotes")}
+                </button>
+              </Show>
+            </div>
           </div>
           <Show when={current().supported}>
-            <div class="desktop-update__channel">
-              <label class="desktop-update__toggle">
-                <span class="desktop-update__toggle-label">{t("desktop.update.beta")}</span>
-                <span class="switch">
-                  <input
-                    class="switch__input"
-                    type="checkbox"
-                    role="switch"
-                    aria-checked={current().receiveBeta ? "true" : "false"}
-                    checked={current().receiveBeta}
-                    disabled={
-                      current().status === "downloading" || current().status === "installing"
-                    }
-                    onChange={(event) => void preferBeta(event.currentTarget.checked)}
-                  />
-                  <span class="switch__track" aria-hidden="true">
-                    <span class="switch__thumb" />
-                  </span>
+            <div class="desktop-update__toggle">
+              <label for={betaSwitchId}>{t("desktop.update.beta")}</label>
+              <Show when={!current().receiveBeta}>
+                <IconButton
+                  icon="info"
+                  size="sm"
+                  label={t("desktop.update.betaHelp")}
+                  ariaExpanded={showBetaHelp()}
+                  ariaControls={betaHintId}
+                  onClick={() => setShowBetaHelp((shown) => !shown)}
+                />
+              </Show>
+              <label class="switch">
+                <input
+                  id={betaSwitchId}
+                  class="switch__input"
+                  type="checkbox"
+                  role="switch"
+                  aria-describedby={betaHintId}
+                  aria-checked={current().receiveBeta ? "true" : "false"}
+                  checked={current().receiveBeta}
+                  disabled={current().status === "downloading" || current().status === "installing"}
+                  onChange={(event) => void preferBeta(event.currentTarget.checked)}
+                />
+                <span class="switch__track" aria-hidden="true">
+                  <span class="switch__thumb" />
                 </span>
               </label>
-              <p class="desktop-update__hint">
-                {t("desktop.update.betaHint")} <code>neha deployment backup</code>
-              </p>
             </div>
+            <p
+              ref={betaHint}
+              class="desktop-update__hint"
+              id={betaHintId}
+              hidden={!betaHelpVisible()}
+            >
+              {t("desktop.update.betaHint")} <code>neha deployment backup</code>
+            </p>
           </Show>
         </footer>
       )}

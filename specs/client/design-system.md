@@ -265,7 +265,8 @@ The Approval Card's fields and answers are owned by [the message specification](
 [Product behavior](product.md#updates) owns when these surfaces appear. They reuse the neutral type, hairline, quiet action, and inline recovery patterns.
 
 - The Desktop footer sits after page content and above safe-area padding. A top hairline separates it from the page; it uses no card, shadow, or decorative color.
-- The installed version stays at the functional step in quiet ink. One status and at most two actions share the row, and every action keeps a 40px minimum target.
+- The installed version stays at the functional step in quiet ink. One status and at most two actions share the row, and each action keeps a 40px minimum target.
+- The Beta switch sits below the version row. Users can read its explanation before enabling previews, and the explanation and backup command stay visible while previews are on.
 - Downloading uses the existing progress treatment. Ready offers one quiet **Restart to update** action with **Release notes**, and dismissed keeps only the installed version and **Check for updates**.
 - The Android banner reserves a 44dp layout row above the WebView and never overlays Space content. The theme supplies its ground and bottom hairline, and the row clears the system insets.
 - The banner keeps `Neha vX.Y.Z` and its size on one line, truncating the text before the controls. **Update** and **Not now** keep 40dp minimum targets and sentence case.
@@ -405,6 +406,15 @@ The Neha mark belongs to standalone entry pages.
 
 The chip is one control for a pointer and a keyboard, and its accessible name
 is the Space's label and, in the desktop app, the waits in the other Spaces.
+
+The desktop picker keeps its header in place while the content scrolls. Each
+Space uses the chip's mark beside its name, with the host and status below.
+
+The current Space has a soft fill and a check. A ring around the mark shows
+keyboard focus independently of the current Space.
+
+The Add action aligns with the Space names. A single hairline separates the
+Space actions from the [update footer](#client-update-surfaces).
 
 The Hosted menu is the account menu's popover at up to 288px. It shows the
 Space's name over its host and the User's role, a hairline, then **Your

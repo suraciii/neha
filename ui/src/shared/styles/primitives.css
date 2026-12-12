@@ -33,6 +33,26 @@
     height: 21px;
   }
 
+  /* The roster chip and the two desktop entry pages share one Space mark. */
+  .spacemark {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    line-height: 1;
+  }
+
+  .spacemark--current {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
   /* ------------------------------------------------------------- controls --- */
 
   .form {
