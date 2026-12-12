@@ -636,8 +636,17 @@ impl Push {
     /// Production always reads `notices_batch` from the SQL projection snapshot.
     #[cfg(test)]
     fn notices(&self, event: &Event, state: &State) -> Vec<Notice> {
+        self.notices_for(std::slice::from_ref(event), state)
+    }
+
+    /// Builds the notices one batch would emit from a Hot fixture.
+    #[cfg(test)]
+    fn notices_for(&self, events: &[Event], state: &State) -> Vec<Notice> {
         let projections = projections_from_state(state);
-        let mut notices = event_notices(event, state, &projections);
+        let mut notices = events
+            .iter()
+            .flat_map(|event| event_notices(event, state, &projections))
+            .collect::<Vec<_>>();
         notices
             .retain(|notice| !state.notification_muted(notice.account, notice.scope, notice.bot));
         notices
@@ -1343,17 +1352,15 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     let container = state.container_kind(run.chat)?;
     // A Task Run's source is the Task Root, which no addressing Message
     // mentions, and a delivery Run that finishes the claim may not carry the
-    // Board origin. The settled Task is what names the reader to notify.
+    // Board origin. Only the Run that ended the claim without pending children
+    // is the completion: the parent that left Subagents working records that
+    // in its own event, and a later reopen in the same batch cannot take the
+    // notice away from the event that earned it.
     let task = state
         .tasks
         .values()
         .find(|task| task.group == run.chat && task.root_message == source.id)
-        .filter(|task| {
-            matches!(
-                task.state,
-                neha::record::TaskState::Completed | neha::record::TaskState::Failed
-            )
-        });
+        .filter(|_| !data.subagents_pending);
     let account = if let Some(task) = task {
         if event.acting != Some(run.acting) {
             return None;

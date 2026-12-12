@@ -3017,6 +3017,11 @@ pub mod test_support {
         crate::bot::commands::runs::pause_run_show_after_snapshot_for_test(run)
     }
 
+    /// Makes the next scheduling pass of one Board fail, for a retry test.
+    pub fn fail_board_schedule_for_test(board: Id) {
+        super::board::fail_board_schedule_for_test(board);
+    }
+
     /// Pauses one RunStop after its SQL identity read and before its Hot read.
     pub fn pause_run_stop_after_identity_for_test(
         run: Id,

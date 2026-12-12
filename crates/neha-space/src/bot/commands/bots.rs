@@ -1018,7 +1018,12 @@ pub(crate) async fn bot_delete_inner(
     bot: Id,
     notice_reason: Option<&str>,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(mut outcome) =
+        replay_owned(context.store, command_id, &fingerprint, account).await?
+    {
+        // The deletion committed before its follow-up scheduling; a retry
+        // repeats that idempotent tail instead of returning an unwoken answer.
+        outcome.queued = schedule_replayed_bot_deletion(context).await?;
         return Ok(outcome);
     }
     // Deleting a management-capable Bot waits for a management write that
@@ -1064,7 +1069,17 @@ pub(crate) async fn bot_delete_inner(
     // assignments as documented on `CommandContext::computer_assignments`,
     // so a watch cannot attach between deletion's inspection and its commit.
     let _assignment = context.locks.computer_assignments().await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(mut outcome) =
+        replay_owned(context.store, command_id, &fingerprint, account).await?
+    {
+        drop(_assignment);
+        drop(_gate);
+        drop(_admit);
+        drop(_groups);
+        drop(_decisions);
+        drop(_library);
+        drop(_management);
+        outcome.queued = schedule_replayed_bot_deletion(context).await?;
         return Ok(outcome);
     }
     let history_groups = context
@@ -1412,6 +1427,41 @@ async fn schedule_deleted_bot_boards(
                 context.locks.groups(),
                 context.runs,
                 *board,
+            )
+            .await?,
+        );
+    }
+    Ok(queued)
+}
+
+/// Schedules every standalone Board for a replayed Bot deletion.
+///
+/// A committed deletion no longer shows which Boards it touched: the Grants,
+/// claimant entries, and assignees are already gone. Scheduling every Board
+/// repeats the idempotent tail so a ready Task is not left waiting for an
+/// unrelated event after a scheduling failure.
+async fn schedule_replayed_bot_deletion(context: &CommandContext<'_>) -> Result<Vec<Id>, ApiError> {
+    let boards = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .boards
+            .values()
+            .filter(|board| board.standalone)
+            .map(|board| board.board)
+            .collect::<Vec<_>>()
+    };
+    let mut queued = Vec::new();
+    for board in boards {
+        queued.extend(
+            crate::commands::schedule_container(
+                context.store,
+                context.state,
+                context.locks.groups(),
+                context.runs,
+                board,
             )
             .await?,
         );

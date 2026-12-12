@@ -1283,7 +1283,7 @@ pub(super) async fn board_grant(
     let _management = context.locks.management().await;
     let _attachments = context.locks.board_attachments().await;
     let _group = context.locks.groups().lock_many(&[board]).await;
-    if let Some(outcome) = replay_owned(
+    if let Some(mut outcome) = replay_owned(
         context.store,
         command.command_id,
         &command.fingerprint,
@@ -1291,6 +1291,18 @@ pub(super) async fn board_grant(
     )
     .await?
     {
+        // The command committed but its follow-up scheduling may have failed
+        // before the client saw the answer. A retry repeats that tail so a
+        // ready Task is still woken.
+        drop(_group);
+        outcome.queued = schedule_container(
+            context.store,
+            context.state,
+            context.locks.groups(),
+            context.runs,
+            board,
+        )
+        .await?;
         return Ok(outcome);
     }
     let draft = {
@@ -1438,7 +1450,7 @@ pub(super) async fn board_archive(
     let context = command.context;
     let _attachments = context.locks.board_attachments().await;
     let _group = context.locks.groups().lock_many(&[board]).await;
-    if let Some(outcome) = replay_owned(
+    if let Some(mut outcome) = replay_owned(
         context.store,
         command.command_id,
         &command.fingerprint,
@@ -1446,6 +1458,19 @@ pub(super) async fn board_archive(
     )
     .await?
     {
+        // A restore committed its event before scheduling; a retry repeats the
+        // scheduling tail instead of returning a recorded, unwoken answer.
+        if !archived {
+            drop(_group);
+            outcome.queued = schedule_container(
+                context.store,
+                context.state,
+                context.locks.groups(),
+                context.runs,
+                board,
+            )
+            .await?;
+        }
         return Ok(outcome);
     }
     {
@@ -1592,7 +1617,21 @@ pub(super) async fn board_update(
     let _management = context.locks.management().await;
     let _attachments = context.locks.board_attachments().await;
     let _group = context.locks.groups().lock_many(&[board]).await;
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+    if let Some(mut outcome) =
+        replay_owned(context.store, command_id, &fingerprint, account).await?
+    {
+        // The command committed but its follow-up scheduling may have failed
+        // before the client saw the answer. A retry repeats that tail so a
+        // ready Task is still woken.
+        drop(_group);
+        outcome.queued = schedule_container(
+            context.store,
+            context.state,
+            context.locks.groups(),
+            context.runs,
+            board,
+        )
+        .await?;
         return Ok(outcome);
     }
     {
@@ -1613,7 +1652,9 @@ pub(super) async fn board_update(
             return Err(ApiError::forbidden("only the Board owner changes it"));
         }
     }
-    let result = json!({"board": board});
+    let mut result = json!({"board": board});
+    // A recorded command is replayable only when its result names its owner.
+    result["user"] = json!(account.id);
     let appended = append(
         context.store,
         command_id,
@@ -1802,8 +1843,37 @@ pub(crate) async fn schedule_container(
     runs: &crate::bot::run::RunQueue,
     group: Id,
 ) -> Result<Vec<Id>, ApiError> {
+    if take_schedule_failure(group) {
+        return Err(ApiError::unavailable(
+            "the Board schedule did not run; retry the command",
+        ));
+    }
     let _group_lock = groups.lock_many(&[group]).await;
     schedule_container_locked(store, state, runs, group).await
+}
+
+/// The one Board whose next scheduling pass a test makes fail.
+#[cfg(feature = "test-support")]
+static FAILED_SCHEDULE: std::sync::Mutex<Option<Id>> = std::sync::Mutex::new(None);
+
+/// Makes the next scheduling pass of one Board fail, so a test can prove a
+/// committed command still wakes a ready Task when its retry runs.
+#[cfg(feature = "test-support")]
+pub(crate) fn fail_board_schedule_for_test(board: Id) {
+    *FAILED_SCHEDULE.lock().expect("board schedule failure lock") = Some(board);
+}
+
+fn take_schedule_failure(board: Id) -> bool {
+    #[cfg(feature = "test-support")]
+    {
+        let mut pending = FAILED_SCHEDULE.lock().expect("board schedule failure lock");
+        if *pending == Some(board) {
+            *pending = None;
+            return true;
+        }
+    }
+    let _ = board;
+    false
 }
 
 /// Claims ready Tasks while the caller already holds the container lock.
@@ -1858,15 +1928,13 @@ async fn schedule_container_locked(
                 let matches_tags = board.is_some_and(|board| {
                     board.tags.is_empty() || task.tags.iter().any(|tag| board.tags.contains(tag))
                 });
-                // An assignee was chosen by a User and runs even when the Task
-                // carries no label the Board schedules. Only the unassigned
-                // candidates are the Board's claimants filtered by its tags.
+                // An assignee was chosen by a User and runs whatever its
+                // labels. Only the Board's own candidates follow the tag
+                // filter, and a legacy attached Board keeps that filter too.
                 let assigned = task.assignee.is_some();
                 let mut bots = if let Some(assignee) = task.assignee {
                     vec![assignee]
-                } else if standalone && !matches_tags {
-                    Vec::new()
-                } else if let Some(board) = board {
+                } else if let Some(board) = board.filter(|_| matches_tags) {
                     board.claimants.clone()
                 } else {
                     Vec::new()

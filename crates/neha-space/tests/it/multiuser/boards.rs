@@ -510,3 +510,74 @@ async fn a_bot_owner_removes_its_bot_from_a_board_it_does_not_manage() {
     );
     fixture.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_reader_learns_a_page_left_the_board_live() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let bot = fixture.bots[0];
+    // The owner may post on the Board so the Bot can author a Page there.
+    let board = id(&command(
+        &mut fixture.member,
+        create(vec![fixture.owner_id], vec![bot]),
+    )
+    .await["board"]);
+    let (page_token, page_run) = delete_bot_token(&fixture, bot, board, Id::new());
+    let saved: Value = reqwest::Client::new()
+        .post(format!("{}/api/bot/pages", fixture.running.url()))
+        .query(&[
+            ("command", Id::new().to_string()),
+            ("title", "Board notes".to_owned()),
+        ])
+        .bearer_auth(&page_token)
+        .body("<h1>Board notes</h1>")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let page: Id = serde_json::from_value(saved["page"].clone()).unwrap();
+    fixture.running.finish_run_for_test(page_run);
+
+    // The Board Owner follows Page events live.
+    let mut reader = open_socket_with_capabilities(
+        &fixture.running,
+        &fixture.member_token,
+        vec![neha::surface::PAGE_CAPABILITY.to_owned()],
+    )
+    .await;
+    reader
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: false,
+                limit: Some(100),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let ServerFrame::Snapshot { .. } =
+        next_frame(&mut reader, Some(std::time::Duration::from_secs(10))).await
+    else {
+        panic!("a subscriber starts with a snapshot");
+    };
+
+    // The Page owner moves the Page from the Board to Private.
+    command(
+        &mut fixture.owner,
+        CommandCall::PageSharing {
+            page,
+            access: neha::record::PageAccess::OwnerOnly,
+        },
+    )
+    .await;
+    let changed = wait_event(&mut reader, EventKind::PageAccessChanged).await;
+    assert_eq!(changed["page"], json!(page));
+    assert_eq!(changed["previous"], json!({"kind": "board"}));
+    assert_eq!(changed["access"], json!({"kind": "owner_only"}));
+    reader.close(None).await.unwrap();
+    fixture.close().await;
+}

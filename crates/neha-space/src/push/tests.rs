@@ -2229,6 +2229,77 @@ async fn a_board_task_result_notifies_its_owner_without_an_addressing_message() 
 }
 
 #[tokio::test]
+async fn a_board_task_reports_one_completion_across_its_claim_and_delivery_runs() {
+    let (mut state, owner, _bot, _board, claim, _root) = board_state();
+    let delivery = Id::new();
+    let mut delivery_view = state.runs[&claim].clone();
+    delivery_view.id = delivery;
+    delivery_view.origin = neha::record::RunOrigin::SubagentDelivery;
+    state.runs.insert(delivery, delivery_view);
+    let (_directory, push) = push().await;
+    let claim_end = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({
+            "run": claim,
+            "status": "succeeded",
+            "subagents_pending": true,
+        }),
+    );
+    let delivery_end = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({
+            "run": delivery,
+            "status": "succeeded",
+            "subagents_pending": false,
+        }),
+    );
+    let notices = push.notices_for(&[claim_end, delivery_end], &state);
+    assert_eq!(
+        notices.len(),
+        1,
+        "only the Run that ended the claim without pending children completes it"
+    );
+    assert_eq!(notices[0].run, Some(delivery));
+}
+
+#[tokio::test]
+async fn a_board_task_completion_survives_a_reopen_in_the_same_batch() {
+    let (mut state, owner, _bot, _board, run, _root) = board_state();
+    let task = *state.tasks.keys().next().expect("the Task");
+    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Ready;
+    let (_directory, push) = push().await;
+    let finished = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+    );
+    let mut completed = event(
+        EventKind::TaskStateChanged,
+        owner,
+        serde_json::json!({"task": task, "state": "completed", "by": owner}),
+    );
+    completed.author = Author::User(owner);
+    completed.acting = None;
+    let mut reopened = event(
+        EventKind::TaskStateChanged,
+        owner,
+        serde_json::json!({"task": task, "state": "ready", "by": owner}),
+    );
+    reopened.author = Author::User(owner);
+    reopened.acting = None;
+    let notices = push.notices_for(&[finished, completed, reopened], &state);
+    assert_eq!(
+        notices.len(),
+        1,
+        "the completion event earns its notice before the reopen"
+    );
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "finished");
+}
+
+#[tokio::test]
 async fn a_board_address_reaches_its_grantees_and_everyone_but_not_outsiders() {
     let (mut state, owner, _bot, board, _run, _root) = board_state();
     let member = Id::new();

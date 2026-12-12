@@ -781,6 +781,17 @@ fn private_chat(state: &crate::state::State, conversation: Id) -> bool {
     state.chats.contains_key(&conversation)
 }
 
+/// Whether the 1:1 channel carries work from one Conversation.
+///
+/// The channel carries one User's private Chat with one Bot; a Group, a
+/// standalone Board, and a legacy Board all fail closed.
+fn channel_container_allowed(server: &SpaceServer, chat: Id) -> bool {
+    server
+        .state
+        .read()
+        .is_ok_and(|state| private_chat(&state, chat))
+}
+
 /// Reads the Run and its reply from the projection.
 ///
 /// Hot state evicts a terminal Run with every Message and File after each
@@ -795,11 +806,7 @@ async fn finished_run(server: &SpaceServer, data: &RunFinished) -> Option<Finish
     }
     // The channel is one User's private Chat with one Bot. Nothing shared or
     // Board-shaped may leak into it.
-    if !server
-        .state
-        .read()
-        .is_ok_and(|state| private_chat(&state, run.chat))
-    {
+    if !channel_container_allowed(server, run.chat) {
         return None;
     }
     let reply = data.reply.or(run.reply);
@@ -1085,13 +1092,8 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
     };
     // The channel is one User's private Chat with one Bot. Nothing shared or
     // Board-shaped may leak into it.
-    {
-        let Ok(state) = server.state.read() else {
-            return;
-        };
-        if !private_chat(&state, chat) {
-            return;
-        }
+    if !channel_container_allowed(server, chat) {
+        return;
     }
     let origin = server.store.channel_run_origin(run).await.ok().flatten();
     let Some(connection_id) = reply_connection_id(
@@ -1425,6 +1427,25 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
         }
         _ => None,
     }
+}
+
+/// The delivery one finished Run would produce, for the channel's tests.
+#[cfg(feature = "test-support")]
+pub async fn finished_run_for_test(server: &SpaceServer, data: &RunFinished) -> Option<(Id, Id)> {
+    finished_run(server, data)
+        .await
+        .map(|run| (run.chat, run.bot))
+}
+
+/// The waiting delivery's resolved Conversation and whether the channel gate
+/// admits it, for the channel's tests.
+#[cfg(feature = "test-support")]
+pub async fn waiting_delivery_for_test(server: &SpaceServer, event: &Event) -> Option<(Id, bool)> {
+    let payload = waiting_payload(server, event).await?;
+    Some((
+        payload.chat,
+        channel_container_allowed(server, payload.chat),
+    ))
 }
 
 /// Returns whether the Approval the event named still waits for an answer.
