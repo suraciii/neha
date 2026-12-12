@@ -445,3 +445,67 @@ fn settle_historical_run_finished<S: StateAccess>(
     task.claimed_by = None;
     unlock(state);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::record::RunStatus;
+
+    fn claimed_task(state: &mut State, run: Id) {
+        let task = Id::new();
+        state.tasks.insert(
+            task,
+            TaskView {
+                task,
+                group: Id::new(),
+                root_message: Id::new(),
+                thread: Id::new(),
+                owner: Id::new(),
+                assignee: Some(Id::new()),
+                tags: Vec::new(),
+                needs: Vec::new(),
+                state: TaskState::Claimed,
+                active_run: Some(run),
+                claimed_by: Some(Id::new()),
+                created: neha::time::Timestamp::UNIX_EPOCH,
+                changed_seq: neha::seq::Seq::ZERO,
+            },
+        );
+    }
+
+    #[test]
+    fn the_fallback_only_settles_a_record_without_the_field() {
+        // The reactor decides every settlement of a record this version writes,
+        // and records it in the same batch. The end event carries the field, so
+        // the fallback must leave the Task to that decision: a `true` value
+        // means the claim continued, and any other value means the reactor
+        // already settled it (or will, in this batch).
+        let run = Id::new();
+        let mut state = State::default();
+        claimed_task(&mut state, run);
+        apply_run_finished(&mut state, run, RunStatus::Succeeded, Some(true));
+        let task = state.tasks.values().next().expect("the Task");
+        assert_eq!(task.state, TaskState::Claimed);
+        assert_eq!(task.active_run, Some(run));
+
+        let run = Id::new();
+        let mut state = State::default();
+        claimed_task(&mut state, run);
+        apply_run_finished(&mut state, run, RunStatus::Succeeded, Some(false));
+        let task = state.tasks.values().next().expect("the Task");
+        assert_eq!(
+            task.state,
+            TaskState::Claimed,
+            "a present field never falls back to a second settlement"
+        );
+
+        // A record written before the field existed still settles here.
+        let run = Id::new();
+        let mut state = State::default();
+        claimed_task(&mut state, run);
+        apply_run_finished(&mut state, run, RunStatus::Succeeded, None);
+        let task = state.tasks.values().next().expect("the Task");
+        assert_eq!(task.state, TaskState::Completed);
+        assert_eq!(task.active_run, None);
+    }
+}

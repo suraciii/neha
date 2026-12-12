@@ -316,31 +316,3 @@ pub(crate) fn stop_drafts(
         runs: ids,
     })
 }
-
-/// Ends every live participant of one Board Task's claim.
-///
-/// Stopping, failing, or canceling a Board Task must leave no lane of the claim
-/// working after the Task settles: the binding Run, every live Subagent the
-/// claim spawned, and the delivery Runs that continue it end in the same
-/// transaction. A Run outside the claim is never touched, so stopping a Task
-/// never stops an ordinary Run of its Thread or another Bot's Run.
-pub(crate) fn cancel_claim_subagents(state: &State, task: &crate::state::TaskView) -> Vec<EventDraft> {
-    let chain = state.task_chain(task);
-    crate::board::cascade_drafts(state, &chain)
-}
-
-/// Ends every live participant of the claim one Run binds.
-///
-/// A Run that is not a Task's `active_run` owns no Task lane, so this returns
-/// nothing for a Chat or Group Run: stopping a Chat never stops its Bot's
-/// Subagents.
-pub(crate) fn cancel_task_subagents(state: &State, run: Id) -> Vec<EventDraft> {
-    let Some(task) = state
-        .tasks
-        .values()
-        .find(|task| task.active_run == Some(run))
-    else {
-        return Vec::new();
-    };
-    cancel_claim_subagents(state, task)
-}

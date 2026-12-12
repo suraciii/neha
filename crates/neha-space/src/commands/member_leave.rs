@@ -767,10 +767,7 @@ async fn stop_runs(
             .filter(|task| {
                 crate::board::is_bound(task.state)
                     && task.claimed_by.is_some_and(|bot| {
-                        state
-                            .bots
-                            .get(&bot)
-                            .is_some_and(|bot| bot.owner == account)
+                        state.bots.get(&bot).is_some_and(|bot| bot.owner == account)
                     })
             })
             .cloned()

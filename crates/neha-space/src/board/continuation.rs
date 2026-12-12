@@ -75,12 +75,6 @@ impl Snapshot {
     pub(crate) fn state(&self) -> TaskState {
         self.chain.task.state
     }
-
-    /// The Run bound to the Task.
-    #[must_use]
-    pub(crate) fn active_run(&self) -> Option<Id> {
-        self.chain.task.active_run
-    }
 }
 
 /// The batch facts Hot state does not hold yet.
@@ -172,6 +166,22 @@ pub(crate) fn steps(snapshot: &Snapshot) -> Vec<Step> {
     // A verified delivery Run continues this claim only while the chain still
     // owes an undelivered result; otherwise the delivery Run would become the
     // binding with nothing to settle.
+    // A binding Run that ended in failure, a stop, or a missing record ends
+    // the claim whatever children are left: the cascade ends them with the
+    // Task, so they cannot keep it claimed. Only a success continues the
+    // claim through its remaining child work.
+    let succeeded = snapshot.bound == Some(RunStatus::Succeeded);
+    if !succeeded {
+        return match snapshot.bound {
+            Some(RunStatus::Failed) => settle(TaskState::Failed, None),
+            // A stopped Run, or a binding the record no longer holds, returns
+            // the Task to the Board instead of keeping a dead claim.
+            _ => settle(TaskState::Ready, None),
+        };
+    }
+    // A verified delivery Run continues this claim only while the chain still
+    // owes an undelivered result; otherwise the delivery Run would become the
+    // binding with nothing to settle.
     if let Some(delivery) = snapshot.delivery
         && snapshot.undelivered > 0
     {
@@ -195,14 +205,15 @@ pub(crate) fn steps(snapshot: &Snapshot) -> Vec<Step> {
         claim(&mut steps);
         return steps;
     }
-    match snapshot.bound {
-        Some(RunStatus::Succeeded) => settle(TaskState::Completed, None),
-        Some(RunStatus::Failed) => settle(TaskState::Failed, None),
-        // A stopped Run, or a binding the record no longer holds, returns the
-        // Task to the Board instead of keeping a dead claim.
-        Some(RunStatus::Cancelled) | None => settle(TaskState::Ready, None),
-        _ => Vec::new(),
-    }
+    // A completion is the one settlement a `blocked` Task cannot reach
+    // directly: the migration table takes it through `claimed`.
+    let mut steps = Vec::new();
+    claim(&mut steps);
+    steps.push(Step::Settle {
+        state: TaskState::Completed,
+        reason: None,
+    });
+    steps
 }
 
 /// Steps that settle a Task, passing through `claimed` when the Task is
@@ -265,7 +276,7 @@ pub(crate) async fn snapshot(
 /// `W`: whether a participant still waits for a person the batch has not
 /// answered.
 fn claim_waits(state: &State, chain: &TaskChain, batch: &Batch) -> bool {
-    let mut waits = batch
+    let waits = batch
         .requested
         .iter()
         .copied()
@@ -293,11 +304,16 @@ fn human_wait(state: &State, run: &RunView) -> bool {
         return false;
     }
     // An accepted Take control request keeps the run parked on the person
-    // until control ends; a passive control pause is not a request at all.
-    if let Some(wait) = &run.waiting
-        && wait.reason == RunWaitReason::Takeover
-    {
-        return !matches!(wait.answer, Some(TakeoverAnswer::NotNow));
+    // until control ends: the wait converts to a hold on the screen and stays a
+    // person's decision. A passive Take control pause carries no request and
+    // does not count.
+    if let Some(wait) = &run.waiting {
+        match (wait.reason, wait.answer) {
+            (RunWaitReason::Takeover, Some(TakeoverAnswer::NotNow)) => return false,
+            (RunWaitReason::Takeover, _) => return true,
+            (RunWaitReason::Control, Some(TakeoverAnswer::TakeControl)) => return true,
+            (RunWaitReason::Control, _) => return false,
+        }
     }
     if run.approval.is_some_and(|approval| {
         state
@@ -307,10 +323,12 @@ fn human_wait(state: &State, run: &RunView) -> bool {
     }) {
         return true;
     }
-    if run
-        .question
-        .is_some_and(|question| state.questions.get(&question).is_some_and(|view| view.pending()))
-    {
+    if run.question.is_some_and(|question| {
+        state
+            .questions
+            .get(&question)
+            .is_some_and(|view| view.pending())
+    }) {
         return true;
     }
     run.vault_request.is_some_and(|request| {
@@ -458,9 +476,7 @@ pub(crate) fn drafts(
     for step in steps {
         let draft = match step {
             Step::Block => bound_change(task, bot, TaskState::Blocked, task.active_run, None)?,
-            Step::Claim => {
-                bound_change(task, bot, TaskState::Claimed, task.active_run, None)?
-            }
+            Step::Claim => bound_change(task, bot, TaskState::Claimed, task.active_run, None)?,
             Step::Bind(run) => bound_change(task, bot, TaskState::Claimed, Some(*run), None)?,
             Step::Settle { state, reason } => {
                 bound_change(task, bot, *state, None, reason.clone())?

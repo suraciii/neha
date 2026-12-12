@@ -2787,7 +2787,12 @@ subagent?: string | null,
  */
 subagent_title?: string | null, 
 /**
- * The parent Run that spawned the Subagent.
+ * The Run this Run continues.
+ *
+ * A Subagent Run names the Run that spawned it. A `SubagentDelivery` Run
+ * that a Board Task's finished child wakes names the binding Run it
+ * continues, which is how a Task's claim chain is read back from the
+ * record. Every other Run, including a Chat or Group delivery, has none.
  */
 subagent_parent?: string | null, 
 /**
