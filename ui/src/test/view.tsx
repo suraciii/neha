@@ -59,6 +59,15 @@ export function renderApp(): View {
   vi.spyOn(api, "me").mockResolvedValue(space.account as Account);
   const hosted = space.hosted;
   const subdomain = hosted && space.yourSpacesUrl !== location.origin;
+  const rootOrigin = subdomain
+    ? (space.yourSpacesUrl ?? "https://neha.test")
+    : window.location.origin;
+  vi.spyOn(api, "spaceBootstrap").mockResolvedValue({
+    ux_mode: subdomain ? "multi" : "single",
+    address_mode: subdomain ? "subdomain" : "single_origin",
+    deployment_mode: "standalone",
+    root_origin: rootOrigin,
+  });
   vi.spyOn(api, "deploymentConfig").mockResolvedValue({
     initialized: true,
     ux_mode: subdomain ? "multi" : "single",
@@ -70,10 +79,8 @@ export function renderApp(): View {
     default_space_quota: 0,
     passkey_enabled: false,
     default_space_id: subdomain ? null : "s1",
-    root_origin: subdomain ? (space.yourSpacesUrl ?? "https://neha.test") : window.location.origin,
+    root_origin: rootOrigin,
     domain: "neha.test",
-    origin: window.location.origin,
-    email_verification: false,
     password_login: true,
     external_providers: [],
     account: {

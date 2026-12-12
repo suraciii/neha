@@ -355,7 +355,7 @@ The Android app MUST NOT depend on Google Play Services.
 
 ## Settings discovery
 
-Every client reads `GET /api/host/config` for Deployment capabilities. The client MUST NOT infer them from the hostname, Space count, or a `hosted` field in `space_settings`.
+Every client reads `GET /api/host/config` for Control Plane capabilities and unauthenticated `GET /api/space/bootstrap` on a Space origin for Space bootstrap facts. The client MUST NOT infer them from the hostname, Space count, or a `hosted` field in `space_settings`.
 
 | Field | Contract |
 | --- | --- |
@@ -377,7 +377,16 @@ Every client reads `GET /api/host/config` for Deployment capabilities. The clien
 
 The sign-in view MUST render one provider button for each `external_providers` entry, in the answer's order. An empty list MUST render no external control, and `password_login` false MUST hide the password form, the registration form, and the forgot-password link.
 
-`root_origin` and `origin` name the origin the request reached, so a remote client never receives the loopback listener's address. A link meant to be shared, including an invitation or a Space listing, names the external origin when the Deployment serves one.
+`root_origin` names the origin the request reached, so a remote client never receives the loopback listener's address. A link meant to be shared, including an invitation or a Space listing, names the external origin when the Deployment serves one. `GET /api/host/config` omits retired duplicate fields (`email_verification`, `origin`, and `mode`).
+
+`GET /api/space/bootstrap` answers unauthenticated on every Space origin with `Cache-Control: no-store` and carries only Deployment topology fields. It MUST NOT carry `space_id`, `space_name`, or Account or Member data.
+
+| Field | Contract |
+| --- | --- |
+| `ux_mode` | `single` or `multi` |
+| `address_mode` | `single_origin` or `subdomain` |
+| `deployment_mode` | `local`, `standalone`, or `cluster` |
+| `root_origin` | The Control Plane's authentication origin for this request |
 
 The client selects navigation and Account security placement from `ux_mode` and `address_mode`. A Subdomain Space renders Account security forms only at `root_origin`.
 
@@ -387,7 +396,7 @@ Every signed-in User reads `space_settings` for Space settings and the Space's d
 
 ## Navigating between a Space and its Deployment
 
-A Space page learns its root from `/api/host/config`; it reads no other Space's name or list. A Subdomain Space page MAY leave its origin for that root in exactly three cases: **Your Spaces**, the root's `/login` view that names this Space, and a checked invitation route.
+A Space page learns its root from `GET /api/space/bootstrap` (and `/api/host/config` in `SingleOrigin`); it reads no other Space's name or list. A Subdomain Space page MAY leave its origin for that root in exactly three cases: **Your Spaces**, the root's `/login` view that names this Space, and a checked invitation route.
 
 One rule checks pasted invitation links, and the Space menu and Your Spaces both
 call it. It accepts only an `http(s)` URL on the deployment root, with the path

@@ -18,8 +18,6 @@ const config: DeploymentConfig = {
   default_space_quota: 0,
   email_otp_enabled: false,
   domain: "space.test",
-  origin: "https://space.test",
-  email_verification: false,
   password_login: true,
   external_providers: [],
   deployment_mode: "local",

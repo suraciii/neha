@@ -600,6 +600,32 @@ async function showAfterDrop() {
 }
 
 /**
+ * Reads a Space's public addressing metadata from `/api/space/bootstrap`.
+ *
+ * Returns `{ addressMode, rootOrigin }` only after validating the claim
+ * against `origin`, or `null` when the Space is older (404), unreachable, or
+ * sends an invalid or spoofed claim.
+ */
+async function fetchSpaceBootstrap(origin) {
+  const key = selection.originKey(origin);
+  if (key === null) return null;
+  try {
+    const info = await sendSpaceRequest(key, {
+      method: "GET",
+      path: "/api/space/bootstrap",
+      headers: { accept: "application/json" },
+      timeout: 5_000,
+    });
+    if (!(info.status >= 200 && info.status < 300)) return null;
+    const parsed = JSON.parse(info.body);
+    return selection.validateSpaceBootstrap(key, parsed);
+  } catch (error) {
+    ctx.log("the Space bootstrap could not be read:", error.message);
+    return null;
+  }
+}
+
+/**
  * Stops one Space's controller and forgets the pairing it owns.
  *
  * The daemon stops first. Then the record under the Space's key goes only
@@ -645,8 +671,9 @@ async function addRemoteSpace(input) {
   if (!(response.status >= 200 && response.status < 400)) {
     throw new Error(`the Space did not answer (${response.status})`);
   }
-  ctx.writeModel(selection.withRemote(ctx.model, normalized));
-  await ctx.showSpace(key);
+  const bootstrap = await ctx.fetchSpaceBootstrap(key);
+  ctx.writeModel(selection.withRemote(ctx.model, normalized, bootstrap));
+  await ctx.showSpace(key, null, false, { bootstrapProbed: true });
 }
 
 /**
@@ -1001,7 +1028,7 @@ function installMenu() {
       },
     };
   } else if (!ctx.rootActive && ctx.activeKey !== null && ctx.activeKey !== ctx.LAUNCHER_KEY) {
-    const root = selection.hostedRootFor(ctx.activeKey);
+    const root = selection.savedRootFor(ctx.model, ctx.activeKey);
     if (root !== null) {
       rootItem = {
         label: "Your Spaces",
@@ -1492,6 +1519,7 @@ const shellFunctions = {
   downloadUpdateFromMenu,
   dropCatalogSpace,
   fail,
+  fetchSpaceBootstrap,
   hasLocalServices,
   hostedComputerWorkspace,
   installMenu,

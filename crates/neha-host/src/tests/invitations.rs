@@ -1933,7 +1933,10 @@ async fn invitation_email_codes_are_checked_once_and_bound_to_the_address() {
         .json::<Value>()
         .await
         .expect("config");
-    assert_eq!(config["email_verification"], json!(true));
+    assert_eq!(config["email_delivery"], json!(true));
+    assert!(config.get("email_verification").is_none());
+    assert!(config.get("origin").is_none());
+    assert!(config.get("mode").is_none());
     let root_cookie = fixture.set_up().await;
     let created = fixture.create_invitation(&root_cookie, 2).await;
     let token = invitation_token(&created);

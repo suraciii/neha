@@ -14,7 +14,7 @@ function joinProps(): JoinViewProps {
     login: () => {},
     setEmail,
     account: null,
-    config: { email_verification: true },
+    config: { email_delivery: true },
     busy: false,
     email: email(),
     displayName: "Member",
@@ -104,7 +104,7 @@ describe("JoinView verification code", () => {
 
 describe("JoinView external sign-in", () => {
   const withProviders: JoinViewProps["config"] = {
-    email_verification: true,
+    email_delivery: true,
     external_providers: [{ id: "google", kind: "google", display_name: "Google" }],
   };
 

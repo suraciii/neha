@@ -18,7 +18,7 @@ export interface JoinViewProps {
   setEmail: (value: string) => void;
   account: { email: string | null; display_name?: string; space_quota?: number } | null;
   config: {
-    email_verification?: boolean;
+    email_delivery?: boolean;
     password_login?: boolean;
     external_providers?: ExternalProviderView[];
   } | null;
@@ -177,7 +177,7 @@ export default function JoinView(props: JoinViewProps) {
                         required
                       />
                     </label>
-                    <Show when={props.config?.email_verification === true}>
+                    <Show when={props.config?.email_delivery === true}>
                       <button
                         class="btn btn--quiet host__send-code"
                         type="button"
@@ -189,7 +189,7 @@ export default function JoinView(props: JoinViewProps) {
                       </button>
                     </Show>
                   </div>
-                  <Show when={props.config?.email_verification === true && props.inviteCodeSent}>
+                  <Show when={props.config?.email_delivery === true && props.inviteCodeSent}>
                     <label class="field" for="host-invite-code">
                       <span class="field__label">{t("host.join.code")}</span>
                       <input
@@ -246,8 +246,7 @@ export default function JoinView(props: JoinViewProps) {
                     class="btn btn--primary"
                     type="submit"
                     disabled={
-                      props.busy ||
-                      (props.config?.email_verification === true && !props.inviteCodeSent)
+                      props.busy || (props.config?.email_delivery === true && !props.inviteCodeSent)
                     }
                   >
                     {props.busy ? t("host.join.creating") : t("host.join.create")}

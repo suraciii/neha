@@ -1,5 +1,6 @@
 //! Wire shapes for the Control Plane's HTTP endpoints (`/api/host/*`).
 
+use neha::deployment::{AddressMode, DeploymentMode, UxMode};
 use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -18,11 +19,8 @@ use crate::store::{
 #[ts(export_to = "host.ts")]
 pub struct DeploymentConfig {
     pub initialized: bool,
-    pub ux_mode: String,
-    pub address_mode: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub mode: Option<String>,
+    pub ux_mode: UxMode,
+    pub address_mode: AddressMode,
     pub require_email: bool,
     pub email_delivery: bool,
     pub email_otp_enabled: bool,
@@ -41,7 +39,6 @@ pub struct DeploymentConfig {
     pub space_name: Option<String>,
     pub root_origin: String,
     pub domain: String,
-    pub origin: String,
     /// The external HTTPS origin a Local Space also serves, when its operator
     /// configured a trusted TLS proxy. Absent on every other deployment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,13 +48,12 @@ pub struct DeploymentConfig {
     /// sends none; the client treats that as hosted, never as Local.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub deployment_mode: Option<String>,
+    pub deployment_mode: Option<DeploymentMode>,
     /// Whether this Deployment offers Browser connect. A server that predates
     /// the field sends none, and the client offers nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub connect_enabled: Option<bool>,
-    pub email_verification: bool,
     /// Whether the deployment admits password sign-in. A server that predates
     /// the field sends none, which reads as `true` so every earlier client
     /// keeps offering the form it always offered.

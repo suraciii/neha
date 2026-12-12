@@ -228,7 +228,6 @@ async fn local_setup_identifier_login_and_single_origin_config_use_usernames() {
             "initialized": false,
             "ux_mode": "single",
             "address_mode": "single_origin",
-            "mode": "local",
             "deployment_mode": "local",
             "connect_enabled": false,
             "require_email": false,
@@ -239,8 +238,6 @@ async fn local_setup_identifier_login_and_single_origin_config_use_usernames() {
             "default_space_id": null,
             "root_origin": fixture.origin,
             "domain": "localhost",
-            "origin": fixture.origin,
-            "email_verification": false,
             "registration_mode": "invite_only",
             "default_space_quota": 0,
             "email_otp_enabled": false,
@@ -248,6 +245,9 @@ async fn local_setup_identifier_login_and_single_origin_config_use_usernames() {
             "account": null,
         })
     );
+    assert!(config.get("email_verification").is_none());
+    assert!(config.get("origin").is_none());
+    assert!(config.get("mode").is_none());
     let (root_cookie, account) = fixture.set_up().await;
     assert_eq!(account["email"], Value::Null);
     assert_eq!(account["username"], json!("alice"));
@@ -357,7 +357,6 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "initialized": false,
             "ux_mode": "multi",
             "address_mode": "subdomain",
-            "mode": "hosted",
             "deployment_mode": "standalone",
             "connect_enabled": false,
             "require_email": true,
@@ -368,8 +367,6 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "default_space_id": null,
             "root_origin": ORIGIN,
             "domain": DOMAIN,
-            "origin": ORIGIN,
-            "email_verification": false,
             "registration_mode": "invite_only",
             "default_space_quota": 1,
             "email_otp_enabled": false,
@@ -377,7 +374,30 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "account": null,
         })
     );
+    assert!(config.get("email_verification").is_none());
+    assert!(config.get("origin").is_none());
+    assert!(config.get("mode").is_none());
     let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Team").await;
+    let space_host = format!("{}.{DOMAIN}", space["address"].as_str().expect("address"));
+    let bootstrap = fixture.get("/api/space/bootstrap", &space_host, None).await;
+    assert_eq!(bootstrap.status(), StatusCode::OK);
+    assert_eq!(
+        bootstrap
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        bootstrap.json::<Value>().await.expect("bootstrap"),
+        json!({
+            "ux_mode": "multi",
+            "address_mode": "subdomain",
+            "deployment_mode": "standalone",
+            "root_origin": ORIGIN,
+        })
+    );
     let login = fixture
         .post(
             "/api/host/login",

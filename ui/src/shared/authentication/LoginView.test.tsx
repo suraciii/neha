@@ -20,8 +20,6 @@ const baseConfig: DeploymentConfig = {
   email_otp_enabled: false,
   initial_credit_enabled: false,
   domain: "neha.test",
-  origin: "https://neha.test",
-  email_verification: false,
   password_login: true,
   external_providers: [],
   account: null,

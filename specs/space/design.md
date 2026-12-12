@@ -108,6 +108,10 @@ The Command surface is the set of commands a Space accepts and the Events it sen
 
 The Control Plane owns Account, passkey, Authenticator, Session, password, invitation, and device-code operations over `/api/host/*`. A Space delegates its Members and Invitations operations through `/api/space/*`; it holds no second Account or Session authority and exposes no Space-local sign-in route.
 
+Every Space also serves unauthenticated `GET /api/space/bootstrap` behind its `Host` and `Origin` guard with `Cache-Control: no-store`. The answer carries only `ux_mode`, `address_mode`, `deployment_mode`, and `root_origin`, and MUST NOT reveal `space_id`, `space_name`, or Account or Member data.
+
+In `SingleOrigin`, `root_origin` is the request's resolved origin, so an external client never learns a loopback listener. In `Subdomain`, `root_origin` comes from the Control Plane session authority, and the Space answers `503 Service Unavailable` when that authority cannot resolve it.
+
 A command carries an identifier from its caller, the scope it acts in, and its parameters. A caller that sends a command again receives the result of the first one, or a conflict.
 
 A Chat Message send that queues a Run settles when the Message and its Run are recorded. Its result names the Message, the sender, and every target Run it queued or resumed. A record written before this rule keeps `neha.run.queued.settles_command = true` and settles when its Run ends.

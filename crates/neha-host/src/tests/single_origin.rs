@@ -289,9 +289,30 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
     assert_eq!(config["ux_mode"], json!("single"));
     assert_eq!(config["address_mode"], json!("single_origin"));
     assert_eq!(
-        config["mode"],
+        config["deployment_mode"],
         json!("local"),
         "the client hides Hosted Compute billing on a Local deployment"
+    );
+    assert!(config.get("mode").is_none());
+    assert!(config.get("origin").is_none());
+    assert!(config.get("email_verification").is_none());
+    let bootstrap = fixture.get("/api/space/bootstrap", None).await;
+    assert_eq!(bootstrap.status(), StatusCode::OK);
+    assert_eq!(
+        bootstrap
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        bootstrap.json::<Value>().await.expect("bootstrap"),
+        json!({
+            "ux_mode": "single",
+            "address_mode": "single_origin",
+            "deployment_mode": "local",
+            "root_origin": fixture.origin,
+        })
     );
     let space_id: Id =
         serde_json::from_value(config["default_space_id"].clone()).expect("a Space id");
@@ -1951,7 +1972,28 @@ async fn hosted_single_origin_setup_uses_email_and_the_same_shared_cookie() {
         .json::<Value>()
         .await
         .expect("the config");
-    assert_eq!(config["mode"], json!("hosted"));
+    assert_eq!(config["deployment_mode"], json!("standalone"));
+    assert!(config.get("mode").is_none());
+    assert!(config.get("origin").is_none());
+    assert!(config.get("email_verification").is_none());
+    let bootstrap = fixture.get("/api/space/bootstrap", None).await;
+    assert_eq!(bootstrap.status(), StatusCode::OK);
+    assert_eq!(
+        bootstrap
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        bootstrap.json::<Value>().await.expect("bootstrap"),
+        json!({
+            "ux_mode": "single",
+            "address_mode": "single_origin",
+            "deployment_mode": "standalone",
+            "root_origin": fixture.origin,
+        })
+    );
     let me = fixture.get("/api/me", Some(&cookie)).await;
     assert_eq!(me.status(), StatusCode::OK);
     let me = me.json::<Value>().await.expect("the Space Account");

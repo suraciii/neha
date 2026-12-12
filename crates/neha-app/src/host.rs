@@ -349,14 +349,13 @@ pub async fn config(url: &str) -> Result<DeploymentConfig> {
 pub fn space_url(config: &DeploymentConfig, address: &str) -> Result<String> {
     let root = reqwest::Url::parse(&config.root_origin)
         .context("the deployment root origin is not a URL")?;
-    match config.address_mode.as_str() {
-        "single_origin" => Ok(root.origin().ascii_serialization()),
-        "subdomain" => {
+    match config.address_mode {
+        neha::deployment::AddressMode::SingleOrigin => Ok(root.origin().ascii_serialization()),
+        neha::deployment::AddressMode::Subdomain => {
             let mut url = root.clone();
             url.set_host(Some(&format!("{address}.{}", config.domain)))?;
             Ok(url.origin().ascii_serialization())
         }
-        other => bail!("the deployment reported an unknown Address mode {other}"),
     }
 }
 

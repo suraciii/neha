@@ -398,7 +398,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // Compute surfaces stay hidden there. Newer Hosts name the mode; an older
   // answer leaves the surfaces in their default state.
   const localDeployment = () => {
-    return props.state.deployment?.mode === "local";
+    return props.state.deployment?.deployment_mode === "local";
   };
   // The switch shows the value the Admin just chose while the write is on its
   // way: a switch that snapped back would say the press did nothing. When the
@@ -909,6 +909,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 />
 
                 <AccountSection
+                  surface="space"
                   state={sections.account}
                   shown={shown() === "account"}
                   account={props.state.account}

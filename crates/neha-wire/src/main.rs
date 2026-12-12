@@ -194,6 +194,10 @@ fn main() {
         neha::record::VaultSaved,
         neha::record::VaultUpdated,
         neha::record::VaultUsed,
+        // The Deployment topology vocabulary.
+        neha::deployment::AddressMode,
+        neha::deployment::DeploymentMode,
+        neha::deployment::UxMode,
         // The identity vocabulary.
         neha::role::Role,
         // The memory vocabulary.
@@ -316,6 +320,7 @@ fn main() {
         neha::error::ErrorCode,
         neha::usage::Usage,
         // The Space's projections.
+        neha_space_api::bootstrap::SpaceBootstrap,
         neha_space_api::catalog::CatalogRefresh,
         neha_space_api::catalog::CatalogStatus,
         neha_space_api::plugins::PackageServerView,

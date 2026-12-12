@@ -254,4 +254,68 @@ public class SpaceListTest {
         assertFalse(list.hasHostnameConflict("http://neha-abc123.localhost:7613/"));
         assertFalse(list.hasHostnameConflict("http://neha-def456.localhost:7612/"));
     }
+
+    @Test
+    public void legacyJsonWithoutMetadataLoadsWithNullMetadata() {
+        SpaceList restored = SpaceList.fromJson(
+            "{\"origins\":[\"https://space.example.com\"],\"active\":\"https://space.example.com\"}"
+        );
+        assertEquals(Collections.singletonList("https://space.example.com"), restored.origins());
+        assertEquals("https://space.example.com", restored.activeOrigin());
+        assertNull(restored.addressModeOf("https://space.example.com"));
+        assertNull(restored.rootOriginOf("https://space.example.com"));
+    }
+
+    @Test
+    public void metadataRoundTripsThroughJsonAndIsClearedWhenForgotten() {
+        SpaceList list = new SpaceList();
+        list.add("https://acme.example.com");
+        list.add("https://solo.example.com");
+        list.add("https://unknown.example.com");
+        assertTrue(list.setMetadata("https://acme.example.com", "subdomain", "https://example.com"));
+        assertTrue(list.setMetadata("https://solo.example.com", "single_origin", null));
+
+        SpaceList restored = SpaceList.fromJson(list.toJson());
+        assertEquals("subdomain", restored.addressModeOf("https://acme.example.com"));
+        assertEquals("https://example.com", restored.rootOriginOf("https://acme.example.com"));
+        assertEquals("single_origin", restored.addressModeOf("https://solo.example.com"));
+        assertNull(restored.rootOriginOf("https://solo.example.com"));
+        assertNull(restored.addressModeOf("https://unknown.example.com"));
+        assertNull(restored.rootOriginOf("https://unknown.example.com"));
+
+        assertTrue(restored.forget("https://acme.example.com"));
+        assertTrue(restored.add("https://acme.example.com"));
+        assertNull(restored.addressModeOf("https://acme.example.com"));
+        assertNull(restored.rootOriginOf("https://acme.example.com"));
+    }
+
+    @Test
+    public void metadataRejectsSpoofedRootOriginOnWriteAndLoad() {
+        SpaceList list = new SpaceList();
+        list.add("https://acme.example.com");
+        assertFalse(list.setMetadata("https://acme.example.com", "subdomain", "https://evil.com"));
+        assertNull(list.addressModeOf("https://acme.example.com"));
+        assertNull(list.rootOriginOf("https://acme.example.com"));
+
+        SpaceList restored = SpaceList.fromJson(
+            "{\"origins\":[\"https://acme.example.com\"],\"active\":\"https://acme.example.com\"," +
+                "\"metadata\":{\"https://acme.example.com\":{\"address_mode\":\"subdomain\"," +
+                "\"root_origin\":\"https://evil.com\"}}}"
+        );
+        assertEquals(Collections.singletonList("https://acme.example.com"), restored.origins());
+        assertNull(restored.addressModeOf("https://acme.example.com"));
+        assertNull(restored.rootOriginOf("https://acme.example.com"));
+    }
+
+    @Test
+    public void canonicalLocalRedirectMigratesSingleOriginMetadata() {
+        SpaceList list = new SpaceList();
+        list.add("http://127.0.0.1:7612");
+        assertTrue(list.setMetadata("http://127.0.0.1:7612", "single_origin", null));
+
+        assertTrue(list.replace("http://127.0.0.1:7612", "http://neha-abc123.localhost:7612"));
+        assertEquals("single_origin", list.addressModeOf("http://neha-abc123.localhost:7612"));
+        assertNull(list.rootOriginOf("http://neha-abc123.localhost:7612"));
+        assertNull(list.addressModeOf("http://127.0.0.1:7612"));
+    }
 }

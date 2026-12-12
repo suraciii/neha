@@ -718,6 +718,9 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
     assert_eq!(config["connect_enabled"], json!(true));
     assert_eq!(config["root_origin"], json!(fixture.local_origin));
     assert_eq!(config["domain"], json!(fixture.domain));
+    assert!(config.get("origin").is_none());
+    assert!(config.get("mode").is_none());
+    assert!(config.get("email_verification").is_none());
 
     // A remote client reads its own origin, never the loopback listener.
     let external_config = fixture
@@ -726,9 +729,11 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
     assert_eq!(external_config.status(), StatusCode::OK);
     let external_config: Value = external_config.json().await.expect("the config");
     assert_eq!(external_config["root_origin"], json!(EXTERNAL));
-    assert_eq!(external_config["origin"], json!(EXTERNAL));
     assert_eq!(external_config["external_origin"], json!(EXTERNAL));
     assert_eq!(external_config["domain"], json!(EXTERNAL_AUTHORITY));
+    assert!(external_config.get("origin").is_none());
+    assert!(external_config.get("mode").is_none());
+    assert!(external_config.get("email_verification").is_none());
     assert!(
         !external_config["domain"]
             .as_str()
@@ -742,6 +747,63 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             .to_string()
             .contains(&format!(":{loopback_port}")),
         "an external answer must not name this machine's listener port: {external_config}"
+    );
+
+    // Unauthenticated Space bootstrap follows the request's resolved origin
+    // and never leaks the loopback origin or tenant details externally.
+    let local_bootstrap = fixture
+        .local(reqwest::Method::GET, "/api/space/bootstrap", None, None)
+        .await;
+    assert_eq!(local_bootstrap.status(), StatusCode::OK);
+    assert_eq!(
+        local_bootstrap
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        local_bootstrap.json::<Value>().await.expect("bootstrap"),
+        json!({
+            "ux_mode": "single",
+            "address_mode": "single_origin",
+            "deployment_mode": "local",
+            "root_origin": fixture.local_origin,
+        })
+    );
+
+    let external_bootstrap = fixture
+        .external(reqwest::Method::GET, "/api/space/bootstrap", None, None)
+        .await;
+    assert_eq!(external_bootstrap.status(), StatusCode::OK);
+    assert_eq!(
+        external_bootstrap
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert!(
+        external_bootstrap
+            .headers()
+            .contains_key(reqwest::header::STRICT_TRANSPORT_SECURITY)
+    );
+    let external_bootstrap: Value = external_bootstrap.json().await.expect("external bootstrap");
+    assert_eq!(
+        external_bootstrap,
+        json!({
+            "ux_mode": "single",
+            "address_mode": "single_origin",
+            "deployment_mode": "local",
+            "root_origin": EXTERNAL,
+        })
+    );
+    assert!(
+        !external_bootstrap.to_string().contains(".localhost")
+            && !external_bootstrap
+                .to_string()
+                .contains(&format!(":{loopback_port}")),
+        "an external bootstrap answer must not leak loopback details: {external_bootstrap}"
     );
 
     // A link meant to be shared names the origin another device can reach.
