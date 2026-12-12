@@ -28,7 +28,10 @@ use crate::catalog::{CatalogCache, CatalogStore};
 use crate::commands;
 use crate::computer::HostedBackend;
 use crate::computer_link::ComputerLinks;
-use crate::config::{Config, DeploymentMode, DeploymentPolicy, SecurityPolicy, Storage};
+use crate::config::{
+    Config, DatabasePlan, DeploymentMode, DeploymentPlan, DeploymentPolicy, SecurityPolicy,
+    Storage, WorkerPlan,
+};
 use crate::conversation::drafts::MessageDraft;
 use crate::local::LocalSandboxRoot;
 use crate::model::ModelClient;
@@ -283,9 +286,18 @@ async fn open_services(
     public_url: Option<&str>,
     shared: Option<&crate::transport::SharedTransport>,
     security: SecurityPolicy,
+    deployment: DeploymentMode,
+    kek: Option<Arc<dyn crate::kek::KekProvider>>,
 ) -> Result<(Secrets, Arc<crate::push::Push>, Arc<ModelClient>), ServerError> {
     let record = store.record();
-    let secrets = Secrets::load(home, Arc::clone(&record), store.space_scope().to_owned()).await?;
+    let secrets = Secrets::load_with_kek(
+        home,
+        Arc::clone(&record),
+        store.space_scope().to_owned(),
+        deployment,
+        kek,
+    )
+    .await?;
     if let Err(error) = crate::legacy::import(home, &record, &secrets).await {
         if !store.legacy_import_done().await.unwrap_or(false) {
             secrets.mark_legacy_import_pending();
@@ -329,10 +341,16 @@ pub struct SpaceOptions {
     /// The external HTTPS origin a Local Space also serves, when its operator
     /// configured a trusted TLS proxy in front of it.
     pub external_origin: Option<String>,
-    /// The Supervisor the deployment configured, when it has one.
-    pub worker_config: Option<crate::workers::WorkerConfig>,
+    /// The Hosted Computer worker mode resolved for this deployment.
+    pub workers: WorkerPlan,
     /// The trusted-proxy policy of this deployment.
     pub proxy: ProxyConfig,
+    /// The preloaded deployment KEK, when envelope encryption is active.
+    pub kek: Option<Arc<dyn crate::kek::KekProvider>>,
+    /// Whether this process runs inside the Space container image.
+    pub containerized: bool,
+    /// Pre-parsed database plan for standalone opens, avoiding env re-reads.
+    pub database_plan: Option<DatabasePlan>,
     /// The clock unattended waits and expiry read.
     pub clock: Arc<dyn crate::clock::Clock>,
     /// The clock presence and screen leases read.
@@ -344,18 +362,67 @@ pub struct SpaceOptions {
 }
 
 impl SpaceOptions {
-    /// Options for a Space that reads its deployment settings from the environment.
+    /// Options built from an already-validated [`DeploymentPlan`], without
+    /// reading environment variables.
+    #[must_use]
+    pub fn from_plan(home: Home, plan: &DeploymentPlan) -> Self {
+        Self {
+            home,
+            ui: None,
+            tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
+            public_url: None,
+            external_origin: None,
+            workers: plan.workers.clone(),
+            proxy: plan.proxy.for_delegated_space(),
+            kek: plan.kek.clone(),
+            containerized: plan.containerized,
+            database_plan: Some(plan.database.clone()),
+            clock: Arc::new(crate::clock::SystemClock),
+            presence_clock: Box::new(crate::presence::SystemClock),
+            private_roots: crate::config::PrivateRoots::default(),
+            delegated: None,
+        }
+    }
+
+    /// Sets the preloaded deployment KEK for this Space open.
+    #[must_use]
+    pub fn with_kek(mut self, kek: Option<Arc<dyn crate::kek::KekProvider>>) -> Self {
+        self.kek = kek;
+        self
+    }
+
+    /// Sets the Hosted Computer worker mode for this Space open.
+    #[must_use]
+    pub fn with_workers(mut self, workers: WorkerPlan) -> Self {
+        self.workers = workers;
+        self
+    }
+
+    /// Options for a Space that reads its deployment settings once from the environment.
     pub(crate) fn from_env(home: Home) -> Result<Self, ServerError> {
         let deployment = DeploymentMode::from_env()?;
         let proxy = ProxyConfig::from_env(deployment).map_err(ServerError::TrustedProxies)?;
+        let workers = WorkerPlan::from_parts(
+            crate::workers::WorkerConfig::from_env(),
+            crate::workers::workers_disabled_from_env(),
+        );
+        let kek = if deployment == DeploymentMode::Local {
+            None
+        } else {
+            crate::kek::from_env().map_err(crate::secrets::SecretsError::from)?
+        };
+        let containerized = crate::config::containerized_space();
         Ok(Self {
             home,
             ui: None,
             tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
             public_url: None,
             external_origin: None,
-            worker_config: crate::workers::WorkerConfig::from_env(),
+            workers,
             proxy,
+            kek,
+            containerized,
+            database_plan: None,
             clock: Arc::new(crate::clock::SystemClock),
             presence_clock: Box::new(crate::presence::SystemClock),
             private_roots: crate::config::PrivateRoots::default(),
@@ -429,8 +496,11 @@ impl SpaceServer {
             tool_timeout,
             public_url,
             external_origin,
-            worker_config,
+            workers,
             proxy,
+            kek,
+            containerized,
+            database_plan,
             clock,
             presence_clock,
             private_roots,
@@ -467,8 +537,8 @@ impl SpaceServer {
                     proxy.deployment(),
                     false,
                     public_url.as_deref().and_then(authority_of).as_deref(),
-                    worker_config.is_some(),
-                    crate::config::containerized_space(),
+                    workers.is_supervisor(),
+                    containerized,
                     None,
                 )?;
                 #[cfg(any(test, feature = "test-support"))]
@@ -498,27 +568,32 @@ impl SpaceServer {
         let sqlite_cluster_for_test = cfg!(any(test, feature = "test-support"))
             && std::env::var_os("NEHA_TEST_ALLOW_SQLITE_CLUSTER").is_some();
         #[cfg(not(feature = "postgres"))]
-        if !sqlite_cluster_for_test
-            && (deployment_mode.is_cluster()
-                || std::env::var("NEHA_DATABASE_URL")
-                    .is_ok_and(|value| value.starts_with("postgres")))
-        {
-            return Err(ServerError::Config(crate::config::ConfigError::Invalid(
-                "this build has no PostgreSQL backend; rebuild with the postgres feature"
-                    .to_owned(),
-            )));
+        if !sqlite_cluster_for_test && _database_override.is_none() {
+            let needs_postgres = match &database_plan {
+                Some(plan) => deployment_mode.is_cluster() || plan.is_postgres(),
+                None => {
+                    deployment_mode.is_cluster()
+                        || std::env::var("NEHA_DATABASE_URL")
+                            .is_ok_and(|value| value.starts_with("postgres"))
+                }
+            };
+            if needs_postgres {
+                return Err(ServerError::Config(crate::config::ConfigError::Invalid(
+                    "this build has no PostgreSQL backend; rebuild with the postgres feature"
+                        .to_owned(),
+                )));
+            }
         }
         // One Space per home. Take the lock before anything under the home is
         // touched: a second server that replayed a stale projection would undo
         // changes the first one appends, and it must not clear the running
         // Space's scratch or rename its database while it is refused.
         let home_lock = Arc::new(HomeLock::acquire(&home)?);
-        let workers_disabled = crate::workers::workers_disabled_from_env();
         // The container backend is switched off or absent and this deployment
         // runs no process-local Hosted Computers: startup must not invent a
         // host Workspace for an existing Hosted Computer.
         let hosted =
-            HostedBackend::resolve(deployment_mode, worker_config.as_ref(), workers_disabled);
+            HostedBackend::resolve(deployment_mode, workers.supervisor(), workers.is_disabled());
         let local_hosted = hosted.is_local();
         let local_plugins = policy.security.allow_stdio_mcp;
         home.prepare_after_lock(local_hosted, local_plugins)?;
@@ -536,6 +611,10 @@ impl SpaceServer {
             database
         } else if sqlite_cluster_for_test {
             crate::postgres::Database::Sqlite
+        } else if let Some(plan) = database_plan.as_ref() {
+            crate::postgres::startup_database_from_plan(plan)
+                .await
+                .map_err(|error| ServerError::Postgres(error.to_string()))?
         } else {
             crate::postgres::startup_database(deployment_mode, Some(&storage))
                 .await
@@ -647,11 +726,6 @@ impl SpaceServer {
             )
         };
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
-        // A single-Space worker-backed deployment registers its runtime and
-        // billing meter under the same stable Space identity a delegated
-        // deployment uses, so a Model debit can wake its manager.
-        let worker_config =
-            worker_config.map(|config| config.with_registration_space(space_id.clone()));
         let runtime = SharedRuntime::default();
         store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
@@ -706,6 +780,8 @@ impl SpaceServer {
             external_origin.as_deref().or(public_url.as_deref()),
             shared.as_deref(),
             policy.security.clone(),
+            deployment_mode,
+            kek,
         )
         .await?;
         let secrets = Arc::new(secrets);
@@ -720,6 +796,7 @@ impl SpaceServer {
         )));
         // The Worker manager and the Compute meter share the settlement
         // cadence; capture it before the config moves into the runtime.
+        let worker_config = workers.into_supervisor();
         let compute_settle = worker_config
             .as_ref()
             .map_or(crate::compute_meter::DEFAULT_SETTLE_INTERVAL, |config| {
@@ -743,7 +820,7 @@ impl SpaceServer {
         let state = store.shared_state();
         // Hosted Compute is billed only for worker-backed Computers. A Local
         // deployment is always free and must ignore the hosted rate setting.
-        let compute_meter = worker_runtime.as_ref().map(|_| {
+        let compute_meter = worker_runtime.as_ref().map(|worker| {
             let fixed_policy = if deployment_mode == DeploymentMode::Local {
                 neha::usage::ComputePolicy::free()
             } else {
@@ -758,6 +835,7 @@ impl SpaceServer {
                 fixed_policy,
                 compute_settle,
             )
+            .with_worker_runtime(Arc::downgrade(worker))
         });
         crate::commands::migrate_installed_packages(&home, &state, &blobs).await;
         // The Worker manager and the meter observe each other through the
@@ -1037,8 +1115,11 @@ impl SpaceServer {
             tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
             public_url: None,
             external_origin: None,
-            worker_config: None,
+            workers: WorkerPlan::LocalOnly,
             proxy: proxy.clone(),
+            kek: None,
+            containerized: false,
+            database_plan: None,
             clock,
             presence_clock: Box::new(crate::presence::SystemClock),
             private_roots: crate::config::PrivateRoots::default(),
@@ -1383,15 +1464,14 @@ pub async fn start_with_tool_timeout(
     start_with_options(options, port).await
 }
 
-/// Starts one Space from its options, binding its listener first.
-async fn start_with_options(options: SpaceOptions, port: u16) -> Result<Running, ServerError> {
-    let startup = prepare_start_with(
-        port,
-        options.public_url.clone(),
-        options.worker_config.clone(),
-    )
-    .await?;
-    start_prepared_with(options, startup).await
+/// Starts one Space from its already-parsed options, binding its listener first.
+pub(super) async fn start_with_options(
+    mut options: SpaceOptions,
+    port: u16,
+) -> Result<Running, ServerError> {
+    options.public_url = normalize_public_url(options.public_url)?;
+    let (listener, addr) = bind_startup_listener(port, options.public_url.as_deref()).await?;
+    start_bound(options, listener, addr).await
 }
 
 /// Starts a Space with an explicit worker configuration, for tests.
@@ -1403,7 +1483,7 @@ pub async fn start_with_worker_config(
 ) -> Result<Running, ServerError> {
     let mut options = SpaceOptions::from_env(home)?;
     options.public_url = public_url_from_env()?;
-    options.worker_config = worker_config;
+    options.workers = WorkerPlan::from_parts(worker_config, false);
     start_with_options(options, port).await
 }
 
@@ -1416,11 +1496,10 @@ pub async fn start_with_clock(
 ) -> Result<Running, ServerError> {
     let mut options = SpaceOptions::from_env(home)?;
     options.public_url = None;
-    options.worker_config = None;
+    options.workers = WorkerPlan::LocalOnly;
     options.clock = clock;
     options.presence_clock = Box::new(crate::presence::SystemClock);
-    let startup = prepare_start_with(port, None, None).await?;
-    start_prepared_with(options, startup).await
+    start_with_options(options, port).await
 }
 
 /// Validates the startup configuration and binds its listener.
@@ -1431,17 +1510,48 @@ pub async fn start_with_clock(
 /// is the production entry, so it also reads the deployment's worker
 /// configuration.
 pub async fn prepare_start(port: u16, public_url: Option<String>) -> Result<Startup, ServerError> {
-    prepare_start_with(port, public_url, crate::workers::WorkerConfig::from_env()).await
+    let workers = WorkerPlan::from_parts(
+        crate::workers::WorkerConfig::from_env(),
+        crate::workers::workers_disabled_from_env(),
+    );
+    prepare_start_with(port, public_url, workers).await
 }
 
 pub(super) async fn prepare_start_with(
     port: u16,
     public_url: Option<String>,
-    worker_config: Option<crate::workers::WorkerConfig>,
+    workers: WorkerPlan,
 ) -> Result<Startup, ServerError> {
     let public_url = normalize_public_url(public_url)?;
     let deployment = DeploymentMode::from_env()?;
     let proxy = ProxyConfig::from_env(deployment).map_err(ServerError::TrustedProxies)?;
+    let kek = if deployment == DeploymentMode::Local {
+        None
+    } else {
+        crate::kek::from_env().map_err(crate::secrets::SecretsError::from)?
+    };
+    let containerized = crate::config::containerized_space();
+    let database_plan = crate::config::DatabasePlan::from_env(deployment)?;
+    let (listener, addr) = bind_startup_listener(port, public_url.as_deref()).await?;
+
+    Ok(Startup {
+        listener,
+        addr,
+        public_url,
+        proxy,
+        workers,
+        kek,
+        containerized,
+        database_plan,
+        private_roots: crate::config::PrivateRoots::default(),
+    })
+}
+
+/// Resolves `NEHA_BIND`, validates TLS-proxy rules, and binds the TCP listener.
+async fn bind_startup_listener(
+    port: u16,
+    public_url: Option<&str>,
+) -> Result<(TcpListener, SocketAddr), ServerError> {
     // A containerized Space listens on its private network so Caddy and its
     // workers can reach it; a Local Space keeps the loopback default. A
     // listener beyond this machine needs the TLS proxy its public origin names.
@@ -1457,7 +1567,7 @@ pub(super) async fn prepare_start_with(
         )));
     }
     for address in &addresses {
-        refuse_unencrypted_listener(*address, public_url.as_deref())?;
+        refuse_unencrypted_listener(*address, public_url)?;
     }
     let mut last_error = None;
     let mut listener = None;
@@ -1476,32 +1586,15 @@ pub(super) async fn prepare_start_with(
         }))
     })?;
     let addr = listener.local_addr()?;
-    refuse_unencrypted_listener(addr, public_url.as_deref())?;
-
-    Ok(Startup {
-        listener,
-        addr,
-        public_url,
-        proxy,
-        worker_config,
-        private_roots: crate::config::PrivateRoots::default(),
-    })
+    refuse_unencrypted_listener(addr, public_url)?;
+    Ok((listener, addr))
 }
 
-/// Starts a UI-serving Space from a prepared start.
+/// Starts a UI-serving Space from a prepared start without re-reading
+/// deployment environment variables.
 pub async fn start_with_ui_prepared(
     home: Home,
     ui: Option<PathBuf>,
-    startup: Startup,
-) -> Result<Running, ServerError> {
-    let mut options = SpaceOptions::from_env(home)?;
-    options.ui = ui;
-    start_prepared_with(options, startup).await
-}
-
-/// Starts one Space against an already-bound listener.
-pub(super) async fn start_prepared_with(
-    mut options: SpaceOptions,
     startup: Startup,
 ) -> Result<Running, ServerError> {
     let Startup {
@@ -1509,20 +1602,47 @@ pub(super) async fn start_prepared_with(
         addr,
         public_url,
         proxy,
-        worker_config,
+        workers,
+        kek,
+        containerized,
+        database_plan,
         private_roots,
     } = startup;
-    options.public_url = public_url;
-    options.proxy = proxy;
-    options.worker_config = worker_config;
-    options.private_roots = private_roots;
+    let options = SpaceOptions {
+        home,
+        ui,
+        tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
+        public_url,
+        external_origin: None,
+        workers,
+        proxy,
+        kek,
+        containerized,
+        database_plan: Some(database_plan),
+        clock: Arc::new(crate::clock::SystemClock),
+        presence_clock: Box::new(crate::presence::SystemClock),
+        private_roots,
+        delegated: None,
+    };
+    start_bound(options, listener, addr).await
+}
+
+/// Starts one Space against an already-bound listener.
+async fn start_bound(
+    options: SpaceOptions,
+    listener: TcpListener,
+    addr: SocketAddr,
+) -> Result<Running, ServerError> {
     let SpaceOptions {
         home,
         ui,
         tool_timeout,
         public_url,
-        worker_config,
+        workers,
         proxy,
+        kek,
+        containerized,
+        database_plan,
         clock,
         presence_clock,
         private_roots,
@@ -1553,8 +1673,11 @@ pub(super) async fn start_prepared_with(
         tool_timeout,
         public_url,
         external_origin: None,
-        worker_config,
+        workers,
         proxy,
+        kek,
+        containerized,
+        database_plan,
         clock,
         presence_clock,
         private_roots,
@@ -2720,7 +2843,7 @@ mod startup_private_roots_tests {
 
     #[tokio::test]
     async fn a_prepared_start_carries_the_resolved_credential_roots() {
-        let startup = prepare_start_with(0, None, None)
+        let startup = prepare_start_with(0, None, WorkerPlan::LocalOnly)
             .await
             .expect("a prepared start");
         let root = PathBuf::from("/credential/root");
@@ -2813,5 +2936,33 @@ mod space_options_tests {
 
         assert!(server.state.read().unwrap().users.is_empty());
         drop(server);
+    }
+
+    #[tokio::test]
+    async fn from_plan_threads_preloaded_kek_and_workers_without_env() {
+        let kek_hex = "42".repeat(32);
+        let values = [
+            ("NEHA_DEPLOYMENT_MODE", "standalone"),
+            ("NEHA_KEK", kek_hex.as_str()),
+            ("NEHA_WORKERS_DISABLED", "true"),
+            ("NEHA_CONTAINERIZED", "1"),
+        ];
+        let plan = DeploymentPlan::from_env_lookup(Storage::Local, false, None, true, |name| {
+            values
+                .iter()
+                .find_map(|(k, v)| (*k == name).then(|| std::ffi::OsString::from(v)))
+        })
+        .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let options = SpaceOptions::from_plan(home, &plan);
+        assert!(options.kek.is_some());
+        assert!(options.workers.is_disabled());
+        assert!(options.containerized);
+
+        let server = SpaceServer::open_with(options).await.unwrap();
+        assert!(server.store.record().master_key().await.unwrap().is_some());
+        assert!(server.local_hosted.is_none());
+        assert!(server.local_plugins.is_none());
     }
 }

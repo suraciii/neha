@@ -1,0 +1,479 @@
+//! Shared HTTP request routing classification for SingleOrigin and Subdomain deployments.
+//!
+//! Both the Cluster Gateway (`neha-gateway`) and the Host/Space runtime
+//! (`neha-host`) dispatch requests across the same deployment topologies.
+//! Keeping host normalization, path precedence, DNS label checks, and IP
+//! authority detection in this zero-I/O kernel module ensures one source of
+//! truth across processes.
+
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+/// The deployment addressing topology used to classify incoming HTTP requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoutingTopology<'a> {
+    /// One public bare domain serves both the Host control plane and a single default Space.
+    SingleOrigin {
+        /// The public bare host name (without scheme or port).
+        domain: &'a str,
+        /// The default Space address mounted on the root origin.
+        default_address: &'a str,
+    },
+    /// The bare domain serves the Host control plane and `<address>.<domain>` serves each Space.
+    Subdomain {
+        /// The public bare host name (without scheme or port).
+        domain: &'a str,
+    },
+}
+
+/// The routing destination selected for an HTTP request's hostname and path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestTarget<'a> {
+    /// The internal cluster control surface (`/internal` or `/internal/*`).
+    Internal,
+    /// Liveness (`readiness = false`, `/healthz`) or readiness (`readiness = true`, `/readyz`).
+    Probe {
+        /// Whether this probe checks readiness (`/readyz`) rather than liveness (`/healthz`).
+        readiness: bool,
+    },
+    /// The Host control plane (root origin in Subdomain mode, or `/api/host*` in SingleOrigin).
+    HostPlane,
+    /// The SingleOrigin `/metrics` endpoint, whose owner depends on the receiving process role.
+    SingleOriginMetrics,
+    /// A request routed to the default Space in SingleOrigin mode.
+    SingleOriginSpace {
+        /// The configured default Space address.
+        address: &'a str,
+        /// Whether the path targets the Space API (`/api` or `/api/*`) rather than the browser shell.
+        is_api: bool,
+    },
+    /// A request routed to a named Space subdomain (`<address>.<domain>`) in Subdomain mode.
+    SpaceSubdomain {
+        /// The validated single DNS label extracted from the request hostname.
+        address: &'a str,
+    },
+    /// The request hostname does not match the deployment's topology.
+    UnknownHost,
+}
+
+/// Normalizes a public domain or hostname for case-insensitive matching.
+#[must_use]
+pub fn normalize_domain(domain: &str) -> String {
+    domain.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Returns whether `path` targets the internal cluster control surface.
+#[must_use]
+pub fn is_internal_path(path: &str) -> bool {
+    path == "/internal" || path.starts_with("/internal/")
+}
+
+/// Returns `Some(false)` for `/healthz`, `Some(true)` for `/readyz`, and `None` otherwise.
+#[must_use]
+pub fn is_probe_path(path: &str) -> Option<bool> {
+    match path {
+        "/healthz" => Some(false),
+        "/readyz" => Some(true),
+        _ => None,
+    }
+}
+
+/// Returns whether `path` targets the Host control-plane API (`/api/host` or `/api/host/*`).
+#[must_use]
+pub fn is_host_api_path(path: &str) -> bool {
+    path == "/api/host" || path.starts_with("/api/host/")
+}
+
+/// Returns whether `path` targets a Space API endpoint (`/api` or `/api/*`).
+#[must_use]
+pub fn is_space_api_path(path: &str) -> bool {
+    path == "/api" || path.starts_with("/api/")
+}
+
+/// Returns whether a `Host` header authority names an IP literal (IPv4 or
+/// bracketed IPv6) with an optional valid non-zero port.
+#[must_use]
+pub fn is_ip_authority(value: &str) -> bool {
+    if value.contains('@') {
+        return false;
+    }
+    if let Some(rest) = value.strip_prefix('[') {
+        let Some((addr, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if !tail.is_empty() {
+            let Some(port) = tail.strip_prefix(':') else {
+                return false;
+            };
+            if port.parse::<u16>().ok().is_none_or(|port| port == 0) {
+                return false;
+            }
+        }
+        return addr.parse::<Ipv6Addr>().is_ok();
+    }
+    let (addr, port) = match value.split_once(':') {
+        Some((addr, port)) => (addr, Some(port)),
+        None => (value, None),
+    };
+    if let Some(port) = port
+        && port.parse::<u16>().ok().is_none_or(|port| port == 0)
+    {
+        return false;
+    }
+    addr.parse::<Ipv4Addr>().is_ok()
+}
+
+/// Returns whether `label` is a valid single DNS hostname label (1..=63 ASCII
+/// alphanumeric bytes with optional interior hyphens).
+#[must_use]
+pub fn valid_subdomain_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && label.as_bytes()[0].is_ascii_alphanumeric()
+        && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+        && label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// Classifies a request path on a SingleOrigin deployment's matched root origin.
+#[must_use]
+pub fn classify_single_origin_path<'a>(default_address: &'a str, path: &str) -> RequestTarget<'a> {
+    if is_internal_path(path) {
+        return RequestTarget::Internal;
+    }
+    if let Some(readiness) = is_probe_path(path) {
+        return RequestTarget::Probe { readiness };
+    }
+    if path == "/metrics" {
+        return RequestTarget::SingleOriginMetrics;
+    }
+    if is_host_api_path(path) {
+        return RequestTarget::HostPlane;
+    }
+    RequestTarget::SingleOriginSpace {
+        address: default_address,
+        is_api: is_space_api_path(path),
+    }
+}
+
+/// Classifies an incoming HTTP request by its topology, hostname (without port), and path.
+///
+/// `/internal*` and probe paths (`/healthz`, `/readyz`) are classified before
+/// host matching so internal calls and Pod IP probes do not require a public
+/// domain `Host` header. Host matching ignores trailing dots and ASCII case;
+/// callers that look up `SpaceSubdomain { address }` in a case-sensitive map
+/// should pass a lowercased hostname (for example via [`normalize_domain`]).
+#[must_use]
+pub fn classify_request<'a>(
+    topology: RoutingTopology<'a>,
+    hostname: &'a str,
+    path: &str,
+) -> RequestTarget<'a> {
+    if is_internal_path(path) {
+        return RequestTarget::Internal;
+    }
+    if let Some(readiness) = is_probe_path(path) {
+        return RequestTarget::Probe { readiness };
+    }
+    let host = hostname.trim_end_matches('.');
+    if host.is_empty() {
+        return RequestTarget::UnknownHost;
+    }
+    match topology {
+        RoutingTopology::SingleOrigin {
+            domain,
+            default_address,
+        } => {
+            let domain = domain.trim_end_matches('.');
+            if !domain.is_empty() && host.eq_ignore_ascii_case(domain) {
+                classify_single_origin_path(default_address, path)
+            } else {
+                RequestTarget::UnknownHost
+            }
+        }
+        RoutingTopology::Subdomain { domain } => {
+            let domain = domain.trim_end_matches('.');
+            if domain.is_empty() {
+                return RequestTarget::UnknownHost;
+            }
+            if host.eq_ignore_ascii_case(domain) {
+                return RequestTarget::HostPlane;
+            }
+            if let Some(address) = strip_domain_suffix(host, domain)
+                && valid_subdomain_label(address)
+            {
+                return RequestTarget::SpaceSubdomain { address };
+            }
+            RequestTarget::UnknownHost
+        }
+    }
+}
+
+fn strip_domain_suffix<'a>(host: &'a str, domain: &str) -> Option<&'a str> {
+    let suffix_len = domain.len().checked_add(1)?;
+    if host.len() <= suffix_len {
+        return None;
+    }
+    let split = host.len() - suffix_len;
+    if !host.is_char_boundary(split) {
+        return None;
+    }
+    let (prefix, suffix) = host.split_at(split);
+    let rest = suffix.strip_prefix('.')?;
+    rest.eq_ignore_ascii_case(domain).then_some(prefix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        RequestTarget, RoutingTopology, classify_request, classify_single_origin_path,
+        is_host_api_path, is_internal_path, is_ip_authority, is_probe_path, is_space_api_path,
+        normalize_domain, valid_subdomain_label,
+    };
+
+    #[test]
+    fn normalize_domain_strips_trailing_dots_and_lowercases() {
+        assert_eq!(normalize_domain("Neha.Example."), "neha.example");
+        assert_eq!(normalize_domain("NEHA.EXAMPLE..."), "neha.example");
+        assert_eq!(normalize_domain("localhost"), "localhost");
+    }
+
+    #[test]
+    fn path_predicates_enforce_segment_boundaries() {
+        assert!(is_internal_path("/internal"));
+        assert!(is_internal_path("/internal/spaces/123/wake"));
+        assert!(!is_internal_path("/internal-other"));
+
+        assert_eq!(is_probe_path("/healthz"), Some(false));
+        assert_eq!(is_probe_path("/readyz"), Some(true));
+        assert_eq!(is_probe_path("/healthz/extra"), None);
+        assert_eq!(is_probe_path("/metrics"), None);
+
+        assert!(is_host_api_path("/api/host"));
+        assert!(is_host_api_path("/api/host/config"));
+        assert!(!is_host_api_path("/api/host-extra"));
+
+        assert!(is_space_api_path("/api"));
+        assert!(is_space_api_path("/api/me"));
+        assert!(!is_space_api_path("/api-docs"));
+    }
+
+    #[test]
+    fn single_origin_path_precedence_separates_internal_probes_metrics_host_and_space() {
+        assert_eq!(
+            classify_single_origin_path("default", "/internal"),
+            RequestTarget::Internal
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/internal/spaces/id/wake"),
+            RequestTarget::Internal
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/healthz"),
+            RequestTarget::Probe { readiness: false }
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/readyz"),
+            RequestTarget::Probe { readiness: true }
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/metrics"),
+            RequestTarget::SingleOriginMetrics
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/api/host"),
+            RequestTarget::HostPlane
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/api/host/setup"),
+            RequestTarget::HostPlane
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/api"),
+            RequestTarget::SingleOriginSpace {
+                address: "default",
+                is_api: true,
+            }
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/api/me"),
+            RequestTarget::SingleOriginSpace {
+                address: "default",
+                is_api: true,
+            }
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/api/host-extra"),
+            RequestTarget::SingleOriginSpace {
+                address: "default",
+                is_api: true,
+            }
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/"),
+            RequestTarget::SingleOriginSpace {
+                address: "default",
+                is_api: false,
+            }
+        );
+        assert_eq!(
+            classify_single_origin_path("default", "/assets/app.js"),
+            RequestTarget::SingleOriginSpace {
+                address: "default",
+                is_api: false,
+            }
+        );
+    }
+
+    #[test]
+    fn classify_request_handles_single_origin_and_unknown_hosts() {
+        let topology = RoutingTopology::SingleOrigin {
+            domain: "neha.example",
+            default_address: "default",
+        };
+        assert_eq!(
+            classify_request(topology, "Neha.Example.", "/api/host/config"),
+            RequestTarget::HostPlane
+        );
+        assert_eq!(
+            classify_request(topology, "neha.example", "/metrics"),
+            RequestTarget::SingleOriginMetrics
+        );
+        assert_eq!(
+            classify_request(topology, "neha.example", "/api/me"),
+            RequestTarget::SingleOriginSpace {
+                address: "default",
+                is_api: true,
+            }
+        );
+        assert_eq!(
+            classify_request(topology, "neha.example", "/"),
+            RequestTarget::SingleOriginSpace {
+                address: "default",
+                is_api: false,
+            }
+        );
+        assert_eq!(
+            classify_request(topology, "team.neha.example", "/api/me"),
+            RequestTarget::UnknownHost
+        );
+        assert_eq!(
+            classify_request(topology, "other.example", "/"),
+            RequestTarget::UnknownHost
+        );
+        // Internal and probe paths stay recognized regardless of Host header.
+        assert_eq!(
+            classify_request(topology, "gateway.internal", "/internal/spaces/id/freeze"),
+            RequestTarget::Internal
+        );
+        assert_eq!(
+            classify_request(topology, "10.42.0.9", "/healthz"),
+            RequestTarget::Probe { readiness: false }
+        );
+        assert_eq!(
+            classify_request(topology, "", "/readyz"),
+            RequestTarget::Probe { readiness: true }
+        );
+    }
+
+    #[test]
+    fn classify_request_handles_subdomain_routing_and_normalization() {
+        let topology = RoutingTopology::Subdomain {
+            domain: "Neha.Example.",
+        };
+        assert_eq!(
+            classify_request(topology, "neha.example", "/api/host/config"),
+            RequestTarget::HostPlane
+        );
+        assert_eq!(
+            classify_request(topology, "NEHA.EXAMPLE.", "/"),
+            RequestTarget::HostPlane
+        );
+        assert_eq!(
+            classify_request(topology, "team-1.neha.example", "/api/me"),
+            RequestTarget::SpaceSubdomain { address: "team-1" }
+        );
+        assert_eq!(
+            classify_request(topology, "Alpha.Neha.Example.", "/"),
+            RequestTarget::SpaceSubdomain { address: "Alpha" }
+        );
+        // Multi-label prefixes, invalid labels, and unrelated hosts are rejected.
+        for host in [
+            "a.b.neha.example",
+            "-team.neha.example",
+            "team-.neha.example",
+            ".neha.example",
+            "fakeneha.example",
+            "other.example",
+            "",
+        ] {
+            assert_eq!(
+                classify_request(topology, host, "/api/me"),
+                RequestTarget::UnknownHost,
+                "{host:?}"
+            );
+        }
+        assert_eq!(
+            classify_request(topology, "10.42.0.9", "/readyz"),
+            RequestTarget::Probe { readiness: true }
+        );
+        assert_eq!(
+            classify_request(topology, "gateway.internal", "/internal/spaces/id/wake"),
+            RequestTarget::Internal
+        );
+    }
+
+    #[test]
+    fn valid_subdomain_label_enforces_dns_label_bounds() {
+        let max_label = "a".repeat(63);
+        let too_long = "a".repeat(64);
+        for valid in ["a", "team-1", "a--b", "Alpha9", max_label.as_str()] {
+            assert!(valid_subdomain_label(valid), "{valid:?}");
+        }
+        for invalid in [
+            "",
+            "-a",
+            "a-",
+            "-",
+            "a.b",
+            "a_b",
+            "a b",
+            "日本語",
+            too_long.as_str(),
+        ] {
+            assert!(!valid_subdomain_label(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn is_ip_authority_accepts_rfc_9110_ip_literals_and_rejects_invalid_forms() {
+        for accepted in [
+            "127.0.0.1",
+            "10.42.0.9:7337",
+            "[::1]",
+            "[::1]:7337",
+            "[2001:db8::1]:443",
+        ] {
+            assert!(is_ip_authority(accepted), "{accepted:?}");
+        }
+        for rejected in [
+            "",
+            "::1",
+            "2001:db8::1",
+            "[10.42.0.9]",
+            "[10.42.0.9]:7337",
+            "10.42.0.9:0",
+            "[::1]:0",
+            "10.42.0.9:65536",
+            "10.42.0.9:abc",
+            "user@10.42.0.9",
+            "user@[::1]:7337",
+            "[::1]extra",
+            "[::1",
+            "neha.example",
+            "neha.example:7337",
+        ] {
+            assert!(!is_ip_authority(rejected), "{rejected:?}");
+        }
+    }
+}

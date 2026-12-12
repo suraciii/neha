@@ -53,19 +53,9 @@ impl DeploymentRuntime {
     }
 
     pub(crate) fn cluster_fenced_or_draining(&self) -> bool {
-        if self.cp.is_shutting_down() {
-            return true;
-        }
-        #[cfg(feature = "postgres")]
-        {
-            self.cluster_node
-                .as_ref()
-                .is_some_and(|node| node.is_fenced() || node.is_draining())
-        }
-        #[cfg(not(feature = "postgres"))]
-        {
-            false
-        }
+        self.cp.is_shutting_down()
+            || self.placement.is_fenced()
+            || self.placement.is_node_draining()
     }
 
     #[cfg(feature = "postgres")]

@@ -31,7 +31,7 @@ async fn cluster_worker_cleanup_requires_an_explicit_disabled_mode() {
         store,
     );
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
-        runtime.role = Role::Space;
+        runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
     });
     crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
         cp.proxy =
@@ -40,11 +40,11 @@ async fn cluster_worker_cleanup_requires_an_explicit_disabled_mode() {
     let space = Id::new();
     assert!(hosting.stop_space_workers_at(space, true, 7).await.is_err());
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
-        runtime.workers_disabled = true;
+        runtime.workers = neha_space::config::WorkerPlan::Disabled;
     });
     assert!(hosting.stop_space_workers_at(space, true, 7).await.is_ok());
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
-        runtime.role = Role::Host;
+        runtime.placement = SpacePlacement::cluster_for_test(Role::Host);
     });
     assert!(hosting.stop_space_workers_at(space, true, 7).await.is_err());
     assert_eq!(
@@ -860,7 +860,8 @@ async fn a_fenced_pod_returns_503_over_421_and_skips_drain_checkpoint() {
             .await
             .unwrap();
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
-        runtime.cluster_node = Some(Arc::clone(&node));
+        runtime.placement =
+            SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&node));
     });
     let runtime = hosting
         .open_runtime("fenced-drain")
@@ -958,7 +959,7 @@ async fn space_role_serves_pod_healthz_and_readyz_across_address_modes() {
             store,
         );
         crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
-            runtime.role = Role::Space;
+            runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
         });
         let app = hosting.deployment_router();
         let send = |app: Router,
@@ -1095,8 +1096,10 @@ async fn drain_and_passivation_release_the_lease_and_remove_the_runtime() {
             .unwrap(),
         );
         crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
-            runtime.cluster_node =
-                Some(neha_space::server::test_support::cluster_node_for_test(&server).unwrap());
+            runtime.placement = SpacePlacement::cluster_with_node_for_test(
+                Role::All,
+                neha_space::server::test_support::cluster_node_for_test(&server).unwrap(),
+            );
         });
         hosting
             .spaces
@@ -1155,7 +1158,8 @@ async fn fencing_clears_an_in_flight_opening_without_waiting_for_it() {
             .await
             .unwrap();
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
-        runtime.cluster_node = Some(Arc::clone(&node));
+        runtime.placement =
+            SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&node));
     });
 
     let space = Id::new();
@@ -1259,8 +1263,10 @@ async fn fatal_projection_unloads_only_the_failed_space_and_releases_its_lease()
     let healthy_server =
         open_postgres_runtime(directory.path().join("healthy"), Arc::clone(&pool), healthy).await;
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
-        runtime.cluster_node =
-            neha_space::server::test_support::cluster_node_for_test(&failed_server);
+        runtime.placement = SpacePlacement::cluster_with_node_for_test(
+            Role::All,
+            neha_space::server::test_support::cluster_node_for_test(&failed_server).unwrap(),
+        );
     });
     let healthy_before = neha_space::postgres::cluster::lease_for_test(&pool, healthy)
         .await
@@ -1343,7 +1349,10 @@ async fn lost_lease_unload_preserves_the_new_owners_lease_and_fencing_token() {
     let old_server =
         open_postgres_runtime(directory.path().join("old-owner"), Arc::clone(&pool), space).await;
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
-        runtime.cluster_node = neha_space::server::test_support::cluster_node_for_test(&old_server);
+        runtime.placement = SpacePlacement::cluster_with_node_for_test(
+            Role::All,
+            neha_space::server::test_support::cluster_node_for_test(&old_server).unwrap(),
+        );
     });
     hosting.spaces.lock().await.insert(
         space,
@@ -1426,7 +1435,8 @@ async fn fencing_while_open_is_unpublished_still_aborts_the_runtime() {
     let node = neha_space::server::test_support::cluster_node_for_test(&server)
         .expect("postgres cluster node");
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
-        runtime.cluster_node = Some(Arc::clone(&node));
+        runtime.placement =
+            SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&node));
     });
 
     let runtime = Arc::new(SpaceRuntime::from_server_for_test(Arc::clone(&server)));
@@ -1454,4 +1464,199 @@ async fn fencing_while_open_is_unpublished_still_aborts_the_runtime() {
         "fencing must still close an unpublished runtime after cluster_round clears opening"
     );
     assert_eq!(runtime.background_tasks_running_for_test(), 0);
+}
+
+#[tokio::test]
+async fn start_with_plan_threads_resolved_plan_through_space_open_and_offline_channels() {
+    let directory = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let domain = "localhost".to_owned();
+    let origin = format!("http://{domain}:{port}");
+    let kek: Arc<dyn neha_space::kek::KekProvider> =
+        Arc::new(neha_space::kek::EnvKek::from_bytes([0x42_u8; 32]));
+    let policy = DeploymentPolicy::resolve(
+        neha_space::config::DeploymentMode::Standalone,
+        false,
+        Some(&domain),
+        false,
+        true,
+        None,
+    )
+    .unwrap();
+    let plan = neha_space::DeploymentPlan {
+        deployment: neha_space::config::DeploymentMode::Standalone,
+        policy,
+        proxy: ProxyConfig::standalone_for_test(),
+        storage: Storage::Local,
+        database: neha_space::DatabasePlan::Sqlite,
+        kek: Some(Arc::clone(&kek)),
+        workers: neha_space::config::WorkerPlan::Disabled,
+        containerized: true,
+        passivation_idle: Duration::from_secs(45),
+        gateway_url: Some("http://127.0.0.1:7337".to_owned()),
+    };
+    let running = Hosting::start_with_plan(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain,
+            origin,
+            external_origin: None,
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        },
+        plan,
+        listener,
+        Role::All,
+        neha_space::config::PrivateRoots::default(),
+    )
+    .await
+    .unwrap();
+    assert!(running.hosting.workers.is_disabled());
+    assert!(running.hosting.containerized);
+    assert!(!running.hosting.cp.policy.security.allow_stdio_mcp);
+    assert_eq!(running.hosting.passivation_idle, Duration::from_secs(45));
+    assert_eq!(running.hosting.gateway_url(), Some("http://127.0.0.1:7337"));
+
+    // Open a Space via the runtime: it must seal its master key under the
+    // preloaded plan KEK (leaving no on-disk master.key), and offline channel
+    // polling must open that Space's enveloped secrets without reading env.
+    let owner = running
+        .hosting
+        .cp
+        .store
+        .create_account("owner@example.com", "Owner", "unused", true, 1)
+        .await
+        .unwrap();
+    let space = running.hosting.ensure_default_space(&owner).await.unwrap();
+    let space_path = running.hosting.space_path(space.id);
+    assert!(
+        !space_path.join("secrets").join("master.key").exists(),
+        "Space open must use the preloaded DeploymentPlan KEK rather than falling back to disk"
+    );
+    let runtime = running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space.id)
+        .cloned()
+        .expect("default Space opened");
+    let record = runtime.server.store.record();
+    let scope = runtime.server.store.space_scope().to_owned();
+    let space_home = neha_space::home::Home::open(&space_path).unwrap();
+    let secrets = neha_space::Secrets::load_with_kek(
+        &space_home,
+        Arc::clone(&record),
+        scope,
+        neha_space::config::DeploymentMode::Standalone,
+        Some(kek),
+    )
+    .await
+    .unwrap();
+    let computer = Id::new();
+    let token = secrets.worker_token(computer).await.unwrap();
+    drop(secrets);
+    drop(record);
+    drop(runtime);
+
+    running.hosting.stop_space_runtime(space.id).await;
+    let offline = running.hosting.offline_space(space.id).await.unwrap();
+    assert_eq!(
+        offline
+            .secret(&format!("worker:{computer}"))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(token.as_str())
+    );
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn dispatch_gates_internal_and_single_origin_metrics_by_placement() {
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::{Request, header::HOST};
+    use tower::ServiceExt as _;
+
+    let peer = SocketAddr::from(([127, 0, 0, 1], 40_001));
+    let send = |app: Router, path: &'static str, host: &'static str| async move {
+        let mut request = Request::builder()
+            .method(axum::http::Method::GET)
+            .uri(path)
+            .header(HOST, host)
+            .body(Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(ConnectInfo(peer));
+        app.oneshot(request).await.unwrap()
+    };
+
+    // SingleOrigin without a default Space: Space-owned `/metrics` answers
+    // 503 ("setup required"), whereas Host-owned `/metrics` reaches the Host
+    // router (which returns 404 when no Host metrics route is mounted).
+    for (placement, expected_internal, expected_metrics) in [
+        (
+            SpacePlacement::in_process(),
+            StatusCode::NOT_FOUND,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            SpacePlacement::cluster_for_test(Role::Host),
+            StatusCode::NOT_FOUND,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            SpacePlacement::cluster_for_test(Role::All),
+            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            SpacePlacement::cluster_for_test(Role::Space),
+            StatusCode::FORBIDDEN,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = HostStore::open(directory.path()).await.unwrap();
+        let mut hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "neha.example.com".to_owned(),
+                origin: "https://neha.example.com".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.placement = placement;
+        });
+        let app = hosting.deployment_router();
+        assert_eq!(
+            send(
+                app.clone(),
+                "/internal/spaces/test/wake",
+                "neha.example.com"
+            )
+            .await
+            .status(),
+            expected_internal,
+            "placement={:?}",
+            hosting.placement
+        );
+        assert_eq!(
+            send(app, "/metrics", "neha.example.com").await.status(),
+            expected_metrics,
+            "placement={:?}",
+            hosting.placement
+        );
+    }
 }

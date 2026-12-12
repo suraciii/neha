@@ -898,12 +898,18 @@ impl<'a> StandingOps<'a> {
                     None => (None, None),
                 };
                 let record = quota.store.record();
+                let meter_worker = quota.compute_meter.and_then(|meter| meter.worker_runtime());
+                let worker_runtime = self
+                    .server
+                    .and_then(|server| server.plane.worker_runtime.as_deref())
+                    .or(meter_worker.as_deref());
                 if let Err(refusal) =
                     crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
                         store: record.as_ref(),
                         delegated_models: delegated,
                         space_id,
                         reservations: Some(quota.reservations),
+                        worker_runtime,
                         scope,
                         model_name: &model_name,
                         model_priced,

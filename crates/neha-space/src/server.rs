@@ -116,7 +116,7 @@ pub(crate) use socket::{StreamError, Visibility, catch_up};
 #[doc(hidden)]
 pub use startup::{DelegatedSpaceOptions, SpaceOptions};
 #[cfg(feature = "test-support")]
-use startup::{migrate_legacy_hosted_workspaces, prepare_start_with, start_prepared_with};
+use startup::{migrate_legacy_hosted_workspaces, start_with_options};
 pub use startup::{
     prepare_start, start, start_with_tool_timeout, start_with_ui, start_with_ui_prepared,
     start_with_ui_public,
@@ -261,11 +261,10 @@ pub async fn start_with_presence_clock(
 ) -> Result<Running, ServerError> {
     let mut options = SpaceOptions::from_env(home)?;
     options.public_url = None;
-    options.worker_config = None;
+    options.workers = crate::config::WorkerPlan::LocalOnly;
     options.clock = expiry_clock;
     options.presence_clock = presence_clock;
-    let startup = prepare_start_with(port, None, None).await?;
-    start_prepared_with(options, startup).await
+    start_with_options(options, port).await
 }
 
 /// A validated start with its listener already bound.
@@ -279,7 +278,10 @@ pub struct Startup {
     addr: SocketAddr,
     public_url: Option<String>,
     proxy: ProxyConfig,
-    worker_config: Option<crate::workers::WorkerConfig>,
+    workers: crate::config::WorkerPlan,
+    kek: Option<Arc<dyn crate::kek::KekProvider>>,
+    containerized: bool,
+    database_plan: crate::config::DatabasePlan,
     /// Credential directories outside the Space home that the `stdio`
     /// sandbox must deny, resolved by the caller that knows them.
     private_roots: crate::config::PrivateRoots,
@@ -350,6 +352,14 @@ impl SpaceServer {
     #[must_use]
     pub fn is_live_owner(&self) -> bool {
         self.ownership.assert_live().is_ok()
+    }
+
+    /// Wakes this Space's Worker manager after a Hosting billing or credit
+    /// change so running Hosted Computers re-check admission immediately.
+    pub fn notify_compute_policy_changed(&self) {
+        if let Some(worker) = &self.plane.worker_runtime {
+            worker.notify_billing_change();
+        }
     }
 
     /// Snapshots all User roles and the highest roster sequence under one read lock.

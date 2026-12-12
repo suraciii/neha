@@ -1,12 +1,11 @@
 //! Errors the Supervisor's HTTP boundary translates into stable answers.
 //!
-//! Status codes and bodies mirror the container Supervisor: a missing token is
-//! a bare `401`, an unknown route or Worker is a bare `404`, and every other
-//! failure is `{"error": ...}`. The one addition is `503` before the local
-//! Space registers its origin; the Space already retries that status. A Local
-//! Worker image that is still being pulled is also a `503`, but it carries a
-//! body code so the Space waits for the pull instead of retrying inside one
-//! request.
+//! Every `Error` variant answers with its status and a `{"error": ...}` JSON
+//! body, matching `neha-supervisor-k8s`. Retryable `503` answers add
+//! `Retry-After` (`1` before the local Space registers its origin, `2` while a
+//! Worker image is being pulled in the background), and image pull answers
+//! carry a stable `"code"` field (`image_pulling` / `image_pull_failed`) so
+//! the Space can tell them apart from ordinary failures.
 
 use axum::http::{HeaderValue, StatusCode, header::RETRY_AFTER};
 use axum::response::{IntoResponse, Response};
@@ -83,7 +82,6 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = self.status();
         match self {
-            Self::Unauthorized | Self::NotFound => status.into_response(),
             error @ Self::ImagePulling => {
                 let mut response = (
                     status,
@@ -219,9 +217,39 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_internal_detail_stays_out_of_the_body() {
+    #[tokio::test]
+    async fn unauthorized_and_not_found_answer_with_json_error_bodies() {
+        let response = Error::Unauthorized.into_response();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "a Supervisor Bearer token is required" })
+        );
+
+        let response = Error::NotFound.into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, serde_json::json!({ "error": "not found" }));
+    }
+
+    #[tokio::test]
+    async fn an_internal_detail_stays_out_of_the_body() {
         let response = Error::Internal("secret path".to_owned()).into_response();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "internal Supervisor error" })
+        );
     }
 }

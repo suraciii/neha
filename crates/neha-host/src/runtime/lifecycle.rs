@@ -91,7 +91,7 @@ impl DeploymentRuntime {
 
     /// Retries durable Worker cleanup intents left by any Host generation.
     pub(crate) async fn retry_pending_worker_cleanups(&self) -> Result<(), HostingError> {
-        if self.role == Role::Host {
+        if !self.placement.hosts_spaces() {
             return Ok(());
         }
         #[cfg(not(feature = "postgres"))]
@@ -146,21 +146,20 @@ impl DeploymentRuntime {
         keep_data: bool,
         epoch: u64,
     ) -> Result<(), String> {
-        if self.role == Role::Host {
+        if !self.placement.hosts_spaces() {
             return Err("a stateless Host delegates Worker cleanup to a Space Pod".to_owned());
         }
-        if self.workers_disabled {
-            return if self.cp.config.worker_config.is_some() {
-                Err("the Worker subsystem cannot be both enabled and disabled".to_owned())
-            } else {
-                self.confirm_worker_cleanup(id, epoch).await
-            };
-        }
-        let Some(config) = &self.cp.config.worker_config else {
-            if self.cp.proxy.deployment().is_cluster() {
-                return Err("the Worker subsystem is not configured".to_owned());
+        let config = match &self.workers {
+            neha_space::config::WorkerPlan::Disabled => {
+                return self.confirm_worker_cleanup(id, epoch).await;
             }
-            return self.confirm_worker_cleanup(id, epoch).await;
+            neha_space::config::WorkerPlan::LocalOnly => {
+                if self.placement.is_cluster() {
+                    return Err("the Worker subsystem is not configured".to_owned());
+                }
+                return self.confirm_worker_cleanup(id, epoch).await;
+            }
+            neha_space::config::WorkerPlan::Supervisor(config) => config.as_ref(),
         };
         let result = neha_space::workers::stop_space_workers(
             config,
@@ -183,7 +182,7 @@ impl DeploymentRuntime {
         keep_data: bool,
         epoch: u64,
     ) -> Result<(), HostingError> {
-        if self.role == Role::Host {
+        if !self.placement.hosts_spaces() {
             let address = self.healthy_space_node().await?;
             self.post_stop_workers(&address, id, keep_data, epoch)
                 .await?;
@@ -282,13 +281,13 @@ impl DeploymentRuntime {
         self: &Arc<Self>,
         space: &HostSpace,
     ) -> Result<Arc<SpaceRuntime>, HostingError> {
-        if self.role == Role::Host {
+        if !self.placement.hosts_spaces() {
             return Err(HostingError::Unavailable(
                 "a stateless Host cannot open a Space runtime".to_owned(),
             ));
         }
         let space_path = self.space_path(space.id);
-        if self.cp.proxy.deployment().is_cluster() {
+        if self.placement.is_cluster() {
             tokio::fs::create_dir_all(&space_path).await?;
             let deployment_config = self.cp.config.root.join("config.toml");
             if deployment_config.exists() {
@@ -307,13 +306,11 @@ impl DeploymentRuntime {
         let public_url = self.cp.space_origin(&space.address);
         let public_host = public_authority(&public_url)
             .unwrap_or_else(|| format!("{}.{}", space.address, self.cp.config.domain));
-        let worker_config = self.cp.config.worker_config.clone().map(|config| {
-            config
-                .with_space(space.id.to_string())
-                .with_public_host(public_host.clone())
-        });
+        let workers = self
+            .workers
+            .for_space(space.id.to_string(), public_host.clone());
         #[cfg(feature = "postgres")]
-        let cluster_node = self.cluster_node.clone();
+        let cluster_node = self.placement.cluster_node().cloned();
         #[cfg(not(feature = "postgres"))]
         let cluster_node = None;
         let delegated_models = self
@@ -343,8 +340,11 @@ impl DeploymentRuntime {
                 .single_origin()
                 .then(|| self.cp.external_origin().map(str::to_owned))
                 .flatten(),
-            worker_config,
+            workers,
             proxy: self.cp.proxy.for_delegated_space(),
+            kek: self.kek.clone(),
+            containerized: self.containerized,
+            database_plan: Some(self.database_plan.clone()),
             clock: Arc::new(neha_space::clock::SystemClock),
             presence_clock: Box::new(neha_space::presence::SystemClock),
             private_roots: self.stdio_private_roots(),
@@ -504,16 +504,7 @@ impl DeploymentRuntime {
 
     /// Returns whether this Pod has self-fenced after missed heartbeats.
     pub(super) fn pod_is_fenced(&self) -> bool {
-        #[cfg(feature = "postgres")]
-        {
-            self.cluster_node
-                .as_ref()
-                .is_some_and(|node| node.is_fenced())
-        }
-        #[cfg(not(feature = "postgres"))]
-        {
-            false
-        }
+        self.placement.is_fenced()
     }
 
     /// Returns whether this Pod stopped opening Spaces for the drain.
@@ -521,14 +512,7 @@ impl DeploymentRuntime {
     /// A Cluster Pod persists the marker in `cluster_nodes`; every deployment
     /// also marks the in-process stop before it releases its first Space.
     pub(super) fn pod_is_draining(&self) -> bool {
-        #[cfg(feature = "postgres")]
-        let node = self
-            .cluster_node
-            .as_ref()
-            .is_some_and(|node| node.is_draining());
-        #[cfg(not(feature = "postgres"))]
-        let node = false;
-        node || self.cp.is_shutting_down()
+        self.placement.is_node_draining() || self.cp.is_shutting_down()
     }
 
     /// Returns why this Pod must not finish opening a Space, when it must not.
@@ -556,7 +540,7 @@ impl DeploymentRuntime {
             if runtime
                 .abort_for_drain_with_fence(|| self.pod_is_fenced())
                 .await
-                && self.cp.proxy.deployment().is_cluster()
+                && self.placement.is_cluster()
                 && !self.pod_is_fenced()
                 && let Some(wake) = self.fire_handoff_wake(id)
             {
@@ -574,7 +558,7 @@ impl DeploymentRuntime {
             if opening
                 .abort_for_drain_with_fence(|| self.pod_is_fenced())
                 .await
-                && self.cp.proxy.deployment().is_cluster()
+                && self.placement.is_cluster()
                 && !self.pod_is_fenced()
                 && let Some(wake) = self.fire_handoff_wake(id)
             {
@@ -624,7 +608,7 @@ impl DeploymentRuntime {
             if runtime
                 .abort_for_drain_with_fence(|| self.pod_is_fenced())
                 .await
-                && self.cp.proxy.deployment().is_cluster()
+                && self.placement.is_cluster()
                 && !self.pod_is_fenced()
                 && let Some(wake) = self.fire_handoff_wake(id)
             {
@@ -659,7 +643,7 @@ impl DeploymentRuntime {
         self: &Arc<Self>,
         address: &str,
     ) -> Result<Arc<SpaceRuntime>, StatusCode> {
-        if self.role == Role::Host {
+        if !self.placement.hosts_spaces() {
             return Err(StatusCode::MISDIRECTED_REQUEST);
         }
         if self.pod_is_fenced() {
@@ -698,7 +682,7 @@ impl DeploymentRuntime {
             return Err(StatusCode::MISDIRECTED_REQUEST);
         }
         #[cfg(feature = "postgres")]
-        if self.cp.proxy.deployment().is_cluster() {
+        if self.placement.is_cluster() {
             match self.owner(space.id).await {
                 Ok(control::Owner::Remote { .. }) => return Err(StatusCode::MISDIRECTED_REQUEST),
                 // An expired or missing Owner is claimable. The atomic lease
@@ -839,7 +823,7 @@ impl DeploymentRuntime {
                     "a Space could not be opened"
                 );
                 #[cfg(feature = "postgres")]
-                let status = if self.cp.proxy.deployment().is_cluster() {
+                let status = if self.placement.is_cluster() {
                     if matches!(
                         self.owner(space.id).await,
                         Ok(control::Owner::Remote { .. })
@@ -888,8 +872,8 @@ impl DeploymentRuntime {
         self: &Arc<Self>,
         scan_wakeups: bool,
     ) -> Result<(), HostingError> {
-        let Some(node) = &self.cluster_node else {
-            if self.cp.proxy.deployment().is_cluster() {
+        let Some(node) = self.placement.cluster_node() else {
+            if self.placement.is_cluster() {
                 self.retry_control_round().await?;
             }
             if scan_wakeups {
@@ -942,16 +926,8 @@ impl DeploymentRuntime {
                 );
             }
         }
-        if self.cp.proxy.deployment().is_cluster()
-            && !node.is_draining()
-            && !self.cp.is_shutting_down()
-        {
-            let idle_window = std::env::var("NEHA_PASSIVATION_IDLE_SECONDS")
-                .ok()
-                .and_then(|value| value.trim().parse::<u64>().ok())
-                .filter(|seconds| *seconds > 0)
-                .map(Duration::from_secs)
-                .unwrap_or(Duration::from_secs(300));
+        if self.placement.is_cluster() && !node.is_draining() && !self.cp.is_shutting_down() {
+            let idle_window = self.passivation_idle;
             let idle = self
                 .spaces
                 .lock()
@@ -1101,7 +1077,7 @@ impl DeploymentRuntime {
         record_drain_step(id, "wake");
         #[cfg(feature = "postgres")]
         {
-            let gateway = self.gateway_url()?;
+            let gateway = self.gateway_url()?.to_owned();
             let hosting = Arc::clone(self);
             Some(tokio::spawn(async move {
                 if let Err(error) = hosting.wake_space_through_gateway(id, &gateway).await {
@@ -1125,13 +1101,7 @@ impl DeploymentRuntime {
     /// Scans due wakeups once and activates cold Spaces without a Gateway.
     #[cfg(feature = "postgres")]
     async fn wake_round(self: &Arc<Self>) -> Result<(), HostingError> {
-        if !self.cp.proxy.deployment().is_cluster()
-            || self.cp.is_shutting_down()
-            || self
-                .cluster_node
-                .as_ref()
-                .is_some_and(|node| node.is_draining())
-        {
+        if !self.placement.is_cluster() || self.pod_is_draining() {
             return Ok(());
         }
         let Some(pool) = &self.cp.cluster_pool else {
@@ -1196,18 +1166,13 @@ impl DeploymentRuntime {
     #[cfg(feature = "postgres")]
     pub(crate) async fn wake_space(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
         if let Some(gateway) = self.gateway_url() {
-            return self.wake_space_through_gateway(id, &gateway).await;
+            return self.wake_space_through_gateway(id, gateway).await;
         }
         self.wake_space_local(id).await
     }
 
-    pub(super) fn gateway_url(&self) -> Option<String> {
-        self.gateway_url.get().cloned().or_else(|| {
-            std::env::var("NEHA_GATEWAY_URL")
-                .ok()
-                .map(|value| value.trim().trim_end_matches('/').to_owned())
-                .filter(|value| !value.is_empty())
-        })
+    pub(super) fn gateway_url(&self) -> Option<&str> {
+        self.gateway_url.get().map(String::as_str)
     }
 
     /// Opens one active Space in this process without routing through the Gateway.
@@ -1233,7 +1198,7 @@ impl DeploymentRuntime {
 
     /// Activates one restored Space and synchronously finishes Member cleanup.
     pub(crate) async fn unfreeze_space_local(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
-        if self.role == Role::Host {
+        if !self.placement.hosts_spaces() {
             return Err(HostingError::OwnerMoved);
         }
         let space = self

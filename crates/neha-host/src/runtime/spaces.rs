@@ -13,7 +13,105 @@ use crate::types::{HostingError, SPACE_RETENTION, personal_space_name};
 
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FencedStopKind {
+    Freeze,
+    Delete,
+}
+
+enum FencedStopError {
+    Control(HostingError),
+    Workers(String),
+}
+
 impl DeploymentRuntime {
+    /// Captures the pre-fence Owner on Cluster and bumps the fencing token
+    /// with durable Worker cleanup.
+    async fn prepare_fenced_stop(
+        &self,
+        id: Id,
+        ignore_owner_lookup_error: bool,
+    ) -> Result<(control::Owner, u64), HostingError> {
+        let target = match &self.placement {
+            SpacePlacement::InProcess { .. } => control::Owner::Local { epoch: 0 },
+            SpacePlacement::Cluster { .. } => {
+                #[cfg(feature = "postgres")]
+                {
+                    if ignore_owner_lookup_error {
+                        self.owner(id).await.unwrap_or(control::Owner::Unavailable)
+                    } else {
+                        self.owner(id).await?
+                    }
+                }
+                #[cfg(not(feature = "postgres"))]
+                {
+                    let _ = ignore_owner_lookup_error;
+                    control::Owner::Unavailable
+                }
+            }
+        };
+        let epoch = self.fence_space_with_worker_cleanup(id, true).await?;
+        let target = match target {
+            control::Owner::Local { .. } => control::Owner::Local { epoch },
+            target => target,
+        };
+        Ok((target, epoch))
+    }
+
+    /// Stops a fenced Space's runtime and workers locally (in-process) or via
+    /// durable Owner control (Cluster).
+    ///
+    /// In-process ordering intentionally differs by operation: delete stops
+    /// workers before unloading the runtime, whereas freeze stops the runtime
+    /// before stopping workers.
+    async fn stop_fenced_space(
+        &self,
+        id: Id,
+        kind: FencedStopKind,
+        target: control::Owner,
+        epoch: u64,
+        stop_local_runtime: bool,
+    ) -> Result<(), FencedStopError> {
+        match &self.placement {
+            SpacePlacement::Cluster { .. } => {
+                let request = match kind {
+                    FencedStopKind::Freeze => control::ControlRequest::Freeze {
+                        space_id: id,
+                        epoch,
+                    },
+                    FencedStopKind::Delete => control::ControlRequest::Delete {
+                        space_id: id,
+                        epoch,
+                    },
+                };
+                self.deliver_control_to(request, target, true)
+                    .await
+                    .map(|_| ())
+                    .map_err(FencedStopError::Control)
+            }
+            SpacePlacement::InProcess { .. } => match kind {
+                FencedStopKind::Delete => {
+                    let workers = self
+                        .stop_space_workers_at(id, true, epoch)
+                        .await
+                        .map_err(FencedStopError::Workers);
+                    if stop_local_runtime {
+                        self.stop_space_runtime(id).await;
+                    }
+                    workers
+                }
+                FencedStopKind::Freeze => {
+                    if stop_local_runtime {
+                        self.stop_space_runtime(id).await;
+                    }
+                    self.stop_space_workers_at(id, true, epoch)
+                        .await
+                        .map_err(FencedStopError::Workers)
+                }
+            },
+        }
+    }
+
     /// Runs one cross-process singleton maintenance round and reports whether
     /// this Pod acquired the maintenance lock and ran it.
     pub(crate) async fn maintenance_round(self: &Arc<Self>) -> Result<bool, HostingError> {
@@ -21,7 +119,7 @@ impl DeploymentRuntime {
         // every Pod self-heals its own failed role/transfer syncs even when
         // another Pod holds the cross-process maintenance lease.
         self.retry_pending_directory_syncs().await;
-        if self.role == Role::Host {
+        if !self.placement.hosts_spaces() {
             return Ok(false);
         }
         let Some(_lease) = self.cp.store.try_maintenance_lock().await? else {
@@ -97,14 +195,14 @@ impl DeploymentRuntime {
                 name,
                 owner.id,
                 owner.space_quota,
-                self.max_spaces,
+                self.cp.policy.max_spaces,
             )
             .await?;
         #[cfg(any(test, feature = "test-support"))]
         if single_default {
             self.pause_default_reservation().await;
         }
-        if self.role == Role::Host && self.cp.proxy.deployment().is_cluster() {
+        if self.placement.is_stateless_host() {
             self.finish_cold_space(&space, owner).await?;
             return self
                 .cp
@@ -312,49 +410,27 @@ impl DeploymentRuntime {
                 Timestamp::now().as_microseconds(),
             )
             .await?;
-        #[cfg(not(feature = "postgres"))]
-        let target = control::Owner::Local { epoch: 0 };
-        #[cfg(feature = "postgres")]
-        let target = if self.cp.proxy.deployment().is_cluster() {
-            self.owner(id).await?
-        } else {
-            control::Owner::Local { epoch: 0 }
-        };
-        let epoch = self.fence_space_with_worker_cleanup(id, true).await?;
-        if self.cp.proxy.deployment().is_cluster() {
-            if let Err(error) = self
-                .deliver_control_to(
-                    control::ControlRequest::Delete {
-                        space_id: id,
-                        epoch,
-                    },
-                    match target {
-                        control::Owner::Local { .. } => control::Owner::Local { epoch },
-                        target => target,
-                    },
-                    true,
-                )
-                .await
-            {
-                tracing::warn!(
+        let (target, epoch) = self.prepare_fenced_stop(id, false).await?;
+        if let Err(error) = self
+            .stop_fenced_space(id, FencedStopKind::Delete, target, epoch, true)
+            .await
+        {
+            match error {
+                FencedStopError::Control(error) => tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.space.delete_control_failed",
                     space = %id,
                     error = %error,
                     "a deleted Space's Owner notification will be retried"
-                );
-            }
-        } else {
-            if let Err(error) = self.stop_space_workers_at(id, true, epoch).await {
-                tracing::warn!(
+                ),
+                FencedStopError::Workers(error) => tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.space.delete_workers_failed",
                     space = %id,
                     error = %error,
                     "a deleted Space could not stop every worker; their cleanup will be retried"
-                );
+                ),
             }
-            self.stop_space_runtime(id).await;
         }
         Ok(deleted)
     }
@@ -457,7 +533,7 @@ impl DeploymentRuntime {
     /// cold-retention period ended. Address reservations deliberately survive
     /// the purge.
     pub async fn purge_expired_spaces(&self) -> Result<Vec<(Id, String)>, HostingError> {
-        if self.role == Role::Host {
+        if !self.placement.hosts_spaces() {
             return Err(HostingError::Unavailable(
                 "a stateless Host cannot purge Space state".to_owned(),
             ));
@@ -626,15 +702,7 @@ impl DeploymentRuntime {
             ));
         }
         if disabled {
-            #[cfg(not(feature = "postgres"))]
-            let target = control::Owner::Local { epoch: 0 };
-            #[cfg(feature = "postgres")]
-            let target = if self.cp.proxy.deployment().is_cluster() {
-                self.owner(id).await?
-            } else {
-                control::Owner::Local { epoch: 0 }
-            };
-            let epoch = self.fence_space_with_worker_cleanup(id, true).await?;
+            let (target, epoch) = self.prepare_fenced_stop(id, false).await?;
             let was_active = space.status == "active";
             if was_active {
                 self.disable_space_channels(id).await?;
@@ -646,57 +714,45 @@ impl DeploymentRuntime {
                 }
             }
             space.status = "disabled".to_owned();
-            if self.cp.proxy.deployment().is_cluster() {
-                if let Err(error) = self
-                    .deliver_control_to(
-                        control::ControlRequest::Freeze {
-                            space_id: id,
-                            epoch,
-                        },
-                        match target {
-                            control::Owner::Local { .. } => control::Owner::Local { epoch },
-                            target => target,
-                        },
-                        true,
-                    )
-                    .await
-                {
-                    tracing::warn!(
-                        target: "neha::hosting",
-                        event = "hosting.space.freeze_control_failed",
-                        space = %id,
-                        error = %error,
-                        "a frozen Space's Owner notification will be retried"
-                    );
-                    return Err(HostingError::Unavailable(
-                        "the Space is disabled, but Owner cleanup is incomplete; retry the freeze"
-                            .to_owned(),
-                    ));
-                }
-            } else {
-                if was_active {
-                    self.stop_space_runtime(id).await;
-                }
-                if let Err(error) = self.stop_space_workers_at(id, true, epoch).await {
-                    tracing::warn!(
-                        target: "neha::hosting",
-                        event = "hosting.space.freeze_workers_failed",
-                        space = %id,
-                        error = %error,
-                        "a frozen Space could not remove every worker; their cleanup will be retried"
-                    );
-                    return Err(HostingError::Unavailable(
-                        "the Space is disabled, but Worker cleanup is incomplete; retry the freeze"
-                            .to_owned(),
-                    ));
-                }
+            if let Err(error) = self
+                .stop_fenced_space(id, FencedStopKind::Freeze, target, epoch, was_active)
+                .await
+            {
+                return Err(match error {
+                    FencedStopError::Control(error) => {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.space.freeze_control_failed",
+                            space = %id,
+                            error = %error,
+                            "a frozen Space's Owner notification will be retried"
+                        );
+                        HostingError::Unavailable(
+                            "the Space is disabled, but Owner cleanup is incomplete; retry the freeze"
+                                .to_owned(),
+                        )
+                    }
+                    FencedStopError::Workers(error) => {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.space.freeze_workers_failed",
+                            space = %id,
+                            error = %error,
+                            "a frozen Space could not remove every worker; their cleanup will be retried"
+                        );
+                        HostingError::Unavailable(
+                            "the Space is disabled, but Worker cleanup is incomplete; retry the freeze"
+                                .to_owned(),
+                        )
+                    }
+                });
             }
         } else {
             if space.status == "disabled" {
                 if !self.cp.store.set_space_status(id, "active").await? {
                     return Err(HostingError::NotFound("no such Space"));
                 }
-                if self.role == Role::Host {
+                if self.placement.is_stateless_host() {
                     if let Err(error) = self.unfreeze_space_through_gateway(id).await {
                         self.compensate_failed_unfreeze(id).await;
                         return Err(HostingError::UnfreezeIncomplete(format!(
@@ -741,16 +797,8 @@ impl DeploymentRuntime {
                 "the Space could not be marked disabled after a failed unfreeze"
             );
         }
-        #[cfg(not(feature = "postgres"))]
-        let target = control::Owner::Local { epoch: 0 };
-        #[cfg(feature = "postgres")]
-        let target = if self.cp.proxy.deployment().is_cluster() {
-            self.owner(id).await.unwrap_or(control::Owner::Unavailable)
-        } else {
-            control::Owner::Local { epoch: 0 }
-        };
-        let epoch = match self.fence_space_with_worker_cleanup(id, true).await {
-            Ok(epoch) => epoch,
+        let (target, epoch) = match self.prepare_fenced_stop(id, true).await {
+            Ok(prepared) => prepared,
             Err(error) => {
                 tracing::warn!(
                     target: "neha::hosting",
@@ -762,40 +810,25 @@ impl DeploymentRuntime {
                 return;
             }
         };
-        if self.cp.proxy.deployment().is_cluster() {
-            let target = match target {
-                control::Owner::Local { .. } => control::Owner::Local { epoch },
-                target => target,
-            };
-            if let Err(error) = self
-                .deliver_control_to(
-                    control::ControlRequest::Freeze {
-                        space_id: id,
-                        epoch,
-                    },
-                    target,
-                    true,
-                )
-                .await
-            {
-                tracing::warn!(
+        if let Err(error) = self
+            .stop_fenced_space(id, FencedStopKind::Freeze, target, epoch, true)
+            .await
+        {
+            match error {
+                FencedStopError::Control(error) => tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.space.unfreeze_compensation_failed",
                     space = %id,
                     error = %error,
                     "the compensating Freeze remains pending"
-                );
-            }
-        } else {
-            self.stop_space_runtime(id).await;
-            if let Err(error) = self.stop_space_workers_at(id, true, epoch).await {
-                tracing::warn!(
+                ),
+                FencedStopError::Workers(error) => tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.space.unfreeze_compensation_failed",
                     space = %id,
                     error = %error,
                     "the compensating Worker cleanup remains pending"
-                );
+                ),
             }
         }
     }
@@ -857,7 +890,7 @@ impl DeploymentRuntime {
         };
         if let Some(space) = self.cp.store.space_by_address(default_address).await? {
             if space.status == "creating" {
-                if self.role == Role::Host && self.cp.proxy.deployment().is_cluster() {
+                if self.placement.is_stateless_host() {
                     self.finish_cold_space(&space, owner).await?;
                     return self
                         .cp

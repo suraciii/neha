@@ -11,9 +11,13 @@ use axum::http::header::HOST;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use neha::id::Id;
+use neha::routing::{
+    RequestTarget, RoutingTopology, classify_request, classify_single_origin_path,
+    is_internal_path, is_ip_authority, is_probe_path, normalize_domain,
+};
 use tower::ServiceExt as _;
 
-use crate::types::{HostingError, Role};
+use crate::types::HostingError;
 
 use super::*;
 
@@ -52,80 +56,35 @@ impl DeploymentRuntime {
         request: Request<Body>,
     ) -> Response {
         let path = request.uri().path();
-        if path == "/internal" || path.starts_with("/internal/") {
+        if is_internal_path(path) {
             // The internal control surface exists only on Cluster Space Pods,
             // behind the signed Gateway. A Local or Standalone deployment has
             // no Gateway in front of it and applies its owner's control
             // in-process, so the routes are absent rather than reachable by
             // any loopback request.
-            if hosting.role == Role::Host || !hosting.cp.proxy.deployment().is_cluster() {
+            if !hosting.placement.serves_internal_control() {
                 return StatusCode::NOT_FOUND.into_response();
             }
-            let allowed = hosting.cp.proxy.internal_allowed(
-                peer.ip(),
-                request.method(),
-                request.uri(),
-                request.headers(),
-            );
-            if !allowed {
-                return StatusCode::FORBIDDEN.into_response();
-            }
-            if request.method() == axum::http::Method::POST
-                && let Some(id) = request
-                    .uri()
-                    .path()
-                    .strip_prefix("/internal/spaces/")
-                    .and_then(|path| path.strip_suffix("/wake"))
-            {
-                let Ok(id) = id.parse::<Id>() else {
-                    return StatusCode::BAD_REQUEST.into_response();
-                };
-                tracing::info!(
-                    target: "neha::cluster",
-                    event = "cluster.wake.received",
-                    space = %id,
-                    "a Space Pod received an internal wake request"
-                );
-                return match hosting.wake_space_local(id).await {
-                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
-                    Err(HostingError::OwnerMoved) => hosting.owner_moved_response(id).await,
-                    Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                };
-            }
-            if request.method() == axum::http::Method::POST
-                && let Some(id) = request
-                    .uri()
-                    .path()
-                    .strip_prefix("/internal/spaces/")
-                    .and_then(|path| path.strip_suffix("/unfreeze"))
-            {
-                let Ok(id) = id.parse::<Id>() else {
-                    return StatusCode::BAD_REQUEST.into_response();
-                };
-                return match hosting.unfreeze_space_local(id).await {
-                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
-                    Err(HostingError::OwnerMoved) => hosting.owner_moved_response(id).await,
-                    Err(HostingError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
-                    Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                };
-            }
-            return hosting.handle_control_request(request).await;
+            return hosting.dispatch_internal(peer, request).await;
         }
         let Some(host) = request
             .headers()
             .get(HOST)
             .and_then(|value| value.to_str().ok())
-            .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+            .map(normalize_domain)
         else {
             return StatusCode::BAD_REQUEST.into_response();
         };
         let host_name = host.split(':').next().unwrap_or(&host);
         let is_head = request.method() == axum::http::Method::HEAD;
-        let is_pod_probe = matches!(
+        let probe = matches!(
             *request.method(),
             axum::http::Method::GET | axum::http::Method::HEAD
-        ) && matches!(path, "/healthz" | "/readyz");
+        )
+        .then(|| is_probe_path(path))
+        .flatten();
         let is_ip_host = is_ip_authority(&host);
+
         if let AddressMode::SingleOrigin { default_address } = &hosting.cp.policy.address_mode {
             let Ok(origin) = reqwest::Url::parse(&hosting.cp.config.origin) else {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -134,8 +93,10 @@ impl DeploymentRuntime {
                 neha_space::server::same_authority(external, &host, "https")
             });
             let matches_origin = single_origin_host(&host, &origin) || external_host;
-            if is_pod_probe && (matches_origin || is_ip_host) {
-                return hosting.pod_health_response(path == "/readyz", is_head);
+            if let Some(readiness) = probe
+                && (matches_origin || is_ip_host)
+            {
+                return hosting.pod_health_response(readiness, is_head);
             }
             if !matches_origin {
                 let local_redirect = !hosting.cp.policy.security.require_email
@@ -157,108 +118,203 @@ impl DeploymentRuntime {
                 }
                 return StatusCode::NOT_FOUND.into_response();
             }
-            let space_metrics = path == "/metrics"
-                && (hosting.role == Role::Space || !hosting.cp.proxy.deployment().is_cluster());
-            let host_plane = path == "/api/host"
-                || path.starts_with("/api/host/")
-                || (path == "/metrics" && !space_metrics);
-            if host_plane {
-                if hosting.role == Role::Space {
-                    return StatusCode::NOT_FOUND.into_response();
-                }
-                return match hosting.router().oneshot(request).await {
-                    Ok(response) => response,
-                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-                };
-            }
-            let is_api = path == "/api" || path.starts_with("/api/");
-            if hosting.role == Role::Host {
-                if is_api {
-                    return StatusCode::NOT_FOUND.into_response();
-                }
-                return match hosting.router().oneshot(request).await {
-                    Ok(response) => response,
-                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-                };
-            }
-            let default = match hosting.cp.store.space_by_address(default_address).await {
-                Ok(Some(space)) => space,
-                Ok(None) => {
-                    if path == "/metrics" {
-                        return Self::setup_required_response();
+            return match classify_single_origin_path(default_address, path) {
+                RequestTarget::HostPlane => {
+                    if !hosting.placement.serves_host_plane() {
+                        StatusCode::NOT_FOUND.into_response()
+                    } else {
+                        hosting.oneshot_host(request).await
                     }
-                    if path == "/api" || path.starts_with("/api/") {
-                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                    }
-                    return match hosting.router().oneshot(request).await {
-                        Ok(response) => response,
-                        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-                    };
                 }
-                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                RequestTarget::SingleOriginMetrics => {
+                    if !hosting.placement.serves_space_metrics() {
+                        if !hosting.placement.serves_host_plane() {
+                            StatusCode::NOT_FOUND.into_response()
+                        } else {
+                            hosting.oneshot_host(request).await
+                        }
+                    } else {
+                        hosting
+                            .dispatch_single_origin_space(default_address, false, true, request)
+                            .await
+                    }
+                }
+                RequestTarget::SingleOriginSpace { address, is_api } => {
+                    if !hosting.placement.hosts_spaces() {
+                        if is_api {
+                            StatusCode::NOT_FOUND.into_response()
+                        } else {
+                            hosting.oneshot_host(request).await
+                        }
+                    } else {
+                        hosting
+                            .dispatch_single_origin_space(address, is_api, false, request)
+                            .await
+                    }
+                }
+                RequestTarget::Probe { .. } => {
+                    // Non-GET/HEAD requests on `/healthz` or `/readyz` on the
+                    // matched origin follow the normal non-API path.
+                    if !hosting.placement.hosts_spaces() {
+                        hosting.oneshot_host(request).await
+                    } else {
+                        hosting
+                            .dispatch_single_origin_space(default_address, false, false, request)
+                            .await
+                    }
+                }
+                RequestTarget::Internal
+                | RequestTarget::SpaceSubdomain { .. }
+                | RequestTarget::UnknownHost => StatusCode::NOT_FOUND.into_response(),
             };
-            let active = default.deleted_at.is_none() && default.status == "active";
-            if !active && path == "/metrics" {
+        }
+
+        if let Some(readiness) = probe
+            && is_ip_host
+        {
+            return hosting.pod_health_response(readiness, is_head);
+        }
+        let topology = RoutingTopology::Subdomain {
+            domain: &hosting.cp.config.domain,
+        };
+        // Classify the host using the shared topology rules; passing a non-probe
+        // path keeps Space subdomain `/healthz` probes routed to their Space
+        // (or 421 on a stateless Host / released Pod) while root-domain probes
+        // answer Pod health across all roles.
+        match classify_request(topology, host_name, "/") {
+            RequestTarget::HostPlane => {
+                if let Some(readiness) = probe {
+                    return hosting.pod_health_response(readiness, is_head);
+                }
+                if !hosting.placement.serves_host_plane() {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                hosting.oneshot_host(request).await
+            }
+            RequestTarget::SpaceSubdomain { address } => {
+                hosting.dispatch_subdomain_space(address, request).await
+            }
+            RequestTarget::UnknownHost
+            | RequestTarget::Internal
+            | RequestTarget::Probe { .. }
+            | RequestTarget::SingleOriginMetrics
+            | RequestTarget::SingleOriginSpace { .. } => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    async fn dispatch_internal(
+        self: &Arc<Self>,
+        peer: SocketAddr,
+        request: Request<Body>,
+    ) -> Response {
+        let allowed = self.cp.proxy.internal_allowed(
+            peer.ip(),
+            request.method(),
+            request.uri(),
+            request.headers(),
+        );
+        if !allowed {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        if request.method() == axum::http::Method::POST
+            && let Some(id) = request
+                .uri()
+                .path()
+                .strip_prefix("/internal/spaces/")
+                .and_then(|path| path.strip_suffix("/wake"))
+        {
+            let Ok(id) = id.parse::<Id>() else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            tracing::info!(
+                target: "neha::cluster",
+                event = "cluster.wake.received",
+                space = %id,
+                "a Space Pod received an internal wake request"
+            );
+            return match self.wake_space_local(id).await {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(HostingError::OwnerMoved) => self.owner_moved_response(id).await,
+                Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+        }
+        if request.method() == axum::http::Method::POST
+            && let Some(id) = request
+                .uri()
+                .path()
+                .strip_prefix("/internal/spaces/")
+                .and_then(|path| path.strip_suffix("/unfreeze"))
+        {
+            let Ok(id) = id.parse::<Id>() else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            return match self.unfreeze_space_local(id).await {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(HostingError::OwnerMoved) => self.owner_moved_response(id).await,
+                Err(HostingError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
+                Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
+        }
+        self.handle_control_request(request).await
+    }
+
+    async fn dispatch_single_origin_space(
+        self: &Arc<Self>,
+        address: &str,
+        is_api: bool,
+        is_metrics: bool,
+        request: Request<Body>,
+    ) -> Response {
+        let default = match self.cp.store.space_by_address(address).await {
+            Ok(Some(space)) => space,
+            Ok(None) => {
+                if is_metrics {
+                    return Self::setup_required_response();
+                }
+                if is_api {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                return self.oneshot_host(request).await;
+            }
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        let active = default.deleted_at.is_none() && default.status == "active";
+        if !active {
+            if is_metrics {
                 return Self::setup_required_response();
             }
-            if !active && is_api {
+            if is_api {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
-            if !active {
-                return match hosting.router().oneshot(request).await {
-                    Ok(response) => response,
-                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-                };
-            }
-            let runtime = match hosting.space(default_address).await {
-                Ok(runtime) => runtime,
-                Err(status) => {
-                    if status == StatusCode::MISDIRECTED_REQUEST {
-                        return hosting.owner_moved_response(default.id).await;
-                    }
-                    return status.into_response();
+            return self.oneshot_host(request).await;
+        }
+        let runtime = match self.space(address).await {
+            Ok(runtime) => runtime,
+            Err(status) => {
+                if status == StatusCode::MISDIRECTED_REQUEST {
+                    return self.owner_moved_response(default.id).await;
                 }
-            };
-            return match runtime.router().oneshot(request).await {
-                Ok(response) => {
-                    if response.status() == StatusCode::SERVICE_UNAVAILABLE
-                        && runtime.is_draining_store_closed()
-                        && !hosting.pod_is_fenced()
-                        && hosting.wait_for_draining_close(&runtime).await
-                            == StatusCode::MISDIRECTED_REQUEST
-                    {
-                        return hosting.owner_moved_response(default.id).await;
-                    }
-                    response
-                }
-                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            };
-        }
-        if is_pod_probe && (host_name == hosting.cp.config.domain || is_ip_host) {
-            return hosting.pod_health_response(path == "/readyz", is_head);
-        }
-        if host_name == hosting.cp.config.domain {
-            if hosting.role == Role::Space {
-                return StatusCode::NOT_FOUND.into_response();
+                return status.into_response();
             }
-            return match hosting.router().oneshot(request).await {
-                Ok(response) => response,
-                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            };
-        }
-        let suffix = format!(".{}", hosting.cp.config.domain);
-        let Some(address) = host_name.strip_suffix(&suffix) else {
-            return StatusCode::NOT_FOUND.into_response();
         };
-        if hosting.role == Role::Host {
+        self.oneshot_space(Some(default.id), &runtime, request)
+            .await
+    }
+
+    async fn dispatch_subdomain_space(
+        self: &Arc<Self>,
+        address: &str,
+        request: Request<Body>,
+    ) -> Response {
+        if !self.placement.hosts_spaces() {
             #[cfg(feature = "postgres")]
             {
-                let space = match hosting.cp.store.space_by_address(address).await {
+                let space = match self.cp.store.space_by_address(address).await {
                     Ok(space) => space,
                     Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };
                 let owner = if let Some(space) = space.as_ref() {
-                    hosting.owner_address(space.id).await
+                    self.owner_address(space.id).await
                 } else {
                     None
                 };
@@ -272,19 +328,22 @@ impl DeploymentRuntime {
                 };
             }
             #[cfg(not(feature = "postgres"))]
-            return StatusCode::NOT_FOUND.into_response();
+            {
+                let _ = (address, request);
+                return StatusCode::NOT_FOUND.into_response();
+            }
         }
-        let runtime = match hosting.space(address).await {
+        let runtime = match self.space(address).await {
             Ok(runtime) => runtime,
             Err(status) => {
                 #[cfg(feature = "postgres")]
                 if status == StatusCode::MISDIRECTED_REQUEST {
-                    let space = match hosting.cp.store.space_by_address(address).await {
+                    let space = match self.cp.store.space_by_address(address).await {
                         Ok(space) => space,
                         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                     };
                     let owner = if let Some(space) = space.as_ref() {
-                        hosting.owner_address(space.id).await
+                        self.owner_address(space.id).await
                     } else {
                         None
                     };
@@ -293,16 +352,33 @@ impl DeploymentRuntime {
                 return status.into_response();
             }
         };
+        self.oneshot_space(None, &runtime, request).await
+    }
+
+    async fn oneshot_host(self: &Arc<Self>, request: Request<Body>) -> Response {
+        match self.router().oneshot(request).await {
+            Ok(response) => response,
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    }
+
+    async fn oneshot_space(
+        &self,
+        space_id: Option<Id>,
+        runtime: &SpaceRuntime,
+        request: Request<Body>,
+    ) -> Response {
         match runtime.router().oneshot(request).await {
             Ok(response) => {
                 if response.status() == StatusCode::SERVICE_UNAVAILABLE
                     && runtime.is_draining_store_closed()
-                    && !hosting.pod_is_fenced()
-                    && hosting.wait_for_draining_close(&runtime).await
+                    && !self.pod_is_fenced()
+                    && self.wait_for_draining_close(runtime).await
                         == StatusCode::MISDIRECTED_REQUEST
                 {
-                    if let Ok(space_id) = runtime.space_id().parse::<Id>() {
-                        return hosting.owner_moved_response(space_id).await;
+                    let id = space_id.or_else(|| runtime.space_id().parse::<Id>().ok());
+                    if let Some(space_id) = id {
+                        return self.owner_moved_response(space_id).await;
                     }
                     return Self::owner_moved_response_with(None);
                 }
@@ -359,36 +435,4 @@ impl DeploymentRuntime {
             None => StatusCode::MISDIRECTED_REQUEST.into_response(),
         }
     }
-}
-
-/// Returns whether a `Host` header authority names an IP literal (IPv4 or
-/// bracketed IPv6) with an optional valid non-zero port.
-fn is_ip_authority(value: &str) -> bool {
-    if value.contains('@') {
-        return false;
-    }
-    if let Some(rest) = value.strip_prefix('[') {
-        let Some((addr, tail)) = rest.split_once(']') else {
-            return false;
-        };
-        if !tail.is_empty() {
-            let Some(port) = tail.strip_prefix(':') else {
-                return false;
-            };
-            if port.parse::<u16>().ok().is_none_or(|port| port == 0) {
-                return false;
-            }
-        }
-        return addr.parse::<std::net::Ipv6Addr>().is_ok();
-    }
-    let (addr, port) = match value.split_once(':') {
-        Some((addr, port)) => (addr, Some(port)),
-        None => (value, None),
-    };
-    if let Some(port) = port
-        && port.parse::<u16>().ok().is_none_or(|port| port == 0)
-    {
-        return false;
-    }
-    addr.parse::<std::net::Ipv4Addr>().is_ok()
 }

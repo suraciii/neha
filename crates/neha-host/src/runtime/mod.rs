@@ -9,6 +9,7 @@ mod directory_sync;
 mod dispatch;
 mod lifecycle;
 mod membership;
+mod placement;
 mod space_routes;
 mod spaces;
 
@@ -23,9 +24,12 @@ use axum::http::StatusCode;
 use neha::id::Id;
 use neha::time::Timestamp;
 use neha_space::blobs::Blobs;
-use neha_space::config::{AddressMode, DeploymentPolicy, Storage};
+#[cfg(any(test, all(feature = "postgres", feature = "test-support")))]
+use neha_space::config::DeploymentPolicy;
+use neha_space::config::{AddressMode, Storage};
 #[allow(unused_imports)]
 pub(in crate::runtime) use neha_space::identity::SessionClient;
+#[cfg(any(test, all(feature = "postgres", feature = "test-support")))]
 use neha_space::proxy::ProxyConfig;
 use neha_space::server::ServerError;
 #[cfg(any(test, feature = "test-support"))]
@@ -45,6 +49,7 @@ pub(in crate::runtime) use crate::control_plane::{
 };
 pub(in crate::runtime) use crate::store::{self, *};
 pub(in crate::runtime) use crate::types::*;
+pub(in crate::runtime) use placement::SpacePlacement;
 
 pub(crate) type SpaceRuntime = neha_space::HostedSpace;
 
@@ -80,8 +85,8 @@ pub struct DeploymentRuntime {
     /// Credential directories outside the deployment root that a `stdio`
     /// sandbox must deny, resolved by the caller that knows them.
     pub(crate) private_roots: neha_space::config::PrivateRoots,
-    /// The request plane this deployment serves.
-    pub(crate) role: Role,
+    /// Where Spaces execute and which request planes this process serves.
+    pub(crate) placement: SpacePlacement,
     pub(crate) spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     pub(crate) opening: tokio::sync::Mutex<Opening>,
     pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
@@ -97,12 +102,14 @@ pub struct DeploymentRuntime {
     pub(crate) invitation_refreshes: std::sync::Mutex<HashSet<Id>>,
     pub(crate) default_space_lock: tokio::sync::Mutex<()>,
     pub(crate) shared_transport: Arc<SharedTransport>,
-    pub(crate) workers_disabled: bool,
+    pub(crate) workers: neha_space::config::WorkerPlan,
+    pub(crate) kek: Option<Arc<dyn neha_space::kek::KekProvider>>,
+    pub(crate) containerized: bool,
+    pub(crate) database_plan: neha_space::DatabasePlan,
     pub(crate) unfreeze_timeout: Duration,
-    pub(crate) max_spaces: Option<u32>,
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    pub(crate) passivation_idle: Duration,
     pub(crate) gateway_url: std::sync::OnceLock<String>,
-    #[cfg(feature = "postgres")]
-    pub(crate) cluster_node: Option<Arc<neha_space::postgres::cluster::ClusterNode>>,
     #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
     pub(crate) cluster_test_pool: Option<(sqlx::PgPool, sqlx::PgPool)>,
     #[cfg(any(test, feature = "test-support"))]
@@ -706,7 +713,7 @@ pub(crate) fn single_origin_host(host: &str, origin: &reqwest::Url) -> bool {
 }
 
 /// Refuses the Local-only origin shapes from a Cluster SingleOrigin listener.
-fn validate_cluster_single_origin_origin(
+pub fn validate_cluster_single_origin_origin(
     deployment: neha_space::config::DeploymentMode,
     multi_space: bool,
     origin: &reqwest::Url,
@@ -809,7 +816,7 @@ impl RunningHosting {
         self.hosting.cp.begin_shutdown();
         self.maintenance.abort();
         #[cfg(feature = "postgres")]
-        if let Some(node) = &self.hosting.cluster_node
+        if let Some(node) = self.hosting.placement.cluster_node()
             && let Err(error) = node.drain().await
         {
             tracing::warn!(
@@ -933,12 +940,14 @@ impl DeploymentRuntime {
     /// Builds hosting state without a listener for backend-boundary tests.
     #[cfg(test)]
     pub(crate) fn for_test(config: Config, store: HostStore) -> Arc<Self> {
+        let workers =
+            neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
         let policy = DeploymentPolicy::resolve(
             neha_space::config::DeploymentMode::Local,
             config.multi_space,
             Some(&config.domain),
-            config.worker_config.is_some(),
-            neha_space::config::containerized_space(),
+            workers.is_supervisor(),
+            false,
             None,
         )
         .expect("a test deployment policy");
@@ -998,7 +1007,7 @@ impl DeploymentRuntime {
                 shutdown: std::sync::Mutex::new(None),
             }),
             private_roots: neha_space::config::PrivateRoots::default(),
-            role: Role::All,
+            placement: SpacePlacement::in_process(),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
@@ -1013,12 +1022,13 @@ impl DeploymentRuntime {
             invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
             default_space_lock: tokio::sync::Mutex::new(()),
             shared_transport,
-            workers_disabled: false,
+            workers,
+            kek: None,
+            containerized: false,
+            database_plan: neha_space::DatabasePlan::Sqlite,
             unfreeze_timeout: Duration::from_secs(10),
-            max_spaces: None,
+            passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
             gateway_url: std::sync::OnceLock::new(),
-            #[cfg(feature = "postgres")]
-            cluster_node: None,
             #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
             cluster_test_pool: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -1063,17 +1073,31 @@ impl DeploymentRuntime {
         role: Role,
         private_roots: neha_space::config::PrivateRoots,
     ) -> Result<RunningHosting, HostingError> {
-        let deployment = neha_space::config::DeploymentMode::from_env()
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        Self::start_with_role_for_deployment(
-            config,
-            listener,
-            role,
-            deployment,
-            private_roots,
-            None,
+        let normalized_domain = config.domain.trim_end_matches('.').to_ascii_lowercase();
+        let domain = (!normalized_domain.is_empty()).then_some(normalized_domain.as_str());
+        let mut plan = neha_space::DeploymentPlan::from_env(
+            config.storage.clone(),
+            config.multi_space,
+            domain,
+            role != Role::Host,
         )
-        .await
+        .map_err(|error| HostingError::Message(error.to_string()))?;
+        if let Some(worker_config) = config.worker_config.clone() {
+            if plan.workers.is_disabled() {
+                return Err(HostingError::Message(
+                    "the Worker subsystem cannot be both enabled and disabled".to_owned(),
+                ));
+            }
+            let was_supervisor = plan.workers.is_supervisor();
+            plan.workers = neha_space::config::WorkerPlan::Supervisor(Box::new(worker_config));
+            if !was_supervisor
+                && !config.multi_space
+                && plan.deployment != neha_space::config::DeploymentMode::Local
+            {
+                plan.policy.security.allow_stdio_mcp = false;
+            }
+        }
+        Self::start_with_plan(config, plan, listener, role, private_roots).await
     }
 
     /// Starts a real Hosting listener with an explicit policy for tests.
@@ -1083,15 +1107,7 @@ impl DeploymentRuntime {
         listener: TcpListener,
         deployment: neha_space::config::DeploymentMode,
     ) -> Result<RunningHosting, HostingError> {
-        Self::start_with_role_for_deployment(
-            config,
-            listener,
-            Role::All,
-            deployment,
-            neha_space::config::PrivateRoots::default(),
-            None,
-        )
-        .await
+        Self::start_for_test_inner(config, listener, deployment, None).await
     }
 
     /// Starts a real Hosting listener that offers the given external sign-in
@@ -1103,25 +1119,83 @@ impl DeploymentRuntime {
         deployment: neha_space::config::DeploymentMode,
         auth: neha_space::config::AuthConfig,
     ) -> Result<RunningHosting, HostingError> {
-        Self::start_with_role_for_deployment(
+        Self::start_for_test_inner(config, listener, deployment, Some(auth)).await
+    }
+
+    #[cfg(test)]
+    async fn start_for_test_inner(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+        auth: Option<neha_space::config::AuthConfig>,
+    ) -> Result<RunningHosting, HostingError> {
+        let normalized_domain = config.domain.trim_end_matches('.').to_ascii_lowercase();
+        let workers =
+            neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
+        let policy = DeploymentPolicy::resolve(
+            deployment,
+            config.multi_space,
+            Some(&normalized_domain),
+            workers.is_supervisor(),
+            false,
+            None,
+        )
+        .map_err(|error| HostingError::Message(error.to_string()))?;
+        let proxy = ProxyConfig::from_env(deployment).map_err(HostingError::Message)?;
+        let plan = neha_space::DeploymentPlan {
+            deployment,
+            policy,
+            proxy,
+            storage: config.storage.clone(),
+            database: neha_space::DatabasePlan::Sqlite,
+            kek: None,
+            workers,
+            containerized: false,
+            passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
+            gateway_url: None,
+        };
+        Self::start_with_plan_and_auth(
             config,
+            plan,
             listener,
             Role::All,
-            deployment,
             neha_space::config::PrivateRoots::default(),
-            Some(auth),
+            auth,
         )
         .await
     }
 
-    async fn start_with_role_for_deployment(
-        mut config: Config,
+    /// Opens hosting state using an already-parsed [`neha_space::DeploymentPlan`],
+    /// without re-reading deployment environment variables.
+    pub async fn start_with_plan(
+        config: Config,
+        plan: neha_space::DeploymentPlan,
         listener: TcpListener,
         role: Role,
-        deployment: neha_space::config::DeploymentMode,
+        private_roots: neha_space::config::PrivateRoots,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_plan_and_auth(config, plan, listener, role, private_roots, None).await
+    }
+
+    async fn start_with_plan_and_auth(
+        mut config: Config,
+        mut plan: neha_space::DeploymentPlan,
+        listener: TcpListener,
+        role: Role,
         private_roots: neha_space::config::PrivateRoots,
         auth: Option<neha_space::config::AuthConfig>,
     ) -> Result<RunningHosting, HostingError> {
+        let deployment = plan.deployment;
+        if !deployment.is_cluster() && role != Role::All {
+            return Err(HostingError::Message(
+                "split Host and Space roles require a Cluster deployment".to_owned(),
+            ));
+        }
+        if config.multi_space != matches!(plan.policy.ux_mode, neha_space::config::UxMode::Multi) {
+            return Err(HostingError::Message(
+                "the deployment plan does not match the multi-Space setting".to_owned(),
+            ));
+        }
         reject_legacy_home(&config.root)?;
         let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
             .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
@@ -1169,6 +1243,9 @@ impl DeploymentRuntime {
                 "the deployment domain is a bare host".to_owned(),
             ));
         }
+        if let AddressMode::Subdomain { domain } = &mut plan.policy.address_mode {
+            *domain = config.domain.clone();
+        }
         if let Some(mailer) = &mut config.mailer {
             if let MailTransport::Http { url, token } = &mut mailer.transport {
                 let parsed = reqwest::Url::parse(url.trim()).map_err(|error| {
@@ -1204,40 +1281,24 @@ impl DeploymentRuntime {
                 "an http deployment origin is only for a loopback development listener".to_owned(),
             ));
         }
-        let max_spaces = match std::env::var("NEHA_MAX_SPACES") {
-            Ok(value) if !value.trim().is_empty() => {
-                let parsed = value.trim().parse::<u32>().map_err(|_| {
-                    HostingError::Message(
-                        "NEHA_MAX_SPACES must be a whole number of Spaces".to_owned(),
-                    )
-                })?;
-                (parsed > 0).then_some(parsed)
-            }
-            _ => None,
-        };
-        let private_endpoints_override = neha_space::config::private_endpoints_override_from_env()
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        let outbound_proxy = neha_space::config::outbound_proxy_from_env()
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        let outbound_allowlist = neha_space::config::outbound_allowlist_from_env()
-            .map_err(|error| HostingError::Message(error.to_string()))?;
+        validate_cluster_single_origin_origin(deployment, config.multi_space, &origin)?;
         let env_registration_mode = crate::registration_mode_from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
         let env_default_space_quota = neha_space::config::default_space_quota_from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?
             .unwrap_or(if config.multi_space { 1 } else { 0 });
-        let policy = DeploymentPolicy::resolve(
+        let neha_space::DeploymentPlan {
             deployment,
-            config.multi_space,
-            Some(&config.domain),
-            config.worker_config.is_some(),
-            neha_space::config::containerized_space(),
-            max_spaces,
-        )
-        .map_err(|error| HostingError::Message(error.to_string()))?
-        .with_outbound_allowlist(outbound_allowlist)
-        .with_private_endpoints(private_endpoints_override)
-        .with_outbound_proxy(outbound_proxy);
+            policy,
+            proxy,
+            storage,
+            database: database_plan,
+            kek,
+            workers,
+            containerized,
+            passivation_idle,
+            gateway_url: plan_gateway_url,
+        } = plan;
         // A Local deployment never offers external sign-in, and a Hosted one
         // reads its providers once at start, so a malformed entry fails here
         // rather than on the first sign-in attempt.
@@ -1259,35 +1320,18 @@ impl DeploymentRuntime {
         } else {
             crate::oauth::ExternalSignIn::new(&auth, policy.security.clone())
         };
-        validate_cluster_single_origin_origin(deployment, config.multi_space, &origin)?;
-        let max_spaces = if config.multi_space {
-            max_spaces
-        } else {
-            Some(1)
-        };
-        let storage = config.storage.clone();
-        neha_space::config::validate_startup_config_with_resources(
-            deployment,
-            Some(&storage),
-            role != Role::Host,
-        )
-        .map_err(|error| HostingError::Message(error.to_string()))?;
-        let proxy = ProxyConfig::from_env(deployment).map_err(HostingError::Message)?;
-        if role != Role::Host {
+        config.storage = storage.clone();
+        config.worker_config = workers.supervisor().cloned();
+        let hosts_spaces = role != Role::Host;
+        if hosts_spaces {
             Self::check_deployment_storage(&storage).await?;
         }
         #[cfg(feature = "postgres")]
-        let database = crate::postgres::startup_database_with_resources(
-            deployment,
-            Some(&storage),
-            role != Role::Host,
-        )
-        .await
-        .map_err(|error| HostingError::Message(error.to_string()))?;
+        let database = crate::postgres::startup_database_with_plan(&database_plan)
+            .await
+            .map_err(|error| HostingError::Message(error.to_string()))?;
         #[cfg(not(feature = "postgres"))]
-        if deployment.is_cluster()
-            || std::env::var("NEHA_DATABASE_URL").is_ok_and(|value| value.starts_with("postgres"))
-        {
+        if deployment.is_cluster() || database_plan.is_postgres() {
             return Err(HostingError::Message(
                 "this build has no PostgreSQL backend; rebuild with the postgres feature"
                     .to_owned(),
@@ -1301,7 +1345,7 @@ impl DeploymentRuntime {
         #[cfg(feature = "postgres")]
         let (store, space_backend): (HostStore, Arc<dyn SpaceBackend>) = match database {
             neha_space::postgres::Database::Postgres(pools) => {
-                if role != Role::Host {
+                if hosts_spaces {
                     cluster_node = Some(
                         neha_space::postgres::cluster::ClusterNode::start(
                             (*pools.control).clone(),
@@ -1353,7 +1397,20 @@ impl DeploymentRuntime {
                 HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
             },
         )?);
-        let workers_disabled = neha_space::workers::workers_disabled_from_env();
+        let gateway_url = std::sync::OnceLock::new();
+        if let Some(url) = plan_gateway_url {
+            let _ = gateway_url.set(url);
+        }
+        #[cfg(feature = "postgres")]
+        let placement = if deployment.is_cluster() {
+            SpacePlacement::cluster(role, cluster_node)
+        } else if let Some(node) = cluster_node {
+            SpacePlacement::in_process_with_node(node)
+        } else {
+            SpacePlacement::in_process()
+        };
+        #[cfg(not(feature = "postgres"))]
+        let placement = SpacePlacement::in_process();
         let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
         let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
             security::passkeys(origin, Arc::clone(&auth_state), "host-external")
@@ -1394,7 +1451,7 @@ impl DeploymentRuntime {
                 shutdown: std::sync::Mutex::new(None),
             }),
             private_roots,
-            role,
+            placement,
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
@@ -1409,12 +1466,13 @@ impl DeploymentRuntime {
             invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
             default_space_lock: tokio::sync::Mutex::new(()),
             shared_transport,
-            workers_disabled,
+            workers,
+            kek,
+            containerized,
+            database_plan,
             unfreeze_timeout: Duration::from_secs(10),
-            max_spaces,
-            gateway_url: std::sync::OnceLock::new(),
-            #[cfg(feature = "postgres")]
-            cluster_node,
+            passivation_idle,
+            gateway_url,
             #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
             cluster_test_pool: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -1456,13 +1514,13 @@ impl DeploymentRuntime {
         addr: SocketAddr,
     ) -> Result<RunningHosting, HostingError> {
         self.validate_single_origin_layout(false).await?;
-        let setup_url = if self.role != Role::Space {
+        let setup_url = if self.placement.serves_host_plane() {
             self.prepare_operator_token().await?
         } else {
             None
         };
         self.recover_single_origin_space().await?;
-        if self.role != Role::Host {
+        if self.placement.hosts_spaces() {
             self.reconcile_spaces().await?;
         }
         let initialized = self.cp.store.has_accounts().await?;
@@ -1507,8 +1565,7 @@ impl DeploymentRuntime {
             }
         });
         #[cfg(feature = "postgres")]
-        let cluster_task = if self.cluster_node.is_some() || self.cp.proxy.deployment().is_cluster()
-        {
+        let cluster_task = if self.placement.needs_cluster_task() {
             let cluster_hosting = Arc::downgrade(&self);
             Some(tokio::spawn(async move {
                 let mut ticks = 0_u8;
@@ -1561,12 +1618,14 @@ impl DeploymentRuntime {
         gateway_secret: &str,
         trusted_proxies: &str,
     ) -> Result<RunningHosting, HostingError> {
+        let workers =
+            neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
         let policy = DeploymentPolicy::resolve(
             neha_space::config::DeploymentMode::Cluster,
             config.multi_space,
             Some(&config.domain),
-            config.worker_config.is_some(),
-            neha_space::config::containerized_space(),
+            workers.is_supervisor(),
+            false,
             None,
         )
         .map_err(|error| HostingError::Message(error.to_string()))?;
@@ -1606,7 +1665,6 @@ impl DeploymentRuntime {
                 HostingError::Message(format!("the shared HTTP pools could not be built: {error}"))
             },
         )?);
-        let workers_disabled = neha_space::workers::workers_disabled_from_env();
         let auth = neha_space::config::AuthConfig::default();
         let external_sign_in = crate::oauth::ExternalSignIn::new(&auth, policy.security.clone());
         let auth_state = auth_state::postgres(pool.clone());
@@ -1655,7 +1713,7 @@ impl DeploymentRuntime {
                 shutdown: std::sync::Mutex::new(None),
             }),
             private_roots: neha_space::config::PrivateRoots::default(),
-            role,
+            placement: SpacePlacement::cluster(role, node),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
@@ -1670,11 +1728,13 @@ impl DeploymentRuntime {
             invitation_refreshes: std::sync::Mutex::new(HashSet::new()),
             default_space_lock: tokio::sync::Mutex::new(()),
             shared_transport,
-            workers_disabled,
+            workers,
+            kek: None,
+            containerized: false,
+            database_plan: neha_space::DatabasePlan::Sqlite,
             unfreeze_timeout: Duration::from_secs(2),
-            max_spaces: None,
+            passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
             gateway_url: std::sync::OnceLock::new(),
-            cluster_node: node,
             #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
             cluster_test_pool: Some((pool, control)),
             #[cfg(any(test, feature = "test-support"))]

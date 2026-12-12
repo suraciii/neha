@@ -2041,3 +2041,270 @@ client_secret_env = "NEHA_AUTH_GOOGLE_SECRET"
 
     assert!(config.mcp.oauth_clients.is_empty());
 }
+
+fn os_env_lookup<'a>(
+    values: &'a [(&'a str, &'a str)],
+) -> impl FnMut(&str) -> Option<std::ffi::OsString> + 'a {
+    move |name| {
+        values
+            .iter()
+            .find_map(|(key, value)| (*key == name).then(|| std::ffi::OsString::from(value)))
+    }
+}
+
+#[test]
+fn database_plan_parses_and_validates_modes_and_redacts_debug() {
+    use super::{DatabasePlan, DeploymentMode};
+
+    assert_eq!(
+        DatabasePlan::from_env_lookup(DeploymentMode::Local, os_env_lookup(&[])).unwrap(),
+        DatabasePlan::Sqlite
+    );
+    assert_eq!(
+        DatabasePlan::from_env_lookup(
+            DeploymentMode::Standalone,
+            os_env_lookup(&[("NEHA_DATABASE_URL", "sqlite:///tmp/space.db")]),
+        )
+        .unwrap(),
+        DatabasePlan::Sqlite
+    );
+    assert!(
+        DatabasePlan::from_env_lookup(
+            DeploymentMode::Local,
+            os_env_lookup(&[("NEHA_DATABASE_URL", "postgres://user:secret@127.0.0.1/neha")]),
+        )
+        .is_err()
+    );
+    for values in [
+        &[][..],
+        &[("NEHA_DATABASE_URL", "sqlite:///tmp/space.db")][..],
+        &[("NEHA_DATABASE_URL", "mysql://127.0.0.1/neha")][..],
+        &[
+            ("NEHA_DATABASE_URL", "postgres://u:p@127.0.0.1/neha"),
+            ("NEHA_PG_MAX_CONNECTIONS", "1"),
+        ][..],
+        &[
+            ("NEHA_DATABASE_URL", "postgres://u:p@127.0.0.1/neha"),
+            ("NEHA_PG_MAX_CONNECTIONS", "abc"),
+        ][..],
+        &[
+            ("NEHA_DATABASE_URL", "postgres://u:p@127.0.0.1/neha"),
+            ("NEHA_PG_INIT_DATABASE_URL", "sqlite:///tmp/init.db"),
+        ][..],
+        &[
+            ("NEHA_DATABASE_URL", "postgres://u:p@127.0.0.1/neha"),
+            ("NEHA_PG_STATEMENT_CACHE", "-1"),
+        ][..],
+    ] {
+        assert!(
+            DatabasePlan::from_env_lookup(DeploymentMode::Cluster, os_env_lookup(values)).is_err(),
+            "{values:?}"
+        );
+    }
+
+    let plan = DatabasePlan::from_env_lookup(
+        DeploymentMode::Cluster,
+        os_env_lookup(&[
+            (
+                "NEHA_DATABASE_URL",
+                " postgresql://runtime:RUNTIME_SECRET@db.internal/neha ",
+            ),
+            (
+                "NEHA_PG_INIT_DATABASE_URL",
+                " postgres://owner:OWNER_SECRET@db.internal/neha ",
+            ),
+            ("NEHA_PG_MAX_CONNECTIONS", " 16 "),
+            ("NEHA_PG_STATEMENT_CACHE", " 64 "),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        plan,
+        DatabasePlan::Postgres {
+            url: "postgresql://runtime:RUNTIME_SECRET@db.internal/neha".to_owned(),
+            init_url: Some("postgres://owner:OWNER_SECRET@db.internal/neha".to_owned()),
+            max_connections: Some(16),
+            statement_cache: Some(64),
+        }
+    );
+    let debug = format!("{plan:?}");
+    assert!(!debug.contains("RUNTIME_SECRET"), "{debug}");
+    assert!(!debug.contains("OWNER_SECRET"), "{debug}");
+}
+
+#[test]
+fn deployment_plan_enforces_local_standalone_and_cluster_rules() {
+    use super::{
+        DEFAULT_PASSIVATION_IDLE, DatabasePlan, DeploymentMode, DeploymentPlan, WorkerPlan,
+    };
+
+    let kek_hex = "ab".repeat(32);
+
+    // Local ignores NEHA_KEK, defaults to SQLite + LocalOnly + 300s passivation.
+    let local = DeploymentPlan::from_env_lookup(
+        Storage::Local,
+        false,
+        None,
+        true,
+        os_env_lookup(&[
+            ("NEHA_KEK", &kek_hex),
+            ("NEHA_GATEWAY_URL", " https://gw.example/ "),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(local.deployment, DeploymentMode::Local);
+    assert_eq!(local.database, DatabasePlan::Sqlite);
+    assert!(local.kek.is_none());
+    assert!(matches!(local.workers, WorkerPlan::LocalOnly));
+    assert!(local.policy.security.allow_stdio_mcp);
+    assert!(!local.policy.security.require_email);
+    assert_eq!(local.passivation_idle, DEFAULT_PASSIVATION_IDLE);
+    assert_eq!(local.gateway_url.as_deref(), Some("https://gw.example"));
+
+    // Standalone validates optional KEK, WorkerPlan mutual exclusion, and policy overrides.
+    let standalone = DeploymentPlan::from_env_lookup(
+        Storage::Local,
+        true,
+        Some("neha.example"),
+        true,
+        os_env_lookup(&[
+            ("NEHA_DEPLOYMENT_MODE", "standalone"),
+            ("NEHA_KEK", &kek_hex),
+            ("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787/"),
+            ("NEHA_CONTAINERIZED", "1"),
+            ("NEHA_MAX_SPACES", "12"),
+            ("NEHA_OUTBOUND_ALLOWLIST", "10.20.0.0/16"),
+            ("NEHA_OUTBOUND_PROXY", "http://proxy.internal:3128"),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(standalone.deployment, DeploymentMode::Standalone);
+    assert!(standalone.kek.is_some());
+    assert!(standalone.workers.is_supervisor());
+    assert!(standalone.containerized);
+    assert_eq!(standalone.policy.max_spaces, Some(12));
+    assert!(!standalone.policy.security.allow_stdio_mcp);
+    assert!(!standalone.policy.security.allow_private_endpoints);
+    assert_eq!(
+        standalone.policy.security.outbound_proxy.as_deref(),
+        Some("http://proxy.internal:3128")
+    );
+    let scoped = standalone.workers.for_space("space-1", "team.neha.example");
+    assert!(scoped.is_supervisor());
+    assert!(matches!(
+        WorkerPlan::Disabled.for_space("space-1", "team.neha.example"),
+        WorkerPlan::Disabled
+    ));
+
+    // WorkerPlan rejects mutual exclusion across all topologies.
+    let conflict = DeploymentPlan::from_env_lookup(
+        Storage::Local,
+        false,
+        None,
+        true,
+        os_env_lookup(&[
+            ("NEHA_WORKER_SUPERVISOR_URL", "http://supervisor:8787"),
+            ("NEHA_WORKERS_DISABLED", "true"),
+        ]),
+    )
+    .unwrap_err();
+    assert!(
+        conflict.to_string().contains("mutually exclusive"),
+        "{conflict}"
+    );
+
+    // Cluster with space_resources=true requires PG, S3, KEK, Gateway secret, and explicit WorkerPlan.
+    let cluster_base = [
+        ("NEHA_DEPLOYMENT_MODE", "cluster"),
+        ("NEHA_DATABASE_URL", "postgres://neha@db.internal/neha"),
+        ("NEHA_KEK", kek_hex.as_str()),
+        ("NEHA_GATEWAY_SECRET", "gateway-secret"),
+        ("NEHA_WORKERS_DISABLED", "true"),
+    ];
+    let cluster = DeploymentPlan::from_env_lookup(
+        Storage::S3(base_s3("tenants")),
+        true,
+        Some("neha.example"),
+        true,
+        os_env_lookup(&cluster_base),
+    )
+    .unwrap();
+    assert_eq!(cluster.deployment, DeploymentMode::Cluster);
+    assert!(cluster.database.is_postgres());
+    assert!(cluster.kek.is_some());
+    assert!(cluster.workers.is_disabled());
+    assert!(!cluster.policy.security.allow_stdio_mcp);
+
+    // Missing S3 in Cluster (space_resources=true) is refused.
+    assert!(
+        DeploymentPlan::from_env_lookup(
+            Storage::Local,
+            true,
+            Some("neha.example"),
+            true,
+            os_env_lookup(&cluster_base),
+        )
+        .is_err()
+    );
+
+    // Stateless Host (space_resources=false) in Cluster needs PG + Gateway secret,
+    // not S3, KEK, or Workers.
+    let stateless_host = DeploymentPlan::from_env_lookup(
+        Storage::Local,
+        true,
+        Some("neha.example"),
+        false,
+        os_env_lookup(&[
+            ("NEHA_DEPLOYMENT_MODE", "cluster"),
+            ("NEHA_DATABASE_URL", "postgres://neha@db.internal/neha"),
+            ("NEHA_GATEWAY_SECRET", "gateway-secret"),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(stateless_host.deployment, DeploymentMode::Cluster);
+    assert!(stateless_host.kek.is_none());
+    assert!(stateless_host.workers.is_disabled());
+}
+
+#[test]
+fn passivation_idle_keeps_default_and_positive_bounds() {
+    use super::{DEFAULT_PASSIVATION_IDLE, DeploymentPlan};
+
+    for raw in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("0"),
+        Some("-5"),
+        Some("abc"),
+    ] {
+        let values: Vec<(&str, &str)> = raw
+            .map(|value| vec![("NEHA_PASSIVATION_IDLE_SECONDS", value)])
+            .unwrap_or_default();
+        let plan = DeploymentPlan::from_env_lookup(
+            Storage::Local,
+            false,
+            None,
+            true,
+            os_env_lookup(&values),
+        )
+        .unwrap();
+        assert_eq!(plan.passivation_idle, DEFAULT_PASSIVATION_IDLE, "{raw:?}");
+    }
+
+    for (raw, expected) in [("1", 1), (" 3600 ", 3600)] {
+        let plan = DeploymentPlan::from_env_lookup(
+            Storage::Local,
+            false,
+            None,
+            true,
+            os_env_lookup(&[("NEHA_PASSIVATION_IDLE_SECONDS", raw)]),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.passivation_idle,
+            Duration::from_secs(expected),
+            "{raw:?}"
+        );
+    }
+}

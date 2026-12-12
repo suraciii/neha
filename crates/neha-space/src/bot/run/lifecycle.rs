@@ -224,6 +224,7 @@ pub(crate) async fn resume_pending_with_billing(
     secrets: &Secrets,
     deployment: Option<(Id, &std::sync::Arc<dyn crate::seam::DelegatedModels>)>,
     reservations: Option<&std::sync::Arc<crate::billing::QuotaReservations>>,
+    worker_runtime: Option<&crate::workers::WorkerRuntime>,
     now: neha::time::Timestamp,
     run: &RunView,
 ) -> Result<PendingRun, ApiError> {
@@ -298,6 +299,7 @@ pub(crate) async fn resume_pending_with_billing(
                 delegated_models: delegated,
                 space_id,
                 reservations,
+                worker_runtime,
                 scope: provider.scope,
                 model_name: &model.name,
                 model_priced: model.pricing.is_some(),

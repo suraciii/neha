@@ -47,15 +47,11 @@ pub fn workers_disabled_from_env() -> bool {
 }
 
 /// The environment settings of a worker-backed Hosted Space.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct WorkerConfig {
     supervisor_url: String,
     supervisor_token: String,
     space_id: Option<String>,
-    /// The identity the in-process manager registry uses for billing
-    /// notifications. A single-Space deployment sets it without adding a
-    /// Supervisor query parameter.
-    register_space: Option<String>,
     public_host: Option<String>,
     image: Option<String>,
     reset_lost_window: Duration,
@@ -69,6 +65,26 @@ pub struct WorkerConfig {
     compute_drain_grace: Duration,
     /// Bounded connect-refusal retry policy across a Supervisor `Recreate` window.
     connect_retry: ConnectRetryPolicy,
+}
+
+impl std::fmt::Debug for WorkerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerConfig")
+            .field("supervisor_url", &self.supervisor_url)
+            .field("supervisor_token", &"<redacted>")
+            .field("space_id", &self.space_id)
+            .field("public_host", &self.public_host)
+            .field("image", &self.image)
+            .field("reset_lost_window", &self.reset_lost_window)
+            .field("always_on", &self.always_on)
+            .field("idle", &self.idle)
+            .field("desktops_per_user", &self.desktops_per_user)
+            .field("desktops_per_space", &self.desktops_per_space)
+            .field("compute_settle", &self.compute_settle)
+            .field("compute_drain_grace", &self.compute_drain_grace)
+            .field("connect_retry", &self.connect_retry)
+            .finish()
+    }
 }
 
 /// Bounded retry policy for Supervisor TCP connect refusals across a
@@ -161,60 +177,6 @@ const START_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 /// Desktop for minutes between manager passes.
 const IMAGE_PULL_RETRY_MAX: Duration = Duration::from_secs(30);
 
-/// The live Worker runtimes of this process, by Space.
-///
-/// A Model debit is recorded outside the Worker manager's own handles, so this
-/// Weak registry lets it wake the manager that may need to stop a Worker
-/// without owning or keeping that runtime alive.
-static RUNTIMES: std::sync::LazyLock<Mutex<HashMap<Id, Weak<WorkerRuntime>>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Wakes one Space's Worker manager because the Space's Hosted Compute
-/// eligibility may have changed (an exhausted credit, a paused policy).
-pub fn notify_demand_for_space(space_id: Id) {
-    let runtime = RUNTIMES
-        .lock()
-        .ok()
-        .and_then(|runtimes| runtimes.get(&space_id).and_then(Weak::upgrade));
-    if let Some(runtime) = runtime {
-        runtime.notify_billing_change();
-    }
-}
-
-/// Wakes one Space's Worker manager because one owner's monthly limit may have
-/// been spent by a Space-provided Model call.
-pub fn notify_owner_demand_for_space(space_id: Id, owner: Id) {
-    let runtime = RUNTIMES
-        .lock()
-        .ok()
-        .and_then(|runtimes| runtimes.get(&space_id).and_then(Weak::upgrade));
-    if let Some(runtime) = runtime {
-        runtime.notify_owner_billing_change(owner);
-    }
-}
-
-/// Registers a Worker runtime so a Model debit can wake its manager.
-///
-/// A single-Space deployment registers with its own Space identity without
-/// adding a Supervisor query parameter; a runtime with no identity at all
-/// cannot be named by a billing debit.
-fn register_runtime(runtime: &Arc<WorkerRuntime>) {
-    let Some(space_id) = runtime
-        .config
-        .register_space
-        .as_deref()
-        .or(runtime.config.space_id.as_deref())
-        .and_then(|value| value.parse::<Id>().ok())
-    else {
-        return;
-    };
-    let Ok(mut runtimes) = RUNTIMES.lock() else {
-        return;
-    };
-    runtimes.retain(|_, runtime| runtime.strong_count() > 0);
-    runtimes.insert(space_id, Arc::downgrade(runtime));
-}
-
 impl WorkerConfig {
     /// Reads the deployment's worker settings, when it has any.
     ///
@@ -228,33 +190,42 @@ impl WorkerConfig {
             return None;
         }
         let supervisor_url = supervisor_url_from_env()?;
-        let supervisor_token = std::env::var("NEHA_WORKER_SUPERVISOR_TOKEN").unwrap_or_default();
-        let always_on = std::env::var("NEHA_WORKER_ALWAYS_ON")
-            .map(|value| matches!(value.as_str(), "1" | "true" | "yes"))
-            .unwrap_or(false);
-        let idle = std::env::var("NEHA_WORKER_IDLE_SECONDS")
-            .ok()
+        Some(Self::from_supervisor_url_lookup(supervisor_url, |name| {
+            std::env::var_os(name)
+        }))
+    }
+
+    /// Builds a [`WorkerConfig`] for an already-validated Supervisor base URL
+    /// using a caller-supplied environment lookup.
+    pub(crate) fn from_supervisor_url_lookup(
+        supervisor_url: String,
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Self {
+        let env_str = |lookup: &mut dyn FnMut(&str) -> Option<std::ffi::OsString>, name: &str| {
+            lookup(name).and_then(|value| value.into_string().ok())
+        };
+        let supervisor_token =
+            env_str(&mut lookup, "NEHA_WORKER_SUPERVISOR_TOKEN").unwrap_or_default();
+        let always_on = env_str(&mut lookup, "NEHA_WORKER_ALWAYS_ON")
+            .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes"));
+        let idle = env_str(&mut lookup, "NEHA_WORKER_IDLE_SECONDS")
             .and_then(|value| value.parse::<u64>().ok())
             .map(Duration::from_secs)
             .unwrap_or(Duration::from_secs(600));
-        let desktops_per_user = std::env::var("NEHA_DESKTOPS_PER_USER")
-            .ok()
+        let desktops_per_user = env_str(&mut lookup, "NEHA_DESKTOPS_PER_USER")
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(3);
-        let desktops_per_space = std::env::var("NEHA_DESKTOPS_PER_SPACE")
-            .ok()
+        let desktops_per_space = env_str(&mut lookup, "NEHA_DESKTOPS_PER_SPACE")
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(10);
-        let image = std::env::var("NEHA_WORKER_IMAGE")
-            .ok()
+        let image = env_str(&mut lookup, "NEHA_WORKER_IMAGE")
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
 
-        Some(Self {
+        Self {
             supervisor_url,
             supervisor_token,
             space_id: None,
-            register_space: None,
             public_host: None,
             image,
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
@@ -265,7 +236,7 @@ impl WorkerConfig {
             compute_settle: crate::compute_meter::DEFAULT_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
             connect_retry: ConnectRetryPolicy::production(),
-        })
+        }
     }
 
     /// Builds settings for a test Space with an explicit Supervisor.
@@ -281,7 +252,6 @@ impl WorkerConfig {
             supervisor_url: supervisor_url.into(),
             supervisor_token: supervisor_token.into(),
             space_id: None,
-            register_space: None,
             public_host: None,
             image: None,
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
@@ -298,17 +268,7 @@ impl WorkerConfig {
     /// Binds this Space's workers to one hosted Space identifier.
     #[must_use]
     pub fn with_space(mut self, space_id: impl Into<String>) -> Self {
-        let space_id = space_id.into();
-        self.space_id = Some(space_id.clone());
-        self.register_space = Some(space_id);
-        self
-    }
-
-    /// Binds this runtime to a Space identity for in-process billing
-    /// notifications without changing the Supervisor request shape.
-    #[must_use]
-    pub fn with_registration_space(mut self, space_id: impl Into<String>) -> Self {
-        self.register_space = Some(space_id.into());
+        self.space_id = Some(space_id.into());
         self
     }
 
@@ -1389,7 +1349,6 @@ impl WorkerRuntime {
             links: Mutex::new(None),
             lifecycle: Mutex::new(HashMap::new()),
         });
-        register_runtime(&runtime);
         Ok(runtime)
     }
 

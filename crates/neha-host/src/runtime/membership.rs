@@ -209,20 +209,13 @@ impl Hosting {
             }
         }
         let subject = self.cp.subject(id, target_id);
-        if self.role == super::Role::Host {
-            return self
-                .cp
-                .space_backend
-                .departure_impact(id, &subject)
-                .await
-                .map_err(|error| {
-                    HostingError::Unavailable(format!("the Space impact is unavailable: {error}"))
-                });
-        }
         #[cfg(feature = "postgres")]
-        if self.cp.proxy.deployment().is_cluster()
-            && !matches!(self.owner(id).await?, super::control::Owner::Local { .. })
-        {
+        let use_backend = !self.placement.hosts_spaces()
+            || (self.placement.is_cluster()
+                && !matches!(self.owner(id).await?, super::control::Owner::Local { .. }));
+        #[cfg(not(feature = "postgres"))]
+        let use_backend = !self.placement.hosts_spaces();
+        if use_backend {
             return self
                 .cp
                 .space_backend
@@ -341,7 +334,7 @@ impl Hosting {
         // lock across the host commit so a Member cannot become Owner between
         // the host check and `UserTransferred`, or be removed after becoming
         // the only Owner.
-        let leave = if space.status == "active" && !self.cp.proxy.deployment().is_cluster() {
+        let leave = if space.status == "active" && !self.placement.is_cluster() {
             let runtime = self
                 .open_runtime(&space.address)
                 .await
@@ -472,7 +465,7 @@ impl Hosting {
         if leave.cleaned {
             return Ok(());
         }
-        if self.cp.proxy.deployment().is_cluster() {
+        if self.placement.is_cluster() {
             if leave.space.status == "disabled" {
                 return Err(departure_cleanup_pending(self_leave));
             }
@@ -651,7 +644,7 @@ impl Hosting {
             if space.status != "active" || space.deleted_at.is_some() {
                 continue;
             }
-            if self.cp.proxy.deployment().is_cluster() {
+            if self.placement.is_cluster() {
                 for (account_id, generation) in self
                     .cp
                     .store
@@ -825,7 +818,7 @@ impl Hosting {
         let local_runtime = self.spaces.lock().await.get(&space.id).cloned();
         if let Some(runtime) = local_runtime {
             self.sync_directory(&space, &runtime.server).await?;
-        } else if self.cp.proxy.deployment().is_cluster() {
+        } else if self.placement.is_cluster() {
             self.sync_space(&space).await?;
         }
         // Leave uses the same lifecycle lock. Recheck after the potentially
@@ -834,28 +827,29 @@ impl Hosting {
             return Err(HostingError::NotFound("no such Space"));
         };
         let display_name = local_name.unwrap_or(account.display_name.as_str());
-        if self.cp.proxy.deployment().is_cluster() && role != "owner" {
-            let local_runtime = self.spaces.lock().await.get(&space.id).is_some();
-            if !local_runtime {
-                let provision = self
-                    .provision_cluster_member(space.id, account.id, display_name)
-                    .await;
-                match provision {
-                    Ok(control::ControlDelivery::Completed) => {}
-                    Ok(control::ControlDelivery::Cold) => {
-                        return Err(HostingError::MemberProvisionPending);
+        if self.placement.is_cluster() {
+            if role != "owner" {
+                let local_runtime = self.spaces.lock().await.get(&space.id).is_some();
+                if !local_runtime {
+                    let provision = self
+                        .provision_cluster_member(space.id, account.id, display_name)
+                        .await;
+                    match provision {
+                        Ok(control::ControlDelivery::Completed) => {}
+                        Ok(control::ControlDelivery::Cold) => {
+                            return Err(HostingError::MemberProvisionPending);
+                        }
+                        Err(HostingError::SpaceNameTaken) => {
+                            return Err(HostingError::SpaceNameTaken);
+                        }
+                        Err(_) => return Err(HostingError::MemberProvisionPending),
                     }
-                    Err(HostingError::SpaceNameTaken) => {
-                        return Err(HostingError::SpaceNameTaken);
-                    }
-                    Err(_) => return Err(HostingError::MemberProvisionPending),
+                } else {
+                    self.ensure_cluster_identity(space.id, account.id, display_name)
+                        .await?;
                 }
-            } else {
-                self.ensure_cluster_identity(space.id, account.id, display_name)
-                    .await?;
             }
-        }
-        if !self.cp.proxy.deployment().is_cluster() {
+        } else {
             let runtime = self.space(&space.address).await.map_err(|status| {
                 if status == StatusCode::NOT_FOUND {
                     HostingError::NotFound("no such Space")

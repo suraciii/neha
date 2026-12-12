@@ -33,13 +33,14 @@ use neha::cluster::{
     GATEWAY_SIGNATURE_HEADER as SIGNATURE_HEADER, GatewaySignature, OWNER_ADDR_HEADER,
 };
 use neha::id::Id;
+use neha::routing::{RequestTarget, RoutingTopology, classify_request, normalize_domain};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
-use crate::config::{Config, forwarded_address, normalize_domain, trusted_peer};
+use crate::config::{Config, GatewayDatabaseConfig, forwarded_address, trusted_peer};
 use crate::directory::{ClusterDirectory, ClusterSnapshot, DirectoryError, SpacePlacement};
 use crate::rendezvous;
 
@@ -76,9 +77,6 @@ pub enum GatewayError {
     /// The Gateway was built without PostgreSQL support.
     #[error("neha-gateway requires the postgres feature")]
     PostgresFeature,
-    /// The routing database is not configured.
-    #[error("NEHA_DATABASE_URL is required for the Gateway")]
-    DatabaseUrl,
     /// The routing directory could not be read.
     #[error(transparent)]
     Directory(#[from] DirectoryError),
@@ -189,20 +187,20 @@ impl RunningGateway {
     }
 }
 
-/// Serves the Gateway using `NEHA_DATABASE_URL` and the restricted routing role.
-pub async fn serve(config: Config, listener: TcpListener) -> Result<RunningGateway, GatewayError> {
+/// Serves the Gateway using a validated PostgreSQL directory configuration.
+pub async fn serve(
+    config: Config,
+    database: GatewayDatabaseConfig,
+    listener: TcpListener,
+) -> Result<RunningGateway, GatewayError> {
     #[cfg(feature = "postgres")]
     {
-        let url = std::env::var("NEHA_DATABASE_URL")
-            .map_err(|_| GatewayError::DatabaseUrl)?
-            .trim()
-            .to_owned();
-        let directory = crate::PostgresDirectory::connect(&url).await?;
+        let directory = crate::PostgresDirectory::connect_with_config(&database).await?;
         start(config, listener, Arc::new(directory)).await
     }
     #[cfg(not(feature = "postgres"))]
     {
-        let _ = (config, listener);
+        let _ = (config, database, listener);
         Err(GatewayError::PostgresFeature)
     }
 }
@@ -570,6 +568,18 @@ impl State {
         );
     }
 
+    fn topology(&self) -> RoutingTopology<'_> {
+        match self.config.single_space_address.as_deref() {
+            Some(default_address) => RoutingTopology::SingleOrigin {
+                domain: &self.config.domain,
+                default_address,
+            },
+            None => RoutingTopology::Subdomain {
+                domain: &self.config.domain,
+            },
+        }
+    }
+
     fn select_root(&self) -> &str {
         let index = self.root_counter.fetch_add(1, Ordering::Relaxed);
         &self.config.root_upstreams[index % self.config.root_upstreams.len()]
@@ -773,89 +783,81 @@ async fn handle(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request<Body>,
 ) -> Response {
-    if request.uri().path().starts_with("/internal/") {
-        return state.internal(request, peer).await;
-    }
-    if matches!(request.uri().path(), "/healthz" | "/readyz") {
-        // Subdomain deployments keep the Gateway's local probe answers. In
-        // SingleOrigin the public root health endpoints belong to the Host,
-        // just like the rest of the Control Plane surface.
-        if state.config.single_space_address.is_some()
-            && let Ok(host) = single_host(request.headers())
-            && authority_host(&host).as_deref() == Some(state.config.domain.as_str())
-        {
-            return state.forward_root(request, peer).await;
-        }
-        return state.health(request.uri().path() == "/readyz");
-    }
-    let host = match single_host(request.headers()) {
-        Ok(host) => host,
-        Err(status) => return status.into_response(),
-    };
-    let hostname = match authority_host(&host) {
-        Some(hostname) => hostname,
-        None => return StatusCode::BAD_REQUEST.into_response(),
-    };
-    if hostname == state.config.domain {
-        if let Some(address) = &state.config.single_space_address {
-            let path = request.uri().path();
-            if host_plane_path(path) {
+    let host = single_host(request.headers());
+    let hostname = host.as_deref().ok().and_then(authority_host);
+    let topology = state.topology();
+    match classify_request(
+        topology,
+        hostname.as_deref().unwrap_or(""),
+        request.uri().path(),
+    ) {
+        RequestTarget::Internal => state.internal(request, peer).await,
+        RequestTarget::Probe { readiness } => {
+            // Subdomain deployments keep the Gateway's local probe answers. In
+            // SingleOrigin the public root health endpoints belong to the Host,
+            // just like the rest of the Control Plane surface.
+            if matches!(topology, RoutingTopology::SingleOrigin { .. })
+                && hostname.as_deref() == Some(state.config.domain.as_str())
+            {
                 return state.forward_root(request, peer).await;
             }
-            let space_api = path == "/api" || path.starts_with("/api/");
-            if !space_api && !is_websocket_upgrade(request.headers()) {
-                let placed = state
-                    .snapshot()
-                    .ok()
-                    .and_then(|snapshot| snapshot.space(address).and_then(|space| space.owner));
-                let placed = if placed.is_some() {
-                    placed
-                } else {
-                    if state.refresh().await.is_ok() {
-                        state.snapshot().ok().and_then(|snapshot| {
+            state.health(readiness)
+        }
+        target => {
+            if let Err(status) = host {
+                return status.into_response();
+            }
+            if hostname.is_none() {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            match target {
+                RequestTarget::HostPlane | RequestTarget::SingleOriginMetrics => {
+                    state.forward_root(request, peer).await
+                }
+                RequestTarget::SingleOriginSpace { address, is_api } => {
+                    if !is_api && !is_websocket_upgrade(request.headers()) {
+                        let placed = state.snapshot().ok().and_then(|snapshot| {
                             snapshot.space(address).and_then(|space| space.owner)
-                        })
-                    } else {
-                        None
+                        });
+                        let placed = if placed.is_some() {
+                            placed
+                        } else if state.refresh().await.is_ok() {
+                            state.snapshot().ok().and_then(|snapshot| {
+                                snapshot.space(address).and_then(|space| space.owner)
+                            })
+                        } else {
+                            None
+                        };
+                        if placed.is_none() {
+                            return state.forward_root(request, peer).await;
+                        }
                     }
-                };
-                if placed.is_none() {
-                    return state.forward_root(request, peer).await;
+                    state
+                        .space(
+                            request,
+                            peer,
+                            SpaceSelector::Address(address),
+                            RouteKind::PublicSingle,
+                        )
+                        .await
+                }
+                RequestTarget::SpaceSubdomain { address } => {
+                    state
+                        .space(
+                            request,
+                            peer,
+                            SpaceSelector::Address(address),
+                            RouteKind::Public,
+                        )
+                        .await
+                }
+                RequestTarget::UnknownHost => StatusCode::NOT_FOUND.into_response(),
+                RequestTarget::Internal | RequestTarget::Probe { .. } => {
+                    unreachable!("internal and probe targets are handled above")
                 }
             }
-            return state
-                .space(
-                    request,
-                    peer,
-                    SpaceSelector::Address(address),
-                    RouteKind::PublicSingle,
-                )
-                .await;
         }
-        return state.forward_root(request, peer).await;
     }
-    let suffix = format!(".{}", state.config.domain);
-    let Some(address) = hostname.strip_suffix(&suffix) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if !valid_address_label(address) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    state
-        .space(
-            request,
-            peer,
-            SpaceSelector::Address(address),
-            RouteKind::Public,
-        )
-        .await
-}
-
-fn host_plane_path(path: &str) -> bool {
-    path == "/api/host"
-        || path.starts_with("/api/host/")
-        || matches!(path, "/metrics" | "/internal")
-        || path.starts_with("/internal/")
 }
 
 #[derive(Clone, Copy)]
@@ -1875,17 +1877,7 @@ fn single_host(headers: &HeaderMap) -> Result<String, StatusCode> {
 
 fn authority_host(host: &str) -> Option<String> {
     let authority = host.parse::<axum::http::uri::Authority>().ok()?;
-    Some(authority.host().trim_end_matches('.').to_ascii_lowercase())
-}
-
-fn valid_address_label(address: &str) -> bool {
-    !address.is_empty()
-        && address.len() <= 63
-        && address.as_bytes()[0].is_ascii_alphanumeric()
-        && address.as_bytes()[address.len() - 1].is_ascii_alphanumeric()
-        && address
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    Some(normalize_domain(authority.host()))
 }
 
 fn raw_target(uri: &Uri) -> String {

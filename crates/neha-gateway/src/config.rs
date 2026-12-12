@@ -11,6 +11,132 @@ use thiserror::Error;
 #[error("{0}")]
 pub struct ConfigError(pub String);
 
+/// Default PostgreSQL role for the restricted Cluster Gateway directory.
+pub const DEFAULT_GATEWAY_ROLE: &str = "neha_gateway";
+
+/// Default PostgreSQL role for Space/Host runtimes, which the Gateway role must differ from.
+pub const DEFAULT_RUNTIME_ROLE: &str = "neha_runtime";
+
+/// Default maximum pooled PostgreSQL connections for the Gateway directory.
+pub const DEFAULT_MAX_CONNECTIONS: u32 = 4;
+
+const MAX_PG_CONNECTIONS: u32 = 32;
+
+/// Validated PostgreSQL directory settings for one Gateway process.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GatewayDatabaseConfig {
+    /// The PostgreSQL connection URL (`NEHA_DATABASE_URL`).
+    pub url: String,
+    /// The restricted PostgreSQL role the Gateway connects as (`NEHA_PG_GATEWAY_ROLE`).
+    pub gateway_role: String,
+    /// The runtime PostgreSQL role that `gateway_role` must differ from (`NEHA_PG_RUNTIME_ROLE`).
+    pub runtime_role: String,
+    /// Maximum pooled PostgreSQL connections (`NEHA_PG_MAX_CONNECTIONS`, `1..=32`).
+    pub max_connections: u32,
+}
+
+impl std::fmt::Debug for GatewayDatabaseConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatewayDatabaseConfig")
+            .field("url", &"<redacted>")
+            .field("gateway_role", &self.gateway_role)
+            .field("runtime_role", &self.runtime_role)
+            .field("max_connections", &self.max_connections)
+            .finish()
+    }
+}
+
+impl GatewayDatabaseConfig {
+    /// Builds a database configuration with the default Gateway and runtime
+    /// roles and pool size.
+    #[must_use]
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            gateway_role: DEFAULT_GATEWAY_ROLE.to_owned(),
+            runtime_role: DEFAULT_RUNTIME_ROLE.to_owned(),
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+        }
+    }
+
+    /// Reads and validates the Gateway PostgreSQL directory environment.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_raw(
+            optional("NEHA_DATABASE_URL")?,
+            optional("NEHA_PG_GATEWAY_ROLE")?,
+            optional("NEHA_PG_RUNTIME_ROLE")?,
+            optional("NEHA_PG_MAX_CONNECTIONS")?,
+        )
+    }
+
+    fn from_raw(
+        url: Option<String>,
+        gateway_role: Option<String>,
+        runtime_role: Option<String>,
+        max_connections: Option<String>,
+    ) -> Result<Self, ConfigError> {
+        let url = url
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ConfigError("NEHA_DATABASE_URL is required for the Gateway".to_owned())
+            })?;
+        let gateway_role = gateway_role
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| DEFAULT_GATEWAY_ROLE.to_owned());
+        let runtime_role = runtime_role
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| DEFAULT_RUNTIME_ROLE.to_owned());
+        let max_connections = max_connections
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(DEFAULT_MAX_CONNECTIONS)
+            .clamp(1, MAX_PG_CONNECTIONS);
+        let config = Self {
+            url,
+            gateway_role,
+            runtime_role,
+            max_connections,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Validates URL presence, Gateway SQL identifier syntax, and role separation.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.url.trim().is_empty() {
+            return Err(ConfigError(
+                "NEHA_DATABASE_URL is required for the Gateway".to_owned(),
+            ));
+        }
+        if !is_simple_sql_identifier(&self.gateway_role) {
+            return Err(ConfigError(
+                "NEHA_PG_GATEWAY_ROLE must be a simple SQL identifier".to_owned(),
+            ));
+        }
+        if self.gateway_role == self.runtime_role {
+            return Err(ConfigError(
+                "NEHA_PG_GATEWAY_ROLE must differ from NEHA_PG_RUNTIME_ROLE".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Returns the pool size bounded to `1..=32`, substituting the default when zero.
+    #[must_use]
+    pub const fn effective_max_connections(&self) -> u32 {
+        if self.max_connections == 0 {
+            DEFAULT_MAX_CONNECTIONS
+        } else if self.max_connections > MAX_PG_CONNECTIONS {
+            MAX_PG_CONNECTIONS
+        } else {
+            self.max_connections
+        }
+    }
+}
+
 /// The validated settings of one Gateway listener.
 #[derive(Clone)]
 pub struct Config {
@@ -45,7 +171,7 @@ pub struct Config {
 impl Config {
     /// Reads and validates the Gateway environment.
     pub fn from_env() -> Result<Self, ConfigError> {
-        let domain = normalize_domain(&required("NEHA_DOMAIN")?);
+        let domain = neha::routing::normalize_domain(&required("NEHA_DOMAIN")?);
         validate_domain(&domain)?;
         let root_upstreams = match optional("NEHA_GATEWAY_ROOT_UPSTREAMS")? {
             Some(value) => value
@@ -109,6 +235,11 @@ impl Config {
             unknown_rate_limit,
             unknown_rate_window,
         })
+    }
+
+    /// Reads and validates both the Gateway listener and PostgreSQL directory environment.
+    pub fn from_env_with_database() -> Result<(Self, GatewayDatabaseConfig), ConfigError> {
+        Ok((Self::from_env()?, GatewayDatabaseConfig::from_env()?))
     }
 }
 
@@ -196,15 +327,7 @@ fn duration_millis_env(
 fn validate_domain(domain: &str) -> Result<(), ConfigError> {
     let valid = !domain.is_empty()
         && domain.len() <= 253
-        && domain.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && label.as_bytes()[0].is_ascii_alphanumeric()
-                && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        });
+        && domain.split('.').all(neha::routing::valid_subdomain_label);
     if !valid {
         return Err(ConfigError(
             "NEHA_DOMAIN must be a bare public host name".to_owned(),
@@ -213,9 +336,15 @@ fn validate_domain(domain: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Normalizes a public host for case-insensitive routing.
-pub(crate) fn normalize_domain(domain: &str) -> String {
-    domain.trim_end_matches('.').to_ascii_lowercase()
+fn is_simple_sql_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if index == 0 {
+                byte.is_ascii_alphabetic() || byte == b'_'
+            } else {
+                byte.is_ascii_alphanumeric() || byte == b'_'
+            }
+        })
 }
 
 fn validate_address(address: &str) -> Result<(), ConfigError> {
@@ -284,9 +413,10 @@ pub fn forwarded_address(value: &str) -> Option<IpAddr> {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_domain;
-    use super::parse_response_header_timeout;
-    use super::validate_upstream;
+    use super::{
+        DEFAULT_GATEWAY_ROLE, DEFAULT_MAX_CONNECTIONS, DEFAULT_RUNTIME_ROLE, GatewayDatabaseConfig,
+        parse_response_header_timeout, validate_upstream,
+    };
 
     #[test]
     fn response_header_timeout_validates_defaults_and_bounds() {
@@ -331,7 +461,65 @@ mod tests {
     }
 
     #[test]
-    fn the_public_domain_is_case_insensitive() {
-        assert_eq!(normalize_domain("Neha.Example."), "neha.example");
+    fn database_config_applies_defaults_clamps_pool_and_validates_roles() {
+        let default = GatewayDatabaseConfig::from_raw(
+            Some("  postgres://neha_gateway@db/neha  ".to_owned()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(default.url, "postgres://neha_gateway@db/neha");
+        assert_eq!(default.gateway_role, DEFAULT_GATEWAY_ROLE);
+        assert_eq!(default.runtime_role, DEFAULT_RUNTIME_ROLE);
+        assert_eq!(default.max_connections, DEFAULT_MAX_CONNECTIONS);
+
+        let clamped = GatewayDatabaseConfig::from_raw(
+            Some("postgres://neha_gateway@db/neha".to_owned()),
+            Some("custom_gw".to_owned()),
+            Some("custom_rt".to_owned()),
+            Some("99".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(clamped.gateway_role, "custom_gw");
+        assert_eq!(clamped.runtime_role, "custom_rt");
+        assert_eq!(clamped.max_connections, 32);
+
+        for fallback in ["0", "abc", ""] {
+            let parsed = GatewayDatabaseConfig::from_raw(
+                Some("postgres://neha_gateway@db/neha".to_owned()),
+                None,
+                None,
+                Some(fallback.to_owned()),
+            )
+            .unwrap();
+            assert_eq!(parsed.max_connections, DEFAULT_MAX_CONNECTIONS);
+        }
+
+        // Missing or blank URL is refused.
+        for missing in [None, Some("   ".to_owned())] {
+            let err = GatewayDatabaseConfig::from_raw(missing, None, None, None).unwrap_err();
+            assert!(err.0.contains("NEHA_DATABASE_URL"), "{err}");
+        }
+        // Invalid SQL identifier is refused.
+        for bad_role in ["1bad", "gw-role", "gw;drop"] {
+            let err = GatewayDatabaseConfig::from_raw(
+                Some("postgres://db/neha".to_owned()),
+                Some(bad_role.to_owned()),
+                None,
+                None,
+            )
+            .unwrap_err();
+            assert!(err.0.contains("NEHA_PG_GATEWAY_ROLE"), "{err}");
+        }
+        // Gateway and runtime roles must differ.
+        let err = GatewayDatabaseConfig::from_raw(
+            Some("postgres://db/neha".to_owned()),
+            Some("neha_runtime".to_owned()),
+            Some("neha_runtime".to_owned()),
+            None,
+        )
+        .unwrap_err();
+        assert!(err.0.contains("NEHA_PG_RUNTIME_ROLE"), "{err}");
     }
 }

@@ -143,12 +143,15 @@ pub enum DeploymentMode {
 impl DeploymentMode {
     /// Reads `NEHA_DEPLOYMENT_MODE`; an unset value keeps the local default.
     pub fn from_env() -> Result<Self, ConfigError> {
-        let Some(value) = std::env::var_os("NEHA_DEPLOYMENT_MODE") else {
+        Self::from_env_lookup(|name| std::env::var_os(name))
+    }
+
+    pub(crate) fn from_env_lookup(
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, ConfigError> {
+        let Some(value) = utf8_env(&mut lookup, "NEHA_DEPLOYMENT_MODE")? else {
             return Ok(Self::default());
         };
-        let value = value
-            .to_str()
-            .ok_or_else(|| ConfigError::Invalid("NEHA_DEPLOYMENT_MODE is not UTF-8".to_owned()))?;
         match value.trim().to_ascii_lowercase().as_str() {
             "local" => Ok(Self::Local),
             "standalone" => Ok(Self::Standalone),
@@ -312,6 +315,19 @@ impl AuthConfig {
     }
 }
 
+fn utf8_env(
+    lookup: &mut impl FnMut(&str) -> Option<std::ffi::OsString>,
+    name: &str,
+) -> Result<Option<String>, ConfigError> {
+    let Some(value) = lookup(name) else {
+        return Ok(None);
+    };
+    value
+        .into_string()
+        .map(Some)
+        .map_err(|_| ConfigError::Invalid(format!("{name} is not UTF-8")))
+}
+
 /// The address one deployment gives its only Space when it hosts one.
 pub const DEFAULT_SPACE_ADDRESS: &str = "default";
 
@@ -342,12 +358,15 @@ pub fn default_space_quota_from_env() -> Result<Option<u32>, ConfigError> {
 
 /// Reads the optional `NEHA_ALLOW_PRIVATE_ENDPOINTS` override.
 pub fn private_endpoints_override_from_env() -> Result<Option<bool>, ConfigError> {
-    let Some(value) = std::env::var_os("NEHA_ALLOW_PRIVATE_ENDPOINTS") else {
+    private_endpoints_override_from_lookup(|name| std::env::var_os(name))
+}
+
+fn private_endpoints_override_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<bool>, ConfigError> {
+    let Some(value) = utf8_env(&mut lookup, "NEHA_ALLOW_PRIVATE_ENDPOINTS")? else {
         return Ok(None);
     };
-    let value = value.to_str().ok_or_else(|| {
-        ConfigError::Invalid("NEHA_ALLOW_PRIVATE_ENDPOINTS is not UTF-8".to_owned())
-    })?;
     match value.trim().to_ascii_lowercase().as_str() {
         "" => Ok(None),
         "1" | "true" => Ok(Some(true)),
@@ -360,13 +379,16 @@ pub fn private_endpoints_override_from_env() -> Result<Option<bool>, ConfigError
 
 /// Reads the optional `NEHA_OUTBOUND_PROXY` URL for tenant outbound HTTP traffic.
 pub fn outbound_proxy_from_env() -> Result<Option<String>, ConfigError> {
-    let Some(value) = std::env::var_os("NEHA_OUTBOUND_PROXY") else {
+    outbound_proxy_from_lookup(|name| std::env::var_os(name))
+}
+
+fn outbound_proxy_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<String>, ConfigError> {
+    let Some(value) = utf8_env(&mut lookup, "NEHA_OUTBOUND_PROXY")? else {
         return Ok(None);
     };
-    let value = value
-        .to_str()
-        .ok_or_else(|| ConfigError::Invalid("NEHA_OUTBOUND_PROXY is not UTF-8".to_owned()))?;
-    parse_outbound_proxy(value)
+    parse_outbound_proxy(&value)
 }
 
 /// Parses one `NEHA_OUTBOUND_PROXY` value.
@@ -397,13 +419,16 @@ pub(crate) fn parse_outbound_proxy(raw: &str) -> Result<Option<String>, ConfigEr
 
 /// Reads the optional `NEHA_OUTBOUND_ALLOWLIST` list of CIDRs, IPs, and hostnames.
 pub fn outbound_allowlist_from_env() -> Result<Vec<OutboundAllowEntry>, ConfigError> {
-    let Some(value) = std::env::var_os("NEHA_OUTBOUND_ALLOWLIST") else {
+    outbound_allowlist_from_lookup(|name| std::env::var_os(name))
+}
+
+fn outbound_allowlist_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<Vec<OutboundAllowEntry>, ConfigError> {
+    let Some(value) = utf8_env(&mut lookup, "NEHA_OUTBOUND_ALLOWLIST")? else {
         return Ok(Vec::new());
     };
-    let value = value
-        .to_str()
-        .ok_or_else(|| ConfigError::Invalid("NEHA_OUTBOUND_ALLOWLIST is not UTF-8".to_owned()))?;
-    parse_outbound_allowlist(value)
+    parse_outbound_allowlist(&value)
 }
 
 /// Parses one comma-separated `NEHA_OUTBOUND_ALLOWLIST` value.
@@ -581,7 +606,422 @@ impl DeploymentPolicy {
 #[must_use]
 #[doc(hidden)]
 pub fn containerized_space() -> bool {
-    std::env::var("NEHA_CONTAINERIZED").is_ok_and(|value| value == "1")
+    containerized_from_lookup(|name| std::env::var_os(name))
+}
+
+fn containerized_from_lookup(mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>) -> bool {
+    lookup("NEHA_CONTAINERIZED")
+        .and_then(|value| value.into_string().ok())
+        .is_some_and(|value| value == "1")
+}
+
+/// The default idle window before a Cluster Space passivates (5 minutes).
+pub const DEFAULT_PASSIVATION_IDLE: Duration = Duration::from_secs(300);
+
+fn passivation_idle_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Duration {
+    lookup("NEHA_PASSIVATION_IDLE_SECONDS")
+        .and_then(|value| value.into_string().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(DEFAULT_PASSIVATION_IDLE)
+}
+
+fn gateway_url_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Option<String> {
+    lookup("NEHA_GATEWAY_URL")
+        .and_then(|value| value.into_string().ok())
+        .map(|value| value.trim().trim_end_matches('/').to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn max_spaces_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<u32>, ConfigError> {
+    let Some(value) = utf8_env(&mut lookup, "NEHA_MAX_SPACES")? else {
+        return Ok(None);
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let parsed = trimmed.parse::<u32>().map_err(|_| {
+        ConfigError::Invalid("NEHA_MAX_SPACES must be a whole number of Spaces".to_owned())
+    })?;
+    Ok((parsed > 0).then_some(parsed))
+}
+
+/// The database backend and PostgreSQL pool parameters resolved once at startup.
+#[derive(Clone, PartialEq, Eq)]
+pub enum DatabasePlan {
+    /// Local per-Space SQLite databases.
+    Sqlite,
+    /// Shared PostgreSQL pools.
+    Postgres {
+        /// The runtime PostgreSQL connection URL (`NEHA_DATABASE_URL`).
+        url: String,
+        /// The optional owner-role PostgreSQL URL for schema setup (`NEHA_PG_INIT_DATABASE_URL`).
+        init_url: Option<String>,
+        /// Optional pool size override (`NEHA_PG_MAX_CONNECTIONS`, at least 2).
+        max_connections: Option<u32>,
+        /// Optional prepared-statement cache capacity (`NEHA_PG_STATEMENT_CACHE`).
+        statement_cache: Option<usize>,
+    },
+}
+
+impl fmt::Debug for DatabasePlan {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Database URLs carry role passwords; redact them from logs and panic output.
+        match self {
+            Self::Sqlite => formatter.write_str("DatabasePlan::Sqlite"),
+            Self::Postgres {
+                init_url,
+                max_connections,
+                statement_cache,
+                ..
+            } => formatter
+                .debug_struct("DatabasePlan::Postgres")
+                .field("url", &"<redacted>")
+                .field("init_url", &init_url.as_ref().map(|_| "<redacted>"))
+                .field("max_connections", max_connections)
+                .field("statement_cache", statement_cache)
+                .finish(),
+        }
+    }
+}
+
+impl DatabasePlan {
+    /// Parses and validates database environment variables once for `deployment`.
+    pub fn from_env(deployment: DeploymentMode) -> Result<Self, ConfigError> {
+        Self::from_env_lookup(deployment, |name| std::env::var_os(name))
+    }
+
+    /// Returns whether this plan selects PostgreSQL.
+    #[must_use]
+    pub fn is_postgres(&self) -> bool {
+        matches!(self, Self::Postgres { .. })
+    }
+
+    pub(crate) fn from_env_lookup(
+        deployment: DeploymentMode,
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, ConfigError> {
+        let database = utf8_env(&mut lookup, "NEHA_DATABASE_URL")?;
+        let url = match database.as_deref().map(str::trim) {
+            None => {
+                if deployment.is_cluster() {
+                    return Err(ConfigError::Invalid(
+                        "a Cluster deployment requires NEHA_DATABASE_URL to name PostgreSQL"
+                            .to_owned(),
+                    ));
+                }
+                return Ok(Self::Sqlite);
+            }
+            Some(value) if value.is_empty() || value.starts_with("sqlite:") => {
+                if deployment.is_cluster() {
+                    return Err(ConfigError::Invalid(
+                        "a Cluster deployment requires PostgreSQL, not SQLite".to_owned(),
+                    ));
+                }
+                return Ok(Self::Sqlite);
+            }
+            Some(value) => {
+                if deployment == DeploymentMode::Local {
+                    return Err(ConfigError::Invalid(
+                        "a Local deployment uses SQLite; PostgreSQL is for Standalone or Cluster"
+                            .to_owned(),
+                    ));
+                }
+                if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
+                    return Err(ConfigError::Invalid(
+                        "NEHA_DATABASE_URL must be a postgres:// or postgresql:// URL".to_owned(),
+                    ));
+                }
+                value.to_owned()
+            }
+        };
+
+        let max_connections = match utf8_env(&mut lookup, "NEHA_PG_MAX_CONNECTIONS")? {
+            Some(value) => {
+                let max = value.trim().parse::<u32>().map_err(|_| {
+                    ConfigError::Invalid(
+                        "NEHA_PG_MAX_CONNECTIONS must be a positive integer".to_owned(),
+                    )
+                })?;
+                if max < 2 {
+                    return Err(ConfigError::Invalid(
+                        "NEHA_PG_MAX_CONNECTIONS must be at least 2".to_owned(),
+                    ));
+                }
+                Some(max)
+            }
+            None => None,
+        };
+
+        let init_url = match utf8_env(&mut lookup, "NEHA_PG_INIT_DATABASE_URL")? {
+            Some(value) => {
+                let value = value.trim();
+                if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
+                    return Err(ConfigError::Invalid(
+                        "NEHA_PG_INIT_DATABASE_URL must be a postgres:// or postgresql:// URL"
+                            .to_owned(),
+                    ));
+                }
+                Some(value.to_owned())
+            }
+            None => None,
+        };
+
+        let statement_cache = match utf8_env(&mut lookup, "NEHA_PG_STATEMENT_CACHE")? {
+            Some(value) => {
+                let capacity = value.trim().parse::<usize>().map_err(|_| {
+                    ConfigError::Invalid(
+                        "NEHA_PG_STATEMENT_CACHE must be a non-negative integer".to_owned(),
+                    )
+                })?;
+                Some(capacity)
+            }
+            None => None,
+        };
+
+        Ok(Self::Postgres {
+            url,
+            init_url,
+            max_connections,
+            statement_cache,
+        })
+    }
+}
+
+/// The Hosted Computer worker subsystem mode resolved once at startup.
+#[derive(Debug, Clone)]
+pub enum WorkerPlan {
+    /// Process-local Hosted Computers (Local or Standalone without a Supervisor).
+    LocalOnly,
+    /// Workers explicitly disabled (`NEHA_WORKERS_DISABLED=true`) or absent on a stateless Host.
+    Disabled,
+    /// Worker containers managed by a configured Supervisor (`NEHA_WORKER_SUPERVISOR_URL`).
+    Supervisor(Box<crate::workers::WorkerConfig>),
+}
+
+impl WorkerPlan {
+    /// Parses and validates Worker environment variables once for `deployment`.
+    ///
+    /// When `space_resources` is false (a stateless Host that never opens
+    /// Spaces), worker environment variables are skipped and [`Self::Disabled`]
+    /// is returned.
+    pub fn from_env(
+        deployment: DeploymentMode,
+        space_resources: bool,
+    ) -> Result<Self, ConfigError> {
+        Self::from_env_lookup(deployment, space_resources, |name| std::env::var_os(name))
+    }
+
+    /// Builds a [`WorkerPlan`] from an optional [`crate::workers::WorkerConfig`]
+    /// and a disabled flag, matching the Space's Hosted Computer backend rules.
+    #[must_use]
+    pub fn from_parts(
+        worker_config: Option<crate::workers::WorkerConfig>,
+        workers_disabled: bool,
+    ) -> Self {
+        if let Some(config) = worker_config {
+            Self::Supervisor(Box::new(config))
+        } else if workers_disabled {
+            Self::Disabled
+        } else {
+            Self::LocalOnly
+        }
+    }
+
+    /// Scopes a Supervisor configuration to one hosted Space; other modes stay unchanged.
+    #[must_use]
+    pub fn for_space(&self, space_id: impl Into<String>, public_host: impl Into<String>) -> Self {
+        match self {
+            Self::LocalOnly => Self::LocalOnly,
+            Self::Disabled => Self::Disabled,
+            Self::Supervisor(config) => Self::Supervisor(Box::new(
+                config
+                    .as_ref()
+                    .clone()
+                    .with_space(space_id)
+                    .with_public_host(public_host),
+            )),
+        }
+    }
+
+    /// Returns whether the Worker subsystem is explicitly disabled.
+    #[must_use]
+    pub fn is_disabled(&self) -> bool {
+        matches!(self, Self::Disabled)
+    }
+
+    /// Returns whether a Supervisor supplies Hosted Computers.
+    #[must_use]
+    pub fn is_supervisor(&self) -> bool {
+        matches!(self, Self::Supervisor(_))
+    }
+
+    /// Returns the Supervisor configuration when [`Self::Supervisor`] is selected.
+    #[must_use]
+    pub fn supervisor(&self) -> Option<&crate::workers::WorkerConfig> {
+        match self {
+            Self::Supervisor(config) => Some(config.as_ref()),
+            Self::LocalOnly | Self::Disabled => None,
+        }
+    }
+
+    /// Consumes this plan and returns the Supervisor configuration when present.
+    #[must_use]
+    pub fn into_supervisor(self) -> Option<crate::workers::WorkerConfig> {
+        match self {
+            Self::Supervisor(config) => Some(*config),
+            Self::LocalOnly | Self::Disabled => None,
+        }
+    }
+
+    pub(crate) fn from_env_lookup(
+        deployment: DeploymentMode,
+        space_resources: bool,
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, ConfigError> {
+        if !space_resources {
+            return Ok(Self::Disabled);
+        }
+        let supervisor = utf8_env(&mut lookup, "NEHA_WORKER_SUPERVISOR_URL")?;
+        let disabled = utf8_env(&mut lookup, "NEHA_WORKERS_DISABLED")?;
+        match parse_workers_values(deployment, supervisor.as_deref(), disabled.as_deref())? {
+            ParsedWorkerMode::LocalOnly => Ok(Self::LocalOnly),
+            ParsedWorkerMode::Disabled => Ok(Self::Disabled),
+            ParsedWorkerMode::Supervisor(url) => Ok(Self::Supervisor(Box::new(
+                crate::workers::WorkerConfig::from_supervisor_url_lookup(url, lookup),
+            ))),
+        }
+    }
+}
+
+/// The immutable deployment configuration parsed and validated once at process startup.
+#[derive(Clone)]
+pub struct DeploymentPlan {
+    /// The deployment topology (`NEHA_DEPLOYMENT_MODE`).
+    pub deployment: DeploymentMode,
+    /// The resolved deployment policy (UX mode, addressing, security, space cap).
+    pub policy: DeploymentPolicy,
+    /// The trusted-proxy and Gateway authentication policy.
+    pub proxy: crate::proxy::ProxyConfig,
+    /// The deployment-wide File store.
+    pub storage: Storage,
+    /// The database backend and PostgreSQL pool parameters.
+    pub database: DatabasePlan,
+    /// The preloaded and verified deployment KEK, if configured (always `None` in Local).
+    pub kek: Option<Arc<dyn kek::KekProvider>>,
+    /// The Hosted Computer worker subsystem mode.
+    pub workers: WorkerPlan,
+    /// Whether this process runs inside the Space container image (`NEHA_CONTAINERIZED=1`).
+    pub containerized: bool,
+    /// How long a Cluster Space stays idle before passivation (`NEHA_PASSIVATION_IDLE_SECONDS`).
+    pub passivation_idle: Duration,
+    /// Optional Gateway base URL for internal wakes (`NEHA_GATEWAY_URL`).
+    pub gateway_url: Option<String>,
+}
+
+impl fmt::Debug for DeploymentPlan {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DeploymentPlan")
+            .field("deployment", &self.deployment)
+            .field("policy", &self.policy)
+            .field("proxy", &self.proxy)
+            .field("storage", &self.storage)
+            .field("database", &self.database)
+            .field("kek", &self.kek.as_ref().map(|_| "<configured>"))
+            .field("workers", &self.workers)
+            .field("containerized", &self.containerized)
+            .field("passivation_idle", &self.passivation_idle)
+            .field("gateway_url", &self.gateway_url)
+            .finish()
+    }
+}
+
+impl DeploymentPlan {
+    /// Parses and validates all shared deployment environment variables once.
+    pub fn from_env(
+        storage: Storage,
+        multi_space: bool,
+        domain: Option<&str>,
+        space_resources: bool,
+    ) -> Result<Self, ConfigError> {
+        Self::from_env_lookup(storage, multi_space, domain, space_resources, |name| {
+            std::env::var_os(name)
+        })
+    }
+
+    /// Resolves deployment storage from `root` and parses all shared deployment
+    /// environment variables once.
+    pub fn from_root_env(
+        root: &Path,
+        multi_space: bool,
+        domain: Option<&str>,
+        space_resources: bool,
+    ) -> Result<Self, ConfigError> {
+        let storage = deployment_storage(root)?;
+        Self::from_env(storage, multi_space, domain, space_resources)
+    }
+
+    pub(crate) fn from_env_lookup(
+        storage: Storage,
+        multi_space: bool,
+        domain: Option<&str>,
+        space_resources: bool,
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, ConfigError> {
+        let deployment = DeploymentMode::from_env_lookup(&mut lookup)?;
+        let containerized = containerized_from_lookup(&mut lookup);
+        let StartupResources {
+            database,
+            kek,
+            workers,
+        } = validate_startup_config_with_lookup(
+            deployment,
+            Some(&storage),
+            space_resources,
+            &mut lookup,
+        )?;
+        let proxy = crate::proxy::ProxyConfig::from_env_lookup(deployment, &mut lookup)
+            .map_err(ConfigError::Invalid)?;
+        let max_spaces = max_spaces_from_lookup(&mut lookup)?;
+        let private_endpoints_override = private_endpoints_override_from_lookup(&mut lookup)?;
+        let outbound_proxy = outbound_proxy_from_lookup(&mut lookup)?;
+        let outbound_allowlist = outbound_allowlist_from_lookup(&mut lookup)?;
+        let policy = DeploymentPolicy::resolve(
+            deployment,
+            multi_space,
+            domain,
+            workers.is_supervisor(),
+            containerized,
+            max_spaces,
+        )?
+        .with_outbound_allowlist(outbound_allowlist)
+        .with_private_endpoints(private_endpoints_override)
+        .with_outbound_proxy(outbound_proxy);
+        let passivation_idle = passivation_idle_from_lookup(&mut lookup);
+        let gateway_url = gateway_url_from_lookup(&mut lookup);
+
+        Ok(Self {
+            deployment,
+            policy,
+            proxy,
+            storage,
+            database,
+            kek,
+            workers,
+            containerized,
+            passivation_idle,
+            gateway_url,
+        })
+    }
 }
 
 /// Credential directories outside the Space home that a `stdio` sandbox must
@@ -656,103 +1096,56 @@ pub fn validate_startup_config_with_resources(
     storage: Option<&Storage>,
     space_resources: bool,
 ) -> Result<(), ConfigError> {
-    let database = std::env::var("NEHA_DATABASE_URL").ok();
-    let database = database.as_deref().map(str::trim);
-    let postgres = match database {
-        None => {
-            if deployment.is_cluster() {
-                return Err(ConfigError::Invalid(
-                    "a Cluster deployment requires NEHA_DATABASE_URL to name PostgreSQL".to_owned(),
-                ));
-            }
-            false
-        }
-        Some(value) if value.is_empty() || value.starts_with("sqlite:") => {
-            if deployment.is_cluster() {
-                return Err(ConfigError::Invalid(
-                    "a Cluster deployment requires PostgreSQL, not SQLite".to_owned(),
-                ));
-            }
-            false
-        }
-        Some(value) => {
-            if deployment == DeploymentMode::Local {
-                return Err(ConfigError::Invalid(
-                    "a Local deployment uses SQLite; PostgreSQL is for Standalone or Cluster"
-                        .to_owned(),
-                ));
-            }
-            if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
-                return Err(ConfigError::Invalid(
-                    "NEHA_DATABASE_URL must be a postgres:// or postgresql:// URL".to_owned(),
-                ));
-            }
-            true
-        }
-    };
-    if postgres {
-        if let Ok(value) = std::env::var("NEHA_PG_MAX_CONNECTIONS") {
-            let max = value.trim().parse::<u32>().map_err(|_| {
-                ConfigError::Invalid(
-                    "NEHA_PG_MAX_CONNECTIONS must be a positive integer".to_owned(),
-                )
-            })?;
-            if max < 2 {
-                return Err(ConfigError::Invalid(
-                    "NEHA_PG_MAX_CONNECTIONS must be at least 2".to_owned(),
-                ));
-            }
-        }
-        if let Ok(value) = std::env::var("NEHA_PG_INIT_DATABASE_URL") {
-            let value = value.trim();
-            if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
-                return Err(ConfigError::Invalid(
-                    "NEHA_PG_INIT_DATABASE_URL must be a postgres:// or postgresql:// URL"
-                        .to_owned(),
-                ));
-            }
-        }
-    }
-    match deployment {
-        DeploymentMode::Local => {
-            if space_resources {
-                validate_workers_values(
-                    deployment,
-                    std::env::var("NEHA_WORKER_SUPERVISOR_URL").ok().as_deref(),
-                    std::env::var("NEHA_WORKERS_DISABLED").ok().as_deref(),
-                )?;
-            }
-        }
-        DeploymentMode::Standalone => {
-            validate_kek(deployment)?;
-            if space_resources {
-                validate_workers_values(
-                    deployment,
-                    std::env::var("NEHA_WORKER_SUPERVISOR_URL").ok().as_deref(),
-                    std::env::var("NEHA_WORKERS_DISABLED").ok().as_deref(),
-                )?;
-            }
-        }
-        DeploymentMode::Cluster => {
-            if space_resources {
-                validate_cluster_storage(storage)?;
-                validate_workers_values(
-                    deployment,
-                    std::env::var("NEHA_WORKER_SUPERVISOR_URL").ok().as_deref(),
-                    std::env::var("NEHA_WORKERS_DISABLED").ok().as_deref(),
-                )?;
-            }
-        }
-    }
-    Ok(())
+    parse_startup_config_with_resources(deployment, storage, space_resources).map(|_| ())
 }
 
-/// Validates Worker settings, requiring an explicit mode only in Cluster.
-fn validate_workers_values(
+pub(crate) struct StartupResources {
+    pub(crate) database: DatabasePlan,
+    pub(crate) kek: Option<Arc<dyn kek::KekProvider>>,
+    pub(crate) workers: WorkerPlan,
+}
+
+pub(crate) fn parse_startup_config_with_resources(
+    deployment: DeploymentMode,
+    storage: Option<&Storage>,
+    space_resources: bool,
+) -> Result<StartupResources, ConfigError> {
+    validate_startup_config_with_lookup(deployment, storage, space_resources, |name| {
+        std::env::var_os(name)
+    })
+}
+
+fn validate_startup_config_with_lookup(
+    deployment: DeploymentMode,
+    storage: Option<&Storage>,
+    space_resources: bool,
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<StartupResources, ConfigError> {
+    let database = DatabasePlan::from_env_lookup(deployment, &mut lookup)?;
+    if deployment.is_cluster() && space_resources {
+        validate_cluster_storage_only(storage)?;
+    }
+    let kek = load_kek_with_lookup(deployment, space_resources, &mut lookup)?;
+    let workers = WorkerPlan::from_env_lookup(deployment, space_resources, &mut lookup)?;
+    Ok(StartupResources {
+        database,
+        kek,
+        workers,
+    })
+}
+
+enum ParsedWorkerMode {
+    LocalOnly,
+    Disabled,
+    Supervisor(String),
+}
+
+/// Parses and validates Worker settings, requiring an explicit mode only in Cluster.
+fn parse_workers_values(
     deployment: DeploymentMode,
     supervisor: Option<&str>,
     disabled_value: Option<&str>,
-) -> Result<(), ConfigError> {
+) -> Result<ParsedWorkerMode, ConfigError> {
     let supervisor = supervisor.map(str::trim).filter(|value| !value.is_empty());
     let disabled = match disabled_value.map(str::trim) {
         Some(value) if value.eq_ignore_ascii_case("true") => true,
@@ -787,44 +1180,88 @@ fn validate_workers_values(
                 "NEHA_WORKER_SUPERVISOR_URL must be an http or https URL".to_owned(),
             ));
         }
+        return Ok(ParsedWorkerMode::Supervisor(
+            supervisor.trim_end_matches('/').to_owned(),
+        ));
+    }
+    if disabled {
+        Ok(ParsedWorkerMode::Disabled)
+    } else {
+        Ok(ParsedWorkerMode::LocalOnly)
+    }
+}
+
+#[cfg(test)]
+fn validate_workers_values(
+    deployment: DeploymentMode,
+    supervisor: Option<&str>,
+    disabled_value: Option<&str>,
+) -> Result<(), ConfigError> {
+    parse_workers_values(deployment, supervisor, disabled_value).map(|_| ())
+}
+
+fn validate_cluster_storage_only(storage: Option<&Storage>) -> Result<(), ConfigError> {
+    if !matches!(storage, Some(Storage::S3(_))) {
+        return Err(ConfigError::Invalid(
+            "a Cluster deployment requires an S3 File store".to_owned(),
+        ));
     }
     Ok(())
 }
 
 /// Validates Cluster storage and key-encryption prerequisites before startup.
 pub fn validate_cluster_storage(storage: Option<&Storage>) -> Result<(), ConfigError> {
-    if !matches!(storage, Some(Storage::S3(_))) {
-        return Err(ConfigError::Invalid(
-            "a Cluster deployment requires an S3 File store".to_owned(),
-        ));
-    }
-    validate_kek(DeploymentMode::Cluster)
+    validate_cluster_storage_only(storage)?;
+    load_and_verify_kek(DeploymentMode::Cluster, |name| std::env::var_os(name)).map(|_| ())
 }
 
-/// Validates a configured KEK before a listener or database opens.
-fn validate_kek(deployment: DeploymentMode) -> Result<(), ConfigError> {
-    match kek::from_env() {
+/// Loads and verifies a configured KEK once according to topology and role.
+fn load_kek_with_lookup(
+    deployment: DeploymentMode,
+    space_resources: bool,
+    lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<Arc<dyn kek::KekProvider>>, ConfigError> {
+    match deployment {
+        DeploymentMode::Local => Ok(None),
+        DeploymentMode::Standalone => load_and_verify_kek(deployment, lookup),
+        DeploymentMode::Cluster => {
+            if space_resources {
+                load_and_verify_kek(deployment, lookup)
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Loads and verifies a configured KEK before a listener or database opens.
+fn load_and_verify_kek(
+    deployment: DeploymentMode,
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<Arc<dyn kek::KekProvider>>, ConfigError> {
+    let allow_sqlite_cluster = sqlite_cluster_test_hatch(&mut lookup);
+    match kek::from_env_lookup(lookup) {
         Ok(Some(provider)) => {
             provider
                 .load()
                 .map_err(|error| ConfigError::Invalid(error.to_string()))?;
+            Ok(Some(provider))
         }
-        Ok(None) if deployment.is_cluster() && !sqlite_cluster_test_hatch() => {
-            return Err(ConfigError::Invalid(
-                "a Cluster deployment requires NEHA_KEK or NEHA_KEK_FILE".to_owned(),
-            ));
-        }
-        Ok(None) => {}
-        Err(error) => return Err(ConfigError::Invalid(error.to_string())),
+        Ok(None) if deployment.is_cluster() && !allow_sqlite_cluster => Err(ConfigError::Invalid(
+            "a Cluster deployment requires NEHA_KEK or NEHA_KEK_FILE".to_owned(),
+        )),
+        Ok(None) => Ok(None),
+        Err(error) => Err(ConfigError::Invalid(error.to_string())),
     }
-    Ok(())
 }
 
 /// Lets in-process Cluster policy tests keep using their SQLite fixture. A
 /// production build does not compile this hatch.
-fn sqlite_cluster_test_hatch() -> bool {
+fn sqlite_cluster_test_hatch(lookup: &mut impl FnMut(&str) -> Option<std::ffi::OsString>) -> bool {
     cfg!(any(test, feature = "test-support"))
-        && std::env::var("NEHA_TEST_ALLOW_SQLITE_CLUSTER").is_ok_and(|value| value == "1")
+        && lookup("NEHA_TEST_ALLOW_SQLITE_CLUSTER")
+            .and_then(|value| value.into_string().ok())
+            .is_some_and(|value| value == "1")
 }
 
 /// The package sources and indexes a Space may read.

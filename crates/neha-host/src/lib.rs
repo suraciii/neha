@@ -52,7 +52,10 @@ pub use control_plane::routes::{
     SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use control_plane::security::HostLogin;
-pub use runtime::{DeploymentRuntime, DrainPolicy, Hosting, RunningHosting, local_domain};
+pub use runtime::{
+    DeploymentRuntime, DrainPolicy, Hosting, RunningHosting, local_domain,
+    validate_cluster_single_origin_origin,
+};
 pub use store::{
     DATABASE_FILE as HOST_DATABASE_FILE, DEFAULT_SPACE_INVITATION_MAX_USES, DeviceApproval,
     DeviceLoginPreview, DeviceLoginStart, DeviceLoginState, HostAccount, HostDeploymentConfig,

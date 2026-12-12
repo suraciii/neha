@@ -63,7 +63,7 @@ impl SessionAuthority for DeploymentRuntime {
                 {
                     return Ok(None);
                 }
-                if self.cp.proxy.deployment().is_cluster() {
+                if self.placement.is_cluster() {
                     self.ensure_cluster_identity(space.id, account.id, &account.display_name)
                         .await
                         .map_err(|error| error.to_string())?;
@@ -130,7 +130,7 @@ impl SessionAuthority for DeploymentRuntime {
             else {
                 return Ok(None);
             };
-            if self.cp.proxy.deployment().is_cluster() {
+            if self.placement.is_cluster() {
                 self.ensure_cluster_identity(space.id, account.id, &account.display_name)
                     .await
                     .map_err(|error| error.to_string())?;
@@ -216,7 +216,7 @@ impl SessionAuthority for DeploymentRuntime {
             else {
                 return Ok(None);
             };
-            if self.cp.proxy.deployment().is_cluster() {
+            if self.placement.is_cluster() {
                 self.ensure_cluster_identity(space.id, account.id, &account.display_name)
                     .await
                     .map_err(|error| error.to_string())?;
@@ -614,17 +614,17 @@ impl SpaceControl for RuntimeSeam {
         address: &'a str,
     ) -> seam::BoxFuture<'a, Result<(), HostingError>> {
         Box::pin(async move {
-            self.upgrade()?
-                .space(address)
-                .await
-                .map(|_| ())
-                .map_err(|status| {
-                    if status == StatusCode::NOT_FOUND {
-                        HostingError::NotFound("no such Space")
-                    } else {
-                        HostingError::Unavailable("the Space could not be opened".to_owned())
-                    }
-                })
+            let runtime = self.upgrade()?;
+            if runtime.placement.is_cluster() {
+                return Ok(());
+            }
+            runtime.space(address).await.map(|_| ()).map_err(|status| {
+                if status == StatusCode::NOT_FOUND {
+                    HostingError::NotFound("no such Space")
+                } else {
+                    HostingError::Unavailable("the Space could not be opened".to_owned())
+                }
+            })
         })
     }
 
@@ -676,5 +676,13 @@ impl SpaceControl for RuntimeSeam {
         if let Some(runtime) = self.0.upgrade() {
             runtime.clear_directory_sync_pending(space_id);
         }
+    }
+
+    fn notify_compute_policy_changed<'a>(&'a self, space_ids: &'a [Id]) -> seam::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(runtime) = self.0.upgrade() {
+                runtime.notify_compute_policy_changed(space_ids).await;
+            }
+        })
     }
 }

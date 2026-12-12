@@ -104,12 +104,18 @@ impl ControlPlane {
         }
         config.updated_at = Timestamp::now().as_microseconds();
         self.store.set_deployment_config(&config).await?;
-        if compute_policy_changed {
+        if compute_policy_changed && let Ok(control) = self.space_control() {
             // A price or pause change alters admission for every running Space,
-            // so wake each worker manager instead of waiting for its next slice.
-            for space in self.store.all_space_rows().await? {
-                neha_space::workers::notify_demand_for_space(space.id);
-            }
+            // so wake each live worker manager instead of waiting for its next slice.
+            let space_ids: Vec<Id> = self
+                .store
+                .all_space_rows()
+                .await?
+                .into_iter()
+                .filter(|space| space.deleted_at.is_none() && space.status != "deleted")
+                .map(|space| space.id)
+                .collect();
+            control.notify_compute_policy_changed(&space_ids).await;
         }
         // Answer with the effective policy, including an environment default.
         Ok(self.store.deployment_config().await?)
@@ -297,7 +303,9 @@ impl ControlPlane {
             .grant_space_credit(space_id, amount_micro_usd, note, operator.id)
             .await?;
         // A granted balance can immediately re-admit a paused Worker.
-        neha_space::workers::notify_demand_for_space(space_id);
+        if let Ok(control) = self.space_control() {
+            control.notify_compute_policy_changed(&[space_id]).await;
+        }
         Ok(record)
     }
 
@@ -323,7 +331,9 @@ impl ControlPlane {
             .revoke_space_credit(space_id, amount_micro_usd, note, operator.id)
             .await?;
         // A revoked balance can exhaust the Space mid-slice.
-        neha_space::workers::notify_demand_for_space(space_id);
+        if let Ok(control) = self.space_control() {
+            control.notify_compute_policy_changed(&[space_id]).await;
+        }
         Ok(record)
     }
 
@@ -346,7 +356,9 @@ impl ControlPlane {
             .set_space_credit_suspended(space_id, suspended)
             .await?;
         // Suspending stops and resuming re-admits without waiting for the next slice.
-        neha_space::workers::notify_demand_for_space(space_id);
+        if let Ok(control) = self.space_control() {
+            control.notify_compute_policy_changed(&[space_id]).await;
+        }
         Ok(record)
     }
 

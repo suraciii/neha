@@ -230,7 +230,7 @@ impl Hosting {
     pub(super) async fn record_invitation_changed(&self, space_id: Id, caller: Id, command: &str) {
         let Some(runtime) = self.spaces.lock().await.get(&space_id).cloned() else {
             self.mark_invitation_refresh(space_id);
-            if self.cp.proxy.deployment().is_cluster() {
+            if self.placement.is_cluster() {
                 // The state is already committed. A remote Owner receives a
                 // secret-free refresh through the same retryable control path
                 // as Session and Membership notifications.
