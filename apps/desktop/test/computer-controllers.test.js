@@ -591,8 +591,8 @@ test("a pairing for another Space is not treated as this Local Space's", async (
   assert.equal(controllerState(main, "local", "daemon"), undefined);
   assert.equal(
     vm.runInContext("__ticketUrl", main.context),
-    "http://127.0.0.1:7337",
-    "the ticket request uses the Node-resolvable loopback listener",
+    origin,
+    "the ticket request uses the canonical origin so sendSpaceRequest preserves its Host header",
   );
 });
 

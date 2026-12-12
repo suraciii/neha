@@ -276,7 +276,16 @@ if (args[0] === "serve") {
     }),
   );
 
+  let canonicalHost = "";
+  let canonicalOrigin = "";
   const server = http.createServer((request, response) => {
+    // Match the unified Host router (`dispatch.rs`): any loopback request that
+    // does not carry the Space's canonical `*.localhost` Host receives 307.
+    if (request.headers.host !== canonicalHost) {
+      response.writeHead(307, { location: `${canonicalOrigin}${request.url}` });
+      response.end();
+      return;
+    }
     if (request.method === "POST" && request.url === "/api/computer/ticket") {
       assert.equal(request.headers.authorization, "Bearer session-cookie");
       response.writeHead(200, { "content-type": "application/json" });
@@ -290,6 +299,8 @@ if (args[0] === "serve") {
   const port = server.address().port;
   const loopback = `http://127.0.0.1:${port}`;
   const canonical = `http://neha-abc.localhost:${port}`;
+  canonicalOrigin = canonical;
+  canonicalHost = new URL(canonical).host;
 
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
