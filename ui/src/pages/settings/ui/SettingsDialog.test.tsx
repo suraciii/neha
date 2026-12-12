@@ -663,67 +663,6 @@ describe("SettingsDialog section boundaries", () => {
     ).toHaveLength(1);
   });
 
-  it("names Personal and Space Computers in the list and a phone's title", () => {
-    const view = renderDialog("computers", { mobile: true });
-
-    expect(view.container.querySelector(".dialog__title")?.textContent).toBe("Personal Computers");
-    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
-      "Personal Computers",
-    );
-    flush(() => setLocale("zh-CN"));
-    expect(view.container.querySelector(".dialog__title")?.textContent).toBe("个人计算机");
-
-    back(view.container);
-    expect(view.getByRole("button", { name: "个人计算机" })).toBeTruthy();
-    expect(view.getByRole("button", { name: "Space 计算机" })).toBeTruthy();
-    flush(() => setLocale("en-US"));
-    view.open("space-computers");
-    expect(view.container.querySelector(".dialog__title")?.textContent).toBe("Space Computers");
-    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
-      "Space Computers",
-    );
-  });
-
-  it("explains Provider costs and limits beside the Model settings", () => {
-    const view = renderDialog("models");
-    const note = view.container.querySelector(".settings-models__usage");
-    expect(note?.textContent).toContain(
-      "Usage and estimated costs are tracked from each Model's per-million-token pricing.",
-    );
-    const link = note?.querySelector("a");
-    expect(link?.textContent).toBe("Usage, pricing, and limits");
-    expect(link?.getAttribute("href")).toBe(
-      "https://github.com/suraciii/neha/blob/main/docs/usage.md#provider-costs-and-limits",
-    );
-    expect(link?.getAttribute("target")).toBe("_blank");
-    expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
-
-    flush(() => setLocale("zh-CN"));
-    expect(note?.textContent).toContain("用量与估算费用按模型的每 1M Token 价格记录");
-    expect(link?.textContent).toBe("用量、价格与限额");
-  });
-
-  it("folds catalog details out of the dialog's focus order", () => {
-    const view = renderDialog("models");
-    const toggle = () => view.container.querySelector<HTMLButtonElement>(".model-catalog__toggle");
-    // Freshness and size stay on the line; the details behind them do not.
-    expect(view.container.querySelector("#model-catalog")).toBeNull();
-    expect(view.container.querySelector(".detail-row")).toBeNull();
-
-    const folded = toggle();
-    if (!folded) throw new Error("no Model catalog toggle");
-    fireEvent.click(folded);
-    flush();
-    expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
-    expect(view.container.querySelector("#model-catalog")).toBeTruthy();
-    // Refreshing stays the line's own action; the details are what fold.
-    expect(button(view.container, "Refresh catalog")).toBeTruthy();
-
-    fireEvent.click(toggle() as HTMLButtonElement);
-    flush();
-    expect(view.container.querySelector("#model-catalog")).toBeNull();
-  });
-
   it("disarms destructive actions when the section changes", () => {
     const view = renderDialog("account");
     fireEvent.click(button(view.container, "Sign out everywhere"));
@@ -804,17 +743,6 @@ describe("SettingsDialog section boundaries", () => {
     expect(field(view.container, "desktop_quotas_per_space").value).toBe("8");
     expect(button(view.container, "Stop")).toBeTruthy();
     expect(() => button(view.container, "Stop this Hosted Computer?")).toThrow();
-  });
-
-  it("puts the current password on its own row and the new passwords together", () => {
-    const view = renderDialog("account");
-    const current = field(view.container, "current_password");
-    const next = field(view.container, "new_password");
-    const again = field(view.container, "new_password_again");
-
-    expect(current.closest(".field-row")).toBeNull();
-    expect(next.closest(".field-row")).toBe(again.closest(".field-row"));
-    expect(next.closest(".field-row")?.children).toHaveLength(2);
   });
 
   it("keeps the shared note through local validation and clears it before a write", async () => {

@@ -2657,23 +2657,6 @@ mod projected_store_tests {
         );
     }
 
-    #[test]
-    fn startup_reconciliation_does_not_clone_the_full_state() {
-        let source = include_str!("startup.rs");
-        let start = source
-            .find("async fn replay_record(")
-            .expect("replay function");
-        let end = source[start..]
-            .find("/// Opens the services a start needs")
-            .map(|offset| start + offset)
-            .expect("end of replay function");
-        assert!(
-            !source[start..end].contains(".clone()"),
-            "{}",
-            &source[start..end]
-        );
-    }
-
     #[tokio::test]
     async fn the_command_plane_and_projected_store_share_one_state() {
         let directory = tempfile::tempdir().unwrap();

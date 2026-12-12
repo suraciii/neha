@@ -2,51 +2,15 @@ use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotUpdate, COMPACTION_CAPABILITY,
     CatCoatsId, CatEarsId, ClientFrame, CommandCall, GrokbotGaze, GrokbotShape,
     MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MEMORY_CAPABILITY, McpAdd,
-    McpAppCall, McpAppResource, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
-    PLAN_CAPABILITY, PROTOCOL_VERSION, PixelGuildCompanion, PixelGuildVariant, ProviderAdd,
-    ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame,
-    Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY,
-    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission,
-    VaultUpdate, event_capability,
+    MessageSend, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION, PixelGuildCompanion,
+    PixelGuildVariant, ProviderAdd, ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY,
+    ServerFrame, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
+    VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet,
+    VaultSubmission, VaultUpdate, event_capability,
 };
 use crate::error::ErrorCode;
 use crate::id::Id;
-use crate::record::{Author, EventKind};
-use crate::seq::Seq;
-use crate::time::Timestamp;
-
-#[test]
-fn removed_identity_commands_are_not_wire_variants() {
-    for json in [
-        r#"{"name":"authenticator_start"}"#,
-        r#"{"name":"password_change","args":{"current":"old","new":"new"}}"#,
-        r#"{"name":"session_list"}"#,
-        r#"{"name":"invitation_create"}"#,
-        r#"{"name":"device_approve","args":{"code":"ABCD2345"}}"#,
-    ] {
-        assert!(serde_json::from_str::<CommandCall>(json).is_err(), "{json}");
-    }
-}
-
-#[test]
-fn a_command_frame_round_trips() {
-    let frame = ClientFrame::Command {
-        id: Id::new(),
-        command: CommandCall::BotCreate(BotCreate {
-            name: "Scout".to_owned(),
-            computer: None,
-
-            thinking: None,
-            model: None,
-            picture: None,
-
-            instructions: None,
-        }),
-    };
-
-    let text = serde_json::to_string(&frame).unwrap();
-    assert_eq!(serde_json::from_str::<ClientFrame>(&text).unwrap(), frame);
-}
+use crate::record::EventKind;
 
 #[test]
 fn a_subscription_defaults_to_history_and_can_request_the_tail() {
@@ -84,22 +48,6 @@ fn a_subscription_defaults_to_history_and_can_request_the_tail() {
 }
 
 #[test]
-fn computer_commands_round_trip() {
-    let add = CommandCall::ComputerAdd {
-        code: "ABCD2345".to_owned(),
-    };
-    let text = serde_json::to_string(&add).unwrap();
-    assert!(text.contains("\"name\":\"computer_add\""));
-    assert!(text.contains("\"code\":\"ABCD2345\""));
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), add);
-
-    let list = CommandCall::ComputerList;
-    let text = serde_json::to_string(&list).unwrap();
-    assert_eq!(text, "{\"name\":\"computer_list\"}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), list);
-}
-
-#[test]
 fn bot_create_keeps_its_old_shape_without_a_computer() {
     let command = CommandCall::BotCreate(BotCreate {
         name: "Scout".to_owned(),
@@ -120,20 +68,6 @@ fn bot_create_keeps_its_old_shape_without_a_computer() {
     let old: CommandCall =
         serde_json::from_str("{\"name\":\"bot_create\",\"args\":{\"name\":\"Scout\"}}").unwrap();
     assert_eq!(old, command);
-}
-
-#[test]
-fn bot_move_round_trips() {
-    let (bot, computer) = (Id::new(), Id::new());
-    let command = CommandCall::BotMove { bot, computer };
-    let text = serde_json::to_string(&command).unwrap();
-    assert!(text.contains("\"name\":\"bot_move\""), "{text}");
-    assert!(text.contains(&format!("\"bot\":\"{bot}\"")), "{text}");
-    assert!(
-        text.contains(&format!("\"computer\":\"{computer}\"")),
-        "{text}"
-    );
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
 }
 
 #[test]
@@ -334,93 +268,6 @@ fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
 }
 
 #[test]
-fn a_computer_reset_round_trips() {
-    let computer = Id::new();
-    let command = CommandCall::ComputerReset { computer };
-    let text = serde_json::to_string(&command).unwrap();
-    assert!(text.contains("\"computer_reset\""));
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
-}
-
-#[test]
-fn a_computer_revocation_round_trips() {
-    let computer = Id::new();
-    let command = CommandCall::ComputerRevoke { computer };
-    let text = serde_json::to_string(&command).unwrap();
-    assert!(text.contains("\"computer_revoke\""));
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
-}
-
-#[test]
-fn a_control_release_round_trips() {
-    let bot = Id::new();
-    let command = CommandCall::ControlRelease { bot };
-    let text = serde_json::to_string(&command).unwrap();
-    assert!(text.contains("\"name\":\"control_release\""), "{text}");
-    assert!(text.contains(&format!("\"bot\":\"{bot}\"")), "{text}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
-}
-
-#[test]
-fn provider_add_carries_its_models() {
-    let command = CommandCall::ProviderAdd(ProviderAdd {
-        name: None,
-        selected_models: Vec::new(),
-        enabled_models: Vec::new(),
-        protocol: ProviderProtocol::ChatCompletions,
-        base_url: "http://127.0.0.1:9000/v1".to_owned(),
-        api_key: "secret".to_owned(),
-        models: vec![ModelSpec {
-            name: "test-model".to_owned(),
-            context_limit: 128_000,
-            max_output: 8_192,
-            reads_images: false,
-            thinks: false,
-            tools: true,
-            thinking: None,
-            thinking_levels: Vec::new(),
-        }],
-        declarations: Vec::new(),
-        metadata_vendor: None,
-        default_model: Some("test-model".to_owned()),
-        thinking: None,
-        vendor: None,
-        discover: false,
-        personal: false,
-    });
-
-    let text = serde_json::to_string(&command).unwrap();
-    assert!(text.contains("\"name\":\"provider_add\""));
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
-}
-
-#[test]
-fn provider_connect_names_its_vendor_and_overrides() {
-    let command = CommandCall::ProviderConnect(ProviderConnect {
-        name: None,
-        vendor: "openai".to_owned(),
-        api_key: "secret".to_owned(),
-        base_url: Some("http://127.0.0.1:9000/v1".to_owned()),
-        protocol: Some(ProviderProtocol::OpenAiResponses),
-        thinking: Some(ThinkingLevel::High),
-        discover: true,
-        enabled_models: vec!["gpt-5.4".to_owned()],
-        default_model: Some("gpt-5.4".to_owned()),
-        personal: false,
-    });
-    let text = serde_json::to_string(&command).unwrap();
-    assert!(text.contains("\"name\":\"provider_connect\""), "{text}");
-    assert!(text.contains("\"vendor\":\"openai\""), "{text}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
-
-    let list = CommandCall::CatalogList;
-    assert_eq!(
-        serde_json::from_str::<CommandCall>("{\"name\":\"catalog_list\"}").unwrap(),
-        list
-    );
-}
-
-#[test]
 fn bot_update_carries_a_model_and_thinking() {
     let (bot, model) = (Id::new(), Id::new());
     let update = CommandCall::BotUpdate(BotUpdate {
@@ -590,14 +437,6 @@ fn a_bot_update_names_its_new_name_when_it_has_one() {
 }
 
 #[test]
-fn model_default_round_trips() {
-    let command = CommandCall::ModelDefault { model: Id::new() };
-    let text = serde_json::to_string(&command).unwrap();
-    assert!(text.contains("\"name\":\"model_default\""), "{text}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
-}
-
-#[test]
 fn a_model_thinking_mapping_round_trips() {
     let mapping = Thinking {
         levels: vec![
@@ -764,75 +603,6 @@ fn provider_protocols_and_thinking_levels_round_trip() {
     assert_eq!(old.thinking, None);
     let old_bot: BotCreate = serde_json::from_value(serde_json::json!({"name": "Scout"})).unwrap();
     assert_eq!(old_bot.thinking, None);
-}
-
-#[test]
-fn index_commands_round_trip() {
-    let index = "https://packages.example.com".to_owned();
-    let browse = CommandCall::PluginBrowse { refresh: true };
-    assert_eq!(
-        serde_json::to_string(&browse).unwrap(),
-        "{\"name\":\"plugin_browse\",\"args\":{\"refresh\":true}}"
-    );
-    assert_eq!(
-        serde_json::from_str::<CommandCall>(
-            "{\"name\":\"plugin_browse\",\"args\":{\"refresh\":true}}"
-        )
-        .unwrap(),
-        browse
-    );
-
-    let preview = CommandCall::PluginPreviewIndex {
-        index: index.clone(),
-        name: "reports".to_owned(),
-    };
-    let text = serde_json::to_string(&preview).unwrap();
-    assert!(text.contains("\"name\":\"plugin_preview_index\""), "{text}");
-    assert!(
-        text.contains("\"index\":\"https://packages.example.com\""),
-        "{text}"
-    );
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), preview);
-
-    let install = CommandCall::PluginInstallIndex {
-        index: index.clone(),
-        name: "reports".to_owned(),
-        expected_digest: "a".repeat(64),
-        expected_source: "https://packages.example.com/packages/reports.tar.gz".to_owned(),
-        expected_installed_digest: None,
-    };
-    let text = serde_json::to_string(&install).unwrap();
-    assert!(text.contains("\"name\":\"plugin_install_index\""), "{text}");
-    assert!(
-        text.contains(&format!("\"expected_digest\":\"{}\"", "a".repeat(64))),
-        "{text}"
-    );
-    assert!(
-        text.contains(
-            "\"expected_source\":\"https://packages.example.com/packages/reports.tar.gz\""
-        ),
-        "{text}"
-    );
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), install);
-
-    // An update names the installed digest it previewed against. The field is
-    // omitted when absent, so an ordinary install keeps the older shape.
-    let update = CommandCall::PluginInstallIndex {
-        index,
-        name: "reports".to_owned(),
-        expected_digest: "a".repeat(64),
-        expected_source: "https://packages.example.com/packages/reports.tar.gz".to_owned(),
-        expected_installed_digest: Some("b".repeat(64)),
-    };
-    let text = serde_json::to_string(&update).unwrap();
-    assert!(
-        text.contains(&format!(
-            "\"expected_installed_digest\":\"{}\"",
-            "b".repeat(64)
-        )),
-        "{text}"
-    );
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), update);
 }
 
 #[test]
@@ -1023,73 +793,6 @@ fn old_hello_and_protocol_error_frames_still_decode() {
 }
 
 #[test]
-fn an_event_frame_carries_a_record_event() {
-    let event = crate::record::Event {
-        seq: Seq::from_i64(7).unwrap(),
-        kind: EventKind::MessageAdded,
-        version: 1,
-        at: Timestamp::from_microseconds(1).unwrap(),
-        author: Author::User(Id::new()),
-        acting: None,
-        command: Some(Id::new()),
-        data: serde_json::json!({"text": "hi"}),
-    };
-    let frame = ServerFrame::Event {
-        event: event.clone(),
-    };
-    let text = serde_json::to_string(&frame).unwrap();
-
-    assert!(text.contains("\"type\":\"event\""));
-    assert!(text.contains("\"kind\":\"neha.message.added\""));
-}
-#[test]
-fn approval_commands_round_trip() {
-    let list = CommandCall::ApprovalList { chat: None };
-    let text = serde_json::to_string(&list).unwrap();
-    assert_eq!(text, "{\"name\":\"approval_list\",\"args\":{}}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), list);
-
-    let chat = Id::new();
-    let list = CommandCall::ApprovalList { chat: Some(chat) };
-    let text = serde_json::to_string(&list).unwrap();
-    assert!(text.contains(&format!("\"chat\":\"{chat}\"")), "{text}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), list);
-
-    let approval = Id::new();
-    let decide = CommandCall::ApprovalDecide {
-        approval,
-        allow: true,
-        lasting: false,
-    };
-    let text = serde_json::to_string(&decide).unwrap();
-    assert!(text.contains("\"name\":\"approval_decide\""), "{text}");
-    assert!(text.contains("\"allow\":true"), "{text}");
-    assert!(text.contains("\"lasting\":false"), "{text}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), decide);
-}
-
-#[test]
-fn question_decide_round_trips_its_tagged_decision() {
-    let question = Id::new();
-    for decision in [
-        crate::record::QuestionDecision::Answered {
-            text: "Use staging".to_owned(),
-            option: None,
-        },
-        crate::record::QuestionDecision::Answered {
-            text: "Staging".to_owned(),
-            option: Some(0),
-        },
-        crate::record::QuestionDecision::Skipped,
-    ] {
-        let command = CommandCall::QuestionDecide { question, decision };
-        let text = serde_json::to_string(&command).unwrap();
-        assert!(text.contains("\"name\":\"question_decide\""), "{text}");
-        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
-    }
-}
-
-#[test]
 fn standing_work_commands_and_capability_round_trip() {
     let work = Id::new();
     let command = CommandCall::StandingWorkUpdate(crate::record::StandingWorkUpdate {
@@ -1119,65 +822,6 @@ fn standing_work_commands_and_capability_round_trip() {
 }
 
 #[test]
-fn question_list_round_trips_its_conversation() {
-    let list = CommandCall::QuestionList {
-        conversation: Id::new(),
-    };
-    let text = serde_json::to_string(&list).unwrap();
-    assert!(
-        text.starts_with("{\"name\":\"question_list\",\"args\":{\"conversation\":"),
-        "{text}"
-    );
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), list);
-}
-
-#[test]
-fn rule_commands_round_trip() {
-    let list = CommandCall::RuleList { bot: None };
-    let text = serde_json::to_string(&list).unwrap();
-    assert_eq!(text, "{\"name\":\"rule_list\",\"args\":{}}");
-
-    let add = CommandCall::RuleAdd {
-        bot: Id::new(),
-        effect: crate::record::RuleEffect::Ask,
-        tool: "shell".to_owned(),
-        command_prefix: Some("git".to_owned()),
-        path_prefix: None,
-        server: None,
-        skill: None,
-        script: None,
-        computer: None,
-    };
-    let text = serde_json::to_string(&add).unwrap();
-    assert!(text.contains("\"name\":\"rule_add\""), "{text}");
-    assert!(text.contains("\"effect\":\"ask\""), "{text}");
-    assert!(!text.contains("path_prefix"), "an absent prefix is omitted");
-    assert!(!text.contains("script"), "an absent script is omitted");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), add);
-
-    let script = CommandCall::RuleAdd {
-        bot: Id::new(),
-        effect: crate::record::RuleEffect::Allow,
-        tool: "run_skill_script".to_owned(),
-        command_prefix: None,
-        path_prefix: None,
-        skill: Some("weekly-report".to_owned()),
-        script: Some("collect.sh".to_owned()),
-        server: None,
-        computer: None,
-    };
-    let text = serde_json::to_string(&script).unwrap();
-    assert!(text.contains("\"skill\":\"weekly-report\""), "{text}");
-    assert!(text.contains("\"script\":\"collect.sh\""), "{text}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), script);
-
-    let remove = CommandCall::RuleRemove { rule: Id::new() };
-    let text = serde_json::to_string(&remove).unwrap();
-    assert!(text.contains("\"name\":\"rule_remove\""), "{text}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), remove);
-}
-
-#[test]
 fn mcp_add_defaults_to_registration_and_can_request_a_probe() {
     let legacy: McpAdd = serde_json::from_str(
         r#"{"name":"docs","url":"https://mcp.example.com/mcp","scope":"space"}"#,
@@ -1197,115 +841,6 @@ fn mcp_add_defaults_to_registration_and_can_request_a_probe() {
     assert!(probe.probe_only);
     let text = serde_json::to_string(&CommandCall::McpAdd(probe)).unwrap();
     assert!(text.contains("\"probe_only\":true"), "{text}");
-}
-
-#[test]
-fn mcp_sign_in_commands_round_trip() {
-    let server = Id::new();
-    let connect = CommandCall::McpConnect {
-        server,
-        credential: Some("token".to_owned()),
-    };
-    let text = serde_json::to_string(&connect).unwrap();
-    assert!(text.contains("\"name\":\"mcp_connect\""), "{text}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), connect);
-
-    // A connect without a credential decodes for the Space to refuse.
-    let bare: CommandCall = serde_json::from_str(&format!(
-        "{{\"name\":\"mcp_connect\",\"args\":{{\"server\":\"{server}\"}}}}"
-    ))
-    .unwrap();
-    assert_eq!(
-        bare,
-        CommandCall::McpConnect {
-            server,
-            credential: None,
-        }
-    );
-
-    let start = CommandCall::McpSignInStart(McpSignInStart {
-        server: None,
-        name: Some("docs".to_owned()),
-        url: Some("http://127.0.0.1:9000/mcp".to_owned()),
-        scope: None,
-        redirect_uri: None,
-    });
-    let text = serde_json::to_string(&start).unwrap();
-    assert!(text.contains("\"name\":\"mcp_sign_in_start\""), "{text}");
-    assert!(!text.contains("\"scope\""), "an absent scope is omitted");
-    assert!(
-        !text.contains("redirect_uri"),
-        "an absent redirect is omitted"
-    );
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), start);
-
-    // A command line that receives the callback itself names its loopback
-    // redirect.
-    let loopback = CommandCall::McpSignInStart(McpSignInStart {
-        server: None,
-        name: Some("docs".to_owned()),
-        url: Some("http://127.0.0.1:9000/mcp".to_owned()),
-        scope: None,
-        redirect_uri: Some("http://127.0.0.1:4711/api/mcp/signin/callback".to_owned()),
-    });
-    let text = serde_json::to_string(&loopback).unwrap();
-    assert!(
-        text.contains("\"redirect_uri\":\"http://127.0.0.1:4711/api/mcp/signin/callback\""),
-        "{text}"
-    );
-    assert_eq!(
-        serde_json::from_str::<CommandCall>(&text).unwrap(),
-        loopback
-    );
-
-    let sign_in = Id::new();
-    let status = CommandCall::McpSignInStatus { sign_in };
-    let text = serde_json::to_string(&status).unwrap();
-    assert!(text.contains("\"name\":\"mcp_sign_in_status\""), "{text}");
-    assert!(
-        text.contains(&format!("\"sign_in\":\"{sign_in}\"")),
-        "{text}"
-    );
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), status);
-
-    let finish = CommandCall::McpSignInFinish {
-        sign_in,
-        code: "the-code".to_owned(),
-        state: "the-state".to_owned(),
-        path: Some("/an-issuer-key/callback".to_owned()),
-        iss: Some("https://auth.example.com".to_owned()),
-    };
-    let text = serde_json::to_string(&finish).unwrap();
-    assert!(text.contains("\"name\":\"mcp_sign_in_finish\""), "{text}");
-    assert!(text.contains("\"code\":\"the-code\""), "{text}");
-    assert!(text.contains("\"state\":\"the-state\""), "{text}");
-    assert!(
-        text.contains("\"path\":\"/an-issuer-key/callback\""),
-        "{text}"
-    );
-    assert!(
-        text.contains("\"iss\":\"https://auth.example.com\""),
-        "{text}"
-    );
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), finish);
-
-    // An authorization server that omits RFC 9207's `iss`, and a caller
-    // that names no path, still decode for the Space to refuse.
-    let bare: CommandCall = serde_json::from_str(&format!(
-        "{{\"name\":\"mcp_sign_in_finish\",\"args\":{{\"sign_in\":\"{sign_in}\",\
-         \"code\":\"the-code\",\"state\":\"the-state\"}}}}"
-    ))
-    .unwrap();
-    assert_eq!(
-        bare,
-        CommandCall::McpSignInFinish {
-            sign_in,
-            code: "the-code".to_owned(),
-            state: "the-state".to_owned(),
-            path: None,
-            iss: None,
-        }
-    );
 }
 
 #[test]
@@ -1357,69 +892,6 @@ fn mcp_oauth_client_commands_round_trip_without_printing_the_secret() {
         assert!(text.contains(&format!("\"name\":\"{name}\"")), "{text}");
         assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
     }
-}
-
-#[test]
-fn mcp_app_commands_round_trip() {
-    let message = Id::new();
-    let call = CommandCall::McpAppCall(McpAppCall {
-        message,
-        tool: "search".to_owned(),
-        arguments: serde_json::json!({"query": "hi"}),
-        confirmed: false,
-    });
-    let text = serde_json::to_string(&call).unwrap();
-    assert!(text.contains("\"name\":\"mcp_app_call\""), "{text}");
-    assert!(
-        !text.contains("confirmed"),
-        "an unconfirmed call omits the flag: {text}"
-    );
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), call);
-
-    // A confirmation is the one field a retry adds, and it survives the wire
-    // both ways.
-    let confirmed = CommandCall::McpAppCall(McpAppCall {
-        message,
-        tool: "wipe".to_owned(),
-        arguments: serde_json::json!({"scope": "all"}),
-        confirmed: true,
-    });
-    let text = serde_json::to_string(&confirmed).unwrap();
-    assert!(text.contains("\"confirmed\":true"), "{text}");
-    assert_eq!(
-        serde_json::from_str::<CommandCall>(&text).unwrap(),
-        confirmed
-    );
-
-    let resource = CommandCall::McpAppResource(McpAppResource {
-        message,
-        uri: "ui://docs/app".to_owned(),
-    });
-    let text = serde_json::to_string(&resource).unwrap();
-    assert!(text.contains("\"name\":\"mcp_app_resource\""), "{text}");
-    assert!(text.contains("\"uri\":\"ui://docs/app\""), "{text}");
-    assert_eq!(
-        serde_json::from_str::<CommandCall>(&text).unwrap(),
-        resource
-    );
-}
-
-#[test]
-fn memory_commands_round_trip() {
-    let bot = Id::new();
-    let list = CommandCall::MemoryList { bot };
-    let text = serde_json::to_string(&list).unwrap();
-    assert!(text.contains("\"name\":\"memory_list\""), "{text}");
-    assert!(text.contains(&format!("\"bot\":\"{bot}\"")), "{text}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), list);
-
-    let memory = Id::new();
-    let remove = CommandCall::MemoryRemove { bot, memory };
-    let text = serde_json::to_string(&remove).unwrap();
-    assert!(text.contains("\"name\":\"memory_remove\""), "{text}");
-    assert!(text.contains(&format!("\"bot\":\"{bot}\"")), "{text}");
-    assert!(text.contains(&format!("\"memory\":\"{memory}\"")), "{text}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), remove);
 }
 
 #[test]

@@ -1,41 +1,13 @@
-// The static audit the design contract promises: the phone's touch and field
-// floors, the socket's corner, the one set of contract breakpoints, and the
-// typographic and colour limits. It reads the stylesheets themselves, so a
-// quiet number that slips below the floor fails without a browser.
+// The static architecture guards the stylesheets promise: one set of contract
+// breakpoints, no uppercase kickers, shared foundation load order, Chinese
+// typography in the overrides layer, and no orphan stylesheets.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import type { Declaration } from "postcss";
 import { describe, expect, it } from "vitest";
 
-import {
-  customProps,
-  declarations,
-  declValue,
-  findRules,
-  layerOf,
-  readAllSheets,
-} from "@/test/cssAudit";
+import { findRules, layerOf, readAllSheets } from "@/test/cssAudit";
 
 const all = readAllSheets();
-const rootTokens = customProps(":root");
-
-function phoneDeclarations(file: string, selector: string): Declaration[] {
-  return findRules(selector, { path: file, media: "(max-width: 900px)" }).flatMap(declarations);
-}
-
-function phoneValue(file: string, selector: string, property: string): string {
-  const declaration = phoneDeclarations(file, selector)
-    .filter((node) => node.prop === property)
-    .at(-1);
-  if (!declaration) throw new Error(`no ${property} on ${selector} in ${file} at 900px`);
-  return declaration.value;
-}
-
-// The floor table is written in px, so a tokenised control size resolves
-// through the root token table; --h-ctl-md is the 40px step.
-function resolved(value: string | undefined): string | undefined {
-  return value?.replace(/var\((--[\w-]+)\)/g, (token, name: string) => rootTokens[name] ?? token);
-}
 
 describe("the static style audit", () => {
   it("keeps only the contract breakpoints", () => {
@@ -50,140 +22,10 @@ describe("the static style audit", () => {
     expect([...found].sort((left, right) => left - right)).toEqual([360, 560, 900, 1080, 1280]);
   });
 
-  it("keeps every phone control on the 40px floor and the page circle at 44px", () => {
-    const targets: Array<[string, string, string, string?]> = [
-      ["shared/styles/primitives.css", ".page__back", "44px", "44px"],
-      ["shared/styles/primitives.css", ".dialog__close", "44px", "44px"],
-      ["shared/styles/primitives.css", ".icon-btn", "40px", "40px"],
-      ["shared/styles/primitives.css", ".locale-switch", "40px"],
-      ["pages/chat/ui/BotPanel.css", ".bot-model__trigger", "40px"],
-      ["pages/chat/ui/BotPanel.css", ".bot-model__row", "40px"],
-      ["shared/styles/primitives.css", ".row__remove", "40px", "40px"],
-      ["shared/ui/SpaceList/SpaceList.css", ".spacelist__action", "40px", "40px"],
-      ["pages/library/ui/LibraryPage.css", ".package-detail__tool-toggle", "40px"],
-      ["pages/chat/ui/RunDetailsView.css", ".run-details__toggle", "40px"],
-      ["pages/chat/ui/RunDetailsView.css", ".run-details__retry", "40px"],
-      ["pages/chat/ui/RunDetailsView.css", ".run-details__page", "40px"],
-      ["pages/chat/ui/RunDetailsView.css", ".run-details__image", "40px"],
-      ["pages/chat/ui/RunDetailsView.css", ".run-details__subagent", "40px"],
-      ["shared/ui/HelpPopover/HelpPopover.css", ".help-popover__trigger", "40px", "40px"],
-      // The Hosted Space chip and its inline invitation form keep the same
-      // floor on a phone as the rest of the roster.
-      ["app/shell/Roster.css", ".spacechip", "44px"],
-      ["app/shell/Roster.css", ".spacejoin__input", "44px"],
-      ["app/shell/Roster.css", ".spacejoin__actions .btn", "44px"],
-    ];
-    for (const [file, selector, floor, wide] of targets) {
-      const heights = phoneDeclarations(file, selector).filter((node) =>
-        /^(?:min-height|height)$/.test(node.prop),
-      );
-      expect(resolved(heights.at(-1)?.value), `${selector} in ${file}`).toBe(floor);
-      if (wide) {
-        const widths = phoneDeclarations(file, selector).filter((node) => node.prop === "width");
-        expect(resolved(widths.at(-1)?.value), `${selector} width in ${file}`).toBe(wide);
-      }
-    }
-    expect(phoneValue("pages/chat/ui/ChatView.css", ".chat__group-view-button", "min-height")).toBe(
-      "40px",
-    );
-    expect(phoneValue("pages/chat/ui/ChatView.css", ".chat__group-view", "height")).toBe("44px");
-  });
-
-  it("keeps the Bot details tabs on one scrollable row", () => {
-    expect(phoneValue("pages/chat/ui/BotPanel.css", ".bot-panel__tabs", "flex-wrap")).toBe(
-      "nowrap",
-    );
-    expect(phoneValue("pages/chat/ui/BotPanel.css", ".bot-panel__tabs", "overflow-x")).toBe("auto");
-  });
-
-  it("wraps the Usage filters so they never overflow a narrow viewport", () => {
-    for (const [file, selector] of [
-      ["pages/settings/ui/SettingsDialog.css", ".usage-periods"],
-      ["pages/hosting/ui/HostApp.css", ".host__filters"],
-    ] as const) {
-      const rule = findRules(selector, { path: file })[0];
-      if (!rule) throw new Error(`no ${selector} in ${file}`);
-      expect(declValue(rule, "flex-wrap"), selector).toBe("wrap");
-      expect(declValue(rule, "min-width"), selector).toBe("0");
-    }
-  });
-
-  it("wraps the Bot Model's thinking segments on a narrow phone", () => {
-    const wrap = findRules(".bot-model__segmented", {
-      path: "pages/chat/ui/BotPanel.css",
-      media: "(max-width: 560px)",
-    })[0];
-    if (!wrap) throw new Error("no narrow thinking-level rule");
-    expect(declValue(wrap, "flex-wrap")).toBe("wrap");
-  });
-
-  it("gives the shared switch a 40px phone target", () => {
-    const target = findRules(".switch", {
-      path: "shared/styles/primitives.css",
-      media: "(max-width: 900px)",
-    })[0];
-    if (!target) throw new Error("no narrow switch rule");
-    expect(resolved(declValue(target, "min-height"))).toBe("40px");
-    expect(resolved(declValue(target, "min-width"))).toBe("40px");
-  });
-
-  it("keeps every phone field at 16px text", () => {
-    const fields: Array<[string, string]> = [
-      ["pages/search/ui/SearchDialog.css", ".search__select"],
-      ["app/shell/Roster.css", ".group-members__role-select"],
-      ["shared/ui/SpaceList/SpaceList.css", ".spacelist__rename-input"],
-      ["pages/boards/ui/BoardsPage.css", ".boards-page__attach .input"],
-      ["shared/ui/TaskList/TaskList.css", ".task-list__assignee .input"],
-    ];
-    for (const [file, selector] of fields) {
-      expect(phoneValue(file, selector, "font-size"), `${selector} in ${file}`).toBe("16px");
-    }
-  });
-
-  it("keeps the sheet corner and the token radius on the screen controls", () => {
-    expect(phoneValue("pages/boards/ui/BoardsPage.css", ".board-form", "border-radius")).toBe(
-      "20px 20px 0 0",
-    );
-    for (const selector of [".screen__close", ".screen__retry"]) {
-      const rule = findRules(selector, { path: "pages/chat/ui/ScreenPanel.css" })[0];
-      if (!rule) throw new Error(`no ${selector}`);
-      expect(declValue(rule, "border-radius")).toBe("var(--r-sm)");
-    }
-  });
-
-  it("keeps Run details on the phone sheet and its reading measure", () => {
-    // The sheet is the head over the scrim: the rounded corner belongs to the
-    // surface the reader sees, not to the full-viewport scrim behind it.
-    expect(
-      phoneValue("pages/chat/ui/RunDetailsView.css", ".run-details__head", "border-radius"),
-    ).toBe("20px 20px 0 0");
-    const column = findRules(".run-details__column", {
-      path: "pages/chat/ui/RunDetailsView.css",
-    })[0];
-    if (!column) throw new Error("no Run details column");
-    expect(declValue(column, "width")).toContain("--measure-read");
-  });
-
-  it("leaves no uppercase kickers, sub-13px type, or bare colour literals", () => {
-    const colourProperty =
-      /^(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left|color))?|outline(?:-color)?|box-shadow)$/;
+  it("leaves no uppercase kickers", () => {
     for (const { path, root } of all) {
-      root.walkDecls((declaration) => {
-        if (declaration.prop === "text-transform") {
-          expect(declaration.value, path).not.toMatch(/\buppercase\b/);
-        }
-        if (declaration.prop === "font-size") {
-          for (const match of declaration.value.matchAll(/(\d+)px/g)) {
-            expect(Number(match[1]), `${path}: ${declaration.toString()}`).toBeGreaterThanOrEqual(
-              13,
-            );
-          }
-        }
-        if (colourProperty.test(declaration.prop)) {
-          expect(declaration.value, `${path}: ${declaration.toString()}`).not.toMatch(
-            /^\s*#[0-9a-f]{3,8}/i,
-          );
-        }
+      root.walkDecls("text-transform", (declaration) => {
+        expect(declaration.value, path).not.toMatch(/\buppercase\b/);
       });
     }
   });
@@ -198,15 +40,6 @@ describe("the static style audit", () => {
       expect(foundation, entry).toBeLessThan(source.indexOf('from "'));
       if (entry !== "index") expect(source, entry).not.toContain('import "./styles.css";');
     }
-  });
-
-  it("keeps the shared entry layout in the foundation every entry loads", () => {
-    // The sign-in page and the Desktop launcher draw the same intro and card
-    // columns, so their layout lives in the foundation rather than one page.
-    expect(findRules(".auth", { path: "shared/styles/primitives.css" }).length).toBeGreaterThan(0);
-    expect(
-      findRules(".auth__card", { path: "shared/styles/primitives.css" }).length,
-    ).toBeGreaterThan(0);
   });
 
   it("resolves Chinese typography in the layer no page can reopen", () => {

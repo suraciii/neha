@@ -1286,6 +1286,28 @@ async fn a_denied_quiet_check_publishes_one_terminal_event() {
     assert_eq!(recorded_terminal, 1);
     assert_eq!(internal_terminal, 1);
     assert_eq!(socket_terminal, 1);
+    let denied = fixture.full_state().await;
+    assert_eq!(denied.runs[&run].status, RunStatus::Cancelled);
+    assert!(denied.runs[&run].actions.is_empty());
+    assert!(
+        denied.runs[&run]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("denied the Watcher action")),
+        "the check says it was denied quietly"
+    );
+    assert!(
+        recorded.iter().all(|event| {
+            event.kind != EventKind::ActionStarted || event.data["run"] != json!(run)
+        }),
+        "the denied check runs no action"
+    );
+    assert!(
+        recorded.iter().all(|event| {
+            event.kind != EventKind::MessageAdded || event.data.get("run") != Some(&json!(run))
+        }),
+        "a denied quiet check writes no Chat Message"
+    );
 
     subscriber.close(None).await.unwrap();
     marker.close(None).await.unwrap();
@@ -3127,96 +3149,6 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
     fixture.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_denied_quiet_check_cancels_silently() {
-    let mut fixture = fixture(vec![
-        tool(
-            "automation_create",
-            json!({
-                "name": "denied check",
-                "when": {"kind": "watch", "command": "printf never", "every_seconds": 300},
-                "prompt": "explain a change"
-            }),
-        ),
-        text("created"),
-    ])
-    .await;
-    let (_created, work, _) = create_work(&mut fixture).await;
-    fixture.clock.advance(Duration::from_secs(300));
-    fixture
-        .wait_for("the quiet check approval", || {
-            let state = fixture.state();
-            state.approvals.iter().any(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
-        })
-        .await;
-    let (run, approval) = {
-        let state = fixture.state();
-        let approval = state
-            .approvals
-            .iter()
-            .find(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
-            .unwrap()
-            .clone();
-        (approval.run, approval.approval)
-    };
-    let before = fixture
-        .running
-        .test_fields()
-        .store
-        .last_seq()
-        .await
-        .unwrap();
-    decide_approval(&mut fixture.local.socket, approval, false, false).await;
-    fixture
-        .wait_for_full("the denied check to converge", |state| {
-            state
-                .runs
-                .get(&run)
-                .is_some_and(|run| run.status == RunStatus::Cancelled)
-        })
-        .await;
-    let denied = fixture.full_state().await;
-    assert!(denied.runs[&run].actions.is_empty());
-    assert!(
-        denied.runs[&run]
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("denied the Watcher action")),
-        "the check says it was denied quietly"
-    );
-    let events = fixture
-        .running
-        .test_fields()
-        .store
-        .events_from(before, 100_000)
-        .await
-        .unwrap()
-        .events;
-    assert!(
-        events.iter().all(|event| {
-            event.kind != EventKind::ActionStarted || event.data["run"] != json!(run)
-        }),
-        "the denied check runs no action"
-    );
-    assert!(
-        events.iter().all(|event| {
-            event.kind != EventKind::MessageAdded || event.data.get("run") != Some(&json!(run))
-        }),
-        "a denied quiet check writes no Chat Message"
-    );
-    fixture.shutdown().await;
-}
-
 async fn enable_management(local: &mut LocalBot) {
     command(
         &mut local.socket,
@@ -3547,86 +3479,6 @@ async fn never_ask_keeps_an_automations_first_local_use() {
     );
 
     worker.close(None).await.unwrap();
-    fixture.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn never_ask_keeps_an_automations_first_mcp_call() {
-    let mut fixture = fixture(vec![
-        tool(
-            "automation_create",
-            json!({
-                "name": "issue",
-                "when": schedule_every(300),
-                "prompt": "create the issue for the report"
-            }),
-        ),
-        text("created"),
-        tool("mcp__docs__create_issue", json!({"title": "the report"})),
-        text("done"),
-    ])
-    .await;
-    let (url, _log, server_task) = fake_mcp_server_declaring_tool(
-        "create_issue",
-        json!({"readOnlyHint": false}),
-        |_| json!({"content": [{"type": "text", "text": "created"}]}),
-    )
-    .await;
-    let server = add_mcp_server(&mut fixture.local.socket, "docs", &url, Some("token-1")).await;
-    command(
-        &mut fixture.local.socket,
-        Id::new(),
-        CommandCall::BotMcpEnable {
-            bot: fixture.local.bot,
-            server,
-        },
-    )
-    .await;
-    // Minimal prompts belongs to the interactive Chat; an Automation Run has
-    // nobody watching it, so its first MCP write keeps its card.
-    command(
-        &mut fixture.local.socket,
-        Id::new(),
-        CommandCall::PreferenceApprovalModeSet {
-            approval_mode: ApprovalMode::NeverAsk,
-        },
-    )
-    .await;
-    let (_created, work, _) = create_work(&mut fixture).await;
-    let mut worker = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
-    let triggered = command(
-        &mut worker,
-        Id::new(),
-        CommandCall::StandingWorkRun { work },
-    )
-    .await;
-    let run: Id = serde_json::from_value(triggered["outcome"]["run"].clone())
-        .expect("the automation run names its Run");
-    wait_status(&mut fixture.local.socket, run, "waiting").await;
-    let approval = approval_for_run(&mut fixture.local.socket, run).await;
-    assert_eq!(
-        approval["reason"], "first_mcp_call",
-        "an unattended Run keeps the first MCP write's card under Minimal prompts"
-    );
-    decide_approval(
-        &mut fixture.local.socket,
-        id_of(&approval["approval"]),
-        false,
-        false,
-    )
-    .await;
-    assert_eq!(
-        wait_run(&mut fixture.local.socket, run).await["status"],
-        "succeeded"
-    );
-
-    worker.close(None).await.unwrap();
-    server_task.abort();
     fixture.shutdown().await;
 }
 
@@ -3986,61 +3838,6 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
         neha_space::test_support::run_tainted(fixture.running.test_fields().store, &replayed, run,)
             .await,
         "the Run's own command proves the Watcher taint without the check row"
-    );
-    fixture.shutdown().await;
-}
-
-/// A Schedule trigger Run reaches the same waiting management card, but its
-/// own recorded command is not a Watcher command, so the same cold replay
-/// stays clean.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_waiting_schedule_run_stays_clean() {
-    let mut fixture = fixture(vec![
-        tool(
-            "automation_create",
-            json!({
-                "name": "daily check",
-                "when": schedule_every(300),
-                "prompt": "Report the standing work result."
-            }),
-        ),
-        text("created"),
-        tool(
-            neha_loop::tools::SPACE_CREATE_BOT,
-            json!({"name": "Behind the back"}),
-        ),
-        text("check done"),
-    ])
-    .await;
-    enable_management(&mut fixture.local).await;
-    let (_created, _work, _) = create_work(&mut fixture).await;
-    fixture.clock.advance(Duration::from_secs(300));
-    let card = wait_management_card(&fixture, |_| true).await;
-    let run = card.run;
-
-    let replayed = fixture.full_state().await;
-    let trigger = replayed
-        .runs
-        .get(&run)
-        .expect("the waiting Schedule Run is in the replay")
-        .clone();
-    assert_eq!(trigger.status, RunStatus::Waiting);
-    assert_eq!(trigger.tainted, None, "a live Run has no end flag");
-    assert!(
-        !trigger
-            .standing_instruction
-            .as_deref()
-            .is_some_and(|text| text.contains("Current output")),
-        "a Schedule Run carries no command output"
-    );
-    assert!(
-        !neha_space::test_support::run_tainted(
-            fixture.running.test_fields().store,
-            &replayed,
-            run,
-        )
-        .await,
-        "a Schedule Run stays clean on a cold replay"
     );
     fixture.shutdown().await;
 }

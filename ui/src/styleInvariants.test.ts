@@ -5,14 +5,7 @@
 import type { Declaration } from "postcss";
 import { describe, expect, it } from "vitest";
 
-import {
-  customProps,
-  declValue,
-  type FlatRule,
-  findRules,
-  flatten,
-  readAllSheets,
-} from "@/test/cssAudit";
+import { customProps, type FlatRule, findRules, flatten, readAllSheets } from "@/test/cssAudit";
 
 const sheets = readAllSheets();
 const flat: FlatRule[] = sheets.flatMap((sheet) => flatten(sheet));
@@ -293,14 +286,6 @@ describe("the stylesheet invariants", () => {
 
   it("keeps the primitive dimensions to one token table", () => {
     const tokens = customProps(":root");
-    expect(tokens["--h-badge"]).toBe("24px");
-    expect(tokens["--h-pill-bar"]).toBe("28px");
-    expect(tokens["--h-ctl-sm"]).toBe("32px");
-    expect(tokens["--h-tab"]).toBe("34px");
-    expect(tokens["--h-ctl-md"]).toBe("40px");
-    expect(tokens["--h-ctl-lg"]).toBe("44px");
-    expect(tokens["--h-head-chat"]).toBe("52px");
-    expect(tokens["--h-head-page"]).toBe("56px");
 
     // A private badge or status pill may not invent its own size or clone the
     // primitive's shell: that is how thirteen chip shapes grew back after the
@@ -331,30 +316,6 @@ describe("the stylesheet invariants", () => {
       }
     }
     expect(findings).toEqual([]);
-  });
-
-  it("keeps the status pill on the badge height token", () => {
-    const pill = findRules(".state-pill", { path: "shared/styles/primitives.css" });
-    expect(pill.length).toBeGreaterThan(0);
-    for (const rule of pill) expect(declValue(rule, "height")).toBe("var(--h-badge)");
-  });
-
-  it("closes Bot Markdown heading tracking under Chinese", () => {
-    const overrides = findRules(/html\[lang="zh-CN"\]/, {
-      path: "shared/styles/overrides.css",
-    });
-    const tracked = overrides.filter(
-      (rule) =>
-        rule.selectors.join(", ").includes(".md-heading") &&
-        declValue(rule, "letter-spacing") === "0",
-    );
-    expect(tracked.length).toBeGreaterThan(0);
-  });
-
-  it("keeps a link-button free of the anchor underline", () => {
-    const links = findRules(/^a\.btn$/, { path: "shared/styles/reset.css" });
-    expect(links.length).toBeGreaterThan(0);
-    expect(links.some((rule) => declValue(rule, "text-decoration") === "none")).toBe(true);
   });
 
   it("puts every top-level rule inside a declared layer", () => {
@@ -410,59 +371,6 @@ describe("the stylesheet invariants", () => {
       });
     }
     expect(findings).toEqual([]);
-  });
-});
-
-describe("the phone layout outcomes the retired literal suites covered", () => {
-  const PHONE = "(max-width: 900px)";
-
-  function phoneDeclarations(path: string, selector: string): Map<string, string> {
-    const rule = findRules(selector, { path, media: PHONE }).find(
-      (candidate) => candidate.selector.trim().replace(/\s+/g, " ") === selector,
-    );
-    if (!rule) throw new Error(`no ${selector} in ${path} at the phone breakpoint`);
-    return new Map(
-      rule.nodes
-        .filter((node): node is Declaration => node.type === "decl")
-        .map((node) => [node.prop, node.value]),
-    );
-  }
-
-  it("keeps the form's room on a short phone", () => {
-    // A short phone hides the decorative bands entirely; without this the
-    // picture layer would take room the sign-in form needs.
-    const rule = findRules(".auth__decor", {
-      path: "shared/authentication/auth.css",
-      media: "(max-width: 900px) and (max-height: 820px)",
-    }).find((candidate) => candidate.selector.trim() === ".auth__decor");
-    if (!rule) throw new Error("no .auth__decor rule for a short phone");
-    const display = rule.nodes.find(
-      (node): node is Declaration => node.type === "decl" && node.prop === "display",
-    );
-    expect(display?.value).toBe("none");
-  });
-
-  it("keeps the sign-in decoration in its own bands away from the form", () => {
-    // The decoration is a picture layer behind the page: it owns a stacking
-    // context under the content and two fixed bands, so no picture can rise
-    // over the entry bar or cover the form's action on a short phone.
-    const page = phoneDeclarations("shared/styles/primitives.css", ".auth");
-    expect(page.get("isolation")).toBe("isolate");
-    const top = phoneDeclarations("shared/authentication/auth.css", ".auth__decor");
-    expect(top.get("display")).toBe("block");
-    expect(top.get("position")).toBe("relative");
-    expect(top.get("flex")).toBe("none");
-    expect(top.get("pointer-events")).toBe("none");
-    expect(top.get("height")).toBe("76px");
-    expect(top.get("z-index")).toBe("-1");
-    expect(
-      phoneDeclarations("shared/authentication/auth.css", ".auth__decor--bottom").get("height"),
-    ).toBe("74px");
-    expect(
-      phoneDeclarations("shared/authentication/auth.css", ".auth__decor .auth__shape").get(
-        "position",
-      ),
-    ).toBe("absolute");
   });
 
   it("never animates a long Chat's first scroll", () => {

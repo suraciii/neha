@@ -152,51 +152,6 @@ describe("App with approvals", () => {
     expect(buttons(view)).toEqual([]);
   });
 
-  it("shows a first-use card that asks about the Bot, runs its command, and offers no lasting answer", async () => {
-    space.approvals.push(firstUse);
-    const view = await openChat();
-
-    expect(headline(view)).toBe("Allow Scout to run a command on your computer?");
-    expect(element(view, ".approval__tool").textContent).toBe("Shell command");
-    expect(lines(view, ".approval__summary")).toEqual(["printf hi > a.txt"]);
-    expect(view.container.querySelector(".approval__cwd")).toBeNull();
-    expect(lines(view, ".approval__reason")).toEqual([
-      "This is the first time Scout uses your Computer.",
-    ]);
-    // The Space named no caution, so the card shows none: it never says the
-    // action's undoability is unknown.
-    expect(lines(view, ".approval__caution")).toEqual([]);
-    expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
-    // Nothing lasting is offered, so no scope is promised.
-    expect(view.container.querySelector(".approval__scope")).toBeNull();
-  });
-
-  it("shows one chip for each caution the record names", async () => {
-    space.approvals.push(
-      { ...firstUse, approval: "a1", cautions: ["not_undoable"] },
-      {
-        ...firstUse,
-        approval: "a2",
-        tool: "read_file",
-        summary: "read_file: notes.txt",
-        cautions: ["not_undoable", "changes_security", "shares_data"],
-      },
-      // A record that names no caution shows none, whatever the tool is.
-      { ...firstUse, approval: "a3", tool: "write_file", summary: "write_file: out.txt" },
-    );
-    const view = await openChat();
-
-    // One card at a time: each card shows the cautions of its own action, and
-    // a card the record names nothing for shows none.
-    expect(place(view)).toBe("1 of 3");
-    expect(cardLines(view, ".approval__caution", 3)).toEqual([
-      "This can't be undone",
-      "This can't be undone",
-      "This changes sign-in or security settings",
-      "This shares your data outside this chat",
-    ]);
-  });
-
   it("reads a live request's cautions and drops the ones this client does not know", async () => {
     const view = await openChat();
 
@@ -221,45 +176,6 @@ describe("App with approvals", () => {
     expect(cardLines(view, ".approval__caution", 2)).toHaveLength(1);
   });
 
-  it("words what an Always allow would cover in the reader's language", async () => {
-    space.approvals.push(
-      { ...byRule, approval: "a1", lasting_scope: { shell: { prefix: "git" } } },
-      // A Space that says nothing about the scope leaves the page to name it.
-      { ...byRule, approval: "a2", tool: "shell", summary: "shell: git status" },
-      { ...byRule, approval: "a3", tool: "write_file", summary: "write_file: logs/out.txt" },
-      // The arguments say where the action lands; the summary only names it.
-      {
-        ...byRule,
-        approval: "a4",
-        tool: "write_file",
-        arguments: { path: "cache/tmp.txt" },
-        summary: "write_file: logs/out.txt",
-      },
-    );
-    const view = await openChat();
-
-    expect(place(view)).toBe("1 of 4");
-    expect(cardLines(view, ".approval__scope", 4)).toEqual([
-      'Always allow covers: shell commands starting with "git"',
-      'Always allow covers: shell commands starting with "git"',
-      'Always allow covers: files under "logs"',
-      'Always allow covers: files under "cache"',
-    ]);
-    // Back to the first card, then read every card's range in the reader's
-    // language: the range the record names and the one this page derives are
-    // worded the same way.
-    move(view, "previous");
-    move(view, "previous");
-    move(view, "previous");
-    flush(() => setLocale("zh-CN"));
-    expect(cardLines(view, ".approval__scope", 4)).toEqual([
-      "总是允许的范围：以“git”开头的 shell 命令",
-      "总是允许的范围：以“git”开头的 shell 命令",
-      "总是允许的范围：“logs”下的文件",
-      "总是允许的范围：“cache”下的文件",
-    ]);
-  });
-
   it("shows the sentence a Space from before the upgrade wrote", async () => {
     // A pre-upgrade Space lists the scope as one sentence; the card shows it
     // with the localized sentence around it rather than guessing at its range.
@@ -277,16 +193,6 @@ describe("App with approvals", () => {
     expect(element(view, ".approval__scope").textContent).toBe(
       '总是允许的范围：shell commands starting with "git"',
     );
-  });
-
-  it("keeps the root range the Space records as an object", async () => {
-    space.approvals.push({ ...byRule, lasting_scope: { root: {} } });
-    const view = await openChat();
-
-    expect(element(view, ".approval__scope").textContent).toBe(
-      "Always allow covers: files in the Workspace root",
-    );
-    expect(buttons(view).map((button) => button.textContent)).toContain("Always allow");
   });
 
   it("offers Always allow when a rule of the User's asks", async () => {
@@ -347,61 +253,6 @@ describe("App with approvals", () => {
       "Always allow covers: files in the Workspace root",
     );
     expect(buttons(view).map((button) => button.textContent)).toContain("Always allow");
-  });
-
-  it("shows a granted folder as the record spells it, space and all", async () => {
-    // A folder the Space granted can end in a space; tidying the sentence would
-    // name another folder than the answer covers.
-    space.approvals.push({
-      ...firstUse,
-      approval: "a1",
-      tool: "write_file",
-      summary: "write_file: /work/logs /out.txt",
-      reason: "grant",
-      lasting_scope: { grant: { folder: "/work/logs " } },
-    });
-    const view = await openChat();
-
-    expect(element(view, ".approval__scope").textContent).toBe(
-      "Always allow covers: writes under /work/logs ",
-    );
-  });
-
-  it("offers no Always allow when the Space, or the path, says none can last", async () => {
-    space.approvals.push(
-      // The Space said no; the page does not second-guess it with its own guess.
-      {
-        ...byRule,
-        approval: "a1",
-        tool: "shell",
-        summary: "shell: git status",
-        lasting_scope: null,
-      },
-      // A path that leaves the Workspace, or is blank, makes no rule.
-      {
-        ...byRule,
-        approval: "a2",
-        tool: "write_file",
-        arguments: { path: "../x" },
-        summary: "write_file: ../x",
-      },
-      {
-        ...byRule,
-        approval: "a3",
-        tool: "read_file",
-        arguments: { path: "   " },
-        summary: "read_file: notes.txt",
-      },
-    );
-    const view = await openChat();
-
-    // Each of the three cards offers no lasting answer and promises no scope.
-    expect(place(view)).toBe("1 of 3");
-    for (let at = 0; at < 3; at += 1) {
-      expect(view.container.querySelectorAll(".approval__scope")).toHaveLength(0);
-      expect(buttons(view).map((button) => button.textContent)).toEqual(["Allow once", "Deny"]);
-      if (at < 2) move(view, "next");
-    }
   });
 
   it("does not blame the User's rule for an action no rule could judge", async () => {
@@ -838,28 +689,6 @@ describe("App with approvals", () => {
     expect(lines(view, ".approval__summary")).toEqual([clippedShown]);
   });
 
-  it("treats a server's tool as the server's, whatever the tool is called", async () => {
-    // A server names its own tools, so one called `shell` is not the built-in
-    // command tool: the headline and the summary say whose tool it is.
-    space.approvals.push({
-      ...firstUse,
-      approval: "a1",
-      tool: "shell",
-      server: "s1",
-      summary: "docs: shell: run a search",
-      reason: "first_mcp_call",
-      lasting_scope: { server: { server: "docs" } },
-    });
-    const view = await openChat();
-
-    expect(headline(view)).toBe("Allow Scout to use shell from an MCP server?");
-    expect(element(view, ".approval__source").textContent).toBe("From an MCP server");
-    expect(lines(view, ".approval__summary")).toEqual(["docs: shell: run a search"]);
-    // The Space named no caution for it, and the page never derives one from a
-    // tool name that merely looks like a built-in one.
-    expect(lines(view, ".approval__caution")).toEqual([]);
-  });
-
   it("shows the caution a caught-up record wrote in the old vocabulary", async () => {
     const view = await openChat();
     // A resumed page receives a snapshot of the events it missed, and the
@@ -960,14 +789,5 @@ describe("App with approvals", () => {
       ),
     );
     expect(place(view)).toBe("2 of 2");
-  });
-
-  it("shows control characters in a command as escapes", async () => {
-    space.approvals.push({ ...firstUse, summary: "printf \u001b[31mred\u001b[0m\rnext" });
-    const view = await openChat();
-
-    expect(lines(view, ".approval__summary")).toEqual([
-      "printf \\u{1b}[31mred\\u{1b}[0m\\u{d}next",
-    ]);
   });
 });

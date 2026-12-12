@@ -59,13 +59,13 @@ pub(crate) use journal::{
 };
 #[cfg(test)]
 pub(crate) use lifecycle::fail_queued_run;
+#[cfg(test)]
+pub(crate) use lifecycle::resumed_access;
 pub(crate) use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan};
 pub(crate) use lifecycle::{
     fail_resume, fail_run, fail_run_locked, known_usage, quota_refusal_text,
     resume_pending_with_billing, run_is_active,
 };
-#[cfg(test)]
-pub(crate) use lifecycle::{pinned_access, resumed_access};
 #[cfg(test)]
 pub(crate) use prompt::delivery_text;
 pub(crate) use prompt::load_prerequisite_previews;

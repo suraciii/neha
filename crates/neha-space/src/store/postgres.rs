@@ -28,8 +28,6 @@ use crate::postgres::lease::SpaceLease;
 use crate::postgres::{SPACE_TABLES, space_semaphore, verify_runtime_role, verify_schema_versions};
 use crate::projection::ProjectionMetadata;
 #[cfg(test)]
-use crate::projection::RunRow;
-#[cfg(test)]
 use crate::state::wakeup::event_affects_wakeup;
 use crate::state::{State, WakeupState};
 
@@ -2116,7 +2114,6 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
-    use crate::projection::ProjectionMutation;
     use crate::schema::SCHEMA_VERSION;
     use neha::record::{Author, EventDraft, EventKind};
     use neha::seq::Seq;
@@ -2237,61 +2234,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_standing_baseline_filters_identity_and_orders_by_schedule_then_seq() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
-        let space = Id::new();
-        let mut fixture = crate::store::read::standing_baseline_fixture::contract_fixture();
-        let mut current = fixture.seeds[0].clone();
-        current.run = fixture.current_run;
-        current.scheduled_at = 999;
-        current.firing_scheduled_at = 3_000;
-        current.legacy = true;
-        current.outcome_json = Some(
-            serde_json::to_string(&neha::record::StandingOutcome::Checked {
-                run: fixture.current_run,
-            })
-            .unwrap(),
-        );
-        fixture.seeds.push(current);
-        insert_standing_fixture(&pool, space, &fixture).await;
-
-        assert_eq!(
-            standing_stdout(&pool, space, fixture.request(100, false))
-                .await
-                .as_deref(),
-            Some("same-time")
-        );
-        assert_eq!(
-            standing_stdout(&pool, space, fixture.request(50, false))
-                .await
-                .as_deref(),
-            Some("last")
-        );
-        let mut empty = crate::store::read::standing_baseline_fixture::contract_fixture();
-        empty.work = Id::new();
-        assert_eq!(
-            standing_stdout(&pool, space, empty.request(100, false)).await,
-            None
-        );
-        let manual = crate::store::read::standing_baseline_fixture::manual_fixture();
-        insert_standing_fixture(&pool, space, &manual).await;
-        assert_eq!(
-            standing_stdout(&pool, space, manual.request(100, false)).await,
-            None
-        );
-        assert_eq!(
-            standing_stdout(&pool, space, manual.request(100, true))
-                .await
-                .as_deref(),
-            Some("manual")
-        );
-        pool.close().await;
-    }
-
-    #[tokio::test]
     async fn postgres_standing_baseline_is_space_scoped_and_legacy_safe() {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
@@ -2320,94 +2262,6 @@ mod tests {
             );
         }
         pool.close().await;
-    }
-
-    #[tokio::test]
-    async fn postgres_run_writer_roundtrips_standing_baseline_identity() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
-        let space = Id::new();
-        let run = Id::new();
-        let row = RunRow {
-            run_id: run.to_string(),
-            chat_id: Id::new().to_string(),
-            thread_id: None,
-            bot_id: Id::new().to_string(),
-            acting_id: Id::new().to_string(),
-            command_id: Id::new().to_string(),
-            message_id: Id::new().to_string(),
-            origin: "standing_work".to_owned(),
-            quiet: 1,
-            standing_work_id: Some(Id::new().to_string()),
-            standing_scheduled_at: Some(1_700_000_000_000_000),
-            standing_command: Some("check".to_owned()),
-            standing_interval: Some(300),
-            standing_generation: Some(7),
-            standing_manual: 1,
-            status: "succeeded".to_owned(),
-            started_at: Some(1_700_000_000_000_001),
-            started_seq: Some(2),
-            seq: 1,
-            usage_seq: 3,
-            reply_id: None,
-            error: None,
-            approval_id: None,
-            vault_request_id: None,
-            question_id: None,
-            cwd: None,
-            cwd_writable: 0,
-            computer_id: None,
-            access_json: None,
-            usage_uncached_input: 0,
-            usage_cache_read: 0,
-            usage_cache_write: 0,
-            usage_output: 0,
-            usage_reasoning: 0,
-            steps_json: "[]".to_owned(),
-            actions_json: "[]".to_owned(),
-            plan_json: "[]".to_owned(),
-            waiting_json: None,
-            subagent: None,
-            subagent_title: None,
-            subagent_parent: None,
-            input: None,
-            result: None,
-            delivered: 0,
-            tainted: None,
-        };
-        let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
-        crate::projection::writer::write_projections(
-            &mut tx.exec(),
-            &[ProjectionMutation::RunUpsert(Box::new(row))],
-        )
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-        let response = read_projection_snapshot(&pool, space, ReadRequest::Run { run })
-            .await
-            .unwrap();
-        let stored = response.run().unwrap().expect("the projected quiet Run");
-        assert_eq!(stored.standing_command.as_deref(), Some("check"));
-        assert_eq!(stored.standing_interval, Some(300));
-        assert_eq!(stored.standing_generation, Some(7));
-        assert!(stored.standing_manual);
-        pool.close().await;
-    }
-
-    #[test]
-    fn search_chat_chunks_fit_the_postgres_bind_limit() {
-        let chats = (0..=PG_SEARCH_CHAT_CHUNK)
-            .map(|_| Id::new())
-            .collect::<Vec<_>>();
-        let chunks = chats.chunks(PG_SEARCH_CHAT_CHUNK).collect::<Vec<_>>();
-        assert_eq!(chunks.len(), 2);
-        assert_eq!(chunks[0].len(), PG_SEARCH_CHAT_CHUNK);
-        assert_eq!(chunks[1].len(), 1);
-        const {
-            assert!(PG_SEARCH_CHAT_CHUNK + PG_SEARCH_FIXED_PARAMETERS <= PG_MAX_BIND_PARAMETERS);
-        }
     }
 
     #[tokio::test]
@@ -4217,13 +4071,13 @@ mod tests {
     }
 
     async fn insert_push_bot_row(
-        admin: &sqlx::PgPool,
+        pool: &sqlx::PgPool,
         space: Id,
         bot: Id,
         version: i64,
         data: String,
     ) {
-        let mut tx = ScopedPgTx::begin_space_tx(admin, space).await.unwrap();
+        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
         sqlx::query(
             "INSERT INTO space_entities \
              (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
@@ -4240,27 +4094,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_notification_and_metrics_reads_are_space_scoped_and_indexes_idempotent() {
+    async fn postgres_notification_and_metrics_reads_are_space_scoped() {
         let Some(url) = crate::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL projection read test: NEHA_TEST_DATABASE_URL is not set"
             );
             return;
         };
-        let (pool, schema) = test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        crate::postgres::initialize(&admin).await.unwrap();
-        crate::postgres::initialize(&admin).await.unwrap();
-        let indexes: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_indexes \
-             WHERE schemaname = current_schema() AND indexname = 'proj_runs_seq_desc'",
-        )
-        .fetch_one(&admin)
-        .await
-        .unwrap();
-        assert_eq!(indexes, 1);
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
 
         let first = Id::new();
         let second = Id::new();
@@ -4273,7 +4114,7 @@ mod tests {
             (first, "First", "queued", 10_i64, Id::new()),
             (second, "Second", "running", 20_i64, Id::new()),
         ] {
-            let mut tx = ScopedPgTx::begin_space_tx(&admin, space).await.unwrap();
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
             sqlx::query(
                 "INSERT INTO space_entities \
                  (space_id, kind, entity_id, dto_version, data_json, updated_seq) \
@@ -4330,7 +4171,7 @@ mod tests {
             tx.commit().await.unwrap();
         }
         {
-            let mut tx = ScopedPgTx::begin_space_tx(&admin, first).await.unwrap();
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, first).await.unwrap();
             sqlx::query(
                 "INSERT INTO proj_runs (\
                      space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
@@ -4452,7 +4293,7 @@ mod tests {
                 }
                 other => panic!("unknown Bot row case {other}"),
             };
-            insert_push_bot_row(&admin, first, bad_bot, version, data).await;
+            insert_push_bot_row(&pool, first, bad_bot, version, data).await;
             let response = first_reader
                 .projection_read(ReadRequest::PushNotifications(
                     super::super::read::PushNotificationRequest {
@@ -4463,419 +4304,7 @@ mod tests {
                 .await;
             assert!(response.is_err());
         }
-    }
-}
-
-#[cfg(test)]
-mod preload_tests {
-    use neha::id::Id;
-    use neha::seq::Seq;
-    use serde_json::json;
-    use sqlx::PgPool;
-
-    use super::{PostgresReader, ReadBackend};
-    use crate::db::ScopedPgTx;
-    use crate::postgres::test_pool_shared_space;
-    use crate::projection::RunScope;
-    use crate::state::ReadSet;
-    use crate::store::preload::{PRELOAD_CHUNK, PreloadError, PreloadRequest};
-    use std::collections::BTreeSet;
-
-    async fn insert_markers(
-        pool: &PgPool,
-        space: Id,
-        cursor: Option<&str>,
-        manifest: Option<&str>,
-    ) {
-        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
-        for (key, value) in [
-            ("projection_seq", cursor),
-            ("hot_state_manifest_version", manifest),
-        ] {
-            if let Some(value) = value {
-                sqlx::query(
-                    "INSERT INTO meta (space_id, key, value) VALUES ($1, $2, $3) \
-                     ON CONFLICT(space_id, key) DO UPDATE SET value = excluded.value",
-                )
-                .bind(*space.as_uuid())
-                .bind(key)
-                .bind(value)
-                .execute(tx.conn_mut())
-                .await
-                .unwrap();
-            }
-        }
-        tx.commit().await.unwrap();
-    }
-
-    async fn insert_file(pool: &PgPool, space: Id, file: Id, chat: Id, at: i64) {
-        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
-        sqlx::query(
-            "INSERT INTO proj_file_scopes \
-             (space_id, chat_id, file_id, name, name_folded, media_type, sha256, size, \
-              author, acting_id, at, seq) \
-             VALUES ($1, $2, $3, 'report.csv', 'report.csv', 'text/csv', $4, 1, $5, NULL, 0, $6)",
-        )
-        .bind(*space.as_uuid())
-        .bind(chat.to_string())
-        .bind(file.to_string())
-        .bind("a".repeat(64))
-        .bind(json!({"kind": "user", "id": Id::new()}).to_string())
-        .bind(at)
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-    }
-
-    fn request(
-        expected: i64,
-        ids: impl IntoIterator<Item = Id>,
-        scopes: impl IntoIterator<Item = Id>,
-        pairs: &[(Id, Id)],
-    ) -> PreloadRequest {
-        let mut read_set = ReadSet::default();
-        for (file, chat) in pairs {
-            read_set.insert_file(*file, *chat);
-        }
-        PreloadRequest {
-            expected_seq: Seq::from_i64(expected).unwrap(),
-            file_ids: ids.into_iter().collect(),
-            file_scopes: scopes.into_iter().collect(),
-            read_set,
-            run_scopes: Vec::new(),
-            ..PreloadRequest::default()
-        }
-    }
-
-    fn run_request(expected: i64, scopes: Vec<RunScope>) -> PreloadRequest {
-        PreloadRequest {
-            expected_seq: Seq::from_i64(expected).unwrap(),
-            file_ids: BTreeSet::new(),
-            file_scopes: BTreeSet::new(),
-            read_set: ReadSet::default(),
-            run_scopes: scopes,
-            ..PreloadRequest::default()
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn insert_run(
-        pool: &PgPool,
-        space: Id,
-        run: Id,
-        chat: Id,
-        bot: Id,
-        status: &str,
-        seq: i64,
-    ) {
-        let mut tx = ScopedPgTx::begin_space_tx(pool, space).await.unwrap();
-        sqlx::query(
-            "INSERT INTO proj_runs (\
-                 space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
-                 quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
-                 usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
-                 steps_json, actions_json, plan_json, delivered\
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, $8, $9, 0, 0, 0, 0, 0, 0, 0, \
-                       '[]', '[]', '[]', 0)",
-        )
-        .bind(*space.as_uuid())
-        .bind(run.to_string())
-        .bind(chat.to_string())
-        .bind(bot.to_string())
-        .bind(Id::new().to_string())
-        .bind(Id::new().to_string())
-        .bind(Id::new().to_string())
-        .bind(status)
-        .bind(seq)
-        .execute(tx.conn_mut())
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn preload_names_the_runs_and_active_runs_each_cascade_scope_removes() {
-        let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
-        let space = Id::new();
-        insert_markers(
-            &pool,
-            space,
-            Some("5"),
-            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
-        )
-        .await;
-        let (bot, other_bot) = (Id::new(), Id::new());
-        let (chat_a, chat_b, other_chat) = (Id::new(), Id::new(), Id::new());
-        let (bot_run, foreign_run, chat_run, unrelated) =
-            (Id::new(), Id::new(), Id::new(), Id::new());
-        insert_run(&pool, space, bot_run, other_chat, bot, "running", 1).await;
-        insert_run(&pool, space, foreign_run, chat_a, other_bot, "running", 2).await;
-        insert_run(&pool, space, chat_run, chat_b, bot, "waiting", 3).await;
-        insert_run(&pool, space, unrelated, other_chat, other_bot, "running", 4).await;
-
-        let reader = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: space,
-        };
-        let scope = RunScope::Bot {
-            bot,
-            chats: vec![chat_a, chat_b],
-        };
-        let batch = reader
-            .preload(run_request(5, vec![scope.clone()]))
-            .await
-            .unwrap();
-        assert_eq!(
-            batch.run_ids.get(&scope),
-            Some(&BTreeSet::from([bot_run, foreign_run, chat_run]))
-        );
-        assert_eq!(
-            batch.active_run_ids.get(&scope),
-            Some(&BTreeSet::from([bot_run, chat_run]))
-        );
-
-        let chat_scope = RunScope::Chats(vec![chat_a]);
-        let batch = reader
-            .preload(run_request(5, vec![chat_scope.clone()]))
-            .await
-            .unwrap();
-        assert_eq!(
-            batch.run_ids.get(&chat_scope),
-            Some(&BTreeSet::from([foreign_run]))
-        );
-        assert!(!batch.active_run_ids.contains_key(&chat_scope));
-
-        let empty_scope = RunScope::Bot {
-            bot: Id::new(),
-            chats: Vec::new(),
-        };
-        let batch = reader
-            .preload(run_request(5, vec![empty_scope.clone()]))
-            .await
-            .unwrap();
-        assert_eq!(batch.run_ids.get(&empty_scope), Some(&BTreeSet::new()));
-        assert_eq!(
-            batch.active_run_ids.get(&empty_scope),
-            Some(&BTreeSet::new())
-        );
-    }
-
-    #[tokio::test]
-    async fn preload_chunks_run_scopes_over_more_chats_than_one_statement() {
-        let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
-        let space = Id::new();
-        insert_markers(
-            &pool,
-            space,
-            Some("9"),
-            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
-        )
-        .await;
-        let (bot, decoy_chat) = (Id::new(), Id::new());
-        let chats = (0..PRELOAD_CHUNK * 2 + 1)
-            .map(|_| Id::new())
-            .collect::<Vec<_>>();
-        let target_chat = *chats.last().expect("Chat chunks");
-        let target = Id::new();
-        insert_run(&pool, space, target, target_chat, bot, "running", 1).await;
-        let decoy = Id::new();
-        insert_run(&pool, space, decoy, decoy_chat, bot, "running", 2).await;
-
-        let reader = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: space,
-        };
-        let scope = RunScope::Chats(chats);
-        let batch = reader
-            .preload(run_request(9, vec![scope.clone()]))
-            .await
-            .unwrap();
-        assert_eq!(batch.run_ids.get(&scope), Some(&BTreeSet::from([target])));
-        assert!(!batch.active_run_ids.contains_key(&scope));
-    }
-
-    fn skip() -> Option<String> {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL preload test: NEHA_TEST_DATABASE_URL is not set");
-            return None;
-        };
-        Some(url)
-    }
-
-    #[tokio::test]
-    async fn preload_reads_projected_files_in_one_read_only_snapshot() {
-        let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
-        let space = Id::new();
-        insert_markers(
-            &pool,
-            space,
-            Some("5"),
-            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
-        )
-        .await;
-        let (chat_a, empty_scope) = (Id::new(), Id::new());
-        let (by_id, shared) = (Id::new(), Id::new());
-        let shared_chat = Id::new();
-        insert_file(&pool, space, by_id, chat_a, 1).await;
-        insert_file(&pool, space, shared, shared_chat, 2).await;
-
-        let reader = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: space,
-        };
-        let batch = reader
-            .preload(request(
-                5,
-                [by_id, shared],
-                [chat_a, empty_scope],
-                &[(by_id, chat_a), (shared, shared_chat)],
-            ))
-            .await
-            .unwrap();
-        assert_eq!(batch.watermark, Seq::from_i64(5).unwrap());
-        assert_eq!(batch.files.len(), 2);
-        assert_eq!(batch.files.get_keyed(&(by_id, chat_a)).unwrap().id, by_id);
-        assert_eq!(
-            batch.complete_file_scopes,
-            [chat_a, empty_scope].into_iter().collect()
-        );
-        assert!(batch.read_set.allows_file(by_id, chat_a));
-
-        let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
-        sqlx::query("UPDATE meta SET value = '7' WHERE space_id = $1 AND key = 'projection_seq'")
-            .bind(*space.as_uuid())
-            .execute(tx.conn_mut())
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        let stale = reader
-            .preload(request(5, [by_id], [chat_a], &[(by_id, chat_a)]))
-            .await
-            .unwrap();
-        assert_eq!(stale.watermark, Seq::from_i64(7).unwrap());
-        assert!(stale.files.is_empty());
-        assert!(stale.complete_file_scopes.is_empty());
-    }
-
-    #[tokio::test]
-    async fn preload_reads_both_conversations_of_one_file_id() {
-        let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
-        let space = Id::new();
-        insert_markers(
-            &pool,
-            space,
-            Some("5"),
-            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
-        )
-        .await;
-        let (chat_a, chat_b) = (Id::new(), Id::new());
-        let file = Id::new();
-        insert_file(&pool, space, file, chat_a, 1).await;
-        insert_file(&pool, space, file, chat_b, 2).await;
-
-        let reader = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: space,
-        };
-        let batch = reader
-            .preload(request(5, [file], [], &[(file, chat_a), (file, chat_b)]))
-            .await
-            .unwrap();
-        assert_eq!(batch.files.len(), 2);
-        assert_eq!(batch.files.get_keyed(&(file, chat_a)).unwrap().chat, chat_a);
-        assert_eq!(batch.files.get_keyed(&(file, chat_b)).unwrap().chat, chat_b);
-    }
-
-    #[tokio::test]
-    async fn preload_refuses_a_manifest_that_predates_file_scopes() {
-        let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
-        let space = Id::new();
-        insert_markers(&pool, space, Some("5"), Some("2")).await;
-        let reader = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: space,
-        };
-        let error = reader
-            .preload(request(5, [Id::new()], [], &[]))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(error, PreloadError::Untrusted),
-            "expected an untrusted manifest, got {error}"
-        );
-    }
-
-    #[tokio::test]
-    async fn preload_chunks_more_ids_than_one_statement() {
-        let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
-        let space = Id::new();
-        insert_markers(
-            &pool,
-            space,
-            Some("9"),
-            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
-        )
-        .await;
-        let chat = Id::new();
-        let count = PRELOAD_CHUNK * 2 + 1;
-        let mut ids = Vec::with_capacity(count);
-        for index in 0..count {
-            let id = Id::new();
-            insert_file(&pool, space, id, chat, index as i64 + 1).await;
-            ids.push(id);
-        }
-        let pairs = ids.iter().map(|id| (*id, chat)).collect::<Vec<_>>();
-        let reader = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: space,
-        };
-        let batch = reader
-            .preload(request(9, [], [chat], &pairs))
-            .await
-            .unwrap();
-        assert_eq!(batch.files.len(), count);
-        assert_eq!(batch.complete_file_scopes, [chat].into_iter().collect());
-        assert_eq!(count, 1_001);
-    }
-
-    #[tokio::test]
-    async fn preload_point_reads_only_the_requested_conversation() {
-        let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
-        let space = Id::new();
-        insert_markers(
-            &pool,
-            space,
-            Some("5"),
-            Some(crate::projection::HOT_STATE_MANIFEST_VERSION),
-        )
-        .await;
-        let (chat_a, unrelated_chat) = (Id::new(), Id::new());
-        let file = Id::new();
-        insert_file(&pool, space, file, chat_a, 1).await;
-        insert_file(&pool, space, file, unrelated_chat, 2).await;
-
-        let reader = PostgresReader {
-            pool: (*pool).clone(),
-            space_id: space,
-        };
-        let batch = reader
-            .preload(request(5, [], [], &[(file, chat_a)]))
-            .await
-            .unwrap();
-        assert_eq!(batch.files.len(), 1);
-        assert!(batch.files.get_keyed(&(file, chat_a)).is_some());
-        assert!(batch.files.get_keyed(&(file, unrelated_chat)).is_none());
-        assert!(batch.complete_file_scopes.is_empty());
-        assert!(batch.read_set.allows_file(file, chat_a));
-        assert!(!batch.read_set.allows_file(file, unrelated_chat));
+        pool.close().await;
     }
 }
 

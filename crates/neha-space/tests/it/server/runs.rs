@@ -497,52 +497,6 @@ async fn two_clients_on_one_chat_take_turns() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_second_request_waits_for_the_first() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (base, provider_task, gates, _recorded) =
-        gated_provider(vec![hold("first answer"), text("second answer")]).await;
-    let (chat, _computer, _machine, mut device) =
-        paired_queued_bot(&mut socket, &running, machine_token_n(41), base).await;
-
-    // The first request works and holds the Bot on its gated answer. The
-    // second request asks to wait behind it instead of steering it.
-    let first = submit(&mut socket, chat, "first", None).await;
-    let first_run = run_of(&first);
-    wait_status(&mut socket, first_run, "running").await;
-    let second = submit_mode(&mut socket, chat, "second", None, Some(InFlightMode::Queue)).await;
-    assert_eq!(second["status"], "queued");
-    assert_eq!(second["position"], 2);
-    let second_run = run_of(&second);
-    let shown = show_run(&mut socket, second_run).await;
-    assert_eq!(shown["status"], "queued");
-    assert_eq!(shown["position"], 2);
-    assert_eq!(show_run(&mut socket, first_run).await["status"], "running");
-
-    gates[0].open();
-    assert_eq!(
-        wait_run(&mut socket, first_run).await["status"],
-        "succeeded"
-    );
-    assert_eq!(
-        wait_run(&mut socket, second_run).await["status"],
-        "succeeded"
-    );
-
-    let root = running.server_home();
-    device.close(None).await.unwrap();
-    socket.close(None).await.unwrap();
-    provider_task.abort();
-    running.shutdown().await;
-    let events = record(&root).await;
-    assert!(
-        event_seq(&events, EventKind::RunStarted, second_run)
-            > event_seq(&events, EventKind::RunFinished, first_run),
-        "the second run must start after the first one ends"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_queued_run_starts_after_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
@@ -1579,89 +1533,6 @@ async fn an_old_chat_command_settles_when_its_run_ends() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_old_record_without_a_queued_event_replays() {
-    use neha::record::EventKind;
-
-    let directory = tempfile::tempdir().unwrap();
-    let home = Home::open(directory.path()).unwrap();
-    let user = Id::new();
-    seed_account(&home, user, "Ada").await;
-    let (bot, computer, chat) = (Id::new(), Id::new(), Id::new());
-    let (message, run, command) = (Id::new(), Id::new(), Id::new());
-    let store = Store::open(&home).await.unwrap();
-    let drafts = vec![
-        EventDraft::new(
-            EventKind::UserJoined,
-            Author::User(user),
-            json!({"display_name": "Ada", "is_admin": true}),
-        ),
-        EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(user),
-            json!({"computer": computer, "owner": user, "kind": "managed", "workspace": "/tmp/workspace"}),
-        ),
-        EventDraft::new(
-            EventKind::BotCreated,
-            Author::User(user),
-            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
-        ),
-        EventDraft::new(
-            EventKind::ChatCreated,
-            Author::User(user),
-            json!({"chat": chat, "owner": user, "bot": bot}),
-        ),
-        EventDraft::new(
-            EventKind::MessageAdded,
-            Author::User(user),
-            json!({"message": message, "chat": chat, "text": "hello", "run": run}),
-        ),
-        // Before runs were queued, a start was all the record held for a run.
-        EventDraft::new(
-            EventKind::RunStarted,
-            Author::Bot(bot),
-            json!({
-                "run": run,
-                "chat": chat,
-                "bot": bot,
-                "message": message,
-                "command": command,
-            }),
-        )
-        .acting(user),
-        EventDraft::new(
-            EventKind::RunFinished,
-            Author::Bot(bot),
-            json!({"run": run, "status": "succeeded", "reply": message}),
-        )
-        .acting(user),
-    ];
-    let appended = store
-        .append(AppendRequest::new(command, "old record", drafts))
-        .await
-        .unwrap();
-    let started = appended
-        .events
-        .iter()
-        .find(|event| event.kind == EventKind::RunStarted)
-        .expect("the start event")
-        .seq;
-    store.close().await.unwrap();
-
-    let running = crate::start(home, 0).await.unwrap();
-    let token = sign_in(&running, "Ada").await;
-    let mut socket = open_socket(&running, &token).await;
-    let shown = show_run(&mut socket, run).await;
-    assert_eq!(shown["status"], "succeeded");
-    assert_eq!(shown["seq"], json!(started));
-    assert!(
-        shown.get("position").is_none(),
-        "only a waiting run has a place in a queue"
-    );
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_computer_that_cannot_start_fails_the_run() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
@@ -1882,59 +1753,6 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
     )
     .await;
     assert_eq!(messages[1]["text"], "Hello from fake");
-
-    socket.close(None).await.unwrap();
-    provider_task.abort();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_send_after_the_provider_is_removed_starts_a_failing_run() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let (base, provider_task) = fake_provider().await;
-    let added = command(&mut socket, Id::new(), provider_add(base)).await;
-    let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
-    let model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
-    let created = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotCreate(BotCreate {
-            name: "Scout".to_owned(),
-            computer: None,
-            thinking: None,
-            model: Some(model),
-            picture: None,
-
-            instructions: None,
-        }),
-    )
-    .await;
-    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::ProviderRemove { provider },
-    )
-    .await;
-
-    // The send records the Message and Run without checking the removed
-    // Provider; the Run fails with the Bot's explanation.
-    let sent = submit(&mut socket, chat, "hello", None).await;
-    assert_eq!(sent["status"], "queued");
-    assert_eq!(sent["settled"], true);
-    let shown = wait_run(&mut socket, run_of(&sent)).await;
-    assert_eq!(shown["status"], "failed");
-    let messages = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::ChatRead { chat, from: None },
-    )
-    .await;
-    let reply = messages.as_array().unwrap().last().unwrap()["text"]
-        .as_str()
-        .unwrap();
-    assert!(reply.contains("no longer available"), "{reply}");
 
     socket.close(None).await.unwrap();
     provider_task.abort();

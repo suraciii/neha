@@ -81,41 +81,6 @@ async fn a_provider_models_update_reaches_every_account() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn provider_add_remembers_each_protocol() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    for (protocol, wire) in [
-        (ProviderProtocol::ChatCompletions, "chat_completions"),
-        (ProviderProtocol::OpenAiResponses, "openai_responses"),
-        (ProviderProtocol::AnthropicMessages, "anthropic_messages"),
-    ] {
-        let added = command(
-            &mut socket,
-            Id::new(),
-            provider_add_on(format!("http://127.0.0.1:1/{wire}"), protocol, false, None),
-        )
-        .await;
-        assert_eq!(added["models"][0]["name"], "test-model");
-    }
-
-    let providers = command(&mut socket, Id::new(), CommandCall::ProviderList).await;
-    let mut protocols: Vec<&str> = providers
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|provider| provider["protocol"].as_str().unwrap())
-        .collect();
-    protocols.sort_unstable();
-    assert_eq!(
-        protocols,
-        ["anthropic_messages", "chat_completions", "openai_responses"]
-    );
-
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn the_catalog_gates_and_connects_a_known_vendor() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
@@ -1804,20 +1769,10 @@ async fn provider_key_and_removal_commands_are_admin_only() {
     let providers = command(&mut admin, Id::new(), CommandCall::ProviderList).await;
     assert_eq!(providers.as_array().unwrap().len(), 1, "{providers}");
 
-    member.close(None).await.unwrap();
-    admin.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn provider_key_and_removal_commands_need_a_known_provider() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
+    // Even for an Admin, key update and removal require a known Provider.
     let unknown = Id::new();
-    let before = running.test_fields().store.last_seq().await.unwrap();
-
     let refused = try_command(
-        &mut socket,
+        &mut admin,
         Id::new(),
         CommandCall::ProviderUpdate(ProviderUpdate {
             provider: unknown,
@@ -1830,7 +1785,7 @@ async fn provider_key_and_removal_commands_need_a_known_provider() {
         "{refused:?}"
     );
     let refused = try_command(
-        &mut socket,
+        &mut admin,
         Id::new(),
         CommandCall::ProviderRemove { provider: unknown },
     )
@@ -1854,7 +1809,8 @@ async fn provider_key_and_removal_commands_need_a_known_provider() {
         "an unknown Provider has no key"
     );
 
-    socket.close(None).await.unwrap();
+    member.close(None).await.unwrap();
+    admin.close(None).await.unwrap();
     running.shutdown().await;
 }
 
@@ -2441,15 +2397,6 @@ async fn a_declared_providers_thinking_mapping_is_checked_and_normalized() {
         "a refused declaration records nothing"
     );
 
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_legacy_thinking_declaration_is_checked_and_normalized() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-
     // A declaration that names legacy levels materializes the protocol's
     // defaults for exactly those levels, sorted cheapest first.
     let added = command(
@@ -2486,7 +2433,7 @@ async fn a_legacy_thinking_declaration_is_checked_and_normalized() {
         &mut socket,
         Id::new(),
         provider_add_models(
-            "http://127.0.0.1:7/v1".to_owned(),
+            "http://127.0.0.1:9/v1".to_owned(),
             vec![model_spec("offonly", true, true, vec![ThinkingLevel::Off])],
         ),
     )
@@ -4344,6 +4291,7 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
             "http://127.0.0.1:1/v1".to_owned(),
             vec![
                 model_spec("fast", false, true, Vec::new()),
+                model_spec("narrow", true, true, vec![ThinkingLevel::Low]),
                 model_spec(
                     "thinker",
                     true,
@@ -4355,7 +4303,9 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
     )
     .await;
     // `fast` is the Space default; the Bot uses the thinking Model.
-    let thinker: Id = serde_json::from_value(added["models"][1]["id"].clone()).unwrap();
+    let fast: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
+    let narrow: Id = serde_json::from_value(added["models"][1]["id"].clone()).unwrap();
+    let thinker: Id = serde_json::from_value(added["models"][2]["id"].clone()).unwrap();
     let created = command(
         &mut socket,
         Id::new(),
@@ -4414,86 +4364,16 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
     let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
     assert_eq!(shown["bot"]["model"], json!(thinker));
 
-    // Resetting both leaves a runnable Bot.
-    let done = command(&mut socket, Id::new(), reset(true, true)).await;
-    assert_eq!(done["model"], json!(null));
-    assert_eq!(done["thinking"], json!(null));
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_model_reset_checks_the_default_models_thinking_levels() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let added = command(
-        &mut socket,
-        Id::new(),
-        provider_add_models(
-            "http://127.0.0.1:1/v1".to_owned(),
-            vec![
-                model_spec("fast", false, true, Vec::new()),
-                model_spec("narrow", true, true, vec![ThinkingLevel::Low]),
-                model_spec(
-                    "thinker",
-                    true,
-                    true,
-                    vec![ThinkingLevel::Low, ThinkingLevel::High],
-                ),
-            ],
-        ),
-    )
-    .await;
-    let narrow: Id = serde_json::from_value(added["models"][1]["id"].clone()).unwrap();
-    let thinker: Id = serde_json::from_value(added["models"][2]["id"].clone()).unwrap();
+    // When the default Model thinks, but not at the level the Bot keeps,
+    // resetting only the model is also refused.
     command(
         &mut socket,
         Id::new(),
         CommandCall::ModelDefault { model: narrow },
     )
     .await;
-    let created = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotCreate(BotCreate {
-            name: "Scout".to_owned(),
-            computer: None,
-            thinking: Some(ThinkingLevel::High),
-            model: Some(thinker),
-            picture: None,
-
-            instructions: None,
-        }),
-    )
-    .await;
-    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    let reset_model = CommandCall::BotUpdate(BotUpdate {
-        picture: None,
-        bot,
-        name: None,
-        reset_model: true,
-        reset_thinking: false,
-        full_access: None,
-        full_access_consent: None,
-        grants: None,
-        grant_add: None,
-        read_grants: None,
-        read_grant_add: None,
-        read_grant_remove: None,
-        grant_remove: None,
-        model: None,
-        thinking: None,
-        response_mode: None,
-        manage_bots: None,
-
-        instructions: None,
-        clear_instructions: false,
-        computer: None,
-    });
-
-    // The default Model thinks, but not at the level the Bot keeps.
     let before = running.test_fields().store.last_seq().await.unwrap();
-    let refused = try_command(&mut socket, Id::new(), reset_model.clone()).await;
+    let refused = try_command(&mut socket, Id::new(), reset(true, false)).await;
     assert!(
         matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
                 if message.contains("does not accept") && message.contains("--reset-thinking")),
@@ -4512,9 +4392,48 @@ async fn a_model_reset_checks_the_default_models_thinking_levels() {
         CommandCall::ModelDefault { model: thinker },
     )
     .await;
-    let done = command(&mut socket, Id::new(), reset_model).await;
+    let done = command(&mut socket, Id::new(), reset(true, false)).await;
     assert_eq!(done["model"], json!(null));
     assert_eq!(done["thinking"], json!("high"));
+
+    // Resetting both back onto a non-thinking default leaves a runnable Bot.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotUpdate(BotUpdate {
+            picture: None,
+            bot,
+            name: None,
+            reset_model: false,
+            reset_thinking: false,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: Some(thinker),
+            thinking: None,
+            response_mode: None,
+            manage_bots: None,
+
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        }),
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelDefault { model: fast },
+    )
+    .await;
+    let done = command(&mut socket, Id::new(), reset(true, true)).await;
+    assert_eq!(done["model"], json!(null));
+    assert_eq!(done["thinking"], json!(null));
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

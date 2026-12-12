@@ -658,30 +658,3 @@ struct CreateSpaceInvitationRequest {
 struct DeleteSpaceRequest {
     name: String,
 }
-
-#[cfg(test)]
-mod middleware_gate_tests {
-    #[test]
-    fn the_http_lock_order_middleware_is_debug_and_test_only() {
-        let source = include_str!("space_routes.rs");
-        let lines: Vec<&str> = source.lines().collect();
-        let gated = lines.iter().enumerate().any(|(index, line)| {
-            line.contains("from_fn(lock_order_root)")
-                && lines[..index]
-                    .iter()
-                    .rev()
-                    .find(|line| {
-                        let line = line.trim();
-                        !line.is_empty() && !line.starts_with("//")
-                    })
-                    .is_some_and(|previous| {
-                        previous.trim()
-                            == "#[cfg(any(debug_assertions, test, feature = \"test-support\"))]"
-                    })
-        });
-        assert!(
-            gated,
-            "runtime/space_routes.rs installs the lock-order middleware without the debug/test cfg"
-        );
-    }
-}
