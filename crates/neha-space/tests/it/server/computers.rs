@@ -2434,3 +2434,51 @@ async fn a_sweep_calibrates_a_session_the_computer_no_longer_runs() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// A Computer whose known channel version predates the process frames cannot
+/// serve a process tool. The refusal happens while the approval is planned:
+/// no first-use card, and nothing behind the card runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_computer_never_asks_for_a_process_start() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(81)).await;
+    let mut device = raw_computer(&running, &machine).await;
+    send_hello(
+        &mut device,
+        neha_computer::PROCESS_VERSION - 1,
+        &computer.to_string(),
+        true,
+    )
+    .await;
+    wait_online(&mut socket, computer).await;
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        tool(
+            "process_start",
+            json!({"command": "npm run dev", "wait_ms": 0}),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let run = run_of(&submit(&mut socket, chat, "start the dev server", None).await);
+    let shown = wait_run(&mut socket, run).await;
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+    let requests = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
+    assert!(
+        requests.contains("channel version"),
+        "the Model reads the version refusal: {requests}"
+    );
+    assert!(
+        approvals_in(&mut socket, Some(chat)).await.is_empty(),
+        "an unservable tool never asks for an approval"
+    );
+
+    device.close(None).await.unwrap();
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

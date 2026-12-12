@@ -186,6 +186,16 @@ pub(super) fn plan_approval_bound(
     } else {
         None
     };
+    // A Computer whose known channel version predates the process frames
+    // cannot serve any of these tools. Refusing here keeps the first-use card
+    // (and the Vault audit behind it) from asking for work the machine will
+    // never accept; the final gate after the lazy bind stays as the last word.
+    if neha_loop::tools::is_process(&call.tool)
+        && let Some(version) = log.links().channel_version(computer)
+        && let Some(reason) = crate::remote::process_version_refusal(version)
+    {
+        return Ok(ApprovalPlan::Refuse(reason));
+    }
     let style = log.links().path_style(computer);
     // First-use answers belong to a Local Computer's file fence. An SSH host
     // has no fence to consent to, so its own guard below decides every action.
