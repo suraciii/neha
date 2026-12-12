@@ -147,7 +147,8 @@ where
         return Err("a Message must belong to an existing Conversation".to_owned());
     }
     if data.handoff.is_some()
-        && (state.group(&data.chat).is_none() || !matches!(event.author, Author::Bot(_)))
+        // Handoffs require a Thread, whether the container is a Group or Board.
+        && (!state.is_threaded_container(data.chat) || !matches!(event.author, Author::Bot(_)))
     {
         return Err("a handoff is a Bot Message in a Group".to_owned());
     }
@@ -377,11 +378,12 @@ where
     if !matches!(event.author, Author::Bot(author) if author == data.bot) {
         return Err("a compaction is written by its Bot".to_owned());
     }
-    let key = if state.group(&data.chat).is_some() {
+    // Compaction is scoped to the Thread on Boards as well as Groups.
+    let key = if state.is_threaded_container(data.chat) {
         let thread = data.thread.ok_or("a Group compaction names its Thread")?;
         if state.user(&acting).is_none()
             || !state
-                .bot_role(data.chat, data.bot)
+                .bot_container_role(data.chat, data.bot)
                 .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
         {
             return Err("a Group compaction names an existing Bot and User".to_owned());
@@ -483,7 +485,8 @@ impl State {
             .iter()
             .filter(|message| message.chat == chat && message.seq > after)
             .map(|message| {
-                let boundary = if self.groups.contains_key(&chat) {
+                // A threaded container never shares a compaction across Threads.
+                let boundary = if self.is_threaded_container(chat) {
                     None
                 } else {
                     self.compaction(chat)

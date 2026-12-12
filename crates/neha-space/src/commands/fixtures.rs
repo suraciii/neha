@@ -685,6 +685,14 @@ pub(crate) fn access(full_access: bool, grants: &[&str]) -> crate::state::Access
     }
 }
 
+/// A private Chat must exist explicitly for a Run to use granted Computers.
+pub(crate) fn private_chat(bot: &BotView) -> crate::state::ChatView {
+    serde_json::from_value(serde_json::json!({
+        "id": bot.chat, "owner": bot.owner, "bot": bot.id,
+    }))
+    .unwrap()
+}
+
 pub(crate) fn bot_view() -> BotView {
     BotView {
         id: Id::new(),

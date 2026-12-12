@@ -358,6 +358,26 @@ pub(crate) trait StateAccess: StateCollections {
             .is_some_and(|role| role.includes(GroupRole::Read))
     }
 
+    /// Board Canvas tools act under a manager's authority, independently of
+    /// whether the Bot is a Task claimant. Recheck this rule during replay.
+    fn can_save_board_canvas(
+        &self,
+        id: Id,
+        author: neha::record::Author,
+        acting: Option<Id>,
+    ) -> bool {
+        use neha::record::Author;
+        let actor = match (author, acting) {
+            (Author::User(user), None) => user,
+            (Author::Bot(bot), Some(user)) if self.bot_container_role(id, bot).is_some() => user,
+            _ => return false,
+        };
+        self.user(&actor).is_some()
+            && self.board(&id).is_some_and(|board| {
+                board.standalone && !board.archived && board.grants().can_manage(actor)
+            })
+    }
+
     /// Only standalone Boards can be archived.
     fn container_archived(&self, id: Id) -> bool {
         self.container_kind(id) == Some(ContainerKind::Board)
@@ -578,20 +598,19 @@ pub(crate) trait StateAccess: StateCollections {
             return Ok(());
         }
         let (chat, seq, status) = (view.chat, view.seq, view.status);
-        let is_chat = self.chat(&chat).is_some();
-        let is_group = !is_chat && self.group(&chat).is_some();
-        if !is_chat && !is_group {
+        // A Board needs the same active Run index to guard archive and deletion.
+        let Some(kind) = self.container_kind(chat) else {
             return Ok(());
-        }
+        };
         let runs = self.chat_runs_entry(chat);
         if clears_failure {
             runs.failed = false;
         }
         runs.follow(run, seq, status);
-        if is_chat {
-            self.project_chat_view(chat)?;
-        } else {
-            self.project_group_view(chat);
+        match kind {
+            ContainerKind::Chat => self.project_chat_view(chat)?,
+            ContainerKind::Group => self.project_group_view(chat),
+            ContainerKind::Board => {}
         }
         Ok(())
     }

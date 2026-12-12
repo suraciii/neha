@@ -563,7 +563,7 @@ pub(super) async fn task_promote(
         events: appended.events,
     };
     outcome.queued =
-        schedule_group_locked(context.store, context.state, context.runs, group).await?;
+        schedule_container_locked(context.store, context.state, context.runs, group).await?;
     drop(_group_lock);
     Ok(outcome)
 }
@@ -1332,6 +1332,85 @@ pub(super) async fn board_grant(
     append_board_change(command, vec![draft], json!({"board": board}), None).await
 }
 
+/// The caller holds the Board lock. Fence each Bot before re-reading its
+/// active Runs so a child cannot escape its parent's archive or deletion.
+async fn stop_board_and_append(
+    command: CommandEnvelope<'_>,
+    board: Id,
+    changes: Vec<EventDraft>,
+) -> Result<Outcome, ApiError> {
+    let CommandEnvelope {
+        context,
+        account,
+        command_id,
+        fingerprint,
+    } = command;
+    let bots = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .chat_all_active_runs(board)
+            .into_iter()
+            .map(|run| run.bot)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let mut admits = Vec::new();
+    let mut gates = Vec::new();
+    for bot in &bots {
+        admits.push(context.runs.admit(*bot).await);
+    }
+    for bot in bots {
+        gates.push(context.runs.gate(bot).await);
+    }
+    let runs = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .chat_all_active_runs(board)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let mut drafts = Vec::new();
+    let mut confirmations = Vec::new();
+    for run in &runs {
+        let (ended, confirmation) = super::stop_end_events(context, run)?;
+        drafts.extend(ended);
+        confirmations.extend(super::maybe_settle_legacy_command(
+            run.settles_command,
+            run.command,
+            confirmation,
+        ));
+    }
+    drafts.extend(changes);
+    let result = json!({"board": board, "user": account.id});
+    let appended = super::append_confirming(
+        context.store,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        confirmations,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    for run in runs {
+        context.runs.release_first_use_for_run(run.id);
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
 pub(super) async fn board_archive(
     command: CommandEnvelope<'_>,
     board: Id,
@@ -1362,7 +1441,15 @@ pub(super) async fn board_archive(
         Author::User(command.account.id),
         serde_json::to_value(BoardArchived { board, archived }).map_err(json_error)?,
     );
-    append_board_change(command, vec![draft], json!({"board": board}), None).await
+    if archived {
+        return stop_board_and_append(command, board, vec![draft]).await;
+    }
+    let mut outcome =
+        append_board_change(command, vec![draft], json!({"board": board}), None).await?;
+    // Restoration already holds the container lock; no second scheduler is needed.
+    outcome.queued =
+        schedule_container_locked(context.store, context.state, context.runs, board).await?;
+    Ok(outcome)
 }
 
 pub(super) fn board_canvas_read(
@@ -1430,7 +1517,15 @@ pub(super) async fn board_canvas_save(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        require_writable(managed_board(&state, board, command.account.id)?)?;
+        let view = state
+            .reads_board(board, command.account.id)
+            .ok_or_else(|| ApiError::not_found("no such Board"))?;
+        require_writable(view)?;
+        if !state.can_save_board_canvas(board, Author::User(command.account.id), None) {
+            return Err(ApiError::forbidden(
+                "only a manager writes the Board Canvas",
+            ));
+        }
         let canvas = state.board_canvas(board);
         let current = canvas.and_then(|view| view.document_index(&save.doc).map(|i| &view.docs[i]));
         let revision = current.map_or(0, |doc| doc.revision);
@@ -1587,7 +1682,6 @@ pub(super) async fn board_delete(
         };
         (view.owner, groups, members, view.everyone.is_some())
     };
-    let result = json!({"board": board});
     let mut drafts = Vec::new();
     for group in &groups {
         drafts.push(EventDraft::new(
@@ -1612,24 +1706,17 @@ pub(super) async fn board_delete(
         })
         .map_err(json_error)?,
     ));
-    let appended = append(
-        context.store,
-        command_id,
-        fingerprint,
+    stop_board_and_append(
+        CommandEnvelope {
+            context,
+            account,
+            command_id,
+            fingerprint,
+        },
+        board,
         drafts,
-        Some(result.clone()),
-        None,
     )
-    .await?;
-    if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
-    }
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
-        result,
-        queued: Vec::new(),
-        events: appended.events,
-    })
+    .await
 }
 
 pub(super) fn board_list(
@@ -1732,16 +1819,7 @@ pub(super) async fn group_board_set(
 
 /// Claims ready Tasks for idle Bots and records each claim with its Run.
 async fn schedule_ready(context: &CommandContext<'_>, group: Id) -> Result<Vec<Id>, ApiError> {
-    if context
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .boards
-        .contains_key(&group)
-    {
-        return Ok(Vec::new());
-    }
-    schedule_group(
+    schedule_container(
         context.store,
         context.state,
         context.locks.groups(),
@@ -1751,8 +1829,9 @@ async fn schedule_ready(context: &CommandContext<'_>, group: Id) -> Result<Vec<I
     .await
 }
 
-/// Claims ready Tasks for one Group; the Run pump calls it after a Run ends.
-pub(crate) async fn schedule_group(
+/// A Thread belongs to either a Group or a standalone Board. Both serialize
+/// claims, membership changes and sends under the same container lock.
+pub(crate) async fn schedule_container(
     store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
     groups: &crate::commands::GroupLocks,
@@ -1760,16 +1839,23 @@ pub(crate) async fn schedule_group(
     group: Id,
 ) -> Result<Vec<Id>, ApiError> {
     let _group_lock = groups.lock_many(&[group]).await;
-    schedule_group_locked(store, state, runs, group).await
+    schedule_container_locked(store, state, runs, group).await
 }
 
-/// Claims ready Tasks while the caller already holds the Group lock.
-async fn schedule_group_locked(
+/// Claims ready Tasks while the caller already holds the container lock.
+async fn schedule_container_locked(
     store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
     runs: &crate::bot::run::RunQueue,
     group: Id,
 ) -> Result<Vec<Id>, ApiError> {
+    // An archived Board can still have ready Tasks from before the archive.
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        if !state.is_threaded_container(group) || state.container_archived(group) {
+            return Ok(Vec::new());
+        }
+    }
     let mut queued = Vec::new();
     let ready_tasks = store
         .reader()
@@ -1780,42 +1866,52 @@ async fn schedule_group_locked(
     loop {
         let (index, task_id, bots) = {
             let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-            let group_view = state
-                .groups
-                .get(&group)
-                .ok_or_else(|| ApiError::not_found("no such Group"))?;
-            let board = group_view
-                .board_id
-                .and_then(|board| state.boards.get(&board));
+            // A Board's own Tasks never borrow an attached Group's Grants.
+            let (board, standalone) = match state.container_kind(group) {
+                Some(crate::state::ContainerKind::Group) => (
+                    state.groups[&group]
+                        .board_id
+                        .and_then(|id| state.boards.get(&id)),
+                    false,
+                ),
+                Some(crate::state::ContainerKind::Board) => (state.boards.get(&group), true),
+                Some(crate::state::ContainerKind::Chat) | None => break,
+            };
+            if board.is_some_and(|view| view.archived) {
+                break;
+            }
             let mut candidate = None;
             for (index, task) in candidates.iter().enumerate() {
                 let Some(task) = task else {
                     continue;
                 };
                 if !state
-                    .group_role(group, task.owner)
+                    .container_role(group, task.owner)
                     .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
                 {
                     continue;
                 }
+                let matches_tags = board.is_some_and(|board| {
+                    board.tags.is_empty() || task.tags.iter().any(|tag| board.tags.contains(tag))
+                });
+                if standalone && !matches_tags {
+                    continue;
+                }
                 let mut bots = if let Some(assignee) = task.assignee {
                     vec![assignee]
-                } else if let Some(board) = board {
-                    if board.tags.is_empty() || task.tags.iter().any(|tag| board.tags.contains(tag))
-                    {
-                        board.claimants.clone()
-                    } else {
-                        Vec::new()
-                    }
+                } else if let Some(board) = board.filter(|_| matches_tags) {
+                    board.claimants.clone()
                 } else {
                     Vec::new()
                 };
                 bots.sort_unstable();
                 bots.dedup();
                 bots.retain(|bot| {
-                    state
-                        .bot_role(group, *bot)
-                        .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+                    (!standalone || board.is_some_and(|view| view.claimants.contains(bot)))
+                        && state.bots.contains_key(bot)
+                        && state
+                            .bot_container_role(group, *bot)
+                            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
                 });
                 if !bots.is_empty() {
                     candidate = Some((index, task.task, bots));
@@ -1864,9 +1960,10 @@ async fn schedule_group_locked(
                 .tasks
                 .get(&task_id)
                 .is_some_and(|task| task.state == TaskState::Ready && task.active_run.is_none())
-                || !state
-                    .bot_role(group, bot)
-                    .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+                // Admission can wait. Recheck the archive bit before committing the Run.
+                || state.container_archived(group)
+                || !state.can_act_in_conversation(group, bot, task.owner)
+                || !state.bots.contains_key(&bot)
                 || active != 0
             {
                 continue;
@@ -1964,11 +2061,12 @@ pub(crate) async fn create_from_bot(
     super::admit_write_gate(&context, acting, true, false).await?;
     let (message, task, initial) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        if !state.groups.contains_key(&group) {
+        // A Bot-created Task stays in its Run's threaded container.
+        if !state.is_threaded_container(group) || state.container_archived(group) {
             return Err(ApiError::not_found("no such Group"));
         }
         if !state
-            .group_role(group, acting)
+            .container_role(group, acting)
             .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
         {
             return Err(ApiError::forbidden("the User cannot post in the Group"));
@@ -2035,7 +2133,7 @@ pub(crate) async fn create_from_bot(
     )
     .await?;
     drop(gate);
-    let queued = schedule_group(store, state, groups, runs, group).await?;
+    let queued = schedule_container(store, state, groups, runs, group).await?;
     Ok((result, queued))
 }
 

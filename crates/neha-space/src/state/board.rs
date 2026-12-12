@@ -441,7 +441,9 @@ pub(super) fn apply_board_canvas_saved<S: StateAccess>(
     event: &Event,
     data: BoardCanvasSaved,
 ) -> Result<(), String> {
-    board_manager(state, event, data.board)?;
+    if !state.can_save_board_canvas(data.board, event.author, event.acting) {
+        return Err("only a manager writes an active Board's Canvas".to_owned());
+    }
     let name = data.doc.trim();
     let canvas = state.board_canvas_view(&data.board);
     let docs = canvas.map_or(&[][..], |canvas| canvas.docs.as_slice());
@@ -731,6 +733,58 @@ mod tests {
         assert_eq!(docs[0].content, "second");
         assert_eq!(docs[0].updated_at, update.at);
         assert_eq!(docs[1].revision, 1);
+    }
+
+    #[test]
+    fn board_canvas_bot_saves_require_both_the_bot_grant_and_the_acting_managers_role() {
+        let mut state = State::default();
+        let (owner, writer, board) = (Id::new(), Id::new(), Id::new());
+        a_user(&mut state, owner, 1);
+        a_user(&mut state, writer, 2);
+        let bot = a_bot(&mut state, owner, 3);
+        let author = Author::User(owner);
+        state
+            .apply(&event(
+                EventKind::BoardCreated,
+                author,
+                json!({
+                    "board": board, "owner": owner, "name": "Team", "standalone": true,
+                    "claimants": [], "tags": [],
+                }),
+                5,
+            ))
+            .unwrap();
+        let save = |user| {
+            let mut edit = event(
+                EventKind::BoardCanvasSaved,
+                Author::Bot(bot),
+                json!({
+                    "board": board, "doc": "Overview", "revision": 1, "content": "Plan",
+                }),
+                8,
+            );
+            edit.acting = Some(user);
+            edit
+        };
+        assert!(state.apply(&save(owner)).is_err());
+        for (seq, kind, id) in [(6, "user", writer), (7, "bot", bot)] {
+            state
+                .apply(&event(
+                    EventKind::BoardGrantSet,
+                    author,
+                    json!({
+                        "board": board, "principal": {"kind":kind, "id": id}, "role":"post",
+                    }),
+                    seq,
+                ))
+                .unwrap();
+        }
+        assert!(state.apply(&save(writer)).is_err());
+        state.apply(&save(owner)).unwrap();
+        assert_eq!(
+            state.board_canvas(board).unwrap().docs[0].updated_by,
+            Author::Bot(bot)
+        );
     }
 
     #[test]

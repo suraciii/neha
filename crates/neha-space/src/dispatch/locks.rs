@@ -2,7 +2,7 @@
 //!
 //! A [`LockPlan`] never holds `State`: the caller reads State only in short
 //! synchronous blocks while the plan is alive. The acquisition order is the
-//! one the Message paths share: the Group lock (Group Conversations only),
+//! one the Message paths share: the container lock (Groups and Boards),
 //! then the admit locks of the Bots the transaction admits, then the gates of
 //! every Bot whose events it writes. Each set is taken in ascending Bot
 //! order. The User send admits and gates the same addressed Bots; the handoff
@@ -37,7 +37,7 @@ impl LockPlan {
         Self::default()
     }
 
-    /// Takes the Conversation's Group lock. A Chat transaction skips this.
+    /// Board and Group Threads serialize on their own container ID before Bot admission.
     pub(crate) async fn lock_group(&mut self, groups: &GroupLocks, chat: Id) {
         self.groups.extend(groups.lock_many(&[chat]).await);
     }

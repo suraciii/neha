@@ -635,7 +635,8 @@ impl State {
         if request.acting != account {
             return Some(CredentialRefusal::Acting);
         }
-        let allowed = if self.groups.contains_key(&request.chat) {
+        // A Board credential request requires live access to its container.
+        let allowed = if self.is_threaded_container(request.chat) {
             self.can_act_in_conversation(request.chat, request.bot, account)
         } else {
             self.can_use_bot(request.bot, account).is_some()

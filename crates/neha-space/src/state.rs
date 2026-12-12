@@ -1254,6 +1254,21 @@ impl State {
             .filter(|board| board.standalone && board.grants().can_read(account))
     }
 
+    /// Bot addressing and handoff inspect the roster of the Thread's own container.
+    pub(crate) fn threaded_members(&self, id: Id) -> Option<(&[GroupMemberView], bool)> {
+        match self.container_kind(id)? {
+            ContainerKind::Group => self
+                .groups
+                .get(&id)
+                .map(|group| (group.members.as_slice(), group.public())),
+            ContainerKind::Board => self
+                .boards
+                .get(&id)
+                .map(|board| (board.members.as_slice(), board.everyone.is_some())),
+            ContainerKind::Chat => None,
+        }
+    }
+
     fn page_audience_readable(
         &self,
         access: &PageAccess,
@@ -1297,7 +1312,7 @@ impl State {
                 return true;
             }
             if self
-                .group_role(chat, account)
+                .container_role(chat, account)
                 .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
             {
                 return true;

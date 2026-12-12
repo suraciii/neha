@@ -190,9 +190,9 @@ where
     let chat = approval.chat;
     let answered = if approval.reason == ApprovalReason::SpaceManagement {
         state.may_answer_space_management(approval.bot, approval.acting, data.user)
-    } else if state.group(&chat).is_some() {
+    } else if state.is_threaded_container(chat) {
         state
-            .group_role(chat, data.user)
+            .container_role(chat, data.user)
             .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
     } else {
         approval.acting == data.user
@@ -249,7 +249,8 @@ where
             approval.arguments.clone(),
         )
     };
-    let group = state.group(&chat).is_some();
+    // Threaded containers never mint a private Chat's lasting consent.
+    let group = state.is_threaded_container(chat);
     let computer_owner = state.computer(&computer).map(|view| view.owner);
     let run = required(
         state.run_mut(&data.run),
@@ -531,15 +532,17 @@ impl State {
         account: Id,
     ) -> Option<ApprovalRefusal> {
         let management = view.reason == ApprovalReason::SpaceManagement;
-        if self.groups.contains_key(&view.chat) {
+        // The same Post and Bot Grants protect both kinds of Thread.
+        if self.is_threaded_container(view.chat) {
             return GroupApprovalFacts {
                 management,
                 acting: view.acting,
                 bot: view.bot,
                 member_post: self
-                    .group_role(view.chat, account)
-                    .is_some_and(|role| role.includes(GroupRole::Post)),
-                bot_in_group: self.bot_role(view.chat, view.bot).is_some(),
+                    .container_role(view.chat, account)
+                    .is_some_and(|role| role.includes(GroupRole::Post))
+                    && !self.container_archived(view.chat),
+                bot_in_group: self.bot_container_role(view.chat, view.bot).is_some(),
                 owns_bot: self.bot(&view.bot).is_some_and(|bot| bot.owner == account),
             }
             .refusal(account);

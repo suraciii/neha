@@ -42,12 +42,11 @@ pub(crate) fn resolve_message_mentions(
     group: Id,
     text: &str,
 ) -> Result<Vec<Id>, Error> {
-    let view = state
-        .groups
-        .get(&group)
+    // Final replies resolve names against their Thread's own roster.
+    let (members, public) = state
+        .threaded_members(group)
         .ok_or_else(|| Error::not_found("no such Group"))?;
-
-    Ok(resolve_group_addresses(state, &view.members, view.public(), text, &[], false)?.mentions)
+    Ok(resolve_group_addresses(state, members, public, text, &[], false)?.mentions)
 }
 
 /// Resolves the Bots a Group Message names and the Users it addresses.

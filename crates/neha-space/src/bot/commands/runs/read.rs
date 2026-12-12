@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::commands::ensure_result_size;
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{ActionView, MessageView, RunStatus, RunView, State};
+use crate::state::{ActionView, MessageView, RunStatus, RunView, State, StateAccess};
 use crate::store::read::{RunListQuery, RunSnapshot, RunSnapshotBatch};
 use crate::store::{ReasoningSummary, StoredReasoning, StoredRunMetadata};
 
@@ -486,8 +486,8 @@ fn active_at_watermark(run: &RunView, watermark: Seq) -> bool {
 }
 
 fn conversation_readable(state: &State, conversation: Id, account: Id) -> bool {
-    state.owned_chat(conversation, account).is_some()
-        || state.reads_group(conversation, account).is_some()
+    // Evicted Runs follow their original container's current visibility.
+    state.reads_container(conversation, account)
 }
 
 fn ensure_projected_readable(state: &State, account: Id, run: &RunView) -> Result<(), ApiError> {
@@ -603,7 +603,9 @@ fn list_plan(
     let thread_group = if let Some(thread) = arguments.thread {
         let group = projected_thread
             .map(|view| view.chat)
-            .filter(|group| state.reads_group(*group, account).is_some())
+            .filter(|group| {
+                state.is_threaded_container(*group) && state.reads_container(*group, account)
+            })
             .ok_or_else(|| ApiError::not_found("no such Thread"))?;
         Some((group, thread))
     } else {
@@ -621,6 +623,14 @@ fn list_plan(
             .keys()
             .copied()
             .filter(|group| state.reads_group(*group, account).is_some()),
+    );
+    // A Board is a separate Run scope even when attached to a Group.
+    chats.extend(
+        state
+            .boards
+            .keys()
+            .copied()
+            .filter(|board| state.reads_board(*board, account).is_some()),
     );
     let active = state
         .runs

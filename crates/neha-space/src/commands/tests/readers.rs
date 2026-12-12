@@ -1917,7 +1917,7 @@ async fn board_readers_contract(fixture: &Fixture) {
         )
         .await;
     let context = fixture.running().command_context();
-    let queued = crate::commands::schedule_group(
+    let queued = crate::commands::schedule_container(
         context.store,
         context.state,
         context.locks.groups(),
@@ -3015,6 +3015,72 @@ async fn postgres_projection_content_readers_contract() {
     };
     content_contract(&fixture).await;
     fixture.assert_wrong_space_is_invisible(Id::new()).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_a_board_before_dispatch_keeps_its_existing_ready_task_unclaimed() {
+    let fixture = Fixture::sqlite().await;
+    let base = base(&fixture).await;
+    let board = serde_json::from_value(
+        fixture
+            .command_ok(
+                &base.owner,
+                CommandCall::BoardCreate {
+                    name: "Dispatch".to_owned(),
+                    users: vec![],
+                    bots: vec![base.bot],
+                    claimants: vec![base.bot],
+                    tags: vec![],
+                    public: false,
+                },
+            )
+            .await["board"]
+            .clone(),
+    )
+    .unwrap();
+    // Commit a real pending Task before the scheduler sees it.
+    let author = Author::User(base.owner.account.id);
+    let (task, root) = (Id::new(), Id::new());
+    fixture.append(vec![
+        draft(EventKind::MessageAdded, author, json!({"chat":board, "message":root, "text":"pending"})),
+        draft(EventKind::TaskCreated, author, json!({"task":task, "group":board, "root_message":root, "owner":base.owner.account.id, "state":"ready"})),
+    ], None).await;
+    fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::BoardArchive {
+                board,
+                archived: true,
+            },
+        )
+        .await;
+    let context = fixture.running().command_context();
+    let schedule = || {
+        crate::commands::schedule_container(
+            context.store,
+            context.state,
+            context.locks.groups(),
+            context.runs,
+            board,
+        )
+    };
+    assert!(schedule().await.unwrap().is_empty());
+    let ready = fixture.reader().task_by_id(task).await.unwrap().unwrap();
+    assert_eq!(ready.state, neha::record::TaskState::Ready);
+    assert!(ready.active_run.is_none());
+    // Restore through the record so the very same scheduling call proves eligibility.
+    fixture
+        .append(
+            vec![draft(
+                EventKind::BoardArchived,
+                author,
+                json!({"board":board,"archived":false}),
+            )],
+            None,
+        )
+        .await;
+    assert_eq!(schedule().await.unwrap(), vec![base.bot]);
     fixture.shutdown().await;
 }
 

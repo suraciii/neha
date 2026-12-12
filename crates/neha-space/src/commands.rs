@@ -59,7 +59,7 @@ use crate::error::ApiError;
 use crate::secrets::Secrets;
 use crate::server::PairingAttempts;
 use crate::state::{
-    BotView, ComputerView, ModelView, ProviderView, RuleView, SharedRuntime, State,
+    BotView, ComputerView, ModelView, ProviderView, RuleView, SharedRuntime, State, StateAccess,
 };
 use crate::store::{CommandRecord, ProjectedStore, Store};
 use crate::workers::WorkerRuntime;
@@ -69,7 +69,7 @@ pub(crate) use crate::commit::{
     append_confirming, append_request, append_with_secrets, append_with_vault, apply, store_error,
 };
 pub(crate) use board::{
-    BoardRun, BoardWrite, create_from_bot, list_from_bot, schedule_group, settle_from_bot,
+    BoardRun, BoardWrite, create_from_bot, list_from_bot, schedule_container, settle_from_bot,
 };
 
 use neha_computer::LocalRuntime;
@@ -1066,15 +1066,18 @@ async fn execute_inner(
                 );
             }
             if let Some(group) = chat {
-                if state.groups.contains_key(&group) {
-                    state
-                        .reads_group(group, account.id)
-                        .ok_or_else(|| ApiError::not_found("no such Group"))?;
+                if state.is_threaded_container(group) {
                     shown.extend(approval_cards_in(state, group, account.id)?);
                 }
             } else {
                 for id in &state.group_order {
                     if state.reads_group(*id, account.id).is_some() {
+                        shown.extend(approval_cards_in(state, *id, account.id)?);
+                    }
+                }
+                // Board Runs may need the same approval as a Group Run.
+                for id in state.boards.keys() {
+                    if state.reads_board(*id, account.id).is_some() {
                         shown.extend(approval_cards_in(state, *id, account.id)?);
                     }
                 }
@@ -1114,9 +1117,7 @@ async fn execute_inner(
                     .state
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
-                if state.owned_chat(conversation, account.id).is_none()
-                    && state.reads_group(conversation, account.id).is_none()
-                {
+                if !state.reads_container(conversation, account.id) {
                     return Err(ApiError::not_found("no such Conversation"));
                 }
             }
@@ -1785,7 +1786,8 @@ pub(crate) async fn bot_page_save(
     };
     let (page, version, title, message) = {
         let current = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        if current.groups.contains_key(&token.chat) {
+        // Both threaded containers require a live Grant when publishing a Page.
+        if crate::state::StateAccess::is_threaded_container(&*current, token.chat) {
             if !current.can_act_in_conversation(token.chat, token.bot, token.acting) {
                 return Err(ApiError::forbidden(
                     "the Bot and acting User cannot post in the Group",

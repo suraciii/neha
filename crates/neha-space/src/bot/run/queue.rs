@@ -994,9 +994,10 @@ impl RunQueue {
                     };
                     let has_pending = deps.plane.state.read().is_ok_and(|state| {
                         pending.iter().any(|child| {
+                            // A child may have completed in a Board Thread before restart.
                             state.bots.contains_key(&child.bot)
-                                && (state.chats.contains_key(&child.chat)
-                                    || state.groups.contains_key(&child.chat))
+                                && crate::state::StateAccess::container_kind(&*state, child.chat)
+                                    .is_some()
                         })
                     });
                     if has_pending {
@@ -1777,37 +1778,9 @@ async fn work_inner(
                             "a finished Subagent could not wake its parent"
                         );
                     }
-                    if lane == Lane::Main
-                        && deps
-                            .plane
-                            .state
-                            .read()
-                            .is_ok_and(|state| state.groups.contains_key(&run.chat))
-                    {
-                        match commands::schedule_group(
-                            &deps.plane.store,
-                            &deps.plane.state,
-                            deps.plane.locks.groups(),
-                            &deps.plane.runs,
-                            run.chat,
-                        )
-                        .await
-                        {
-                            Ok(queued) => {
-                                for bot in queued {
-                                    deps.plane.runs.enqueue_deps(&deps, bot);
-                                }
-                            }
-                            Err(error) => {
-                                tracing::warn!(
-                                    target: "neha::runs",
-                                    event = "board.schedule.fail",
-                                    chat_id = %run.chat,
-                                    error = %error,
-                                    "the Board scheduler could not claim a ready Task"
-                                );
-                            }
-                        }
+                    // A resumed Run can unlock Tasks in either threaded container.
+                    if lane == Lane::Main {
+                        schedule_after_settlement(&deps, run.chat).await;
                     }
                 }
                 Work::Queued(run) => {
@@ -2230,37 +2203,9 @@ async fn work_inner(
                             "a finished Subagent could not wake its parent"
                         );
                     }
-                    if lane == Lane::Main
-                        && deps
-                            .plane
-                            .state
-                            .read()
-                            .is_ok_and(|state| state.groups.contains_key(&run.chat))
-                    {
-                        match commands::schedule_group(
-                            &deps.plane.store,
-                            &deps.plane.state,
-                            deps.plane.locks.groups(),
-                            &deps.plane.runs,
-                            run.chat,
-                        )
-                        .await
-                        {
-                            Ok(queued) => {
-                                for bot in queued {
-                                    deps.plane.runs.enqueue_deps(&deps, bot);
-                                }
-                            }
-                            Err(error) => {
-                                tracing::warn!(
-                                    target: "neha::runs",
-                                    event = "board.schedule.fail",
-                                    chat_id = %run.chat,
-                                    error = %error,
-                                    "the Board scheduler could not claim a ready Task"
-                                );
-                            }
-                        }
+                    // A new Run releases the same container's scheduling slot.
+                    if lane == Lane::Main {
+                        schedule_after_settlement(&deps, run.chat).await;
                     }
                 }
             }
@@ -2644,9 +2589,9 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
             let child = match state.runs.get(&child.id) {
                 Some(hot) => hot.clone(),
                 None => {
+                    // Historical deliveries require their original container to survive.
                     if !state.bots.contains_key(&child.bot)
-                        || (!state.chats.contains_key(&child.chat)
-                            && !state.groups.contains_key(&child.chat))
+                        || crate::state::StateAccess::container_kind(&*state, child.chat).is_none()
                     {
                         continue;
                     }
@@ -2717,9 +2662,9 @@ async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunVie
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
+    // An evicted Board Run remains reachable only while its Board exists.
     if !state.bots.contains_key(&projected.bot)
-        || (!state.chats.contains_key(&projected.chat)
-            && !state.groups.contains_key(&projected.chat))
+        || crate::state::StateAccess::container_kind(&*state, projected.chat).is_none()
     {
         return Ok(None);
     }
@@ -2879,15 +2824,16 @@ fn delivery_budget_exhausted(context: &DeliveryContext, deps: &RunDeps) -> bool 
 
 /// Claims the ready Tasks one settlement unlocks, once its gate is released.
 async fn schedule_after_settlement(deps: &RunDeps, chat: Id) {
-    let in_group = deps
+    // Tasks share the Thread index across Groups and standalone Boards.
+    let threaded = deps
         .plane
         .state
         .read()
-        .is_ok_and(|state| state.groups.contains_key(&chat));
-    if !in_group {
+        .is_ok_and(|state| crate::state::StateAccess::is_threaded_container(&*state, chat));
+    if !threaded {
         return;
     }
-    match commands::schedule_group(
+    match commands::schedule_container(
         &deps.plane.store,
         &deps.plane.state,
         deps.plane.locks.groups(),
@@ -3232,6 +3178,9 @@ mod tests {
         let mut run = crate::commands::fixtures::run_view(None);
         run.bot = bot_id;
         run.acting = owner;
+        let chat = crate::commands::fixtures::private_chat(&state.bots[&bot_id]);
+        run.chat = chat.id;
+        state.chats.insert(chat.id, chat);
         run.computer = Some(home);
         run.status = RunStatus::Running;
         let approval = neha::id::Id::new();
@@ -3472,6 +3421,9 @@ mod tests {
         let mut run = crate::commands::fixtures::run_view(None);
         run.bot = bot_id;
         run.acting = owner;
+        let chat = crate::commands::fixtures::private_chat(&state.bots[&bot_id]);
+        run.chat = chat.id;
+        state.chats.insert(chat.id, chat);
         run.computer = Some(home);
         run.status = RunStatus::Running;
         let approval = neha::id::Id::new();

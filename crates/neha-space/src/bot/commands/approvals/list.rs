@@ -7,9 +7,12 @@ pub(crate) fn approval_cards_in(
     group: Id,
     account: Id,
 ) -> Result<Vec<Value>, ApiError> {
-    state
-        .reads_group(group, account)
-        .ok_or_else(|| ApiError::not_found("no such Group"))?;
+    // Board and Group readers see the same bounded approval projection.
+    if !crate::state::StateAccess::is_threaded_container(state, group)
+        || !crate::state::StateAccess::reads_container(state, group, account)
+    {
+        return Err(ApiError::not_found("no such Group"));
+    }
     state
         .approvals_visible_in(group, account)
         .into_iter()

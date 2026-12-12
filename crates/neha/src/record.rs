@@ -835,7 +835,6 @@ impl EventKind {
             | Self::BoardGrantSet
             | Self::BoardGrantRevoked
             | Self::BoardArchived
-            | Self::BoardCanvasSaved
             | Self::BoardDeleted
             | Self::SkillAdded
             | Self::SkillUpdated
@@ -864,7 +863,7 @@ impl EventKind {
             Self::GroupStateChanged => {}
             // A Canvas save is written by a person's command as the User, or
             // by a Group Bot's tool as the Bot on the acting User's behalf.
-            Self::GroupCanvasSaved => {
+            Self::GroupCanvasSaved | Self::BoardCanvasSaved => {
                 if !matches!(
                     (author, acting),
                     (Author::User(_), None) | (Author::Bot(_), Some(_))

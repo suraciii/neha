@@ -2948,6 +2948,9 @@ mod tests {
             );
             state.computer_order.push(home);
             state.computer_order.push(target);
+            state
+                .chats
+                .insert(bot.chat, crate::commands::fixtures::private_chat(&bot));
             state.bots.insert(bot.id, bot.clone());
             state.runs.insert(run.id, run.clone());
             state.insert_computer_grant((target, bot.id));

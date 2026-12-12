@@ -136,7 +136,8 @@ impl StandingBaselineRequest {
 impl HistoryRequest {
     /// Captures the read scope from the active Run and its recorded replies.
     pub(crate) fn for_run(run: &RunView, state: &State) -> Self {
-        let group = state.groups.contains_key(&run.chat);
+        // Scope SQL history to the Run's Thread on Boards and Groups alike.
+        let group = crate::state::StateAccess::is_threaded_container(state, run.chat);
         let thread = state.run_thread_id(run);
         let replies = state.run_replies(run.id);
         let mut message_ids: Vec<Id> = replies

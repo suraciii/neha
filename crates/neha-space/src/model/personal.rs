@@ -7,7 +7,6 @@
 //! them differently.
 
 use neha::id::Id;
-use neha::record::BotAccess;
 
 use crate::state::{BotView, ModelView, ProviderView, State};
 
@@ -49,13 +48,7 @@ pub(crate) fn is_personal(model: &ModelView, provider: &ProviderView) -> bool {
 }
 
 /// Checks whether `bot` may run its selected Personal Model for `acting`.
-pub(crate) fn admit(
-    state: &State,
-    bot: &BotView,
-    acting: Id,
-    is_group: bool,
-    bot_in_group: bool,
-) -> Result<(), Refusal> {
+pub(crate) fn admit(state: &State, bot: &BotView, acting: Id) -> Result<(), Refusal> {
     let Some(model) = bot.model.and_then(|model_id| state.models.get(&model_id)) else {
         return Ok(());
     };
@@ -68,7 +61,8 @@ pub(crate) fn admit(
     if owner != bot.owner || bot.owner != acting {
         return Err(Refusal::NotOwner);
     }
-    if bot.access != BotAccess::OwnerOnly || is_group || bot_in_group {
+    // An owner-only Board can stay private. A single shared Grant changes that.
+    if !state.bot_is_private(bot) {
         return Err(Refusal::NotPrivate);
     }
     Ok(())

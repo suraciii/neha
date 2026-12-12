@@ -862,6 +862,15 @@ pub enum ConversationView {
 }
 
 impl ConversationView {
+    /// Both Group and Board Runs use Thread history and tools.
+    #[must_use]
+    pub const fn is_threaded(&self) -> bool {
+        match self {
+            Self::Chat(_) => false,
+            Self::Group(_) | Self::Board(_) => true,
+        }
+    }
+
     /// Returns the container identifier.
     #[must_use]
     pub const fn id(&self) -> Id {

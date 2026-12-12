@@ -41,8 +41,7 @@ pub(crate) async fn approval_decide(
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             if !state.bots.contains_key(&projected.bot)
-                || (!state.chats.contains_key(&projected.chat)
-                    && !state.groups.contains_key(&projected.chat))
+                || crate::state::StateAccess::container_kind(&*state, projected.chat).is_none()
             {
                 return Err(ApiError::not_found("no such Approval"));
             }
@@ -356,7 +355,10 @@ fn refuse_scoped_management_lasting(
 /// approval exists.
 fn answerable_group(state: &State, view: &ApprovalView, account: Id) -> Result<bool, ApiError> {
     match state.approval_refusal(view, account) {
-        None => Ok(state.groups.contains_key(&view.chat)),
+        // Both Board and Group decisions take the container lock.
+        None => Ok(crate::state::StateAccess::is_threaded_container(
+            state, view.chat,
+        )),
         Some(ApprovalRefusal::NotActing) => Err(ApiError::forbidden(
             "only the User the Bot acts for answers an approval",
         )),

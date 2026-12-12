@@ -24,6 +24,267 @@ async fn create_group_with_bot(socket: &mut Socket, bot: Id, users: Vec<Id>) -> 
     id_of(&created["group"])
 }
 
+async fn standalone_board(
+    socket: &mut Socket,
+    bots: Vec<Id>,
+    claimants: Vec<Id>,
+    tags: Vec<String>,
+) -> Id {
+    let created = command(
+        socket,
+        Id::new(),
+        CommandCall::BoardCreate {
+            name: "Board Ops".to_owned(),
+            users: Vec::new(),
+            bots,
+            claimants,
+            tags,
+            public: false,
+        },
+    )
+    .await;
+    id_of(&created["board"])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standalone_board_claims_a_task_replies_in_its_thread_and_answers_a_follow_up() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider, gates, _) =
+        gated_provider(vec![hold("work complete"), text("follow-up complete")]).await;
+    let (bot, _, _) = tool_bot(&mut socket, base).await;
+    let board = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
+    let (task, root, run) = create_task_claimed(&mut socket, board, None, "report").await;
+    wait_status(&mut socket, run, "running").await;
+    assert_eq!(task_show(&mut socket, task).await["claimed_by"], json!(bot));
+    gates[0].open();
+    wait_task_state(&mut socket, task, "completed").await;
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: board,
+            text: "one more".to_owned(),
+            file: None,
+            reply_to: Some(root),
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: vec![],
+        }),
+    )
+    .await;
+    wait_status(&mut socket, id_of(&sent["run"]), "succeeded").await;
+    let history = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ConversationRead {
+            conversation: board,
+            from: None,
+            thread: Some(root),
+        },
+    )
+    .await;
+    let rows = history.as_array().unwrap();
+    assert!(rows.iter().all(|row| row["thread_id"] == json!(root)));
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["text"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["report", "work complete", "one more", "follow-up complete"]
+    );
+    assert_eq!(
+        task_states(&task_state_events(&running, task).await),
+        ["claimed", "completed"]
+    );
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standalone_board_claims_require_its_own_tags_claimants_and_bot_grants() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider, gates, _) = gated_provider(vec![hold("board reply")]).await;
+    let (bot, _, _) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, vec![]).await;
+    let tags = vec!["ops".to_owned()];
+    let no_grant = standalone_board(&mut socket, vec![], vec![bot], tags.clone()).await;
+    let no_claim = standalone_board(&mut socket, vec![bot], vec![], tags.clone()).await;
+    let board = standalone_board(&mut socket, vec![bot], vec![bot], tags.clone()).await;
+    let create = |group, tags| CommandCall::TaskCreate {
+        group,
+        tags,
+        assignee: None,
+        text: "same work".to_owned(),
+        needs: vec![],
+    };
+    let mut untouched = Vec::new();
+    for (id, labels) in [
+        (group, tags.clone()),
+        (no_grant, tags.clone()),
+        (no_claim, tags.clone()),
+        (board, vec!["other".to_owned()]),
+    ] {
+        let created = command(&mut socket, Id::new(), create(id, labels)).await;
+        untouched.push(id_of(&created["task"]));
+    }
+    let created = command(&mut socket, Id::new(), create(board, tags)).await;
+    let task = id_of(&created["task"]);
+    wait_task_state(&mut socket, task, "claimed").await;
+    gates[0].open();
+    wait_task_state(&mut socket, task, "completed").await;
+    for task in untouched {
+        assert_eq!(task_show(&mut socket, task).await["state"], "ready");
+        assert!(task_state_events(&running, task).await.is_empty());
+    }
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standalone_board_archive_stops_parent_and_child_and_restore_reclaims_the_task() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider, gates, _) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title":"Research", "prompt":"Find X"}),
+        ),
+        hold("parent"),
+        hold("child"),
+        text("restored"),
+    ])
+    .await;
+    let (bot, _, _) = tool_bot(&mut socket, base).await;
+    let board = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
+    let (task, _, parent) = create_task_claimed(&mut socket, board, None, "research X").await;
+    let child = wait_for_subagents(&running, board, 1).await[0];
+    wait_status(&mut socket, child, "running").await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardArchive {
+            board,
+            archived: true,
+        },
+    )
+    .await;
+    for run in [parent, child] {
+        wait_status(&mut socket, run, "cancelled").await;
+    }
+    assert_eq!(task_show(&mut socket, task).await["state"], "ready");
+    for gate in &gates {
+        gate.open();
+    }
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardArchive {
+            board,
+            archived: false,
+        },
+    )
+    .await;
+    wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(
+        task_states(&task_state_events(&running, task).await),
+        ["claimed", "ready", "claimed", "completed"]
+    );
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standalone_board_canvas_edit_tool_saves_overview_for_a_manager() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider) = scripted_provider(vec![
+        tool(
+            neha_loop::tools::CANVAS_EDIT,
+            json!({"expected_revision": 0, "new_text": "Project plan"}),
+        ),
+        tool(neha_loop::tools::CANVAS_READ, json!({})),
+        text("saved"),
+    ])
+    .await;
+    let (bot, _, _) = tool_bot(&mut socket, base).await;
+    let board = standalone_board(&mut socket, vec![bot], vec![], vec![]).await;
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: board,
+            text: "save a plan".to_owned(),
+            file: None,
+            reply_to: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: vec![],
+        }),
+    )
+    .await;
+    let run = id_of(&sent["run"]);
+    wait_status(&mut socket, run, "succeeded").await;
+    let doc = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardCanvasRead {
+            board,
+            doc: Some("overview".to_owned()),
+        },
+    )
+    .await;
+    assert_eq!(doc["doc"], "Overview");
+    assert_eq!(doc["updated_by"], json!(neha::record::Author::Bot(bot)));
+    assert_eq!(doc["content"], "Project plan");
+    let answers = run_events(&running, run, EventKind::MemoryAnswered).await;
+    assert!(answers.iter().any(|answer| {
+        answer.data["answer"]
+            .as_str()
+            .is_some_and(|answer| answer.contains("Project plan"))
+    }));
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_standalone_board_task_stops_its_parent_and_child_runs() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider, _gates, _) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title":"Research", "prompt":"Find X"}),
+        ),
+        hold("parent"),
+        hold("child"),
+    ])
+    .await;
+    let (bot, _, _) = tool_bot(&mut socket, base).await;
+    let board = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
+    let (task, _, parent) = create_task_claimed(&mut socket, board, None, "research X").await;
+    let child = wait_for_subagents(&running, board, 1).await[0];
+    wait_status(&mut socket, child, "running").await;
+    command(&mut socket, Id::new(), CommandCall::TaskCancel { task }).await;
+    for run in [parent, child] {
+        wait_status(&mut socket, run, "cancelled").await;
+    }
+    assert_eq!(task_show(&mut socket, task).await["state"], "canceled");
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 async fn create_assigned_task(socket: &mut Socket, group: Id, bot: Id, text: &str) -> (Id, Id, Id) {
     create_task_claimed(socket, group, Some(bot), text).await
 }

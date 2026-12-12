@@ -49,8 +49,7 @@ pub(crate) async fn question_decide(
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             if !state.bots.contains_key(&projected.bot)
-                || (!state.chats.contains_key(&projected.chat)
-                    && !state.groups.contains_key(&projected.chat))
+                || crate::state::StateAccess::container_kind(&*state, projected.chat).is_none()
             {
                 return Err(ApiError::not_found("no such Question"));
             }
@@ -63,7 +62,8 @@ pub(crate) async fn question_decide(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         match state.question_refusal(&view, account.id) {
-            None => state.groups.contains_key(&view.chat),
+            // Board answers are Thread-scoped as well.
+            None => crate::state::StateAccess::is_threaded_container(&*state, view.chat),
             Some(QuestionRefusal::Writer) => {
                 return Err(ApiError::forbidden(
                     "only a Group writer answers a Question",
