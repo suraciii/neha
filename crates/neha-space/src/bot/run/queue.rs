@@ -1910,6 +1910,7 @@ async fn work_inner(
                         &deps.plane.secrets,
                         deps.plane.delegated_models(),
                         Some(&deps.plane.quota_reservations),
+                        deps.plane.worker_runtime.as_deref(),
                         deps.plane.expiry.clock().now(),
                         &run,
                     )

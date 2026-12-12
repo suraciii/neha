@@ -147,11 +147,19 @@ impl KekProvider for FileKek {
 
 /// Selects `NEHA_KEK`, then `NEHA_KEK_FILE`, or returns no provider.
 pub fn from_env() -> Result<Option<Arc<dyn KekProvider>>, KekError> {
-    if let Some(value) = std::env::var_os("NEHA_KEK") {
+    from_env_lookup(|name| std::env::var_os(name))
+}
+
+/// Selects `NEHA_KEK`, then `NEHA_KEK_FILE`, from a caller-supplied environment
+/// lookup.
+pub(crate) fn from_env_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<Arc<dyn KekProvider>>, KekError> {
+    if let Some(value) = lookup("NEHA_KEK") {
         let text = value.to_str().ok_or(KekError::NotUtf8)?;
         return Ok(Some(Arc::new(EnvKek::from_text(text)?)));
     }
-    if let Some(value) = std::env::var_os("NEHA_KEK_FILE") {
+    if let Some(value) = lookup("NEHA_KEK_FILE") {
         if value.is_empty() {
             return Err(KekError::InvalidFilePath);
         }

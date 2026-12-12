@@ -359,6 +359,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
         delegated_models: Some(&delegated_ref),
         space_id: Some(space_b_id),
         reservations: None,
+        worker_runtime: None,
         scope: ProviderScope::Deployment,
         model_name: "hosted-pro",
         model_priced: true,
@@ -391,6 +392,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
         delegated_models: Some(&delegated_ref),
         space_id: Some(space_b_id),
         reservations: None,
+        worker_runtime: None,
         scope: ProviderScope::Deployment,
         model_name: "hosted-pro",
         model_priced: true,
@@ -414,6 +416,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
         delegated_models: Some(&delegated_ref),
         space_id: Some(space_b_id),
         reservations: None,
+        worker_runtime: None,
         scope: ProviderScope::Deployment,
         model_name: "hosted-pro",
         model_priced: true,
@@ -1352,4 +1355,92 @@ async fn deployment_provider_add_keeps_only_selected_discovered_models() {
     );
 
     listing_task.abort();
+}
+
+#[tokio::test]
+async fn billing_policy_pause_and_space_suspend_wake_open_space_workers() {
+    let worker_config = neha_space::workers::WorkerConfig::for_test(
+        "http://127.0.0.1:9",
+        "supervisor-token",
+        false,
+        Duration::from_secs(3600),
+    );
+    let fixture = Fixture::start_with(Some(worker_config)).await;
+    let root_cookie = fixture.set_up().await;
+    let hosting = Arc::clone(&fixture._running.hosting);
+
+    let space = fixture
+        .create_space(&root_cookie, "Compute Policy Wake")
+        .await;
+    let space_id: Id = space["id"]
+        .as_str()
+        .expect("a Space id")
+        .parse()
+        .expect("a Space key");
+    let address = space["address"].as_str().expect("a Space address");
+    let runtime = hosting
+        .open_runtime(address)
+        .await
+        .expect("the Space opens");
+    let worker = neha_space::server::test_support::worker_runtime(&runtime.server)
+        .expect("a worker-backed Space exposes its WorkerRuntime");
+    let meter = neha_space::server::test_support::compute_meter(&runtime.server)
+        .expect("a worker-backed Space meters Compute");
+    let computer = Id::new();
+    let owner = Id::new();
+    let _ = meter
+        .on_connected(computer, owner, "Desktop".to_owned(), true, || true)
+        .await;
+    assert!(!worker.is_draining(computer));
+
+    // Pausing Hosted Compute wakes the open Space immediately via SpaceControl
+    // without waiting for the 60-second settlement interval.
+    let paused = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "hosted_compute_paused": true }),
+        )
+        .await;
+    assert_eq!(paused.status(), StatusCode::OK);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !worker.is_draining(computer) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "pausing Hosted Compute did not wake the open Space's WorkerRuntime"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Unpause, clear drain, and verify Space-level suspend also wakes the open Space.
+    let unpaused = fixture
+        .patch(
+            "/api/host/admin/billing/config",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "hosted_compute_paused": false }),
+        )
+        .await;
+    assert_eq!(unpaused.status(), StatusCode::OK);
+    worker.clear_draining(computer);
+    assert!(!worker.is_draining(computer));
+
+    let suspended = fixture
+        .patch(
+            &format!("/api/host/admin/credits/{space_id}"),
+            DOMAIN,
+            Some(&root_cookie),
+            json!({ "suspended": true }),
+        )
+        .await;
+    assert_eq!(suspended.status(), StatusCode::OK);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !worker.is_draining(computer) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "suspending Space credit did not wake the open Space's WorkerRuntime"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

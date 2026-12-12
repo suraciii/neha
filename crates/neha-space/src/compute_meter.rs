@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
@@ -124,6 +124,9 @@ pub struct ComputeMeter {
     /// and pause state. A Hosting process answers for a single-Space and a
     /// multi-Space deployment from the same configuration row.
     pricing: Option<Arc<dyn HostedComputePricing>>,
+    /// Direct weak reference to this Space's Worker manager, woken when
+    /// admission-time debit replays may exhaust credit for running Computers.
+    worker_runtime: OnceLock<Weak<crate::workers::WorkerRuntime>>,
     fixed_policy: ComputePolicy,
     /// The last policy read from the Control Plane, retained across a failed
     /// read so a transient error never turns a paid slice into a Free one.
@@ -251,6 +254,7 @@ impl ComputeMeter {
             space_id,
             delegated,
             pricing,
+            worker_runtime: OnceLock::new(),
             fixed_policy,
             last_policy: Mutex::new(None),
             settle_interval_micros: AtomicU64::new(
@@ -265,6 +269,22 @@ impl ComputeMeter {
             unsynced_dirty: AtomicBool::new(true),
             settlement: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// Attaches this Space's Worker manager so admission-time debit replays
+    /// wake running Hosted Computers directly.
+    #[must_use]
+    pub fn with_worker_runtime(
+        self: Arc<Self>,
+        worker_runtime: Weak<crate::workers::WorkerRuntime>,
+    ) -> Arc<Self> {
+        let _ = self.worker_runtime.set(worker_runtime);
+        self
+    }
+
+    /// Returns this Space's live Worker manager, when attached and still alive.
+    pub(crate) fn worker_runtime(&self) -> Option<Arc<crate::workers::WorkerRuntime>> {
+        self.worker_runtime.get().and_then(Weak::upgrade)
     }
 
     /// Returns the per-Computer connection replacement lock.
@@ -371,11 +391,13 @@ impl ComputeMeter {
 
     /// Admits one Hosted Computer action through the one billing authority.
     pub async fn check_allowed(&self, owner: Id, acting: Id) -> Result<(), ComputeRefusal> {
+        let worker = self.worker_runtime();
         check_compute_allowed(ComputeCheckContext {
             store: &self.store,
             delegated_models: self.delegated.as_ref(),
             space_id: self.space_id,
             pricing: self.pricing.as_deref(),
+            worker_runtime: worker.as_deref(),
             owner,
             acting_user: acting,
             now: Timestamp::now(),

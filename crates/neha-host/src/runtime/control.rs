@@ -85,6 +85,8 @@ pub(super) enum ControlRequest {
     },
     /// Refetch invitation metadata in an already-open remote Space.
     InvitationRefresh { space_id: Id },
+    /// Wake an already-open Space's Worker manager after a billing or credit change.
+    ComputePolicyChanged { space_id: Id },
 }
 
 impl ControlRequest {
@@ -96,7 +98,8 @@ impl ControlRequest {
             | Self::MemberProvision { space_id, .. }
             | Self::AccountFreeze { space_id, .. }
             | Self::SessionRevoke { space_id, .. }
-            | Self::InvitationRefresh { space_id } => space_id,
+            | Self::InvitationRefresh { space_id }
+            | Self::ComputePolicyChanged { space_id } => space_id,
         }
     }
 
@@ -109,6 +112,7 @@ impl ControlRequest {
             Self::AccountFreeze { .. } => "account-freeze",
             Self::SessionRevoke { .. } => "session-revoke",
             Self::InvitationRefresh { .. } => "invitation-refresh",
+            Self::ComputePolicyChanged { .. } => "compute-policy-changed",
         }
     }
 
@@ -136,7 +140,7 @@ impl ControlRequest {
                 "session_id": session_id,
                 "stop_work": stop_work,
             }),
-            Self::InvitationRefresh { .. } => json!({}),
+            Self::InvitationRefresh { .. } | Self::ComputePolicyChanged { .. } => json!({}),
         }
     }
 
@@ -146,6 +150,15 @@ impl ControlRequest {
             Self::Freeze { epoch, .. } | Self::Delete { epoch, .. } => Some(*epoch),
             _ => None,
         }
+    }
+
+    /// Whether a cold Space still needs this control queued until a Pod activates it.
+    ///
+    /// A compute policy change only wakes an already-open Space's Worker
+    /// manager; a cold Space reads fresh policy on its next open, so keeping a
+    /// retry queued for cold Spaces would leak retries for every idle Space.
+    fn retry_when_cold(&self) -> bool {
+        !matches!(self, Self::ComputePolicyChanged { .. })
     }
 }
 
@@ -232,7 +245,7 @@ impl Hosting {
         request: ControlRequest,
         enqueue: bool,
     ) -> Result<ControlDelivery, HostingError> {
-        if !self.cp.proxy.deployment().is_cluster() {
+        if !self.placement.is_cluster() {
             self.apply_control(&request, 0).await?;
             return Ok(ControlDelivery::Completed);
         }
@@ -277,7 +290,7 @@ impl Hosting {
                     }
                     return Ok(ControlDelivery::Completed);
                 }
-                if enqueue {
+                if enqueue && request.retry_when_cold() {
                     self.enqueue_control(request, None).await;
                 }
                 Ok(ControlDelivery::Cold)
@@ -436,8 +449,8 @@ impl Hosting {
             });
         };
         if self
-            .cluster_node
-            .as_ref()
+            .placement
+            .cluster_node()
             .is_some_and(|node| node.pod_id() == owner)
         {
             let epoch = row
@@ -552,8 +565,7 @@ impl Hosting {
                         "a frozen Account's channel connection could not be disabled"
                     );
                 }
-                if !self.cp.proxy.deployment().is_cluster()
-                    && self.spaces.lock().await.get(&space_id).is_none()
+                if !self.placement.is_cluster() && self.spaces.lock().await.get(&space_id).is_none()
                 {
                     return Ok(StatusCode::NO_CONTENT);
                 }
@@ -589,6 +601,12 @@ impl Hosting {
                     .await;
                 Ok(StatusCode::NO_CONTENT)
             }
+            ControlRequest::ComputePolicyChanged { .. } => {
+                if let Some(runtime) = self.spaces.lock().await.get(&space_id).cloned() {
+                    runtime.notify_compute_policy_changed();
+                }
+                Ok(StatusCode::NO_CONTENT)
+            }
         }
     }
 
@@ -618,6 +636,49 @@ impl Hosting {
             }
         }
         failure.map_or(Ok(()), Err)
+    }
+
+    /// Wakes open Spaces in `space_ids` after a Hosting billing or credit
+    /// change so running Hosted Computers re-check admission immediately.
+    pub(super) async fn notify_compute_policy_changed(&self, space_ids: &[Id]) {
+        if space_ids.is_empty() {
+            return;
+        }
+        if !self.placement.is_cluster() {
+            let spaces = self.spaces.lock().await;
+            for space_id in space_ids {
+                if let Some(runtime) = spaces.get(space_id) {
+                    runtime.notify_compute_policy_changed();
+                }
+            }
+            return;
+        }
+        let remote: Vec<Id> = {
+            let spaces = self.spaces.lock().await;
+            let mut remote = Vec::new();
+            for &space_id in space_ids {
+                if let Some(runtime) = spaces.get(&space_id) {
+                    runtime.notify_compute_policy_changed();
+                } else {
+                    remote.push(space_id);
+                }
+            }
+            remote
+        };
+        for space_id in remote {
+            if let Err(error) = self
+                .deliver_control(ControlRequest::ComputePolicyChanged { space_id })
+                .await
+            {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.control.compute_policy_notify_failed",
+                    space = %space_id,
+                    error = %error,
+                    "a cross-Pod compute policy notification failed; queued for retry"
+                );
+            }
+        }
     }
 
     async fn enqueue_control(&self, request: ControlRequest, target: Option<Owner>) {
@@ -691,9 +752,11 @@ impl Hosting {
             match result {
                 Ok(ControlDelivery::Completed) => {}
                 Ok(ControlDelivery::Cold) => {
-                    pending.attempts = pending.attempts.saturating_add(1);
-                    if self.retry_remains_pending(&pending).await {
-                        failed.push_back(pending);
+                    if pending.request.retry_when_cold() {
+                        pending.attempts = pending.attempts.saturating_add(1);
+                        if self.retry_remains_pending(&pending).await {
+                            failed.push_back(pending);
+                        }
                     }
                 }
                 Err(error) => {
@@ -861,6 +924,7 @@ impl Hosting {
                 }
             }
             "invitation-refresh" => ControlRequest::InvitationRefresh { space_id },
+            "compute-policy-changed" => ControlRequest::ComputePolicyChanged { space_id },
             _ => return StatusCode::NOT_FOUND.into_response(),
         };
         #[cfg(any(test, feature = "test-support"))]
@@ -885,7 +949,7 @@ impl Hosting {
     }
 
     async fn internal_control(&self, control: ControlRequest) -> Result<Response, HostingError> {
-        if !self.cp.proxy.deployment().is_cluster() {
+        if !self.placement.is_cluster() {
             return Ok(self.apply_control(&control, 0).await?.into_response());
         }
         #[cfg(not(feature = "postgres"))]

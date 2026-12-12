@@ -25,8 +25,8 @@ use super::{CommandContext, Outcome, existing, existing_outcome, json_error, sto
 /// A lowered cap, or a new override, can stop a running Computer at once; the
 /// Worker manager re-checks admission instead of waiting for its next slice.
 fn notify_member_limit_changed(context: &CommandContext<'_>) {
-    if let Ok(space_id) = context.space_id.parse::<Id>() {
-        crate::workers::notify_demand_for_space(space_id);
+    if let Some(worker) = context.worker {
+        worker.notify_billing_change();
     }
 }
 

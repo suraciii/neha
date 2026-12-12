@@ -68,6 +68,9 @@ impl Fixture {
             },
             store,
         );
+        crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.placement = crate::runtime::SpacePlacement::cluster_for_test(crate::Role::All);
+        });
         crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
             cp.cluster_pool = Some((*pool).clone());
             cp.proxy =
@@ -377,6 +380,9 @@ async fn non_cluster_account_freeze_without_a_runtime_is_a_noop() {
     let Some(mut fixture) = Fixture::open().await else {
         return;
     };
+    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        runtime.placement = crate::runtime::SpacePlacement::in_process();
+    });
     crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
         cp.proxy = ProxyConfig::local_for_test();
     });
@@ -399,7 +405,10 @@ async fn local_apply_failure_is_queued_with_its_target() {
         .await
         .unwrap();
     crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
-        runtime.cluster_node = Some(Arc::clone(&node));
+        runtime.placement = crate::runtime::SpacePlacement::cluster_with_node_for_test(
+            crate::Role::All,
+            Arc::clone(&node),
+        );
     });
     fixture.set_owner(node.pod_id(), "127.0.0.1:1", 4).await;
     assert!(
@@ -770,4 +779,139 @@ async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
             json!(true)
         );
     }
+}
+
+#[tokio::test]
+async fn postgres_compute_policy_changed_wakes_remote_skips_cold_and_drops_cold_retry() {
+    let Some(mut fixture) = Fixture::open().await else {
+        return;
+    };
+    crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
+        cp.config.multi_space = true;
+        cp.policy = neha_space::config::DeploymentPolicy::resolve(
+            neha_space::config::DeploymentMode::Cluster,
+            true,
+            Some("neha.test"),
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+    });
+    let store = fixture.hosting.cp.store();
+    let operator = store
+        .create_account(
+            "compute-operator@example.com",
+            "Operator",
+            "unused-password-hash",
+            true,
+            5,
+        )
+        .await
+        .unwrap();
+
+    let remote_space = fixture.space;
+    let cold_space = Id::new();
+    let deleted_space = Id::new();
+    fixture
+        .seed_space(remote_space, "remote-compute", operator.id)
+        .await;
+    fixture
+        .seed_space(cold_space, "cold-compute", operator.id)
+        .await;
+    fixture
+        .seed_space(deleted_space, "deleted-compute", operator.id)
+        .await;
+    sqlx::query("UPDATE host_spaces SET status = 'deleted', deleted_at = 2 WHERE id = $1")
+        .bind(deleted_space.to_string())
+        .execute(&fixture.admin)
+        .await
+        .unwrap();
+
+    let remote_owner = MockOwner::start(false).await;
+    let deleted_owner = MockOwner::start(false).await;
+    fixture
+        .set_owner_for(remote_space, Uuid::new_v4(), remote_owner.authority(), 1)
+        .await;
+    fixture
+        .set_owner_for(deleted_space, Uuid::new_v4(), deleted_owner.authority(), 1)
+        .await;
+    // Leave `cold_space` with no owner row (Owner::Cold).
+
+    // Global billing pause notifies active remote Spaces, skips deleted Spaces,
+    // and skips cold Spaces without queuing retries.
+    fixture
+        .hosting
+        .cp
+        .admin_update_billing_config(
+            &operator,
+            crate::control_plane::credits::AdminBillingConfigPatch {
+                hosted_compute_paused: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        remote_owner.state.calls.lock().unwrap().as_slice(),
+        [format!("{remote_space}/compute-policy-changed")]
+    );
+    assert!(
+        deleted_owner.state.calls.lock().unwrap().is_empty(),
+        "deleted Spaces must not receive compute policy wakes"
+    );
+    assert!(
+        fixture.hosting.control_retries.lock().await.is_empty(),
+        "cold Spaces must not enqueue compute policy retries"
+    );
+
+    // A transient remote failure enqueues a retry, and if the Space becomes cold
+    // before the retry runs, the retry is dropped instead of looping.
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let dead_pod = Uuid::new_v4();
+    fixture
+        .set_owner_for(remote_space, dead_pod, &dead.to_string(), 2)
+        .await;
+    fixture
+        .hosting
+        .cp
+        .admin_set_space_credit_suspended(&operator, remote_space, true)
+        .await
+        .unwrap();
+    assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
+
+    fixture.set_cold(3).await;
+    fixture.hosting.retry_control_round().await.unwrap();
+    assert!(
+        fixture.hosting.control_retries.lock().await.is_empty(),
+        "a Space that went cold must drop its pending compute policy retry"
+    );
+
+    // When a transiently unreachable remote Space moves to a live Owner,
+    // retrying delivers the wake and clears the retry queue.
+    fixture
+        .set_owner_for(remote_space, dead_pod, &dead.to_string(), 4)
+        .await;
+    fixture
+        .hosting
+        .cp
+        .admin_set_space_credit_suspended(&operator, remote_space, false)
+        .await
+        .unwrap();
+    assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
+
+    fixture
+        .set_owner_for(remote_space, Uuid::new_v4(), remote_owner.authority(), 5)
+        .await;
+    fixture.hosting.retry_control_round().await.unwrap();
+    assert_eq!(
+        remote_owner.state.calls.lock().unwrap().len(),
+        2,
+        "retry must deliver the wake once the remote Owner is reachable"
+    );
+    assert!(fixture.hosting.control_retries.lock().await.is_empty());
 }

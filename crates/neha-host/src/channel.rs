@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+#[cfg(feature = "postgres")]
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha::id::Id;
 use neha_channel::types::{InboundMessage, MediaKind};
@@ -24,7 +25,7 @@ use tokio::task::JoinHandle;
 
 #[cfg(feature = "postgres")]
 use crate::runtime::control::Owner;
-use crate::{DeploymentRuntime, HostingError, Role};
+use crate::{DeploymentRuntime, HostingError};
 use neha_space::channel::offline::{OfflineBackend, OfflineSpace};
 use neha_space::channel::{
     ChannelInbound, InboundFile, POLLER_LEASE_US, RECONCILE_INTERVAL, STATUS_ACTIVE, STATUS_PAUSED,
@@ -127,7 +128,8 @@ struct Manager {
 impl Manager {
     /// Reconciles the running poll tasks with the deployment's connections.
     async fn reconcile(&mut self, hosting: &Arc<DeploymentRuntime>) -> Result<(), HostingError> {
-        if !enabled_from_env() || hosting.role == Role::Host || hosting.cp.is_shutting_down() {
+        if !enabled_from_env() || !hosting.placement.hosts_spaces() || hosting.cp.is_shutting_down()
+        {
             self.stop_all();
             self.offline.clear();
             return Ok(());
@@ -272,22 +274,8 @@ impl Manager {
         if let Some(offline) = self.offline.get(&space) {
             return Some(Arc::clone(offline));
         }
-        let backend = match hosting.offline_backend(space).await {
-            Ok(backend) => backend,
-            Err(error) => {
-                tracing::warn!(
-                    target: "neha::channel",
-                    event = "channel.manager.space_open_failed",
-                    space = %space,
-                    error = %error,
-                    "a Space's channel state could not be opened"
-                );
-                return None;
-            }
-        };
-        match OfflineSpace::open(backend).await {
+        match hosting.offline_space(space).await {
             Ok(offline) => {
-                let offline = Arc::new(offline);
                 self.offline.insert(space, Arc::clone(&offline));
                 Some(offline)
             }
@@ -965,7 +953,7 @@ fn this_pod_polls(
 #[cfg_attr(not(feature = "postgres"), allow(unused_variables))]
 fn pod_id(hosting: &DeploymentRuntime) -> String {
     #[cfg(feature = "postgres")]
-    if let Some(node) = hosting.cluster_node.as_ref() {
+    if let Some(node) = hosting.placement.cluster_node() {
         return node.pod_id().to_string();
     }
     "local".to_owned()
@@ -983,7 +971,7 @@ impl DeploymentRuntime {
         space: Id,
         inbound: ChannelInbound,
     ) -> Result<(), HostingError> {
-        if self.role == Role::Host {
+        if !self.placement.hosts_spaces() {
             return Err(HostingError::OwnerMoved);
         }
         #[cfg(feature = "postgres")]
@@ -1270,12 +1258,12 @@ impl DeploymentRuntime {
     }
 
     /// Opens one Space's Record without a runtime.
-    async fn offline_space(&self, space: Id) -> Result<Arc<OfflineSpace>, HostingError> {
+    pub(crate) async fn offline_space(&self, space: Id) -> Result<Arc<OfflineSpace>, HostingError> {
         let backend = self
             .offline_backend(space)
             .await
             .map_err(HostingError::Message)?;
-        OfflineSpace::open(backend)
+        OfflineSpace::open_with_kek(backend, self.cp.proxy.deployment(), self.kek.clone())
             .await
             .map(Arc::new)
             .map_err(HostingError::Message)

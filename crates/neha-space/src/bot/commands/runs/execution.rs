@@ -553,32 +553,33 @@ fn build_run_usage_meter(
 ) -> Arc<crate::billing::RunUsageMeter> {
     let (space_id, delegated_models) = match deps.plane.delegated_models() {
         Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
-        // A single-Space deployment has no delegated seam but still has a
-        // stable Space identity. The usage meter keeps it so a Model debit can
-        // wake the owner's running Hosted Computer.
+        // A single-Space deployment has no delegated seam but still carries
+        // its stable Space identity.
         None => (deps.plane.space_id.parse::<Id>().ok(), None),
     };
     let is_group = matches!(pending.chat, crate::state::ConversationView::Group(_));
-    Arc::new(
-        crate::billing::RunUsageMeter::new(
-            deps.plane.store.record().clone(),
-            deps.plane.expiry.clock(),
-            delegated_models,
-            space_id,
-            pending.acting,
-            pending.bot.id,
-            pending.bot.name.clone(),
-            pending.run,
-            crate::billing::call_kind_for_run(pending.origin, is_group),
-            pending.provider.scope,
-            pending.provider.id,
-            crate::billing::provider_label(&pending.provider),
-            pending.model.id,
-            pending.model.name.clone(),
-            pending.model.pricing.clone(),
-        )
-        .with_reservations(Arc::clone(&deps.plane.quota_reservations)),
+    let mut meter = crate::billing::RunUsageMeter::new(
+        deps.plane.store.record().clone(),
+        deps.plane.expiry.clock(),
+        delegated_models,
+        space_id,
+        pending.acting,
+        pending.bot.id,
+        pending.bot.name.clone(),
+        pending.run,
+        crate::billing::call_kind_for_run(pending.origin, is_group),
+        pending.provider.scope,
+        pending.provider.id,
+        crate::billing::provider_label(&pending.provider),
+        pending.model.id,
+        pending.model.name.clone(),
+        pending.model.pricing.clone(),
     )
+    .with_reservations(Arc::clone(&deps.plane.quota_reservations));
+    if let Some(worker) = deps.plane.worker_runtime.as_ref() {
+        meter = meter.with_worker_runtime(Arc::downgrade(worker));
+    }
+    Arc::new(meter)
 }
 
 pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Finished, ApiError> {

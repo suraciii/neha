@@ -129,15 +129,18 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         .context("NEHA_HOME is not set; set it to the deployment's data directory")?;
     neha_host::reject_legacy_home(home.root())
         .context("the old flat Space layout cannot be started")?;
-    let deployment = neha_space::DeploymentMode::from_env()?;
-    validate_role_for_deployment(role, deployment)?;
-    let storage = neha_space::config::deployment_storage(home.root())?;
-    neha_space::validate_startup_config_with_resources(
-        deployment,
-        Some(&storage),
+    let normalized_domain = domain
+        .as_deref()
+        .map(|raw| neha::routing::normalize_domain(raw.split(':').next().unwrap_or(raw)));
+    let plan = neha_space::DeploymentPlan::from_root_env(
+        home.root(),
+        multi_space,
+        normalized_domain.as_deref(),
         role != Role::Host,
     )
     .context("the deployment configuration is invalid")?;
+    let deployment = plan.deployment;
+    validate_role_for_deployment(role, deployment)?;
     let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
     // A Local Space keeps its stable loopback origin and may gain one external
     // HTTPS origin in front of it; a Hosted deployment's public origin is the
@@ -187,9 +190,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     if deployment.is_cluster() && !multi_space {
         let url = reqwest::Url::parse(&origin)
             .context("a Cluster SingleOrigin deployment needs one public HTTPS origin")?;
-        if url.scheme() != "https" || url.host_str().is_none() {
-            bail!("a Cluster SingleOrigin deployment needs a public domain and HTTPS");
-        }
+        neha_host::validate_cluster_single_origin_origin(deployment, multi_space, &url)?;
     }
     let hosting_role = match role {
         Role::All => neha_host::Role::All,
@@ -197,18 +198,20 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         Role::Space => neha_host::Role::Space,
         Role::Gateway => unreachable!("the Gateway role returned above"),
     };
-    let running = neha_host::Hosting::start_with_role_and_private_roots(
-        neha_host::Config {
-            root: home.root().to_path_buf(),
-            storage,
-            domain: host,
-            origin: origin.clone(),
-            external_origin,
-            ui,
-            multi_space,
-            worker_config: neha_space::workers::WorkerConfig::from_env(),
-            mailer,
-        },
+    let config = neha_host::Config {
+        root: home.root().to_path_buf(),
+        storage: plan.storage.clone(),
+        domain: host,
+        origin: origin.clone(),
+        external_origin,
+        ui,
+        multi_space,
+        worker_config: plan.workers.supervisor().cloned(),
+        mailer,
+    };
+    let running = neha_host::Hosting::start_with_plan(
+        config,
+        plan,
         listener,
         hosting_role,
         private_roots.clone(),
@@ -294,9 +297,9 @@ async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
             .await
             .context("the Gateway listener cannot bind")?;
         let addr = listener.local_addr()?;
-        let config =
-            neha_gateway::Config::from_env().context("the Gateway configuration is invalid")?;
-        let running = neha_gateway::serve(config, listener)
+        let (config, database) = neha_gateway::Config::from_env_with_database()
+            .context("the Gateway configuration is invalid")?;
+        let running = neha_gateway::serve(config, database, listener)
             .await
             .context("the Gateway cannot start")?;
         println!("Neha Gateway is listening on http://{addr}");

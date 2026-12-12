@@ -255,11 +255,13 @@ impl OpeningSpace {
             && let Ok(parsed_space_id) = self.server.space_id.parse::<Id>()
         {
             let store = self.server.store.record().clone();
+            let worker_runtime = self.server.plane.worker_runtime.clone();
             self.tasks.spawn(async move {
                 crate::billing::reconcile_unsynced_deployment_usage(
                     &store,
                     &delegated,
                     parsed_space_id,
+                    worker_runtime.as_deref(),
                 )
                 .await;
             });
@@ -393,6 +395,12 @@ impl HostedSpace {
     /// Starts due background work after activation or an external wake.
     pub fn wake(&self) {
         self.server.wake();
+    }
+
+    /// Wakes this Space's Worker manager after a Hosting billing or credit
+    /// change so running Hosted Computers re-check admission immediately.
+    pub fn notify_compute_policy_changed(&self) {
+        self.server.notify_compute_policy_changed();
     }
 
     /// Returns the Space identifier served by this runtime.
@@ -956,7 +964,7 @@ mod tests {
         .expect("single-origin policy");
         let mut options = SpaceOptions::from_env(home).expect("default space options");
         options.public_url = None;
-        options.worker_config = None;
+        options.workers = crate::config::WorkerPlan::LocalOnly;
         options.proxy = proxy;
         options.delegated = Some(DelegatedSpaceOptions {
             authority: Arc::new(TestSessionAuthority),
@@ -1058,7 +1066,7 @@ mod tests {
         .expect("single-origin policy");
         let mut options = SpaceOptions::from_env(home).expect("default space options");
         options.public_url = None;
-        options.worker_config = None;
+        options.workers = crate::config::WorkerPlan::LocalOnly;
         options.proxy = proxy;
         options.delegated = Some(DelegatedSpaceOptions {
             authority: Arc::new(TestSessionAuthority),

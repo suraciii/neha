@@ -4232,10 +4232,15 @@ mod tests {
         let home = crate::home::Home::open(home_directory.path()).unwrap();
         let scope = store.space_scope().to_owned();
         let kek = Arc::new(EnvKek::from_bytes([0x42_u8; 32]));
-        let secrets =
-            Secrets::load_with_kek(&home, store.clone(), scope.clone(), Some(kek.clone()))
-                .await
-                .unwrap();
+        let secrets = Secrets::load_with_kek(
+            &home,
+            store.clone(),
+            scope.clone(),
+            crate::config::DeploymentMode::Cluster,
+            Some(kek.clone()),
+        )
+        .await
+        .unwrap();
         let sealed_master_key = store.master_key().await.unwrap().unwrap();
         let identity = crate::identity::Identity::open_postgres_fenced(
             (*pool).clone(),
@@ -4332,10 +4337,15 @@ mod tests {
                 Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
             let reopened = Arc::new(Store::from_backend(record, None));
             let secrets_started = std::time::Instant::now();
-            let secrets =
-                Secrets::load_with_kek(&home, reopened.clone(), scope.clone(), Some(kek.clone()))
-                    .await
-                    .unwrap();
+            let secrets = Secrets::load_with_kek(
+                &home,
+                reopened.clone(),
+                scope.clone(),
+                crate::config::DeploymentMode::Cluster,
+                Some(kek.clone()),
+            )
+            .await
+            .unwrap();
             secrets_samples.push(secrets_started.elapsed());
             let projected = crate::store::ProjectedStore::open(Arc::clone(&reopened))
                 .await
@@ -4354,10 +4364,15 @@ mod tests {
         let record: Arc<dyn RecordBackend> =
             Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
         let replay_store = Arc::new(Store::from_backend(record, None));
-        let _replay_secrets =
-            Secrets::load_with_kek(&home, replay_store.clone(), scope.clone(), Some(kek))
-                .await
-                .unwrap();
+        let _replay_secrets = Secrets::load_with_kek(
+            &home,
+            replay_store.clone(),
+            scope.clone(),
+            crate::config::DeploymentMode::Cluster,
+            Some(kek),
+        )
+        .await
+        .unwrap();
         let replay_started = std::time::Instant::now();
         let mut replayed = State::default();
         let mut cursor = Seq::ZERO;

@@ -110,4 +110,8 @@ pub(crate) trait SpaceControl: Send + Sync {
 
     /// Clears one Space's pending directory sync mark after a successful sync.
     fn clear_directory_sync_pending(&self, space_id: Id);
+
+    /// Wakes every open Space in `space_ids` after a Hosting billing or credit
+    /// change so running Hosted Computers re-check admission immediately.
+    fn notify_compute_policy_changed<'a>(&'a self, space_ids: &'a [Id]) -> BoxFuture<'a, ()>;
 }

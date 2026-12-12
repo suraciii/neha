@@ -694,6 +694,13 @@ impl crate::control_plane::seam::SpaceControl for FailingSpaceControl {
     }
 
     fn clear_directory_sync_pending(&self, _space_id: Id) {}
+
+    fn notify_compute_policy_changed<'a>(
+        &'a self,
+        _space_ids: &'a [Id],
+    ) -> crate::control_plane::seam::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 #[tokio::test]

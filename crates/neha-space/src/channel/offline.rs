@@ -14,9 +14,11 @@ use neha::id::Id;
 
 use super::secret_name;
 
+use crate::config::DeploymentMode;
 #[cfg(feature = "postgres")]
 use crate::db::ScopedPgTx;
 use crate::home::Home;
+use crate::kek::KekProvider;
 use crate::secrets::{self, SecretsError};
 use crate::store::{Store, StoredChannelConnection};
 
@@ -43,6 +45,8 @@ pub enum OfflineBackend {
 pub struct OfflineSpace {
     inner: Inner,
     home: Home,
+    deployment: DeploymentMode,
+    kek: Option<Arc<dyn KekProvider>>,
 }
 
 enum Inner {
@@ -55,8 +59,41 @@ enum Inner {
 }
 
 impl OfflineSpace {
-    /// Opens one Space's channel state.
+    /// Opens one Space's channel state, reading deployment mode and KEK once
+    /// from the environment.
     pub async fn open(backend: OfflineBackend) -> Result<Self, String> {
+        let deployment = DeploymentMode::from_env().map_err(|error| error.to_string())?;
+        let kek = match (&backend, deployment) {
+            #[cfg(feature = "postgres")]
+            (OfflineBackend::Postgres { .. }, _) => {
+                crate::kek::from_env().map_err(|error| error.to_string())?
+            }
+            (_, DeploymentMode::Local) => None,
+            _ => crate::kek::from_env().map_err(|error| error.to_string())?,
+        };
+        Self::open_inner(backend, deployment, kek).await
+    }
+
+    /// Opens one Space's channel state with an already-resolved deployment mode
+    /// and optional KEK, without reading environment variables.
+    pub async fn open_with_kek(
+        backend: OfflineBackend,
+        deployment: DeploymentMode,
+        kek: Option<Arc<dyn KekProvider>>,
+    ) -> Result<Self, String> {
+        let kek = if deployment == DeploymentMode::Local {
+            None
+        } else {
+            kek
+        };
+        Self::open_inner(backend, deployment, kek).await
+    }
+
+    async fn open_inner(
+        backend: OfflineBackend,
+        deployment: DeploymentMode,
+        kek: Option<Arc<dyn KekProvider>>,
+    ) -> Result<Self, String> {
         match backend {
             OfflineBackend::Sqlite { home } => {
                 let store = Store::open(&home)
@@ -65,14 +102,34 @@ impl OfflineSpace {
                 Ok(Self {
                     inner: Inner::Sqlite(Arc::new(store)),
                     home,
+                    deployment,
+                    kek,
                 })
             }
             #[cfg(feature = "postgres")]
             OfflineBackend::Postgres { home, pool, space } => Ok(Self {
                 inner: Inner::Postgres { pool, space },
                 home,
+                deployment,
+                kek,
             }),
         }
+    }
+
+    /// Replaces the deployment mode and preloaded KEK used when opening secrets.
+    #[must_use]
+    pub fn with_kek(
+        mut self,
+        deployment: DeploymentMode,
+        kek: Option<Arc<dyn KekProvider>>,
+    ) -> Self {
+        self.deployment = deployment;
+        self.kek = if deployment == DeploymentMode::Local {
+            None
+        } else {
+            kek
+        };
+        self
     }
 
     /// Returns every connection row of this Space.
@@ -460,7 +517,14 @@ impl OfflineSpace {
     pub async fn secret(&self, name: &str) -> Result<Option<String>, SecretsError> {
         match &self.inner {
             Inner::Sqlite(store) => {
-                secrets::open_secret_read_only(&self.home, Arc::clone(store), name).await
+                secrets::open_secret_read_only_with_kek(
+                    &self.home,
+                    Arc::clone(store),
+                    name,
+                    self.deployment,
+                    self.kek.as_deref(),
+                )
+                .await
             }
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
@@ -478,7 +542,11 @@ impl OfflineSpace {
                     .await
                     .map_err(|error| SecretsError::Store(error.to_string()))?;
                 let key = match sealed_master {
-                    Some(sealed) => match secrets::open_enveloped_master_key(&scope, &sealed)? {
+                    Some(sealed) => match secrets::open_enveloped_master_key_with_kek(
+                        &scope,
+                        &sealed,
+                        self.kek.as_deref(),
+                    )? {
                         Some(key) => key,
                         None => secrets::existing_master_key(&self.home)?
                             .ok_or(SecretsError::MissingMasterKey)?,
@@ -512,5 +580,58 @@ impl OfflineSpace {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use neha::id::Id;
+
+    use super::{OfflineBackend, OfflineSpace};
+    use crate::config::DeploymentMode;
+    use crate::home::Home;
+    use crate::kek::{EnvKek, KekProvider};
+    use crate::secrets::Secrets;
+    use crate::store::Store;
+
+    #[tokio::test]
+    async fn offline_space_reads_enveloped_secret_with_preloaded_kek() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let store = Arc::new(Store::open(&home).await.unwrap());
+        let scope = store.space_scope().to_owned();
+        let kek: Arc<dyn KekProvider> = Arc::new(EnvKek::from_bytes([0x5a_u8; 32]));
+        let secrets = Secrets::load_with_kek(
+            &home,
+            Arc::clone(&store),
+            scope,
+            DeploymentMode::Standalone,
+            Some(Arc::clone(&kek)),
+        )
+        .await
+        .unwrap();
+        let name = super::secret_name(Id::new());
+        let sealed = secrets.seal_named(&name, b"channel-bot-token").unwrap();
+        store.put_secret(name.clone(), sealed).await.unwrap();
+        drop(secrets);
+        Arc::try_unwrap(store)
+            .unwrap_or_else(|_| panic!("store still shared"))
+            .close()
+            .await
+            .unwrap();
+
+        let offline = OfflineSpace::open_with_kek(
+            OfflineBackend::Sqlite { home },
+            DeploymentMode::Standalone,
+            Some(kek),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            offline.secret(&name).await.unwrap().as_deref(),
+            Some("channel-bot-token")
+        );
     }
 }

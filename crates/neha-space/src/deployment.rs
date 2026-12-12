@@ -59,21 +59,21 @@ async fn invalidate_restored_credentials_inner(
     let store = Arc::new(Store::open_with_space(&home, space_id).await?);
     let deployment =
         DeploymentMode::from_env().map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    let kek_available = if deployment == DeploymentMode::Local {
-        false
+    let kek = if deployment == DeploymentMode::Local {
+        None
     } else {
         match crate::kek::from_env() {
             Ok(Some(provider)) => {
                 provider
                     .load()
                     .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-                true
+                Some(provider)
             }
-            Ok(None) => false,
+            Ok(None) => None,
             Err(error) => return Err(StoreError::Corrupt(error.to_string())),
         }
     };
-    let key_available = kek_available || home.root().join("secrets/master.key").is_file();
+    let key_available = kek.is_some() || home.root().join("secrets/master.key").is_file();
     let key_missing = !key_available
         && (store.has_encrypted_rows().await? || crate::legacy::has_sealed_files(&home)?);
     if !key_available && !key_missing {
@@ -88,9 +88,15 @@ async fn invalidate_restored_credentials_inner(
             "the restored Space has sealed secrets but no master key".to_owned(),
         ))
     } else {
-        Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
-            .await
-            .map_err(|error| StoreError::Corrupt(error.to_string()))
+        Secrets::load_with_kek(
+            &home,
+            Arc::clone(&store),
+            store.space_scope().to_owned(),
+            deployment,
+            kek,
+        )
+        .await
+        .map_err(|error| StoreError::Corrupt(error.to_string()))
     };
     let imported = match &secrets {
         Ok(secrets) => crate::legacy::import(&home, &store, secrets).await,

@@ -588,12 +588,9 @@ impl ControlPlane {
             .accept_space_invitation(token, account.id)
             .await?;
         let result = async {
-            if !self.proxy.deployment().is_cluster() {
-                self.space_control()?
-                    .ensure_space_open(&space.address)
-                    .await?;
-            }
-            self.space_control()?
+            let control = self.space_control()?;
+            control.ensure_space_open(&space.address).await?;
+            control
                 .enter_space_named(account, session, invitation.space_id, local_name)
                 .await
         }
@@ -754,12 +751,9 @@ impl ControlPlane {
             }
         };
         let result = async {
-            if !self.proxy.deployment().is_cluster() {
-                self.space_control()?
-                    .ensure_space_open(&space.address)
-                    .await?;
-            }
-            self.space_control()?
+            let control = self.space_control()?;
+            control.ensure_space_open(&space.address).await?;
+            control
                 .enter_space_named(&account, &session, space_id, membership_name)
                 .await
         }

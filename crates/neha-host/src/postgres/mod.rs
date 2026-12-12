@@ -13,7 +13,7 @@ pub(crate) mod schema;
 use std::sync::Arc;
 
 use neha_space::config::{DeploymentMode, Storage};
-use neha_space::postgres::{Database, PostgresError, database_from_env_with_init};
+use neha_space::postgres::{Database, PostgresError, open_database_with_init};
 use sqlx::postgres::PgPool;
 
 pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema};
@@ -33,6 +33,26 @@ pub fn host_build_schema_version() -> i64 {
     (crate::HOST_SCHEMA_VERSION - (neha_space::schema::SCHEMA_VERSION - space)).max(1)
 }
 
+/// Opens and schema-checks the Host and Space PostgreSQL database from a
+/// pre-parsed [`neha_space::DatabasePlan`], without re-reading environment
+/// variables or re-running startup validation.
+pub(crate) async fn startup_database_with_plan(
+    plan: &neha_space::DatabasePlan,
+) -> Result<Database, PostgresError> {
+    let database =
+        open_database_with_init(
+            plan,
+            |owner| async move { schema::initialize(&owner).await },
+        )
+        .await?;
+    verify_schema_versions(match &database {
+        Database::Postgres(pools) => &pools.business,
+        Database::Sqlite => return Ok(database),
+    })
+    .await?;
+    Ok(database)
+}
+
 /// Starts the PostgreSQL database after validating one Hosting request plane.
 pub async fn startup_database_with_resources(
     deployment: DeploymentMode,
@@ -45,16 +65,9 @@ pub async fn startup_database_with_resources(
         space_resources,
     )
     .map_err(|error| PostgresError::Config(error.to_string()))?;
-    let database = database_from_env_with_init(deployment, |owner| async move {
-        schema::initialize(&owner).await
-    })
-    .await?;
-    verify_schema_versions(match &database {
-        Database::Postgres(pools) => &pools.business,
-        Database::Sqlite => return Ok(database),
-    })
-    .await?;
-    Ok(database)
+    let plan = neha_space::DatabasePlan::from_env(deployment)
+        .map_err(|error| PostgresError::Config(error.to_string()))?;
+    startup_database_with_plan(&plan).await
 }
 
 /// Reads both the Space and Host baseline versions without performing owner DDL.
