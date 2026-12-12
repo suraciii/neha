@@ -345,6 +345,12 @@ struct Session {
     /// while it was still this session's, and `wait` is what ends it.
     #[cfg(unix)]
     forced: AtomicBool,
+    /// When the owner last signalled the leader itself.
+    ///
+    /// A wait that cannot read the identity after this still knows the leader
+    /// was signalled while it was this session's, so the plain `wait` ends it.
+    #[cfg(unix)]
+    kill_sent: Mutex<Option<tokio::time::Instant>>,
     /// Whether the group sweep was skipped because the exit was not confirmed.
     sweep_skipped: AtomicBool,
     /// Whether a kill is waiting for an identity the platform could not read.
@@ -668,7 +674,11 @@ impl Session {
             .take();
         if let Some(request) = signal {
             // A caller that stopped waiting must not have its signal delivered
-            // after it was told the request failed.
+            // after it was told the request failed: the channel tells us when
+            // the frame's local deadline already dropped the receiver.
+            if request.answer.is_closed() {
+                return;
+            }
             if tokio::time::Instant::now() >= request.deadline {
                 let _ = request
                     .answer
@@ -750,6 +760,10 @@ impl Session {
         match self.leader() {
             Identity::Live(()) => {
                 super::process::kill_descendants(Some(self.pid));
+                *self
+                    .kill_sent
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(tokio::time::Instant::now());
                 self.settle_kill();
             }
             Identity::Gone => {
@@ -1057,6 +1071,16 @@ async fn end_group_before_reap(
         // signalled while it was still this session's; the plain wait below
         // is what ends it, so an unreadable identity cannot hold this forever.
         if session.forced.load(Ordering::SeqCst) {
+            break;
+        }
+        // The owner signalled the leader itself: if the platform still cannot
+        // name its exit after the stop grace, the plain wait below is what
+        // ends it, so this cannot hold the supervisor forever.
+        let signalled = *session
+            .kill_sent
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if signalled.is_some_and(|sent| tokio::time::Instant::now() >= sent + STOP_GRACE) {
             break;
         }
         let retry = async {
@@ -1589,6 +1613,8 @@ impl ProcessManager {
             kill_asked: Mutex::new(None),
             #[cfg(unix)]
             forced: AtomicBool::new(false),
+            #[cfg(unix)]
+            kill_sent: Mutex::new(None),
             sweep_skipped: AtomicBool::new(false),
             ended: self.ended.clone(),
             state: Mutex::new(SessionState::default()),
