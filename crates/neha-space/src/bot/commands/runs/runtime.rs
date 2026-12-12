@@ -555,7 +555,10 @@ impl RedactingRuntime<'_> {
             Ok(reply) => reply,
             Err(message) => return ActionResult::failed(message),
         };
-        if matches!(call, neha_computer::ProcessCall::Stop { .. }) {
+        // A stop that left the process running keeps its record: the session
+        // still holds the Computer awake and keeps its read window, so a later
+        // stop or read finds it. Only an ended session gives them up.
+        if matches!(call, neha_computer::ProcessCall::Stop { .. }) && reply.exited {
             sessions.finished(computer, &reply.session);
         }
         match serde_json::to_string(&reply) {
