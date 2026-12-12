@@ -385,12 +385,15 @@ impl SshPool {
     /// Returns the sentence that refuses a dial when the Deployment delegates
     /// tenant egress to a proxy it could not honour.
     ///
-    /// A Deployment that already allows private endpoints does not rely on the
-    /// proxy as a filter, so it dials as usual. A command that would record a
-    /// Computer asks this before it resolves the host, so a Deployment that can
-    /// never dial an SSH host says so in one step.
+    /// The proxy is the authority for every tenant outbound connection, so the
+    /// setting alone decides this: an endpoint policy that happens to allow a
+    /// private address is not permission to bypass the proxy that filters it.
+    ///
+    /// A command that would record a Computer asks this before it resolves the
+    /// host, so a Deployment that can never dial an SSH host says so in one
+    /// step.
     pub(crate) fn dial_refusal(&self) -> Option<&'static str> {
-        (self.proxy_delegated && !self.allow_private).then_some(PROXY_DELEGATED)
+        self.proxy_delegated.then_some(PROXY_DELEGATED)
     }
 
     /// Returns the Computer's last connection state in this process.

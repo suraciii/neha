@@ -38,15 +38,17 @@ use crate::schema;
 /// and granted entry). An upgraded Space holding version 15 or earlier
 /// rebuilds once so the new fields exist.
 ///
-/// Version 18 adds the SSH settings digests and the approved transfer source
-/// an approval card keeps, so a resumed action can tell whether the Computer
-/// it was answered for is still the one it would reach. An upgraded Space
-/// holding version 17 or earlier rebuilds once so the new fields exist.
-///
 /// Version 17 adds the durable taint flag a finished Run carries, so a cold
 /// replay can rebuild a Subagent delivery's taint without the child staying in
-/// Hot state. Version 16 adds the SSH connection settings and the default
-/// remote directory a `ComputerCreated` or `ComputerUpdated` event records.
+/// Hot state. An upgraded Space holding version 16 or earlier rebuilds once so
+/// the new field exists.
+///
+/// Version 18 adds the SSH Computer kind: the connection settings and default
+/// remote directory a `ComputerCreated` or `ComputerUpdated` event records,
+/// and the settings digests and approved transfer source an approval card
+/// keeps, so a resumed action can tell whether the Computer it was answered
+/// for is still the one it would reach. An upgraded Space holding version 17
+/// or earlier rebuilds once so the new fields exist.
 ///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
 /// version 18 as soon as its schema expansion includes every additive

@@ -132,7 +132,9 @@ The Space MUST offer a stored credential only under the stored fingerprint. It M
 
 **SL3.** When `allow_private_endpoints` is false, the Space MUST resolve the domain before it opens a TCP connection. It MUST keep only public addresses and the private addresses the Operator allowlisted, and it MUST connect only to an address it checked, so a later name answer cannot rebind to another address.
 
-When the Deployment delegates tenant egress to an HTTP(S) proxy, an SSH Computer is unreachable and the Space MUST refuse the connection. An SSH connection is raw TCP and cannot use that proxy, so dialing directly would bypass the filter the Operator relies on. A Deployment that allows private endpoints does not delegate filtering and dials as usual.
+When the Deployment delegates tenant egress to an HTTP(S) proxy, an SSH Computer is unreachable and the Space MUST refuse the connection. An SSH connection is raw TCP and cannot use that proxy, so dialing directly would bypass the filter the Operator relies on.
+
+A private-endpoint setting does not lift this rule: permission to reach a private address is not permission to bypass the proxy.
 
 **SL4.** A read-only SSH Computer MUST refuse `shell`, `write_file`, `run_skill_script`, and a `transfer_file` write before dispatch. By default, each of those tool actions MUST ask with `ssh_action`. A `transfer_file` asks its one-time cross-Computer card instead.
 

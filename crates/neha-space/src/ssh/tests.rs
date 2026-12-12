@@ -1518,6 +1518,34 @@ async fn a_proxy_delegated_deployment_refuses_an_ssh_dial() {
         "the refusal names the proxy it cannot honour: {refusal}"
     );
 
+    // Private-endpoint permission is not permission to bypass the proxy.
+    let private_pool = SshPool::new(
+        Arc::clone(&secrets),
+        crate::ssh::SshEgress {
+            allow_private: true,
+            allowlist: std::sync::Arc::from([]),
+            proxy_delegated: true,
+        },
+    );
+    let refusal = private_pool
+        .probe(
+            None,
+            None,
+            SshProbeInput {
+                host: "127.0.0.1",
+                port: 22,
+                username: "tester",
+                auth: None,
+                host_key_fingerprint: None,
+            },
+        )
+        .await
+        .expect_err("the proxy still governs a deployment that allows private endpoints");
+    assert!(
+        refusal.contains("HTTP proxy"),
+        "the refusal names the proxy: {refusal}"
+    );
+
     // The same refusal reaches an action, before any resolution.
     let computer = Id::new();
     let runtime = SshRuntime::new(

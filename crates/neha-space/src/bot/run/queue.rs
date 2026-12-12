@@ -2441,7 +2441,16 @@ fn resumable_can_start(
                 // then act on. Only a card written before the source was
                 // recorded reads the name the call carries.
                 let source = match view.transfer_from {
-                    Some(source) => state.computers.get(&source).map(|_| source),
+                    // A source the Run may no longer reach — a missing
+                    // Computer, a revoked Grant, a Group Chat, or a Bot that
+                    // changed hands — is answered by the resume path, so a
+                    // revoked source never holds the queue for a channel that
+                    // will not come back.
+                    Some(source) => crate::bot::computer_access::resolve_run_computer_use(
+                        state, run, bot, source,
+                    )
+                    .ok()
+                    .map(|_| source),
                     None => {
                         let named = view
                             .arguments
@@ -3147,26 +3156,24 @@ mod tests {
         }
     }
 
-    /// A resumable transfer waits for the Computers it will really touch.
-    ///
-    /// The source is the Computer the card resolved, so a name that now belongs
-    /// to another machine neither hides an offline destination nor stalls the
-    /// copy on an unrelated Computer.
-    #[test]
-    fn a_resumable_transfer_gate_reads_the_source_the_card_recorded() {
+    /// Builds a Space holding the named Computers, one Bot on `home`, and the
+    /// Grants given, for the resumable-transfer readiness tests.
+    fn transfer_gate_state(
+        computers: &[(neha::id::Id, &str, &str, bool)],
+        home: neha::id::Id,
+        grants: &[neha::id::Id],
+    ) -> (
+        crate::state::State,
+        crate::RunView,
+        neha::id::Id,
+        neha::id::Id,
+    ) {
         let owner = neha::id::Id::new();
         let bot_id = neha::id::Id::new();
-        let alpha = neha::id::Id::new();
-        let beta = neha::id::Id::new();
-        let laptop = neha::id::Id::new();
         let mut state = crate::state::State::default();
-        for (id, kind, name, online) in [
-            (alpha, "ssh", "Alpha", true),
-            (beta, "ssh", "Beta", true),
-            (laptop, "local", "Laptop", false),
-        ] {
+        for (id, kind, name, online) in computers {
             state.computers.insert(
-                id,
+                *id,
                 serde_json::from_value(serde_json::json!({
                     "id": id, "owner": owner, "kind": kind, "online": online,
                     "workspace": "/srv/work", "name": name,
@@ -3174,45 +3181,56 @@ mod tests {
                 }))
                 .unwrap(),
             );
+            state.computer_order.push(*id);
         }
         state.bots.insert(
             bot_id,
             serde_json::from_value(serde_json::json!({
                 "id": bot_id, "owner": owner, "name": "Scout",
-                "computer": alpha, "chat": neha::id::Id::new(),
+                "computer": home, "chat": neha::id::Id::new(),
             }))
             .unwrap(),
         );
-        // Beta and the laptop are granted, so the card may cross to either.
-        state.computer_grants.insert((beta, bot_id));
-        state.computer_grants.insert((laptop, bot_id));
+        for computer in grants {
+            state.computer_grants.insert((*computer, bot_id));
+        }
         let mut run = crate::commands::fixtures::run_view(None);
         run.bot = bot_id;
         run.acting = owner;
-        run.computer = Some(alpha);
+        run.computer = Some(home);
         run.status = RunStatus::Running;
         let approval = neha::id::Id::new();
         run.approval = Some(approval);
         state.runs.insert(run.id, run.clone());
-        let mut card = crate::state::ApprovalView {
+        (state, run, approval, bot_id)
+    }
+
+    /// The transfer card one resumable Run waits on.
+    fn transfer_card(
+        approval: neha::id::Id,
+        run: &crate::RunView,
+        bot: neha::id::Id,
+        destination: neha::id::Id,
+        source: Option<neha::id::Id>,
+        named_source: &str,
+    ) -> crate::state::ApprovalView {
+        crate::state::ApprovalView {
             approval,
             run: run.id,
-            bot: bot_id,
-            computer: beta,
-            transfer_from: Some(alpha),
+            bot,
+            computer: destination,
+            transfer_from: source,
             chat: run.chat,
             thread: None,
             subagent_title: None,
-            acting: owner,
+            acting: run.acting,
             action: neha::id::Id::new(),
             index: 0,
             step: 1,
             call: "c1".to_owned(),
             tool: neha_loop::tools::TRANSFER_FILE.to_owned(),
-            // The name the card was planned with, which the outside world may
-            // since have pointed at another Computer.
             arguments: serde_json::json!({
-                "from_computer": "Alpha",
+                "from_computer": named_source,
                 "from_path": "/srv/work/report.txt",
                 "to_computer": "Beta",
                 "to_path": "/srv/work/report.txt",
@@ -3241,48 +3259,148 @@ mod tests {
             expired: false,
             handoff: false,
             seq: neha::seq::Seq::from_i64(2).unwrap(),
-        };
-        state.approvals.push(card.clone());
+        }
+    }
+
+    #[test]
+    fn a_resumable_transfer_waits_for_both_recorded_computers() {
+        let remote = neha::id::Id::new();
+        let beta = neha::id::Id::new();
+        let laptop = neha::id::Id::new();
+        let (mut state, run, approval, bot) = transfer_gate_state(
+            &[
+                (remote, "ssh", "Remote", true),
+                (beta, "ssh", "Beta", true),
+                (laptop, "local", "Laptop", false),
+            ],
+            remote,
+            &[beta],
+        );
+        // The source is renamed away, so the name the card was planned with
+        // no longer resolves. The destination is offline, and the Run must
+        // still wait for it rather than resume into a dead channel.
+        state.approvals.push(transfer_card(
+            approval,
+            &run,
+            bot,
+            laptop,
+            Some(remote),
+            "Remote (old name)",
+        ));
         let links = crate::computer_link::ComputerLinks::default();
         let runtime = crate::state::SharedRuntime::default();
         let runtime = runtime.lock().unwrap();
         assert!(
-            resumable_can_start(&state, &links, &runtime, &run),
-            "an offline Local another name points at must not stall the copy"
-        );
-
-        // A card whose destination is offline holds the queue even though the
-        // source name it was planned with no longer resolves.
-        card.computer = laptop;
-        card.arguments = serde_json::json!({
-            "from_computer": "Alpha (old name)",
-            "from_path": "/srv/work/report.txt",
-            "to_computer": "Laptop",
-            "to_path": "/srv/work/report.txt",
-        });
-        state.approvals[0] = card.clone();
-        assert!(
             !resumable_can_start(&state, &links, &runtime, &run),
-            "the destination still waits for its own Machine"
+            "an offline destination waits even when the source name is gone"
         );
 
         // A card written before the source was recorded keeps the legacy
         // answer: an unresolvable name is left to the resume path.
-        card.transfer_from = None;
-        state.approvals[0] = card.clone();
+        state.approvals[0] = transfer_card(approval, &run, bot, beta, None, "Remote (old name)");
         assert!(
             resumable_can_start(&state, &links, &runtime, &run),
             "a legacy card leaves an unknown source to the resume path"
         );
 
-        // A source the record no longer names is left to the resume path, which
-        // refuses it with a readable answer instead of holding forever.
-        card.computer = beta;
-        card.transfer_from = Some(neha::id::Id::new());
-        state.approvals[0] = card;
+        // A source the record no longer names is answered there too.
+        state.approvals[0] = transfer_card(
+            approval,
+            &run,
+            bot,
+            beta,
+            Some(neha::id::Id::new()),
+            "Remote",
+        );
         assert!(
             resumable_can_start(&state, &links, &runtime, &run),
             "a vanished source is answered, not waited for"
+        );
+    }
+
+    #[test]
+    fn a_resumable_transfer_waits_on_the_recorded_source_not_the_name() {
+        let remote = neha::id::Id::new();
+        let beta = neha::id::Id::new();
+        let laptop = neha::id::Id::new();
+        let (mut state, run, approval, bot) = transfer_gate_state(
+            &[
+                // The SSH source was renamed; the old name now belongs to a
+                // granted Local Computer that is offline.
+                (remote, "ssh", "Alpha Box", true),
+                (beta, "ssh", "Beta", true),
+                (laptop, "local", "Alpha", false),
+            ],
+            remote,
+            &[beta, laptop],
+        );
+        // The name really does resolve to the offline Local now.
+        let named = crate::bot::computer_access::resolve_named_computer(
+            &state,
+            &run,
+            state.bots.get(&bot).unwrap(),
+            Some("Alpha"),
+        );
+        assert_eq!(
+            named.ok(),
+            Some(laptop),
+            "the fixture makes the name point at another Computer"
+        );
+
+        state.approvals.push(transfer_card(
+            approval,
+            &run,
+            bot,
+            beta,
+            Some(remote),
+            "Alpha",
+        ));
+        let links = crate::computer_link::ComputerLinks::default();
+        let runtime = crate::state::SharedRuntime::default();
+        let runtime = runtime.lock().unwrap();
+        assert!(
+            resumable_can_start(&state, &links, &runtime, &run),
+            "an offline Computer that took the old name must not stall the copy"
+        );
+    }
+
+    #[test]
+    fn a_revoked_transfer_source_does_not_hold_the_queue() {
+        let remote = neha::id::Id::new();
+        let beta = neha::id::Id::new();
+        let laptop = neha::id::Id::new();
+        let (mut state, run, approval, bot) = transfer_gate_state(
+            &[
+                (remote, "ssh", "Remote", true),
+                (beta, "ssh", "Beta", true),
+                (laptop, "local", "Laptop", false),
+            ],
+            remote,
+            &[beta, laptop],
+        );
+        state.approvals.push(transfer_card(
+            approval,
+            &run,
+            bot,
+            beta,
+            Some(laptop),
+            "Laptop",
+        ));
+        let links = crate::computer_link::ComputerLinks::default();
+        let runtime = crate::state::SharedRuntime::default();
+        let runtime = runtime.lock().unwrap();
+        assert!(
+            !resumable_can_start(&state, &links, &runtime, &run),
+            "a granted Local source waits for its channel"
+        );
+
+        // The Grant goes while the Local is offline. The Run must resume so the
+        // answer can say the source is out of reach, not wait for a channel
+        // that will never come back.
+        state.computer_grants.remove(&(laptop, bot));
+        assert!(
+            resumable_can_start(&state, &links, &runtime, &run),
+            "a revoked source is answered by the resume path"
         );
     }
 
