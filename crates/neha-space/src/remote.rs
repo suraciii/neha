@@ -796,11 +796,16 @@ impl RemoteRuntime {
     /// session identity, because the session already holds what it was given.
     /// The stop names the Computer cursors the Space stopped reading at, so the
     /// output still held for the withheld tail reaches the Model.
+    ///
+    /// `authorize` has the last word once the frame has room in the channel's
+    /// queue and before it enters: the room can take a while to come, and an
+    /// authorization checked before that wait may have been withdrawn in it.
     pub(crate) async fn process(
         &self,
         run: Id,
         call: neha_computer::ProcessCall,
         cursors: neha_computer::local::ProcessCursors,
+        authorize: impl FnOnce() -> Option<String> + Send,
     ) -> ActionResult {
         let id = self.next_id();
         let bot = self.bot.to_string();
@@ -872,7 +877,8 @@ impl RemoteRuntime {
         if let Some(reason) = process_version_refusal(link.channel_version()) {
             return ActionResult::failed(reason);
         }
-        let answer = tokio::time::timeout(self.timeout, link.request(id, frame)).await;
+        let answer =
+            tokio::time::timeout(self.timeout, link.request_authorized(id, frame, authorize)).await;
         match answer {
             Ok(Answer::ActionResult { result, .. }) => result,
             Ok(Answer::Bytes(_)) => {

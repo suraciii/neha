@@ -530,6 +530,26 @@ impl ComputerLink {
     /// request on the Computer too, so a timed-out action or a stopped Run
     /// does not hold the Computer's serial action queue behind it.
     pub(crate) async fn request(&self, id: u64, frame: HostFrame) -> Answer {
+        self.request_authorized(id, frame, || None).await
+    }
+
+    /// Sends one request once `authorize` has had its last word, and waits
+    /// for the answer that names its id.
+    ///
+    /// A caller that checked an authorization before calling cannot know how
+    /// long the frame then waits for room in the bounded queue. So the room is
+    /// reserved first, `authorize` runs with nothing awaiting between it and
+    /// the queue, and the frame enters at once or not at all: a refusal that
+    /// lands after the wait queues nothing.
+    ///
+    /// Dropping this future after the frame has been queued cancels the
+    /// request on the Computer too, as [`request`](Self::request) does.
+    pub(crate) async fn request_authorized(
+        &self,
+        id: u64,
+        frame: HostFrame,
+        authorize: impl FnOnce() -> Option<String>,
+    ) -> Answer {
         struct RequestGuard<'a> {
             link: &'a ComputerLink,
             id: u64,
@@ -577,15 +597,23 @@ impl ComputerLink {
             return Answer::Gone(OFFLINE.to_owned());
         }
         // The writer's queue is bounded: a Computer that stops reading must
-        // not grow the Space's memory. A frame that cannot enter the queue in
-        // time fails this request and closes the channel, so its run ends
-        // instead of waiting forever.
-        let queued = tokio::time::timeout(FRAME_TIMEOUT, self.frames.send(frame)).await;
-        if !matches!(queued, Ok(Ok(()))) {
+        // not grow the Space's memory. Room that cannot be had in time fails
+        // this request and closes the channel, so its run ends instead of
+        // waiting forever.
+        let room = tokio::time::timeout(FRAME_TIMEOUT, self.frames.clone().reserve_owned()).await;
+        let Ok(Ok(room)) = room else {
             guard.armed = false;
             self.close();
             return Answer::Gone(OFFLINE.to_owned());
+        };
+        // The last word before the frame leaves. Nothing awaits between it
+        // and the queue below, so whatever it refuses cannot execute.
+        if let Some(reason) = authorize() {
+            // Nothing was queued; the guard forgets the request on its way
+            // out.
+            return Answer::Failed(reason);
         }
+        room.send(frame);
         guard.sent = true;
         let answer = match receiver.await {
             Ok(answer) => answer,
@@ -1280,6 +1308,8 @@ mod tests {
     use neha_computer::{Action, ActionStatus, ToolOutput};
     use tokio::sync::mpsc;
 
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::{
         Answer, ComputerLink, ComputerLinks, FRAME_QUEUE, OFFLINE, ScreenDeclaration, answer,
     };
@@ -1729,5 +1759,67 @@ mod tests {
             queued, FRAME_QUEUE,
             "the send queue never grows past its capacity"
         );
+    }
+
+    /// A request's last check runs again once its frame has room in the
+    /// queue, with nothing awaiting between that check and the queue. A
+    /// refusal after the wait enters nothing.
+    #[tokio::test]
+    async fn an_authorized_request_checks_again_once_it_has_queue_room() {
+        let (_links, _computer, link, mut outgoing) = connected();
+        // Nobody drains the queue, so it is full before the request.
+        for _ in 0..FRAME_QUEUE {
+            assert!(link.notify(super::HostFrame::Ping), "the queue has room");
+        }
+        let allowed = Arc::new(AtomicBool::new(true));
+        let request = tokio::spawn({
+            let link = Arc::clone(&link);
+            let allowed = Arc::clone(&allowed);
+            async move {
+                link.request_authorized(
+                    5,
+                    super::HostFrame::ProcessList {
+                        id: 5,
+                        bot: Id::new().to_string(),
+                        run: Id::new().to_string(),
+                    },
+                    move || (!allowed.load(Ordering::SeqCst)).then(|| "revoked".to_owned()),
+                )
+                .await
+            }
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(
+            link.pending_actions(),
+            1,
+            "the request waits for room in the queue"
+        );
+        // The authorization is withdrawn while the frame has no room.
+        allowed.store(false, Ordering::SeqCst);
+        // One place opens: the waiting request takes it and has its last word.
+        assert!(matches!(outgoing.recv().await, Some(HostFrame::Ping)));
+        // Nothing answers a frame that should not have left: a timeout keeps
+        // a leaked frame from hanging the test.
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), request)
+            .await
+            .expect("the request is refused once it has room")
+            .unwrap();
+        assert!(
+            matches!(answer, Answer::Failed(ref message) if message == "revoked"),
+            "the frame did not leave: {answer:?}"
+        );
+        // The refused frame never entered the queue: only the pings remain.
+        let mut queued = 0;
+        while let Ok(frame) = outgoing.try_recv() {
+            assert_eq!(frame, HostFrame::Ping, "a refused frame is not queued");
+            queued += 1;
+        }
+        assert_eq!(queued, FRAME_QUEUE - 1, "the frame took no place");
+        assert_eq!(
+            link.pending_actions(),
+            0,
+            "the refused request is forgotten"
+        );
+        assert!(!link.is_closed(), "a refusal is not a broken channel");
     }
 }
