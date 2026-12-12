@@ -267,6 +267,9 @@ pub(crate) struct ComputerDto {
     pub(crate) sharing: ComputerSharing,
     #[serde(default)]
     pub(crate) space: bool,
+    /// An SSH Computer's recorded connection settings; absent for other kinds.
+    #[serde(default)]
+    pub(crate) ssh: Option<neha::record::SshComputerConfig>,
 }
 
 impl From<&ComputerView> for ComputerDto {
@@ -275,10 +278,15 @@ impl From<&ComputerView> for ComputerDto {
             id: source.id,
             owner: source.owner,
             kind: source.kind.clone(),
-            workspace: (source.kind == "local").then(|| source.workspace.clone()),
+            // A Local and an SSH Computer keep a portable directory: the
+            // machine's Workspace and the default remote directory. A Hosted
+            // Computer's root is derived by the Space at runtime instead.
+            workspace: matches!(source.kind.as_str(), "local" | "ssh")
+                .then(|| source.workspace.clone()),
             name: source.name.clone(),
             sharing: source.sharing,
             space: source.space,
+            ssh: source.ssh.clone(),
         }
     }
 }
@@ -842,6 +850,7 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     run: Id = "Default::default",
     bot: Id = "Default::default",
     computer: Id = "Default::default",
+    transfer_from: Option<Id> = "Default::default",
     chat: Id = "Default::default",
     thread: Option<Id> = "Default::default",
     subagent_title: Option<String> = "Default::default",
@@ -866,6 +875,8 @@ copy_dto!(ApprovalCardDto, ApprovalView {
     read_grant_folder: Option<String> = "Default::default",
     cwd: Option<String> = "Default::default",
     path_style: Option<neha::folder::PathStyle> = "Default::default",
+    ssh_settings: Option<String> = "Default::default",
+    transfer_from_settings: Option<String> = "Default::default",
     cautions: Vec<Caution> = "Default::default",
     decided: Option<bool> = "Default::default",
     expires_at: Option<Timestamp> = "Default::default",

@@ -18,10 +18,6 @@ pub(super) fn apply_created<S: StateAccess>(
     data: ComputerCreated,
 ) -> Result<(), String> {
     let kind = data.kind.as_str().to_owned();
-    let local = kind == "local";
-    // A Hosted Computer always runs in the Space's own sandbox; only a real
-    // machine's handshake can tell what it serves.
-    let sandboxed = (kind == "hosted").then_some(true);
     // A record written before sharing was recorded has no sharing. Its Hosted
     // Computers held one Bot each, and its Local Computers could already hold
     // several.
@@ -40,47 +36,23 @@ pub(super) fn apply_created<S: StateAccess>(
     } else {
         data.name
     };
-    state.insert_computer(
+    let view = crate::entities::recorded_computer(
         data.computer,
-        ComputerView {
-            id: data.computer,
-            owner: data.owner,
-            kind,
-            online: true,
-            workspace: data.workspace,
-            name,
-            sharing,
-            space: data.space,
-            // The record does not know how this Space runs Hosted Computers;
-            // the view overlays the capability.
-            screen: false,
-            supports_local_viewing: false,
-            supports_local_control: false,
-            screen_viewers: None,
-            app_control: false,
-            permissions: vec![],
-            // The record does not know the worker's runtime phase either; the
-            // view overlays it.
-            asleep: false,
-            starting: false,
-            awake_since: None,
-            draining_reason: None,
-            // A Local Computer declares what it serves at its handshake; a
-            // Hosted Computer serves neither grants nor full access.
-            supports_grants: local,
-            supports_full_access: local,
-            supports_cwd: local,
-            path_style: Default::default(),
-            sandboxed,
-            home_bots: Vec::new(),
-            granted_bots: Vec::new(),
-        },
-    );
+        data.owner,
+        kind,
+        data.workspace,
+        name,
+        sharing,
+        data.space,
+        data.ssh,
+    )
+    .map_err(str::to_owned)?;
+    state.insert_computer(data.computer, view);
     state.push_computer_order(data.computer);
     Ok(())
 }
 
-/// Changes a Hosted Computer's sharing as its owner.
+/// Changes a Hosted or SSH Computer's recorded settings as its owner.
 pub(super) fn apply_updated<S>(
     state: &mut S,
     event: &neha::record::Event,
@@ -95,8 +67,8 @@ where
     if !matches!(event.author, Author::User(author) if author == computer.owner) {
         return Err("a Computer update comes from its owner".to_owned());
     }
-    if computer.kind != "hosted" {
-        return Err("only a Hosted Computer changes sharing".to_owned());
+    if !matches!(computer.kind.as_str(), "hosted" | "ssh") {
+        return Err("only a Hosted or SSH Computer changes its settings".to_owned());
     }
     if computer.space && data.sharing == ComputerSharing::Exclusive {
         return Err("the Space Computer stays shared".to_owned());
@@ -113,11 +85,20 @@ where
     let computer = state
         .computer_mut(&data.computer)
         .ok_or("an updated Computer must exist")?;
+    let ssh = computer.kind == "ssh";
     computer.sharing = data.sharing;
+    if ssh {
+        if let Some(config) = data.ssh {
+            computer.ssh = Some(config);
+        }
+        if let Some(workspace) = data.workspace {
+            computer.workspace = workspace;
+        }
+    }
     Ok(())
 }
 
-/// Renames a Hosted Desktop as its owner.
+/// Renames a Hosted or SSH Computer as its owner.
 pub(super) fn apply_renamed<S>(
     state: &mut S,
     event: &neha::record::Event,
@@ -132,8 +113,8 @@ where
     if !matches!(event.author, Author::User(author) if author == computer.owner) {
         return Err("a Desktop rename comes from its owner".to_owned());
     }
-    if computer.kind != "hosted" {
-        return Err("only a Hosted Computer is renamed".to_owned());
+    if !matches!(computer.kind.as_str(), "hosted" | "ssh") {
+        return Err("only a Hosted or SSH Computer is renamed".to_owned());
     }
     if computer.space {
         return Err("the Space Computer cannot be renamed".to_owned());
@@ -189,8 +170,11 @@ pub(super) fn apply_grant_added<S: StateAccess>(
     if bot.computer == data.computer {
         return Err("a Bot's Home Computer needs no grant".to_owned());
     }
-    if computer.kind != "local" {
-        return Err("only a Local Computer can be granted to a Bot in this version".to_owned());
+    if !matches!(computer.kind.as_str(), "local" | "ssh") {
+        return Err(
+            "only a Local Computer or an SSH Computer can be granted to a Bot in this version"
+                .to_owned(),
+        );
     }
     if state.contains_computer_grant(&(data.computer, data.bot)) {
         return Ok(());

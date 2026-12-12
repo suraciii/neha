@@ -8,9 +8,11 @@ Owned by computer. A Computer's channel depends on [Space](../space/product.md) 
 
 A Hosted Computer depends on [Space](../space/product.md) for the Workspace it keeps and on [Billing](../billing/design.md) for the rate and admission of a worker-backed one.
 
+An SSH Computer depends on [Space](../space/design.md#secrets) for the sealed row that holds its credential, and it does not depend on the Vault.
+
 ## Laws
 
-1. A Computer connects to the Space; the Space never connects to a Computer.
+1. A Local Computer and a worker-backed Hosted Computer connect out to the Space and listen on no port; an SSH Computer is dialed by the Space over SSH under the Deployment's outbound address policy and a pinned host key.
 2. A Computer offers only what its owner granted.
 3. A credential from the Vault reaches a Computer only when a Bot uses it.
 4. A tool a Bot uses runs on the Bot's Computer, or the Space calls it on an MCP server.
@@ -64,9 +66,13 @@ The record names a Computer's kind. A provider-backed Computer would also name i
 
 ## The workspace
 
-A Computer keeps one Workspace. A Hosted Computer keeps it in deployment-managed storage, whether its actions run in the Space process or in a Worker, and a restart of the Space keeps it. A Local Computer keeps it on the machine, and the Space keeps no copy.
+A Hosted or Local Computer keeps one Workspace. A Hosted Computer keeps it in deployment-managed storage, whether its actions run in the Space process or in a Worker, and a restart of the Space keeps it. A Local Computer keeps it on the machine, and the Space keeps no copy.
 
-A Workspace holds one directory for each Bot assigned to the Computer. A Bot's actions start in its own directory. The Space or Worker creates the directory when the Bot first works there.
+On a Hosted or Local Computer, a Workspace holds one directory for each Bot assigned to it. A Bot's actions start in its own directory. The Space or Worker creates the directory when the Bot first works there.
+
+An SSH Computer keeps no Workspace of its own. Its actions run in the remote account's own directories, and the recorded directory is the base for a relative path.
+
+The Space MUST NOT create a Workspace or a Bot directory there, so the Bots on one SSH Computer share the same remote tree. A write the Acting User approved MAY create the file's parent directories.
 
 A Local Computer keeps its Workspace under one root, and the machine's owner can choose another root for it. A Local pairing MAY record no Workspace root; the root its Computer process serves is the one its runs use.
 
@@ -82,9 +88,9 @@ A worker-backed Hosted Computer's recorded Workspace identifier is deployment-re
 
 A move is recorded as an Authority Event. A run fixes the Bot's Computer when it starts, so a run already under way ends on the old Computer, and a run that starts after the move uses the new one.
 
-A move reaches any Computer the Bot's owner owns; a Hosted Computer is not special. An exclusive Computer refuses a second Bot until its owner makes it shared.
+A move reaches any Computer the Bot's owner owns that serves the access the Bot carries; a Hosted Computer is not special. An exclusive Computer refuses a second Bot until its owner makes it shared.
 
-Working files do not migrate. The old Computer keeps them, and the new Computer gives the Bot a directory of its own inside its Workspace.
+Working files do not migrate. The old Computer keeps them, and a Hosted or Local Computer gives the Bot a directory of its own inside its Workspace. An SSH Computer creates no directory for the Bot, which starts in the recorded remote directory.
 
 ## Credentials and revocation
 
@@ -98,7 +104,7 @@ A Computer Grant is an Authority Event pair: `neha.computer.grant.added` and `ne
 
 Deleting a Bot or a Computer removes its Grants. Moving a Bot onto a Computer removes the Grant that became redundant.
 
-A Grant changes no Bot's Home Computer and no channel. Every Computer action still crosses the same `HostFrame::Action`, `Read`, `Write`, and `ScreenOpen` frames on channel version 12, so a granted Computer needs no image rebuild or protocol upgrade.
+A Grant changes no Bot's Home Computer and no channel. Every Local Computer action still crosses the same `HostFrame::Action`, `Read`, `Write`, and `ScreenOpen` frames on channel version 13, so a granted Local Computer needs no image rebuild or protocol upgrade.
 
 The record scopes access to a Computer. `BotUpdated` carries the Computer it changes and the projection keeps `BotView::computer_access` per Computer. `RunAccess` carries one entry per Computer the Run MAY use, and `ActionStarted` names the Computer it really ran on.
 
@@ -106,13 +112,51 @@ A record written before these fields existed replays onto the Run's one Computer
 
 An Approval rule names the Computer it covers. A rule without one covers the Home Computer only. The matcher compares `(user, Bot, Computer, effect, tool, prefix, script, server)`; an Allow written on the Home Computer can never run on a granted one.
 
-The run engine resolves one target per call and binds lazily. It binds the Home Computer on the first Computer tool and a granted Local Computer only while its channel is up. A Hosted Grant is refused in this version, so no Worker wakes for a granted target.
+The run engine resolves one target per call and binds lazily: the Home Computer on the first Computer tool, a granted Local Computer only while its channel is up, and a granted SSH Computer when an action names it. A Hosted Grant is refused in this version, so no Worker wakes for a granted target.
 
 A Run that never names a granted Computer pays no wake and no bind. An offline Local Computer is refused before a card is written; a sleeping Hosted Computer wakes only when the first Computer tool needs it.
 
 The same predicate gates the prompt, the tool offer, approval, and dispatch: the Acting User owns the Bot and the Computer and holds the Grant, and the Run is attended and private. Dispatch re-checks it after an approval answers, so a Grant revoked while a card waited cannot run.
 
-Every input from outside the target Computer (an MCP result, an action on another Computer) taints the Run for that target. A tainted Run asks a one-time `cross_computer_pivot` card before it executes or writes on a granted Local Computer; that card cannot last, cannot be skipped by Minimal prompts, and is never written by Auto review.
+Every input from outside the target Computer (an MCP result, an action on another Computer) taints the Run for that target. A tainted Run asks a one-time `cross_computer_pivot` card before it executes or writes on a granted Local or SSH Computer; that card cannot last, cannot be skipped by Minimal prompts, and is never written by Auto review.
+
+## SSH Computers
+
+An SSH Computer is a Computer the Space reaches over SSH and SFTP with no Neha process on the remote host. It declares `sandboxed` false, no Screen, no application control, no folder grants, and no full access, and it reports POSIX paths and a working directory.
+
+**SL1.** An SSH Computer's credential MUST live only as sealed ciphertext in the Space's secret store, one row for each Computer id. It MUST NOT reach an Event, a Bot's context, a log, model-visible text, or any Worker. It MUST NOT appear in a Vault workspace listing, and the Computer context MUST NOT depend on the Vault.
+
+**SL2.** Creating an SSH Computer, or moving it to another host, MUST carry the server's host-key SHA-256 fingerprint. Before the record changes, the Space MUST verify it with a handshake that sends no credential. Every connection MUST compare the fingerprint and fail closed when it changes.
+
+The Space MUST offer a stored credential only under the stored fingerprint. It MUST NOT send a password or a private key before it confirms the fingerprint, so a first probe completes the handshake and asks the offered sign-in methods with `none`.
+
+**SL3.** When `allow_private_endpoints` is false, the Space MUST resolve the domain before it opens a TCP connection. It MUST keep only public addresses and the private addresses the Operator allowlisted, and it MUST connect only to an address it checked, so a later name answer cannot rebind to another address.
+
+When the Deployment delegates tenant egress to an HTTP(S) proxy, an SSH Computer is unreachable and the Space MUST refuse the connection. An SSH connection is raw TCP and cannot use that proxy, so dialing directly would bypass the filter the Operator relies on.
+
+A private-endpoint setting does not lift this rule: permission to reach a private address is not permission to bypass the proxy.
+
+**SL4.** A read-only SSH Computer MUST refuse `shell`, `write_file`, `run_skill_script`, and a `transfer_file` write before dispatch. By default, each of those tool actions MUST ask with `ssh_action`. A `transfer_file` asks its one-time cross-Computer card instead.
+
+An Always allow MUST bind its Approval rule to that `(Bot, Acting User, Computer)`. A rule that names another Computer, or none, MUST NOT cover an SSH Computer. Minimal prompts and Auto review MUST NOT skip the card.
+
+A relative path on a granted SSH Computer resolves against that Computer's recorded directory. The card, the Approval rule it writes, and the action that runs MUST name the same path. A relative path that leaves that directory, or that has no base directory, MUST NOT match an Allow rule and MUST NOT become one.
+
+**SL5.** An SSH action MUST NOT open a Compute session or incur Hosted Compute.
+
+**SL6.** The runtime MUST NOT inject `NEHA_BOT_TOKEN`, a Vault environment variable, or a key file into an SSH action. A prompt for a Run whose Home Computer is an SSH Computer MUST NOT name a `neha` command.
+
+**SL7.** A Space MUST NOT pre-connect at start. An action dials on demand, and a connection idle for five minutes closes. Deleting the Computer, changing its credential or connection settings, or a member leaving MUST close the connection at once.
+
+Such a change MUST also stop a Run that still holds the earlier settings. Deletion and a member leaving MUST drop the credential.
+
+An SSH action runs without a PTY. A working directory prefix is `cd -- … &&`, a script arrives over stdin with no temporary file on the host, and file bytes cross over SFTP with the Local file tools' limits.
+
+The Space bounds what it reads while it reads it, so a host that keeps sending ends the action. A connection that ends mid-action MUST record the action as `unknown` and MUST NOT replay it.
+
+A User who does not own an SSH Computer reads its kind and its state. The User MUST NOT read its host, account, fingerprint, or why it is unreachable.
+
+An error text a host sends MUST NOT reach a result. The Space names the failure by its status code.
 
 ## Isolation
 
@@ -392,6 +436,8 @@ A Run already in flight when its Worker stops follows the channel-loss rule: its
 
 Deleting a Computer is specified: its owner MAY delete a Hosted Computer that is not the Default Computer and has no Bot.
 
+An SSH Computer MAY be deleted when no Bot lives on it, no Grant names it, and no active Run acts on it. Deletion removes its sealed credential and closes its connection.
+
 The Space asks the Supervisor to delete the Worker (a missing Worker counts as deleted), appends `neha.computer.deleted` authored by the owner, then the projection removes the Computer.
 
 If the append fails after the Worker is deleted, the Record still names the Computer and the Supervisor recreates the Worker when work needs it.
@@ -405,6 +451,8 @@ A File crosses between a Workspace and the Space only as a copy: a Bot takes byt
 ## Online and offline
 
 A Computer is online while its channel is up. The Space shows it as offline after its channel has been down for longer than a set time.
+
+An SSH Computer has no resident channel: its state is the last connection attempt in this Space process, shown as ready, connected, or unreachable. An action on an unreachable SSH Computer fails and names the reason.
 
 Channel version 12 adds `HostFrame::Cancel` for queued and in-flight cancellation; a Space sends no `Cancel` frame to a version 11 Computer. Both versions carry `path_style`, `supports_cwd`, screen capabilities, and permissions.
 
@@ -582,3 +630,6 @@ On a Local Computer, a Bot uses the machine's own logins.
 - Purged-Space epoch ConfigMap tombstones are retained.
 - Safe reclamation requires the Supervisor to verify the PostgreSQL `space_leases.fencing_token` high-water mark and prove that no delayed old-epoch request can arrive.
 - Deleting a tombstone only from Kubernetes can admit a stale Worker create after a purge.
+- The SSH client library compares the host key on the first key exchange of a connection only. The Space closes a connection before the library's time-based re-key, and a server that re-keys a live connection is not compared again.
+- A read-only SSH Computer is an application restriction. The Space refuses its execution and write actions, and nothing on the host enforces it.
+- An SSH Computer is unavailable while the Deployment delegates tenant egress to an HTTP proxy, because an SSH connection cannot use one.

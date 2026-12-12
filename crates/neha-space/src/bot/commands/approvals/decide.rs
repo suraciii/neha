@@ -119,6 +119,7 @@ pub(crate) async fn approval_decide(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         revalidate_under_locks(&state, &view, approval, account.id)?;
+        refuse_stale_ssh_lasting(&state, &view, lasting)?;
         crate::bot::expiry::due_request(
             &state,
             &context.expiry,
@@ -265,6 +266,39 @@ pub(crate) async fn approval_decide(
         queued: vec![view.bot],
         events: appended.events,
     })
+}
+
+/// Refuses a lasting answer to a card whose SSH Computer changed while it
+/// waited.
+///
+/// A lasting answer writes an Allow rule bound to the Computer. The Computer
+/// may have moved to another host, directory, or fingerprint since the card
+/// was written, and a rule made for the earlier settings must not cover the
+/// later ones. The answer may then allow this action once only; the dispatch
+/// refuses the action itself when the settings differ.
+fn refuse_stale_ssh_lasting(
+    state: &crate::state::State,
+    view: &ApprovalView,
+    lasting: bool,
+) -> Result<(), ApiError> {
+    let Some(recorded) = view.ssh_settings.as_deref() else {
+        return Ok(());
+    };
+    if !lasting {
+        return Ok(());
+    }
+    let current = state.computers.get(&view.computer).and_then(|computer| {
+        computer
+            .ssh
+            .as_ref()
+            .map(|config| crate::ssh::settings_digest(config, &computer.workspace))
+    });
+    if current.as_deref() == Some(recorded) {
+        return Ok(());
+    }
+    Err(ApiError::invalid_argument(
+        "the SSH Computer changed while its approval waited, so this approval can only allow this action once",
+    ))
 }
 
 /// Refuses a lasting answer to a Space management action that only allows
@@ -584,6 +618,9 @@ fn check_lasting_grant(
             .computers
             .get(&view.computer)
             .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
+        // Only a Local Computer's daemon accepts granted folders. A Hosted
+        // Computer serves none, and an SSH Computer has no daemon to fence
+        // one, so neither can turn an answer into a lasting folder grant.
         if computer.kind != "local" {
             return Err(ApiError::invalid_argument(
                 "a Hosted Computer serves no granted folders, so the approval cannot become a lasting grant",

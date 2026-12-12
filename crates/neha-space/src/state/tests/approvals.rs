@@ -873,6 +873,7 @@ fn an_approval_carries_the_directory_its_run_works_in() {
                     "reason": "rule",
                     "rule": null,
                     "lasting_scope": null,
+                    "cwd": working_dir,
                     "cautions": ["not_undoable"],
                 }),
                 seq + 3,
@@ -880,11 +881,12 @@ fn an_approval_carries_the_directory_its_run_works_in() {
             .unwrap();
     };
 
-    // A record from before runs named a directory has none to project.
+    // A record from before runs named a directory records none to project.
     ask(&mut state, Id::new(), None, 4);
     assert_eq!(state.approvals[0].cwd, None);
 
-    // The directory the run named is the one its card shows.
+    // The card carries the directory it recorded, which for a non-SSH target
+    // is the one the run named.
     ask(&mut state, Id::new(), Some("/work/logs"), 8);
     assert_eq!(
         state.approvals[1].cwd.as_deref(),

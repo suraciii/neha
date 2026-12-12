@@ -70,7 +70,7 @@ The Space offers these tools only for a Run that passes both conditions:
 
 The read tools need no Approval. They never return another User's private Chat Messages or private `note` and `user` Memory. A Bot's instructions and Boards the owner MAY read are permitted.
 
-Every write uses the ordinary Approval gate on Hosted and Local Computers. The card names the Bot, Group, or Board and the intended change. A Deny rejects that one action and writes no management event; the Run continues.
+Every write uses the ordinary Approval gate on Hosted, Local, and SSH Computers. The card names the Bot, Group, or Board and the intended change. A Deny rejects that one action and writes no management event; the Run continues.
 
 In an attended private Chat, a clean Run's reversible management writes run without asking:
 
@@ -114,7 +114,7 @@ The owner also sets the Bot as their Primary Bot there; [Primary Bot](#primary-b
 | --- | --- | --- |
 | Name | The Bot's name | The owner, on the panel or with `neha bot rename` |
 | Picture | The Bot's picture: the color and d20 result chosen at creation or changed later, or the name-derived default; the legacy shape stays for old pictures | The owner, on the panel |
-| Computer | The Hosted or Local Computer it lives on | The owner, on the panel or with `neha bot move` |
+| Computer | The Hosted, Local, or SSH Computer it lives on | The owner, on the panel or with `neha bot move` |
 | Access | The Bot's Grant: the owner alone, every User of the Space, or named Users MAY use it | The owner |
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |
 | Memory | The Guidelines (`rule`) and Notes (`note`) it keeps, and the room each kind has left | The Bot writes its Notes; a User's words start a Guideline; a User MAY also save a `rule` or `note` from the panel or CLI, and the owner clears any entry |
@@ -250,7 +250,7 @@ The send is available in a Group or Board Thread. It can address the source Bot,
 
 A Bot's screen belongs to its Computer, not to the User: another Bot on the same Computer shares its machine user and can reach its display. The Computer is the security boundary; the screen card governs the actions the record shows, not the machine user's reach.
 
-A Local Computer offers the Bot no screen tool. [Computer](../computer/product.md#what-a-bot-can-do) covers the screen a Bot operates.
+A Local or SSH Computer offers the Bot no screen tool. [Computer](../computer/product.md#what-a-bot-can-do) covers the screen a Bot operates.
 
 ## Access
 
@@ -276,7 +276,7 @@ Losing a global Bot Grant alone does not change a Group Grant or remove the Bot 
 
 Taking the Grant away leaves no Run acting with nobody able to stop it: the User it acts for MAY stop it, and the Bot's owner MAY stop it once the Grant no longer covers that User.
 
-When the Bot's Computer is a Local Computer, the client states the machine risk where the owner changes its Grant: an allowed User makes the Bot act on that machine and approves those actions themselves. Nothing in the record limits that sharing, and the owner withdraws it at any time.
+When the Bot's Computer is a Local or SSH Computer, the client states the machine risk where the owner changes its Grant: an allowed User makes the Bot act on that machine and approves those actions themselves. Nothing in the record limits that sharing, and the owner withdraws it at any time.
 
 ## Group subscriptions
 
@@ -346,24 +346,28 @@ A Plan belongs to one Run and does not outlive it. It is not a Task.
 
 A Bot does what it was asked without asking. It asks before an action that goes beyond the request, an action the User said to ask about, an action the Computer's owner requires asking for, and an action that its tool asks about by default.
 
+An SSH Computer asks before each action that executes or writes there with the reason `ssh_action`, and a read-only one refuses them. Minimal prompts and Auto review MUST NOT skip that card.
+
 ## Using more than one Computer
 
-A Bot whose owner granted it another Local Computer MAY act there without leaving its Home Computer. This version grants Local Computers only. Its tool list then gains an optional `computer` argument on the shell and file tools, and two tools of their own:
+A Bot whose owner granted it another Local or SSH Computer MAY act there without leaving its Home Computer. A Hosted Computer is never granted. Its tool list then gains an optional `computer` argument on the shell and file tools, and two tools of their own:
 
 | Tool | Kind | What it does |
 | --- | --- | --- |
-| `list_computers` | Read | The Home and granted Computers with kind, live status, and capabilities; asks nothing |
+| `list_computers` | Read | The Home and granted Computers with kind, live status, and capabilities, including whether each is read-only; asks nothing |
 | `transfer_file` | Write | Copies one file (at most 16 MiB) between two Computers after checking both ends; asks once |
 
 Omit `computer` to act on the Home Computer. A value names an exact id or a name that names exactly one Computer the Run MAY use; an unknown or ambiguous name fails the call before any approval.
 
-Screen and application tools stay with the Home Computer. A granted Local Computer offers shell, file, skill script, and `transfer_file` tools only; `screenshot`, `screen_act`, and `app_*` never take a `computer` argument.
+Screen and application tools stay with the Home Computer. A granted Local or SSH Computer offers shell, file, skill script, and `transfer_file` tools only; `screenshot`, `screen_act`, and `app_*` never take a `computer` argument.
 
-The system prompt names only the static topology (Home and granted Local Computers, their ids and kinds). Live online state comes from `list_computers`, so a laptop that closes and opens again does not move the prompt prefix.
+The system prompt names only the static topology (Home and granted Local or SSH Computers, their ids and kinds). Live online state comes from `list_computers`, so a laptop that closes and opens again does not move the prompt prefix.
+
+The prompt for a Run whose Home Computer is an SSH Computer names no host, account, or `neha` command. It says that commands run with the remote account's own rights, with no file fence and no Screen. A read-only SSH Computer also says that only reads and listings are allowed.
 
 A Bot with no grant keeps exactly the tool schemas, prompt, and behavior it had: the multi-Computer section and parameters appear only while `eligible_granted_computers` is non-empty.
 
-A Run that read outside the target Local Computer asks a one-time `cross_computer_pivot` card before it executes or writes there; [Computer](../computer/product.md#using-a-bot-on-another-computer) owns the condition and the tools it covers.
+A Run that read outside the target Local or SSH Computer asks a one-time `cross_computer_pivot` card before it executes or writes there; [Computer](../computer/product.md#using-a-bot-on-another-computer) owns the condition and the tools it covers.
 
 It also asks before the first action it runs on a Local Computer, once for each Bot, Acting User, and Local Computer, and before an action a lasting Ask rule names.
 
@@ -401,7 +405,7 @@ An Always allow that would grant a folder is refused when the Bot's Computer ser
 
 An Ask rule makes the Bot ask before a kind of action, and an Allow rule lets it proceed without asking. Which Approval rule wins, which forms an Approval rule cannot judge, and what an Always allow writes follow [design](design.md#approvals).
 
-An Ask or Allow rule covers an action or a call the Space answers, never a memory write. An Approval rule a User adds about an action the Bot's Computer runs is recorded for either Computer kind; on a Hosted Computer an Ask rule is how the User tightens an action the sandbox runs without asking.
+An Ask or Allow rule covers an action or a call the Space answers, never a memory write. An Approval rule a User adds about an action the Bot's Computer runs is recorded for each Computer kind; on a Hosted Computer an Ask rule is how the User tightens an action the sandbox runs without asking.
 
 An Approval rule for a call the Space answers itself — a skill's script or an MCP server's tool — belongs to a Bot on either Computer, because that call asks on both.
 
@@ -551,6 +555,8 @@ An Automation is work a User gives a Bot once, to run when a Schedule comes due 
 | Watcher | One command and an interval. | Runs the command on the Bot's Computer and compares its standard output and exit code with the Watcher fingerprint. |
 
 A Watcher fingerprint is the standard output and exit code of a Watcher's command at one check, compared with the previous check.
+
+A Watcher check on an SSH Computer MUST have an Allow rule for its command bound to that `(Bot, Acting User, Computer)`, because nobody answers an Unattended Run's `ssh_action` card; a read-only SSH Computer runs no check.
 
 Every repeating interval, including a Schedule's custom interval and a Watcher's interval, is at least 5 minutes. The default Watcher interval is 15 minutes. A shorter interval is refused with the minimum in the reason.
 

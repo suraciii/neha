@@ -24,6 +24,7 @@ use crate::screens::Screens;
 use crate::seam::{DelegatedModels, HostedComputePricing, SessionAuthority, SpaceDirectory};
 use crate::secrets::Secrets;
 use crate::server::{FanoutRouter, PairingAttempts};
+use crate::ssh::SshPool;
 use crate::state::SharedRuntime;
 use crate::store::ProjectedStore;
 use crate::workers::WorkerRuntime;
@@ -81,6 +82,8 @@ pub struct CommandPlane {
     #[doc(hidden)]
     pub identity: Identity,
     pub(crate) links: Arc<ComputerLinks>,
+    /// The Space's SSH connections, one per SSH Computer.
+    pub(crate) ssh: Arc<SshPool>,
     pub(crate) screens: Arc<Screens>,
     pub(crate) presence: Presence,
     pub(crate) pairings: tokio::sync::Mutex<PairingAttempts>,
@@ -182,6 +185,7 @@ impl CommandPlane {
             channels: None,
             identity: &self.identity,
             links: &self.links,
+            ssh: &self.ssh,
             screens: &self.screens,
             presence: &self.presence,
             connection,

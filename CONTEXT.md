@@ -31,7 +31,7 @@ Each row reads from the downstream context to the one it depends on. Every cross
 | --- | --- | --- |
 | Every context | Space / Record | Depends on it for the Record |
 | Client, CLI, and a Bot's loop | Space / Record | Reach it through the Command surface; File bytes travel over HTTP and a Computer over its own channel |
-| Bot | Computer | Depends: a Bot runs its Computer Actions and Watchers on its Home Computer or a granted Local Computer; Computer does not depend on Bot |
+| Bot | Computer | Depends: a Bot runs its Computer Actions and Watchers on its Home Computer or a granted Local or SSH Computer; Computer does not depend on Bot |
 | Bot | Messaging | Depends: a Run reads a Chat or Group stream and writes replies and Cards; Messaging owns Chats, Groups, and Messages without depending on Bot (User sends enter Bot Runs through Dispatch) |
 | Bot | Model access | Depends: a Bot chooses a Model |
 | Bot | Billing | Depends: a Run's Model usage and its Computer's Hosted Compute settle there |
@@ -192,7 +192,7 @@ The Bot a User opens first: the owned Bot they chose, or their first Bot when th
 _Avoid_: first bot (the Space setting is First Bot), main bot, default bot
 
 **Computer**:
-Where a Bot's computer operations run, Hosted or Local. A Bot's Record remains in its Space; only its computer operations run on its Computer. Every Bot has exactly one Home Computer, chosen by its owner. A Computer is either shared by several Bots or exclusive to one; a Computer's owner may also grant one of their Bots use of it beside that Bot's Home Computer.
+Where a Bot's computer operations run, Hosted, Local, or SSH. A Bot's Record remains in its Space; only its computer operations run on its Computer. Every Bot has exactly one Home Computer, chosen by its owner. A Computer is either shared by several Bots or exclusive to one; a Computer's owner may also grant one of their Bots use of it beside that Bot's Home Computer.
 _Avoid_: host, sandbox (as the umbrella), VM, device
 
 **Home Computer**:
@@ -200,7 +200,7 @@ The one Computer a Bot lives on: its default Workspace, default computer actions
 _Avoid_: primary computer, main computer, resident computer, host computer
 
 **Computer Grant**:
-A lasting permission a Local Computer's owner gives one of their Bots to run actions on it, in addition to the Bot's Home Computer. This version grants Local Computers only. Each Computer owns its Grants, and its owner may revoke one at any time. A Computer Grant applies only when the Bot acts for that owner in their own private Chat during an attended Run.
+A lasting permission a Local or SSH Computer's owner gives one of their Bots to run actions on it, in addition to the Bot's Home Computer. This version grants Local Computers and SSH Computers. Each Computer owns its Grants, and its owner may revoke one at any time. A Computer Grant applies only when the Bot acts for that owner in their own private Chat during an attended Run.
 _Avoid_: attached device, remote node, linked computer, secondary computer, paired bot
 
 **Local Computer**:
@@ -210,6 +210,10 @@ _Avoid_: real Computer, user Computer, local machine
 **Hosted Computer**:
 A Computer provided by the Space's deployment, kept apart from the Record and from other Computers by a fence. A User owns the Hosted Computers they create or receive; a new one is exclusive by default and may be made shared. When the deployment supplies a Supervisor, it runs in a Worker with a Screen, start/stop lifecycle, and quotas; otherwise, where the host offers an in-process sandbox, it runs in the Space process without a Screen.
 _Avoid_: desktop (as a Computer), managed Computer, sandbox Computer, cloud Computer, virtual machine, remote desktop
+
+**SSH Computer**:
+A Computer reached by the Space over SSH and SFTP using a credential sealed in the Space, with no Neha process installed on the remote host. It offers shell and file operations without a Neha file fence or Screen, and follows the Deployment's outbound address policy.
+_Avoid_: remote host (as the term), SSH workspace, bastion, jump host
 
 **Default Computer**:
 The shared Hosted Computer every User receives by default. Every new Bot on a Hosted Computer starts on its owner's Default Computer.
@@ -232,7 +236,7 @@ A Bot's ask for a User to take control of a Screen. The User may take control or
 _Avoid_: takeover request, escalation, interrupt, help request
 
 **Workspace**:
-The durable file tree of one Computer. A Hosted Computer keeps its Workspace in the deployment's storage, and a Local Computer keeps it on the machine. Each Bot works in its own directory inside its Computer's Workspace. Bots on one Computer can reach each other's directories; the Space does not isolate them from each other.
+The durable file tree of one Computer. A Hosted Computer keeps its Workspace in the deployment's storage, a Local Computer keeps it on the machine, and an SSH Computer works in the remote account's own tree, where the Space creates no Workspace and no Bot directory. On a Hosted or Local Computer, each Bot works in its own directory inside its Computer's Workspace. Bots on one Computer can reach each other's directories; the Space does not isolate them from each other.
 _Avoid_: home, volume, sandbox disk
 
 **Run**:

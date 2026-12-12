@@ -10,14 +10,84 @@ use std::path::PathBuf;
 
 use neha::diagnostics::scrub_error;
 use neha::error::ErrorCode;
-use neha::record::ComputerSharing;
+use neha::record::{ComputerSharing, SshAuthKind, SshComputerConfig};
 
 use crate::computer_link::AccessCapabilities;
 use crate::error::identity_error;
 use crate::identity::PairingRequest;
+use crate::secrets::SshSecret;
+use crate::ssh::{SshPool, SshProbeInput, SshStatus};
 use crate::workers::WorkerPhase;
 
 use super::*;
+
+/// One test's hold on a step of an SSH Computer command.
+#[cfg(test)]
+type SshPause = (
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+#[cfg(test)]
+static SSH_PROBE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, SshPause>>> =
+    std::sync::Mutex::new(None);
+#[cfg(test)]
+static SSH_UPDATE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, SshPause>>> =
+    std::sync::Mutex::new(None);
+
+/// Pauses one saved Computer's probe after its settings are cloned and before
+/// its stored credential is read.
+#[cfg(test)]
+pub(crate) fn pause_ssh_probe_before_credential_for_test(computer: Id) -> SshPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    SSH_PROBE_PAUSES
+        .lock()
+        .expect("SSH probe pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(computer, pause.clone());
+    pause
+}
+
+#[cfg(test)]
+async fn pause_ssh_probe_before_credential(computer: Id) {
+    let pause = SSH_PROBE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&computer)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Pauses one update after its eviction and before its append lands.
+#[cfg(test)]
+pub(crate) fn pause_ssh_update_before_append_for_test(command: Id) -> SshPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    SSH_UPDATE_PAUSES
+        .lock()
+        .expect("SSH update pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(command, pause.clone());
+    pause
+}
+
+#[cfg(test)]
+async fn pause_ssh_update_before_append(command: Id) {
+    let pause = SSH_UPDATE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
 
 /// Adds a real Computer a User paired, and returns it as a client sees it.
 pub(crate) async fn computer_add(
@@ -137,11 +207,14 @@ pub(crate) async fn computer_add(
         sandboxed: None,
         home_bots: Vec::new(),
         granted_bots: Vec::new(),
+        ssh: None,
+        ssh_status: None,
     };
     let result = json!(viewed_computer(
         &added,
         context.runtime,
         context.links,
+        context.ssh,
         context.worker,
         context.compute_meter(),
     ));
@@ -229,6 +302,7 @@ pub(crate) fn list_computers(
     state: &State,
     runtime: &crate::state::SharedRuntime,
     links: &ComputerLinks,
+    ssh: &SshPool,
     worker: Option<&WorkerRuntime>,
     meter: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
     owner: Id,
@@ -239,7 +313,7 @@ pub(crate) fn list_computers(
         .filter_map(|computer| state.computers.get(computer))
         .filter(|computer| computer.owner == owner)
         .map(|computer| {
-            let mut view = viewed_computer(computer, runtime, links, worker, meter);
+            let mut view = viewed_computer(computer, runtime, links, ssh, worker, meter);
             fill_computer_roster(state, &mut view, owner);
             view
         })
@@ -402,6 +476,8 @@ fn new_hosted(
         sandboxed: Some(true),
         home_bots: Vec::new(),
         granted_bots: Vec::new(),
+        ssh: None,
+        ssh_status: None,
     })
 }
 
@@ -626,6 +702,7 @@ pub(crate) async fn computer_create(
         &view,
         context.runtime,
         context.links,
+        context.ssh,
         context.worker,
         context.compute_meter(),
     ));
@@ -660,6 +737,580 @@ pub(crate) async fn computer_create(
             .await?
             .ok_or_else(|| ApiError::not_found("no such Computer"));
     }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Dials an SSH host once and reports what it learned.
+pub(crate) async fn computer_ssh_probe(
+    context: &CommandContext<'_>,
+    account: &Account,
+    arguments: ComputerSshProbe,
+) -> Result<Outcome, ApiError> {
+    let ComputerSshProbe {
+        computer,
+        mut host,
+        mut port,
+        mut username,
+        auth,
+        mut host_key_fingerprint,
+    } = arguments;
+    let provided = match auth {
+        Some(auth) => {
+            Some(crate::ssh::secret_from_input(&auth).map_err(ApiError::invalid_argument)?)
+        }
+        None => None,
+    };
+    let mut expected_generation = None;
+    let secret = if let Some(computer) = computer {
+        // The recorded settings and the stored credential are one snapshot,
+        // read under the pool's change barrier. Without it an update could
+        // land between the two reads, and this probe would dial the old host
+        // with the new password. The generation comes back with the snapshot
+        // so a result that arrives after a change never overwrites the newer
+        // status.
+        let use_stored = provided.is_none();
+        let ((recorded, stored), generation) = context
+            .ssh
+            .consistent(computer, || async {
+                let recorded = {
+                    let state = context
+                        .state
+                        .read()
+                        .map_err(|_| "the Space state is locked".to_owned())?;
+                    let view = state.computers.get(&computer).ok_or_else(|| {
+                        "the Computer is not one of your SSH Computers".to_owned()
+                    })?;
+                    if view.owner != account.id || view.kind != "ssh" {
+                        return Err("the Computer is not one of your SSH Computers".to_owned());
+                    }
+                    view.ssh.clone().ok_or_else(|| {
+                        "an SSH Computer records its connection settings".to_owned()
+                    })?
+                };
+                // A test pauses here, after the settings are cloned and
+                // before the credential is read, to interleave a change.
+                #[cfg(test)]
+                pause_ssh_probe_before_credential(computer).await;
+                let stored = if use_stored {
+                    Some(
+                        context
+                            .secrets
+                            .ssh_credential(computer)
+                            .await
+                            .map_err(|_| "cannot read the SSH credential".to_owned())?
+                            .ok_or_else(|| {
+                                "this SSH Computer has no stored credential".to_owned()
+                            })?,
+                    )
+                } else {
+                    None
+                };
+
+                Ok((recorded, stored))
+            })
+            .await
+            .map_err(ApiError::invalid_argument)?;
+        expected_generation = Some(generation);
+        // A saved Computer is always tested against its recorded host key: a
+        // caller cannot point a stored credential at a host that presents
+        // another key.
+        if host_key_fingerprint
+            .as_deref()
+            .is_some_and(|requested| requested != recorded.host_key_fingerprint.as_str())
+        {
+            return Err(ApiError::invalid_argument(
+                "re-testing a saved SSH Computer uses its saved host key fingerprint",
+            ));
+        }
+        // Re-testing a recorded Computer reads what the record holds: the
+        // caller does not have to repeat the endpoint, the pin, or the
+        // credential.
+        host = recorded.host.clone();
+        port = recorded.port;
+        username = recorded.username.clone();
+        host_key_fingerprint = Some(recorded.host_key_fingerprint.clone());
+        provided.or(stored)
+    } else {
+        provided
+    };
+    if let Some(fingerprint) = host_key_fingerprint.as_deref() {
+        crate::ssh::validate_settings(&host, port, &username, fingerprint)
+            .map_err(ApiError::invalid_argument)?;
+    }
+    let result = context
+        .ssh
+        .probe(
+            computer,
+            expected_generation,
+            SshProbeInput {
+                host: &host,
+                port,
+                username: &username,
+                auth: secret.as_ref(),
+                host_key_fingerprint: host_key_fingerprint.as_deref(),
+            },
+        )
+        .await
+        .map_err(ApiError::invalid_argument)?;
+    // The answer carries what this process last observed of the Computer, so
+    // an open view refreshes now instead of at its next poll.
+    if let Some(computer) = computer {
+        context.links.notify_change(computer);
+    }
+
+    Ok(Outcome {
+        committed: None,
+        result: json!(result),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
+/// The most SSH Computers one User may own.
+const MAX_SSH_COMPUTERS_PER_USER: usize = 20;
+
+/// Returns which credential signs in to a Computer.
+fn ssh_auth_kind(secret: &SshSecret) -> SshAuthKind {
+    match secret {
+        SshSecret::PrivateKey { .. } => SshAuthKind::PrivateKey,
+        SshSecret::Password { .. } => SshAuthKind::Password,
+    }
+}
+
+/// Completes a handshake with a host and confirms it presents the pinned key.
+///
+/// A create and a changed endpoint pass this check before anything is
+/// recorded. It sends no credential, so a host that presents another key never
+/// sees one. An unreachable host and a different key are both refused.
+async fn confirm_host_key(
+    context: &CommandContext<'_>,
+    host: &str,
+    port: u16,
+    username: &str,
+    host_key_fingerprint: &str,
+) -> Result<(), ApiError> {
+    let result = context
+        .ssh
+        .probe(
+            None,
+            None,
+            SshProbeInput {
+                host,
+                port,
+                username,
+                auth: None,
+                host_key_fingerprint: Some(host_key_fingerprint),
+            },
+        )
+        .await
+        .map_err(ApiError::invalid_argument)?;
+    if !result.reachable {
+        return Err(ApiError::invalid_argument(
+            result
+                .error
+                .unwrap_or_else(|| format!("cannot reach {host}")),
+        ));
+    }
+    if let Some(reason) = result.error {
+        // The observed fingerprint is the one that was pinned whenever the
+        // handshake succeeded: the failure came later, while asking for the
+        // sign-in methods or their SFTP check. Reporting it as a mismatch would
+        // claim the host presented another key, so the original reason stands.
+        return Err(ApiError::invalid_argument(
+            match result.host_key_fingerprint {
+                Some(actual) if actual != host_key_fingerprint => {
+                    format!("the host presented {actual}, not the confirmed {host_key_fingerprint}")
+                }
+                _ => reason,
+            },
+        ));
+    }
+
+    Ok(())
+}
+
+/// Creates an SSH Computer and seals its credential beside the Record.
+pub(crate) async fn computer_ssh_create(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ComputerSshCreate,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    // Serialize with Bot creation and moves, so the quota count and the new
+    // Computer cannot race another one.
+    let _assignment = context.locks.computer_assignments().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let ComputerSshCreate {
+        name,
+        host,
+        port,
+        username,
+        auth,
+        host_key_fingerprint,
+        workspace,
+        sharing,
+        read_only,
+    } = arguments;
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return Err(ApiError::invalid_argument("a Computer needs a name"));
+    }
+    if name.chars().count() > 64 {
+        return Err(ApiError::invalid_argument(
+            "a Computer name is at most 64 characters",
+        ));
+    }
+    let host = host.trim().to_owned();
+    let username = username.trim().to_owned();
+    let workspace = workspace.map_or_else(String::new, |workspace| workspace.trim().to_owned());
+    if !workspace.is_empty() && !workspace.starts_with('/') {
+        return Err(ApiError::invalid_argument(
+            "the default remote directory must be an absolute path",
+        ));
+    }
+    crate::ssh::validate_settings(&host, port, &username, &host_key_fingerprint)
+        .map_err(ApiError::invalid_argument)?;
+    let owned = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .computers
+            .values()
+            .filter(|computer| computer.owner == account.id && computer.kind == "ssh")
+            .count()
+    };
+    if owned >= MAX_SSH_COMPUTERS_PER_USER {
+        return Err(ApiError::quota(format!(
+            "this User may have {MAX_SSH_COMPUTERS_PER_USER} SSH Computers"
+        )));
+    }
+    // A Deployment that delegates tenant egress to a proxy can never dial an
+    // SSH host, and one whose policy names no reachable address for it would
+    // record a Computer every action refuses. Both are answered before the
+    // record names one.
+    if let Some(refusal) = context.ssh.dial_refusal() {
+        return Err(ApiError::invalid_argument(refusal));
+    }
+    let security = &context.config.policy.security;
+    crate::net::resolve_outbound_tcp(
+        &host,
+        port,
+        security.allow_private_endpoints,
+        &security.outbound_allowlist,
+    )
+    .await
+    .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    // The record may only name a host that presents the confirmed key, so the
+    // handshake is checked before anything is written. It sends no credential.
+    confirm_host_key(context, &host, port, &username, &host_key_fingerprint).await?;
+    let secret = crate::ssh::secret_from_input(&auth).map_err(ApiError::invalid_argument)?;
+    let config = SshComputerConfig {
+        host,
+        port,
+        username,
+        host_key_fingerprint,
+        auth_kind: ssh_auth_kind(&secret),
+        read_only,
+    };
+    let computer = Id::new();
+    let view = crate::entities::recorded_computer(
+        computer,
+        account.id,
+        "ssh".to_owned(),
+        workspace,
+        name,
+        sharing,
+        false,
+        Some(config),
+    )
+    .map_err(ApiError::invalid_argument)?;
+    let result = json!(viewed_computer(
+        &view,
+        context.runtime,
+        context.links,
+        context.ssh,
+        context.worker,
+        context.compute_meter(),
+    ));
+    let draft = EventDraft::new(
+        EventKind::ComputerCreated,
+        Author::User(account.id),
+        json!({
+            "computer": view.id,
+            "owner": view.owner,
+            "kind": "ssh",
+            "workspace": view.workspace,
+            "name": view.name,
+            "sharing": view.sharing,
+            "space": false,
+            "ssh": view.ssh,
+        }),
+    );
+    // The credential is sealed into the same transaction as the event: a
+    // failed append leaves neither behind.
+    let secret_write = context
+        .secrets
+        .seal_ssh_credential_write(computer, &secret)
+        .map_err(|_| ApiError::internal("cannot seal the SSH credential"))?;
+    let appended = append_with_secrets(
+        context.store,
+        command_id,
+        fingerprint.clone(),
+        vec![draft],
+        Some(result.clone()),
+        vec![secret_write],
+    )
+    .await?;
+    if appended.existing {
+        return replay_owned_computer(context.store, command_id, &fingerprint, account)
+            .await?
+            .ok_or_else(|| ApiError::not_found("no such Computer"));
+    }
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Changes one SSH Computer's connection settings.
+pub(crate) async fn computer_ssh_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ComputerSshUpdate,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let _assignment = context.locks.computer_assignments().await;
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let current = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&arguments.computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "ssh" {
+            return Err(ApiError::invalid_argument(
+                "only an SSH Computer changes its SSH settings",
+            ));
+        }
+        view
+    };
+    let recorded = current
+        .ssh
+        .clone()
+        .ok_or_else(|| ApiError::internal("an SSH Computer records its connection settings"))?;
+    // The default directory is checked before the new endpoint is confirmed,
+    // so a bad path never makes the Space dial a host.
+    let workspace = arguments
+        .workspace
+        .map(|workspace| workspace.trim().to_owned())
+        .unwrap_or_else(|| current.workspace.clone());
+    if !workspace.is_empty() && !workspace.starts_with('/') {
+        return Err(ApiError::invalid_argument(
+            "the default remote directory must be an absolute path",
+        ));
+    }
+    let name = match arguments.name {
+        Some(name) => {
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return Err(ApiError::invalid_argument("a Computer needs a name"));
+            }
+            if name.chars().count() > 64 {
+                return Err(ApiError::invalid_argument(
+                    "a Computer name is at most 64 characters",
+                ));
+            }
+            name
+        }
+        None => current.name.clone(),
+    };
+    let host = arguments
+        .host
+        .map_or_else(|| recorded.host.clone(), |host| host.trim().to_owned());
+    let port = arguments.port.unwrap_or(recorded.port);
+    let username = arguments.username.map_or_else(
+        || recorded.username.clone(),
+        |username| username.trim().to_owned(),
+    );
+    let pinned = arguments.host_key_fingerprint.is_some();
+    let host_key_fingerprint = arguments
+        .host_key_fingerprint
+        .unwrap_or_else(|| recorded.host_key_fingerprint.clone());
+    let host_changed = host != recorded.host || port != recorded.port;
+    if host_changed && !pinned {
+        return Err(ApiError::invalid_argument(
+            "the host or port changed; confirm the new host key fingerprint",
+        ));
+    }
+    crate::ssh::validate_settings(&host, port, &username, &host_key_fingerprint)
+        .map_err(ApiError::invalid_argument)?;
+    if host != recorded.host {
+        if let Some(refusal) = context.ssh.dial_refusal() {
+            return Err(ApiError::invalid_argument(refusal));
+        }
+        let security = &context.config.policy.security;
+        crate::net::resolve_outbound_tcp(
+            &host,
+            port,
+            security.allow_private_endpoints,
+            &security.outbound_allowlist,
+        )
+        .await
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    }
+    // A new endpoint or a new pin is confirmed the same way a new Computer is:
+    // the handshake must present the confirmed key before the change is
+    // recorded, and this check sends no credential.
+    if host_changed || host_key_fingerprint != recorded.host_key_fingerprint {
+        confirm_host_key(context, &host, port, &username, &host_key_fingerprint).await?;
+    }
+    let secret = arguments
+        .auth
+        .as_ref()
+        .map(crate::ssh::secret_from_input)
+        .transpose()
+        .map_err(ApiError::invalid_argument)?;
+    let config = SshComputerConfig {
+        host,
+        port,
+        username,
+        host_key_fingerprint,
+        auth_kind: secret.as_ref().map_or(recorded.auth_kind, ssh_auth_kind),
+        read_only: arguments.read_only.unwrap_or(recorded.read_only),
+    };
+    let sharing = arguments.sharing.unwrap_or(current.sharing);
+    let settings_changed = config != recorded;
+    let workspace_changed = workspace != current.workspace;
+    let sharing_changed = sharing != current.sharing;
+    let renamed = name != current.name;
+    if !settings_changed && !workspace_changed && !sharing_changed && !renamed && secret.is_none() {
+        return Err(ApiError::invalid_argument(
+            "the SSH Computer already has those settings",
+        ));
+    }
+    if sharing_changed && sharing == ComputerSharing::Exclusive {
+        let users = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            computer_users(&state, current.id).len()
+        };
+        if users > 1 {
+            return Err(ApiError::invalid_argument(
+                "a shared Computer with more than one Bot cannot become exclusive",
+            ));
+        }
+    }
+    let mut drafts = Vec::new();
+    if renamed {
+        drafts.push(EventDraft::new(
+            EventKind::ComputerRenamed,
+            Author::User(account.id),
+            json!({"computer": current.id, "name": name}),
+        ));
+    }
+    if settings_changed || workspace_changed || sharing_changed || secret.is_some() {
+        let mut data = json!({"computer": current.id, "sharing": sharing});
+        if settings_changed {
+            data["ssh"] = json!(config);
+        }
+        if workspace_changed {
+            data["workspace"] = json!(workspace);
+        }
+        drafts.push(EventDraft::new(
+            EventKind::ComputerUpdated,
+            Author::User(account.id),
+            data,
+        ));
+    }
+    // The change barrier is held from before the eviction until the append has
+    // landed (successfully or not): a probe or runtime snapshot taken meanwhile
+    // waits, so it never pairs the evicted settings with the next generation,
+    // nor the old settings with the credential this command is about to store.
+    let _changing = context.ssh.changing(current.id).await;
+    // Forget the cached connection before the update is appended, so the pool
+    // never hands an action a connection made with the settings this command
+    // is about to replace; a failed append costs only a redial. The recorded
+    // answer then reports the state the next action will find.
+    context.ssh.evict(current.id);
+    let mut answered = current.clone();
+    answered.name = name;
+    answered.sharing = sharing;
+    answered.workspace = workspace;
+    answered.ssh = Some(config);
+    let result = json!(viewed_computer(
+        &answered,
+        context.runtime,
+        context.links,
+        context.ssh,
+        context.worker,
+        context.compute_meter(),
+    ));
+    let mut secret_writes = Vec::new();
+    if let Some(secret) = &secret {
+        secret_writes.push(
+            context
+                .secrets
+                .seal_ssh_credential_write(current.id, secret)
+                .map_err(|_| ApiError::internal("cannot seal the SSH credential"))?,
+        );
+    }
+    // A test pauses here, with the connection evicted and the barrier held, to
+    // interleave a snapshot read with the `[evict, append]` window.
+    #[cfg(test)]
+    pause_ssh_update_before_append(command_id).await;
+    let appended = append_with_secrets(
+        context.store,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        secret_writes,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    context.links.notify_change(current.id);
+
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -730,6 +1381,7 @@ pub(crate) async fn computer_update(
         &updated,
         context.runtime,
         context.links,
+        context.ssh,
         context.worker,
         context.compute_meter(),
     ));
@@ -813,6 +1465,7 @@ pub(crate) async fn computer_rename(
         &updated,
         context.runtime,
         context.links,
+        context.ssh,
         context.worker,
         context.compute_meter(),
     ));
@@ -1296,9 +1949,12 @@ pub(crate) async fn computer_revoke(
             return Err(ApiError::not_found("no such Computer"));
         }
         if view.kind != "local" {
-            return Err(ApiError::invalid_argument(
-                "only a Local Computer can be revoked; a Hosted Computer is withdrawn by its worker",
-            ));
+            let message = if view.kind == "ssh" {
+                "only a Local Computer can be revoked; delete an SSH Computer to remove its credential"
+            } else {
+                "only a Local Computer can be revoked; a Hosted Computer is withdrawn by its worker"
+            };
+            return Err(ApiError::invalid_argument(message));
         }
         view
     };
@@ -1323,6 +1979,7 @@ pub(crate) async fn computer_revoke(
             &view,
             context.runtime,
             context.links,
+            context.ssh,
             context.worker,
             context.compute_meter(),
         )),
@@ -1410,11 +2067,11 @@ async fn computer_grant(
         if view.owner != account.id {
             return Err(ApiError::not_found("no such Computer"));
         }
-        // A Grant can only be added on a Local Computer; a legacy or corrupt
-        // Hosted Grant must still be removable.
-        if granted && view.kind != "local" {
+        // A Grant can only be added on a Local or SSH Computer; a legacy or
+        // corrupt Hosted Grant must still be removable.
+        if granted && !matches!(view.kind.as_str(), "local" | "ssh") {
             return Err(ApiError::invalid_argument(
-                "only a Local Computer can be granted to a Bot in this version",
+                "only a Local Computer or an SSH Computer can be granted to a Bot in this version",
             ));
         }
         let owned = state
@@ -1454,6 +2111,7 @@ async fn computer_grant(
             &view,
             context.runtime,
             context.links,
+            context.ssh,
             context.worker,
             context.compute_meter(),
         );
@@ -1572,6 +2230,7 @@ pub(crate) async fn computer_wake(
             &view,
             context.runtime,
             context.links,
+            context.ssh,
             context.worker,
             context.compute_meter()
         )}),
@@ -1631,6 +2290,7 @@ pub(crate) async fn computer_stop(
             &view,
             context.runtime,
             context.links,
+            context.ssh,
             context.worker,
             context.compute_meter()
         )}),
@@ -1688,6 +2348,7 @@ pub(crate) fn computer_admin_inventory(
                 computer,
                 context.runtime,
                 context.links,
+                context.ssh,
                 context.worker,
                 context.compute_meter(),
             );
@@ -1779,6 +2440,7 @@ pub(crate) async fn computer_admin_stop(
             &view,
             context.runtime,
             context.links,
+            context.ssh,
             context.worker,
             context.compute_meter(),
         )}),
@@ -1852,7 +2514,7 @@ async fn computer_delete_with_space(
     {
         return Ok(outcome);
     }
-    {
+    let kind = {
         let state = context
             .state
             .read()
@@ -1864,9 +2526,10 @@ async fn computer_delete_with_space(
         if view.owner != account.id {
             return Err(ApiError::not_found("no such Computer"));
         }
-        if view.kind != "hosted" {
+        let kind = view.kind.clone();
+        if !matches!(kind.as_str(), "hosted" | "ssh") {
             return Err(ApiError::invalid_argument(
-                "only a Hosted Computer can be deleted",
+                "only a Hosted or SSH Computer can be deleted",
             ));
         }
         if view.space && !allow_space {
@@ -1875,8 +2538,18 @@ async fn computer_delete_with_space(
             ));
         }
         if bots_on(&state, computer) > 0 {
+            let message = if kind == "ssh" {
+                "move its Bots off the Computer before deleting it"
+            } else {
+                "move its Bots off the Desktop before deleting it"
+            };
+            return Err(ApiError::invalid_argument(message));
+        }
+        // An SSH Computer's credential is reached through a Grant too, so the
+        // deletion waits until no Bot may still use it.
+        if kind == "ssh" && !state.granted_bots(computer).is_empty() {
             return Err(ApiError::invalid_argument(
-                "move its Bots off the Desktop before deleting it",
+                "revoke the Bot's Computer Grant before deleting it",
             ));
         }
         if state.runs.values().any(|run| {
@@ -1886,29 +2559,42 @@ async fn computer_delete_with_space(
                     .iter()
                     .any(|action| action.computer == Some(computer))
         }) {
-            return Err(ApiError::invalid_argument(
-                "a granted Run is acting on this Desktop; wait for it to finish and delete again",
-            ));
+            let message = if kind == "ssh" {
+                "a Run is acting on this Computer; wait for it to finish and delete again"
+            } else {
+                "a granted Run is acting on this Desktop; wait for it to finish and delete again"
+            };
+            return Err(ApiError::invalid_argument(message));
         }
+        kind
     };
     // A Hosted Computer's Workspace lives in its backend: a worker container's
     // volume or this process's sandbox. When neither is available the deletion
     // would skip the Supervisor, leave its Docker volume behind, and could
     // resolve a host directory that only shares the identifier. Refuse before
     // any side effect and let the operator retry once the backend returns.
-    if context.hosted == crate::computer::HostedBackend::Missing {
+    if kind == "hosted" && context.hosted == crate::computer::HostedBackend::Missing {
         return Err(ApiError::unavailable(
             "the container backend is offline; retry once it returns",
         ));
     }
-    let secret_write = context
-        .secrets
-        .delete_worker_token_write(computer)
-        .map_err(|_| ApiError::internal("cannot remove the Worker token"))?;
+    let secret_write = if kind == "ssh" {
+        context
+            .secrets
+            .delete_ssh_credential_write(computer)
+            .map_err(|_| ApiError::internal("cannot remove the SSH credential"))?
+    } else {
+        context
+            .secrets
+            .delete_worker_token_write(computer)
+            .map_err(|_| ApiError::internal("cannot remove the Worker token"))?
+    };
     // The manager may have queued a reconcile for this Computer behind this
     // lock. Keep it until the deletion is committed: a task that acquires it
     // afterwards must read the record, find no Computer, and create nothing.
-    let _lifecycle = if let Some(worker) = context.worker {
+    let _lifecycle = if kind == "hosted"
+        && let Some(worker) = context.worker
+    {
         let lifecycle = worker.lock_lifecycle(computer).await;
         worker
             .delete(computer, context.runtime)
@@ -1920,13 +2606,32 @@ async fn computer_delete_with_space(
     } else {
         None
     };
-    let workspace = hosted_workspace(context, computer)?;
-    if !context.hosted.is_worker() && remove_workspace_first {
-        remove_computer_workspace(&workspace).map_err(|error| {
-            ApiError::internal(format!(
-                "the departed Member's Computer Workspace could not be removed: {error}"
-            ))
-        })?;
+    let workspace = if kind == "hosted" {
+        let workspace = hosted_workspace(context, computer)?;
+        if !context.hosted.is_worker() && remove_workspace_first {
+            remove_computer_workspace(&workspace).map_err(|error| {
+                ApiError::internal(format!(
+                    "the departed Member's Computer Workspace could not be removed: {error}"
+                ))
+            })?;
+        }
+        Some(workspace)
+    } else {
+        None
+    };
+    // An SSH Computer's connection is forgotten before the deletion is
+    // appended, so no action keeps a connection whose credential this command
+    // is about to drop; a failed append costs only a redial. The change barrier
+    // is held until the append has landed, so a probe or runtime snapshot
+    // taken meanwhile waits instead of reading settings and a credential that
+    // belong to a Computer halfway through being deleted.
+    let _changing = if kind == "ssh" {
+        Some(context.ssh.changing(computer).await)
+    } else {
+        None
+    };
+    if kind == "ssh" {
+        context.ssh.evict(computer);
     }
     let draft = EventDraft::new(
         EventKind::ComputerDeleted,
@@ -1946,14 +2651,20 @@ async fn computer_delete_with_space(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
-    if let Ok(mut runtime) = context.runtime.lock() {
-        runtime.remove_hosted_workspace(computer);
-    }
-    // The worker is gone and the record no longer names the Desktop, so its
-    // Workspace is a leftover. A failure to remove it leaves a directory but
-    // must not undo the deletion.
-    if !context.hosted.is_worker() && !remove_workspace_first {
-        let _ = remove_computer_workspace(&workspace);
+    if let Some(workspace) = workspace {
+        if let Ok(mut runtime) = context.runtime.lock() {
+            runtime.remove_hosted_workspace(computer);
+        }
+        // The worker is gone and the record no longer names the Desktop, so
+        // its Workspace is a leftover. A failure to remove it leaves a
+        // directory but must not undo the deletion.
+        if !context.hosted.is_worker() && !remove_workspace_first {
+            let _ = remove_computer_workspace(&workspace);
+        }
+    } else {
+        // The credential is gone with the record; refresh the answer that
+        // names the Computer.
+        context.links.notify_change(computer);
     }
 
     Ok(Outcome {
@@ -2338,19 +3049,33 @@ fn clear_workspace(path: &std::path::Path) -> std::io::Result<()> {
 /// Returns a Computer as one User reads it through a Bot.
 ///
 /// The owner's Workspace is where their machine keeps the Bot's files; a User
-/// who does not own the Computer learns that it runs there, not the path.
+/// who does not own the Computer learns that it runs there, not the path. The
+/// same rule covers an SSH Computer: a reader who is not its owner learns
+/// whether it can be reached, not how to reach it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn viewed_computer_for(
     computer: &ComputerView,
     runtime: &crate::state::SharedRuntime,
     links: &ComputerLinks,
+    ssh: &SshPool,
     worker: Option<&WorkerRuntime>,
     meter: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
     owner: Id,
     viewer: Id,
 ) -> ComputerView {
-    let mut view = viewed_computer(computer, runtime, links, worker, meter);
+    let mut view = viewed_computer(computer, runtime, links, ssh, worker, meter);
     if viewer != owner {
         view.workspace = String::new();
+        // The host, the account, the pinned key, the sign-in method, and a
+        // failure detail are the owner's alone. A reader of a shared Bot sees
+        // only the coarse state a grant needs.
+        view.ssh = None;
+        view.ssh_status = view.ssh_status.map(|status| match status {
+            SshStatus::Unreachable(_) => {
+                SshStatus::Unreachable("the host could not be reached".to_owned())
+            }
+            status => status,
+        });
     }
 
     if viewer != computer.owner || viewer != owner {
@@ -2371,10 +3096,20 @@ pub(crate) fn viewed_computer(
     computer: &ComputerView,
     runtime: &crate::state::SharedRuntime,
     links: &ComputerLinks,
+    ssh: &SshPool,
     worker: Option<&WorkerRuntime>,
     meter: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
 ) -> ComputerView {
     let mut computer = computer.clone();
+    // An SSH Computer is reached by this process rather than through a
+    // channel, so the pool holds whether its last attempt worked. There is no
+    // screen, viewer, app control, or worker phase to overlay.
+    if computer.kind == "ssh" {
+        let status = ssh.status(computer.id);
+        computer.online = matches!(status, SshStatus::Connected | SshStatus::Ready);
+        computer.ssh_status = Some(status);
+        return computer;
+    }
     if computer.kind == "hosted" {
         // N-1 and older records may name an absolute Hosted path. Hot keeps
         // that recorded value for replay compatibility, but this process's
@@ -2618,8 +3353,12 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn hosted_views_use_the_runtime_root_while_local_views_keep_the_recorded_path() {
+    #[tokio::test]
+    async fn hosted_views_use_the_runtime_root_while_local_views_keep_the_recorded_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let secrets = Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
+        let ssh = crate::ssh::SshPool::new(secrets, crate::ssh::SshEgress::private_for_test());
         let hosted = computer("hosted", "/old/snapshot/workspace");
         let local = computer("local", "/machine/workspace");
         let runtime = crate::state::SharedRuntime::default();
@@ -2630,16 +3369,16 @@ mod tests {
         let links = ComputerLinks::default();
 
         assert_eq!(
-            viewed_computer(&hosted, &runtime, &links, None, None).workspace,
+            viewed_computer(&hosted, &runtime, &links, &ssh, None, None).workspace,
             "/current/workspace"
         );
         assert_eq!(
-            viewed_computer(&local, &runtime, &links, None, None).workspace,
+            viewed_computer(&local, &runtime, &links, &ssh, None, None).workspace,
             "/machine/workspace"
         );
         runtime.lock().unwrap().remove_hosted_workspace(hosted.id);
         assert_eq!(
-            viewed_computer(&hosted, &runtime, &links, None, None).workspace,
+            viewed_computer(&hosted, &runtime, &links, &ssh, None, None).workspace,
             "",
             "a missing hosted root fails closed instead of trusting Hot"
         );

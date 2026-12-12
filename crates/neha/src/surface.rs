@@ -23,19 +23,19 @@ use std::collections::BTreeMap;
 use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 29;
+pub const PROTOCOL_VERSION: u16 = 30;
 
 /// The oldest protocol version this build still accepts.
 ///
 /// It names the oldest reader whose decoder accepts everything this build
 /// sends. A release advances it when it removes a field, changes one's
 /// meaning, or adds a closed-enum value an earlier reader cannot decode;
-/// version 29 added the closed `ComputerGrantAdded`/`Removed` event kinds and
-/// the `CrossComputerPivot` approval reason, so this build serves `29..=29`.
+/// version 30 added the closed `SshAction` approval reason, so this build
+/// serves `30..=30`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
-pub const MIN_PROTOCOL_VERSION: u16 = 29;
+pub const MIN_PROTOCOL_VERSION: u16 = 30;
 
 /// Whether `version` falls inside the inclusive protocol window `min..=max`.
 ///
@@ -512,6 +512,13 @@ pub enum CommandCall {
         /// The Desktop.
         computer: Id,
     },
+    /// Dials an SSH host once to report its host key and offered sign-in
+    /// methods.
+    ComputerSshProbe(ComputerSshProbe),
+    /// Creates an SSH Computer.
+    ComputerSshCreate(ComputerSshCreate),
+    /// Changes an SSH Computer's connection settings.
+    ComputerSshUpdate(ComputerSshUpdate),
     /// Creates a Bot with its Computer and Chat.
     BotCreate(BotCreate),
     /// Changes a Bot's file access.
@@ -2410,6 +2417,123 @@ pub struct ComputerUpdate {
     pub sharing: ComputerSharing,
 }
 
+/// A credential a create, update, or probe command carries. The Record never
+/// keeps it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum SshAuthInput {
+    /// A private key, with an optional passphrase.
+    PrivateKey {
+        /// The private key in OpenSSH or PEM form.
+        private_key: String,
+        /// The passphrase that decrypts the key, when it is encrypted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passphrase: Option<String>,
+    },
+    /// A password.
+    Password {
+        /// The password that signs in.
+        password: String,
+    },
+}
+
+// A credential must never reach a log through a derived form, so the Debug
+// output names the variant and nothing it carries.
+impl std::fmt::Debug for SshAuthInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variant = match self {
+            Self::PrivateKey { .. } => "PrivateKey",
+            Self::Password { .. } => "Password",
+        };
+        write!(formatter, "{variant}(<redacted>)")
+    }
+}
+
+/// The parameters of `computer_ssh_probe`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ComputerSshProbe {
+    /// An existing SSH Computer to re-test; absent tests a new host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
+    /// The host to dial.
+    pub host: String,
+    /// The TCP port to dial.
+    pub port: u16,
+    /// The account that signs in.
+    pub username: String,
+    /// The credential to test; absent stops after the host key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<SshAuthInput>,
+    /// The host key fingerprint the caller confirmed; absent stops before
+    /// credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key_fingerprint: Option<String>,
+}
+
+/// The parameters of `computer_ssh_create`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ComputerSshCreate {
+    /// The Computer's name for its owner.
+    pub name: String,
+    /// The host to dial.
+    pub host: String,
+    /// The TCP port to dial.
+    pub port: u16,
+    /// The account that signs in.
+    pub username: String,
+    /// The credential to store, sealed beside the Record.
+    pub auth: SshAuthInput,
+    /// The host key fingerprint the owner confirmed.
+    pub host_key_fingerprint: String,
+    /// The default remote directory; absent or empty uses the login directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Who may use it.
+    pub sharing: ComputerSharing,
+    /// Whether the Space refuses every action that runs or writes there.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// The parameters of `computer_ssh_update`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ComputerSshUpdate {
+    /// The Computer to change.
+    pub computer: Id,
+    /// Its new name; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its new host; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Its new TCP port; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Its new sign-in account; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Its new credential; absent keeps the stored one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<SshAuthInput>,
+    /// Its new host key fingerprint; absent keeps the stored one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key_fingerprint: Option<String>,
+    /// Its new default remote directory; an empty value clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Who may use it now; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<ComputerSharing>,
+    /// Whether every action that runs or writes there is refused; absent
+    /// leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
+}
+
 /// The parameters of `bot_update`.
 ///
 /// An update changes access one way: it replaces the grant list, or adds one
@@ -3843,8 +3967,8 @@ mod protocol_version_tests {
         assert!(!protocol_version_supported(26, 27, 28));
         assert!(!protocol_version_supported(29, 27, 28));
 
-        // This build ships a closed window: version 28 added closed-enum
-        // values a 27 reader cannot decode, so 27 must not be accepted.
+        // This build ships a closed window: version 30 added the closed
+        // `SshAction` approval reason, so 29 must not be accepted.
         assert!(protocol_version_supported(
             MIN_PROTOCOL_VERSION,
             MIN_PROTOCOL_VERSION,

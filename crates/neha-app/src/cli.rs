@@ -57,7 +57,16 @@ pub(in crate::cli) use output::{
 #[command(name = "neha", version, about)]
 struct Cli {
     /// Use one saved Space for this command; also NEHA_TARGET.
-    #[arg(long, global = true, env = "NEHA_TARGET")]
+    // The argument id is its own: a subcommand's positional argument named
+    // `target`, such as `neha plugin show <target>`, would otherwise share
+    // this option's id and set it.
+    #[arg(
+        long,
+        id = "space_target",
+        value_name = "TARGET",
+        global = true,
+        env = "NEHA_TARGET"
+    )]
     target: Option<String>,
     #[command(subcommand)]
     command: Top,
@@ -926,6 +935,10 @@ impl ApprovalCard {
                 | neha::record::ApprovalReason::FirstScriptRun
                 | neha::record::ApprovalReason::FirstMcpCall
                 | neha::record::ApprovalReason::FirstScreenUse
+                // An SSH Computer's run or write asks every time until the
+                // User allows it for good; the Space then names the range the
+                // lasting rule covers.
+                | neha::record::ApprovalReason::SshAction
         ) {
             return None;
         }
@@ -979,6 +992,8 @@ impl ApprovalCard {
             "Auto review asks before this call runs".to_owned()
         } else if self.reason == neha::record::ApprovalReason::FirstScreenUse {
             "the Bot asks to use the screen".to_owned()
+        } else if self.reason == neha::record::ApprovalReason::SshAction {
+            "This action runs or writes on an SSH Computer, which no fence isolates.".to_owned()
         } else {
             self.reason.as_str().to_owned()
         }

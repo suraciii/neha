@@ -250,6 +250,34 @@ const HANDOFF_PROMPT: &str = " In this Group, answer with ordinary final text: i
 /// Bot, which delivers it.
 const SUBAGENT_FILE_PROMPT: &str = " To read a File the User sent to the Conversation, run `neha file get <file-id>`; it writes into your Bot's directory. Do not run `neha chat send` or `neha page save`: a Subagent's token cannot post Messages or Pages. Put deliverables in the shared Workspace with names the parent can find, and name their paths in your final answer.";
 
+/// The File guidance a Subagent reads when its Computer is an SSH host.
+///
+/// Nothing reaches the host from the Conversation, and the host has no Neha
+/// CLI, so the prompt promises neither a File import nor a Workspace.
+const SSH_SUBAGENT_PROMPT: &str = " Your deliverables are files on that host: write them there with the ordinary file tools and name their paths in your final answer. The Conversation's Files cannot reach this Computer.";
+
+/// The guidance a Run whose Home Computer is an SSH host reads.
+///
+/// It names the topology only: never the host, the account, or the port,
+/// because a shared Bot's Model output can reach a User who does not own the
+/// Computer, and the Model needs none of them to run a command. It also never
+/// says whether the host is reachable now, so the prompt prefix stays stable
+/// while a connection opens and closes. The host is outside every fence the
+/// Space gives a managed Computer, which is why an execution there asks every
+/// time.
+fn ssh_computer_prompt(config: &neha::record::SshComputerConfig) -> String {
+    let mut text = String::from(
+        "\n\n         SSH Computer: this Computer is reached over SSH. Commands run there as that host user's own processes with no sandbox, Neha is not installed on the host, and the Conversation's Files cannot reach it.",
+    );
+    if config.read_only {
+        text.push_str(
+            " It is read-only: `shell`, `write_file`, and `run_skill_script` are refused, so read it with `read_file` and `list_files`.",
+        );
+    }
+
+    text
+}
+
 /// The plan section of one request's prompt.
 ///
 /// The section is the plan the Run carries, oldest line first. The Run freezes
@@ -426,6 +454,11 @@ fn multi_computer_prompt(state: crate::state::StateRef<'_>, run: Id, bot: Id) ->
                 "\n- Granted: {} [id: {}] ({})",
                 view.name, view.id, view.kind
             ));
+            // An SSH Computer's host has no fence, so a read-only host says so
+            // before the Model writes a command the approval gate will refuse.
+            if view.kind == "ssh" && view.ssh.as_ref().is_some_and(|config| config.read_only) {
+                text.push_str(" [read-only]");
+            }
         }
     }
     text.push_str(
@@ -526,10 +559,15 @@ pub(crate) fn prompt_for_with_previews(
     mcp_catalog: &str,
     unavailable_mcps: &[UnavailableMcp],
 ) -> String {
-    let (group, owner, instructions, subagent) = state
+    let (group, owner, instructions, subagent, ssh_home) = state
         .read()
         .map(|state| {
             let run_view = state.runs.get(&run);
+            // The Computer the Run began on decides whether the prompt teaches
+            // the Neha CLI at all: an SSH host has none of it.
+            let home = run_view
+                .and_then(|run| run.computer)
+                .or_else(|| state.bots.get(&bot).map(|bot| bot.computer));
             (
                 state.groups.contains_key(&chat),
                 state.bots.get(&bot).map(|bot| bot.owner),
@@ -538,9 +576,12 @@ pub(crate) fn prompt_for_with_previews(
                     .get(&bot)
                     .and_then(|bot| bot.instructions.clone()),
                 run_view.and_then(|run| run.subagent),
+                home.and_then(|home| state.computers.get(&home))
+                    .filter(|computer| computer.kind == "ssh")
+                    .and_then(|computer| computer.ssh.clone()),
             )
         })
-        .unwrap_or((false, None, None, None));
+        .unwrap_or((false, None, None, None, None));
     // A Subagent answers its parent, not the User. Its prompt keeps the
     // owner's instructions, the skills, the plan, and read-only memory, but
     // drops every section that would teach it to address the User directly.
@@ -561,14 +602,22 @@ pub(crate) fn prompt_for_with_previews(
         if group {
             prompt.push_str(SUBAGENT_GROUP_CONTEXT_PROMPT);
         }
-        prompt.push_str(SUBAGENT_FILE_PROMPT);
+        match &ssh_home {
+            Some(config) => {
+                prompt.push_str(&ssh_computer_prompt(config));
+                prompt.push_str(SSH_SUBAGENT_PROMPT);
+            }
+            None => prompt.push_str(SUBAGENT_FILE_PROMPT),
+        }
         if state
             .read()
             .is_ok_and(|state| shares_hosted_computer(&state, run))
         {
             prompt.push_str(SHARED_FILES_PROMPT);
         }
-        prompt.push_str(TOKEN_SECRET_PROMPT);
+        if ssh_home.is_none() {
+            prompt.push_str(TOKEN_SECRET_PROMPT);
+        }
         if !mcp_catalog.is_empty() {
             prompt.push_str("\n\n");
             prompt.push_str(mcp_catalog);
@@ -598,8 +647,14 @@ pub(crate) fn prompt_for_with_previews(
     if let Some(computers) = multi_computer_prompt(state, run, bot) {
         prompt.push_str(&computers);
     }
-    prompt.push_str(FILE_SKILL_PROMPT);
-    prompt.push_str(PAGE_SKILL_PROMPT);
+    if let Some(config) = &ssh_home {
+        // An SSH host holds no Neha CLI, so the File and Page skills cannot
+        // run there. The static SSH section replaces their guidance.
+        prompt.push_str(&ssh_computer_prompt(config));
+    } else {
+        prompt.push_str(FILE_SKILL_PROMPT);
+        prompt.push_str(PAGE_SKILL_PROMPT);
+    }
     if group {
         prompt.push_str(GROUP_CONTEXT_PROMPT);
     }
@@ -613,7 +668,9 @@ pub(crate) fn prompt_for_with_previews(
         group,
         owner.is_some_and(|owner| owner == acting),
     ));
-    prompt.push_str(TOKEN_SECRET_PROMPT);
+    if ssh_home.is_none() {
+        prompt.push_str(TOKEN_SECRET_PROMPT);
+    }
     if group {
         let handoff = handoff_prompt(state, chat, bot);
         if !handoff.is_empty() {
@@ -1998,5 +2055,147 @@ mod tests {
         );
         assert!(section.contains("- docs: unreachable"), "{section}");
         assert!(!section.contains("https://"), "{section}");
+    }
+
+    fn ssh_config(read_only: bool) -> neha::record::SshComputerConfig {
+        neha::record::SshComputerConfig {
+            host: "build.example.com".to_owned(),
+            port: 2222,
+            username: "ada".to_owned(),
+            host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+            auth_kind: neha::record::SshAuthKind::PrivateKey,
+            read_only,
+        }
+    }
+
+    /// Turns the fixture's Hosted Computer into an SSH one.
+    fn as_ssh(fixture: &mut Fixture, read_only: bool) {
+        let view = fixture
+            .state
+            .computers
+            .get_mut(&fixture.computer)
+            .expect("the fixture Computer");
+        view.kind = "ssh".to_owned();
+        view.workspace = "/srv/build".to_owned();
+        view.ssh = Some(ssh_config(read_only));
+    }
+
+    #[test]
+    fn an_ssh_home_prompt_teaches_the_remote_shell_and_no_neha_cli() {
+        let mut fixture = fixture(false, false);
+        as_ssh(&mut fixture, false);
+
+        let writable = prompt(&fixture);
+        for endpoint in ["ada", "build.example.com", "2222", "@"] {
+            assert!(
+                !writable.contains(endpoint),
+                "the prompt names no SSH endpoint: {writable}"
+            );
+        }
+        assert!(
+            writable.contains("no sandbox"),
+            "the prompt warns that the host has no fence: {writable}"
+        );
+        assert!(
+            !writable.contains("neha file get")
+                && !writable.contains("neha page save")
+                && !writable.contains("neha chat send"),
+            "the host has no Neha CLI to run: {writable}"
+        );
+        assert!(
+            !writable.contains("NEHA_BOT_TOKEN"),
+            "an SSH run receives no run token: {writable}"
+        );
+        assert!(
+            !writable.contains("read-only"),
+            "a writable host promises no refusal: {writable}"
+        );
+
+        // A read-only host says what it refuses and what still works.
+        as_ssh(&mut fixture, true);
+        let read_only = prompt(&fixture);
+        assert!(read_only.contains("read-only"), "{read_only}");
+        assert!(
+            read_only.contains("`read_file` and `list_files`"),
+            "{read_only}"
+        );
+    }
+
+    #[test]
+    fn an_ssh_subagent_prompt_replaces_the_file_skill_it_cannot_use() {
+        let mut fixture = fixture(false, false);
+        as_ssh(&mut fixture, false);
+        fixture
+            .state
+            .runs
+            .get_mut(&fixture.run)
+            .expect("the fixture Run")
+            .subagent = Some(Id::new());
+
+        let prompt = prompt(&fixture);
+        assert!(
+            !prompt.contains("neha file get") && !prompt.contains("NEHA_BOT_TOKEN"),
+            "a Subagent on an SSH host reads no Neha CLI advice: {prompt}"
+        );
+        assert!(
+            prompt.contains("deliverables are files on that host"),
+            "the Subagent is told where its work goes: {prompt}"
+        );
+        for endpoint in ["ada", "build.example.com", "2222", "@"] {
+            assert!(!prompt.contains(endpoint), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn a_non_owner_run_prompt_names_no_ssh_endpoint() {
+        let mut fixture = fixture(false, false);
+        as_ssh(&mut fixture, false);
+        // A shared Bot's Model output may be read by a User who does not own
+        // its Computer, so even a Run that is not acting for the owner reads no
+        // endpoint.
+        let prompt = prompt_for(
+            &crate::state::SharedState::from_state(fixture.state.clone()),
+            "Scout",
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+            Id::new(),
+            "",
+        );
+        for endpoint in ["ada", "build.example.com", "2222", "@"] {
+            assert!(
+                !prompt.contains(endpoint),
+                "a non-owner Run's prompt names no endpoint: {prompt}"
+            );
+        }
+        assert!(
+            prompt.contains("reached over SSH"),
+            "the section still teaches the remote shell: {prompt}"
+        );
+    }
+
+    #[test]
+    fn a_granted_read_only_ssh_computer_is_marked_in_the_computer_list() {
+        let mut fixture = fixture(false, false);
+        let other = Id::new();
+        let mut view = fixture.state.computers[&fixture.computer].clone();
+        view.id = other;
+        view.name = "Build Box".to_owned();
+        view.kind = "ssh".to_owned();
+        view.ssh = Some(ssh_config(true));
+        fixture.state.computers.insert(other, view);
+        fixture.state.computer_order.push(other);
+        fixture.state.computer_grants.insert((other, fixture.bot));
+
+        let text = multi_computer_prompt(
+            &crate::state::SharedState::from_state(fixture.state.clone()),
+            fixture.run,
+            fixture.bot,
+        )
+        .expect("the grant adds the Computer list");
+        assert!(
+            text.contains("Build Box [id: ") && text.contains("[read-only]"),
+            "the granted host is marked read-only: {text}"
+        );
     }
 }

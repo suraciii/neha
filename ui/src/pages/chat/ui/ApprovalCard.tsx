@@ -197,6 +197,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         ? t("chatActions.approval.reason.crossComputerPivot", { computer })
         : t("chatActions.approval.reason.crossComputerPivot.generic");
     }
+    if (approval.reason === "ssh_action") return t("chat.approval.reason.sshAction");
     return approval.reason === "first_use_local"
       ? t("chat.approval.reason.firstUse", { name: props.botName })
       : approval.reason === "first_screen_use"

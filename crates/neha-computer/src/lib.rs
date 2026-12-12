@@ -73,7 +73,10 @@ pub use channel::{
     screen_input_is_stale,
 };
 pub use local::{LocalRuntime, MachineAccess, ReadIsolation, RuntimeError};
-pub use output::{HEAD_BYTES, TAIL_BYTES, truncate};
+pub use output::{
+    FileContent, HEAD_BYTES, MAX_READ_BYTES, ShellExit, ShellOutcome, ShellStream, TAIL_BYTES,
+    read_shell_stream, render_file, render_shell, shell_result, truncate,
+};
 pub use picture::{MAX_EDGE, MAX_PICTURE_BYTES, Picture, PictureError, encode_picture, fit};
 pub use screen::{DesktopSettings, DesktopStream, Desktops, ScreenAddress, ScreenError};
 pub use screen_driver::{DriverError, HeldInput, Pointer, ScreenDriver};

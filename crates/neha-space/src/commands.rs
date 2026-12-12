@@ -31,8 +31,8 @@ use neha::record::{
 };
 use neha::seq::Seq;
 use neha::surface::{
-    CommandCall, ComputerCreate, ComputerUpdate, ModelDeclaration, ProviderAdd, ProviderProtocol,
-    ThinkingLevel,
+    CommandCall, ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate,
+    ComputerUpdate, ModelDeclaration, ProviderAdd, ProviderProtocol, ThinkingLevel,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -234,8 +234,9 @@ use chats::{
 pub(crate) use chats::{prepare_file, record_prepared_file};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
-    computer_delete, computer_rename, computer_revoke, computer_stop, computer_update,
-    computer_wake, desktop_usage, list_computers,
+    computer_delete, computer_rename, computer_revoke, computer_ssh_create, computer_ssh_probe,
+    computer_ssh_update, computer_stop, computer_update, computer_wake, desktop_usage,
+    list_computers,
 };
 #[cfg(test)]
 use mcp::mcp_view;
@@ -381,6 +382,8 @@ pub struct CommandContext<'a> {
     pub identity: &'a Identity,
     /// The live Computer channels.
     pub links: &'a ComputerLinks,
+    /// The Space's SSH connections, one per SSH Computer.
+    pub(crate) ssh: &'a crate::ssh::SshPool,
     /// The screens clients are watching.
     pub screens: &'a crate::screens::Screens,
     /// Live desktop leases and session time zones.
@@ -661,6 +664,7 @@ async fn execute_inner(
                 state,
                 context.runtime,
                 context.links,
+                context.ssh,
                 context.worker,
                 context.compute_meter(),
                 account.id,
@@ -696,6 +700,15 @@ async fn execute_inner(
         }
         CommandCall::ComputerDelete { computer } => {
             computer_delete(context, account, command_id, fingerprint, computer).await
+        }
+        CommandCall::ComputerSshProbe(arguments) => {
+            computer_ssh_probe(context, account, arguments).await
+        }
+        CommandCall::ComputerSshCreate(arguments) => {
+            computer_ssh_create(context, account, command_id, fingerprint, arguments).await
+        }
+        CommandCall::ComputerSshUpdate(arguments) => {
+            computer_ssh_update(context, account, command_id, fingerprint, arguments).await
         }
         CommandCall::BotCreate(arguments) => {
             bot_create(context, account, command_id, fingerprint, arguments).await

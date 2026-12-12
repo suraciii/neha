@@ -1142,12 +1142,12 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
     }
     // A brand-new or legacy-restored database has no marker to drop; an
     // expanded schema 38 database whose marker already claims a manifest that
-    // promised this table (3 through the current 16) must rebuild.
+    // promised this table (3 through the current 18) must rebuild.
     sqlx::query(
         "DELETE FROM meta WHERE key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
          AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17'))",
+                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18'))",
     )
     .execute(&mut *connection)
     .await?;
@@ -1181,7 +1181,7 @@ async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result
             "DELETE FROM meta WHERE key IN \
              ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
              AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17'))",
+                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18'))",
         )
         .execute(&mut *connection)
         .await?;

@@ -139,7 +139,7 @@ The list is derived from live state and follows the access rules of the commands
 
 ### Versions
 
-A caller MUST speak a protocol version in `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION`, which is 29 through 29. A Space MUST refuse every other version and name the window in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
+A caller MUST speak a protocol version in `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION`, which is 30 through 30. A Space MUST refuse every other version and name the window in its refusal, before it accepts a command. An older client receives the upgrade refusal rather than a JSON decoding error for a removed command.
 
 Version 28 added closed-enum values a 27 reader cannot decode: `ApprovalMode::Auto`, `UsageCallKind::Review`, and `ApprovalReason::Review`. The window therefore admits only this build's version. A later release widens it once the previous reader is proven to read the current payloads.
 

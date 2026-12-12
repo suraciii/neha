@@ -78,6 +78,9 @@ pub enum ApprovalReason {
     /// It cannot be skipped by Minimal prompts or Auto review, and it never
     /// becomes a lasting rule.
     CrossComputerPivot,
+    /// An action that runs or writes on an SSH Computer, which no fence
+    /// isolates.
+    SshAction,
 }
 
 impl ApprovalReason {
@@ -96,6 +99,7 @@ impl ApprovalReason {
             Self::SpaceManagement => "space_management",
             Self::Review => "review",
             Self::CrossComputerPivot => "cross_computer_pivot",
+            Self::SshAction => "ssh_action",
         }
     }
 }
@@ -280,6 +284,15 @@ pub struct ApprovalRequested {
     pub bot: Id,
     /// The Computer the run works on; a first use counts per machine.
     pub computer: Id,
+    /// The Computer a `transfer_file` action copies from, resolved when the
+    /// card was written.
+    ///
+    /// The dispatch copies from this recorded end rather than from the name the
+    /// call carried, so a Computer renamed while the card waited cannot move
+    /// the bytes to another host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transfer_from: Option<Id>,
     /// The Chat.
     pub chat: Id,
     /// The User the Bot acts for; they answer.
@@ -325,6 +338,28 @@ pub struct ApprovalRequested {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub path_style: Option<PathStyle>,
+    /// The digest of the target SSH Computer's settings when the card was
+    /// written, when the target is an SSH Computer.
+    ///
+    /// Dispatch compares it with the digest of the settings the target has
+    /// then, so an answer cannot run on a machine whose default directory,
+    /// endpoint, pinned fingerprint, credential kind, or read-only setting
+    /// changed while the card waited. Every other card, and a record written
+    /// before an SSH card recorded it, carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ssh_settings: Option<String>,
+    /// The digest of the source SSH Computer's settings when the card was
+    /// written, when a `transfer_file` card copies from an SSH Computer.
+    ///
+    /// Dispatch compares it with the digest of the settings the source
+    /// runtime holds, so a copy cannot read from a machine whose default
+    /// directory, endpoint, pinned fingerprint, credential kind, or read-only
+    /// setting changed while the card waited. Every other card, and a record
+    /// written before a copy card recorded it, carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub transfer_from_settings: Option<String>,
     /// The MCP server the action calls, when its tool belongs to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<Id>,
@@ -400,6 +435,9 @@ pub(crate) struct ApprovalRequestedWire {
     pub bot: Id,
     /// The Computer the run works on.
     pub computer: Id,
+    /// The Computer a `transfer_file` action copies from.
+    #[serde(default)]
+    pub transfer_from: Option<Id>,
     /// The Chat.
     pub chat: Id,
     /// The User the Bot acts for.
@@ -438,6 +476,14 @@ pub(crate) struct ApprovalRequestedWire {
     /// The target Computer's path style when the card was written.
     #[serde(default)]
     pub path_style: Option<PathStyle>,
+    /// The digest of the target SSH Computer's settings when the card was
+    /// written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_settings: Option<String>,
+    /// The digest of the source SSH Computer's settings when the card was
+    /// written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_from_settings: Option<String>,
     /// The MCP server the action calls, when its tool belongs to one.
     #[serde(default)]
     pub server: Option<Id>,
@@ -513,6 +559,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             run: wire.run,
             bot: wire.bot,
             computer: wire.computer,
+            transfer_from: wire.transfer_from,
             chat: wire.chat,
             acting: wire.acting,
             action: wire.action,
@@ -529,6 +576,8 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             lasting_scope_display: wire.lasting_scope_display,
             cwd: wire.cwd,
             path_style: wire.path_style,
+            ssh_settings: wire.ssh_settings,
+            transfer_from_settings: wire.transfer_from_settings,
             server: wire.server,
             skill: wire.skill,
             script: wire.script,
@@ -586,12 +635,13 @@ mod tests {
 
     #[test]
     fn an_approval_requested_round_trips() {
-        let ids: Vec<Id> = (0..7).map(|_| Id::new()).collect();
-        let value = serde_json::json!({
+        let ids: Vec<Id> = (0..8).map(|_| Id::new()).collect();
+        let mut value = serde_json::json!({
             "approval": ids[0],
             "run": ids[1],
             "bot": ids[2],
             "computer": ids[6],
+            "transfer_from": ids[7],
             "chat": ids[3],
             "acting": ids[4],
             "action": ids[5],
@@ -605,6 +655,8 @@ mod tests {
             "ambiguous": false,
             "lasting_scope": null,
             "path_style": "windows",
+            "ssh_settings": "5f2e9d0b4c1a",
+            "transfer_from_settings": "0a1b2c3d4e5f",
             "cautions": ["not_undoable"],
         });
 
@@ -615,6 +667,7 @@ mod tests {
         };
         assert_eq!(requested.approval, ids[0]);
         assert_eq!(requested.computer, ids[6]);
+        assert_eq!(requested.transfer_from, Some(ids[7]));
         assert_eq!(requested.action, ids[5]);
         assert_eq!(requested.index, 0);
         assert_eq!(requested.step, 1);
@@ -624,6 +677,11 @@ mod tests {
             requested.path_style,
             Some(crate::folder::PathStyle::Windows)
         );
+        assert_eq!(requested.ssh_settings.as_deref(), Some("5f2e9d0b4c1a"));
+        assert_eq!(
+            requested.transfer_from_settings.as_deref(),
+            Some("0a1b2c3d4e5f")
+        );
         assert_eq!(requested.call, "call-1-0");
         assert_eq!(requested.tool, "shell");
         assert_eq!(requested.summary, "Run pwd");
@@ -631,9 +689,42 @@ mod tests {
         assert!(!requested.ambiguous);
         assert_eq!(requested.rule, None);
 
-        let mut unknown = value;
+        let mut unknown = value.clone();
         unknown["group"] = serde_json::json!(Id::new());
         assert!(EventKind::ApprovalRequested.decode(&unknown).is_err());
+
+        // A record written before a card recorded the copy's source has none:
+        // the dispatch falls back to the name the call carried.
+        value.as_object_mut().unwrap().remove("transfer_from");
+        let EventData::ApprovalRequested(requested) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(requested.transfer_from, None);
+
+        // A card about another Computer, and every card a record wrote before
+        // an SSH card recorded its target's settings, carries none.
+        value.as_object_mut().unwrap().remove("ssh_settings");
+        let EventData::ApprovalRequested(requested) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(requested.ssh_settings, None);
+
+        // A card a record wrote before a copy card recorded its source's
+        // settings carries none either.
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("transfer_from_settings");
+        let EventData::ApprovalRequested(requested) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(requested.transfer_from_settings, None);
     }
 
     #[test]

@@ -349,6 +349,7 @@ pub(crate) async fn bot_create(
                     &view,
                     context.runtime,
                     context.links,
+                    context.ssh,
                     context.worker,
                     context.compute_meter(),
                 ),
@@ -365,6 +366,7 @@ pub(crate) async fn bot_create(
                     &view,
                     context.runtime,
                     context.links,
+                    context.ssh,
                     context.worker,
                     context.compute_meter(),
                 ),
@@ -406,6 +408,7 @@ pub(crate) async fn bot_create(
                     &view,
                     context.runtime,
                     context.links,
+                    context.ssh,
                     context.worker,
                     context.compute_meter(),
                 ),
@@ -422,6 +425,7 @@ pub(crate) async fn bot_create(
                     &view,
                     context.runtime,
                     context.links,
+                    context.ssh,
                     context.worker,
                     context.compute_meter(),
                 ),
@@ -603,6 +607,7 @@ pub async fn ensure_primary_bot(
                 &computer,
                 context.runtime,
                 context.links,
+                context.ssh,
                 context.worker,
                 context.compute_meter(),
             ),
@@ -815,10 +820,11 @@ pub(crate) async fn bot_move(
             ));
         }
     }
-    // A Hosted Computer serves neither granted folders nor full access.
-    if to_view.kind == "hosted" && (!bot_view.grants.is_empty() || bot_view.full_access) {
+    // Neither a Hosted nor an SSH Computer serves granted folders or full
+    // access.
+    if to_view.kind != "local" && (!bot_view.grants.is_empty() || bot_view.full_access) {
         return Err(ApiError::invalid_argument(
-            "a Hosted Computer serves no granted folders or full access; revoke the Bot's access before moving it there",
+            "a Hosted or SSH Computer serves no granted folders or full access; revoke the Bot's access before moving it there",
         ));
     }
     // A Local target must serve the access the Bot carries. Unknown access
@@ -859,6 +865,7 @@ pub(crate) async fn bot_move(
                 &from_view,
                 context.runtime,
                 context.links,
+                context.ssh,
                 context.worker,
                 context.compute_meter(),
             ),
@@ -866,6 +873,7 @@ pub(crate) async fn bot_move(
                 &to_view,
                 context.runtime,
                 context.links,
+                context.ssh,
                 context.worker,
                 context.compute_meter(),
             ),
@@ -1351,7 +1359,7 @@ pub(crate) async fn bot_update(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        refuse_hosted_access_change(&state, &update, account.id)?;
+        refuse_computer_access_change(&state, &update, account.id)?;
     }
     // The grant a command adds or removes is applied to the Bot's current
     // access, so two commands that arrive together never lose each other's
@@ -1587,13 +1595,14 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
     })
 }
 
-/// Refuses a file access change for a Bot on a Hosted Computer.
+/// Refuses a file access change for a Bot on a Computer with no file fence.
 ///
-/// A Hosted Computer works only in its Workspace: its owner neither grants it
-/// folders nor turns full access on for it. Refuse the update before anything
-/// is recorded, so a client written for a Local Computer cannot widen access
-/// that does not exist.
-fn refuse_hosted_access_change(
+/// A Hosted Computer works only in its Workspace and an SSH Computer runs on a
+/// host with no Neha to fence a folder: their owner neither grants it folders
+/// nor turns full access on for it. Refuse the update before anything is
+/// recorded, so a client written for a Local Computer cannot widen access that
+/// does not exist.
+fn refuse_computer_access_change(
     state: &State,
     update: &BotUpdate,
     account: Id,
@@ -1613,9 +1622,9 @@ fn refuse_hosted_access_change(
         .computers
         .get(&target)
         .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
-    if computer.kind == "hosted" && access_change {
+    if computer.kind != "local" && access_change {
         return Err(ApiError::invalid_argument(
-            "file access changes apply only to a Local Computer; a Hosted Computer works only in its Workspace",
+            "file access changes apply only to a Local Computer; a Hosted Computer works only in its Workspace, and an SSH Computer serves no granted folders",
         ));
     }
     Ok(())
@@ -1714,7 +1723,7 @@ fn plan_update(
     if update.full_access.is_some() || grant_changes > 0 {
         if computer.kind != "local" {
             return Err(ApiError::invalid_argument(
-                "file access changes apply only to a Local Computer; a Hosted Computer works only in its Workspace",
+                "file access changes apply only to a Local Computer; a Hosted Computer works only in its Workspace, and an SSH Computer serves no granted folders",
             ));
         }
         if update.full_access == Some(true) && !access.full_access {
@@ -2091,6 +2100,7 @@ pub(crate) async fn bot_show(
             computer,
             context.runtime,
             context.links,
+            context.ssh,
             context.worker,
             context.compute_meter(),
             bot.owner,
@@ -2593,6 +2603,7 @@ mod tests {
                 &space.plane.state.read().unwrap().computers[&computer],
                 &space.plane.runtime,
                 &space.plane.links,
+                &space.plane.ssh,
                 None,
                 None,
             )

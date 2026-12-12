@@ -225,7 +225,7 @@ export type ApprovalMode = "standard" | "never_ask" | "auto";
 /**
  * Why a run asks its acting User for an approval.
  */
-export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "read_grant" | "first_script_run" | "first_mcp_call" | "space_management" | "review" | "cross_computer_pivot";
+export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app_control" | "rule" | "grant" | "read_grant" | "first_script_run" | "first_mcp_call" | "space_management" | "review" | "cross_computer_pivot" | "ssh_action";
 
 /**
  * The data of `neha.approval.requested`.
@@ -247,6 +247,15 @@ bot: string,
  * The Computer the run works on; a first use counts per machine.
  */
 computer: string, 
+/**
+ * The Computer a `transfer_file` action copies from, resolved when the
+ * card was written.
+ *
+ * The dispatch copies from this recorded end rather than from the name the
+ * call carried, so a Computer renamed while the card waited cannot move
+ * the bytes to another host.
+ */
+transfer_from?: string, 
 /**
  * The Chat.
  */
@@ -315,6 +324,28 @@ cwd: string | null,
  * scope cannot be re-derived under a new Hello declaration.
  */
 path_style?: PathStyle, 
+/**
+ * The digest of the target SSH Computer's settings when the card was
+ * written, when the target is an SSH Computer.
+ *
+ * Dispatch compares it with the digest of the settings the target has
+ * then, so an answer cannot run on a machine whose default directory,
+ * endpoint, pinned fingerprint, credential kind, or read-only setting
+ * changed while the card waited. Every other card, and a record written
+ * before an SSH card recorded it, carries none.
+ */
+ssh_settings?: string, 
+/**
+ * The digest of the source SSH Computer's settings when the card was
+ * written, when a `transfer_file` card copies from an SSH Computer.
+ *
+ * Dispatch compares it with the digest of the settings the source
+ * runtime holds, so a copy cannot read from a machine whose default
+ * directory, endpoint, pinned fingerprint, credential kind, or read-only
+ * setting changed while the card waited. Every other card, and a record
+ * written before a copy card recorded it, carries none.
+ */
+transfer_from_settings?: string, 
 /**
  * The MCP server the action calls, when its tool belongs to one.
  */
@@ -914,7 +945,11 @@ sharing: ComputerSharing | null,
 /**
  * Whether it is its owner's Space Computer.
  */
-space: boolean, };
+space: boolean, 
+/**
+ * The connection settings of an SSH Computer; absent for other kinds.
+ */
+ssh?: SshComputerConfig | null, };
 
 /**
  * The data of `neha.computer.deleted`.
@@ -985,7 +1020,17 @@ computer: string,
 /**
  * Who may use it now.
  */
-sharing: ComputerSharing, };
+sharing: ComputerSharing, 
+/**
+ * The SSH connection settings after the change; absent leaves them
+ * unchanged or names a Computer of another kind.
+ */
+ssh?: SshComputerConfig | null, 
+/**
+ * The SSH Computer's default remote directory after the change; absent
+ * leaves it unchanged.
+ */
+workspace?: string | null, };
 
 /**
  * The data of `neha.credential.expired`.
@@ -3229,6 +3274,42 @@ standing_work_paused: boolean,
  * defaults to enabled.
  */
 allow_personal_providers?: boolean | null, };
+
+/**
+ * Which credential signs in to an SSH Computer.
+ */
+export type SshAuthKind = "private_key" | "password";
+
+/**
+ * An SSH Computer's recorded connection settings. It carries no secret.
+ */
+export type SshComputerConfig = { 
+/**
+ * The host as recorded: a domain name or an IP address.
+ */
+host: string, 
+/**
+ * The TCP port, 1 through 65535.
+ */
+port: number, 
+/**
+ * The account that signs in: 1 through 128 bytes, without whitespace or
+ * control characters.
+ */
+username: string, 
+/**
+ * The server's host key fingerprint in OpenSSH form,
+ * `SHA256:<base64-without-padding>`.
+ */
+host_key_fingerprint: string, 
+/**
+ * Which credential signs in.
+ */
+auth_kind: SshAuthKind, 
+/**
+ * Whether the Space refuses every action that runs or writes there.
+ */
+read_only: boolean, };
 
 /**
  * A local wall-clock time in the Standing Work's saved IANA time zone.

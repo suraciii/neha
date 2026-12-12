@@ -96,6 +96,9 @@ macro_rules! with_command_results {
             "computer_admin_inventory" => $crate::responses::ComputerAdminInventory,
             "computer_admin_stop" => $crate::responses::ComputerMachineResult,
             "computer_delete" => $crate::responses::ComputerDeleteResult,
+            "computer_ssh_probe" => $crate::responses::SshProbeResult,
+            "computer_ssh_create" => $crate::state::ComputerView,
+            "computer_ssh_update" => $crate::state::ComputerView,
             "bot_create" => $crate::responses::BotCreateResult,
             "bot_update" => $crate::responses::BotUpdateResult,
             "bot_sharing" => $crate::responses::BotSharingResult,
@@ -2044,6 +2047,37 @@ pub struct ComputerDeleteResult {
     pub owner: Id,
 }
 
+/// What an SSH probe learned about a host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SshProbeResult {
+    /// Whether the host answered.
+    pub reachable: bool,
+    /// The host key fingerprint in OpenSSH form, when the host answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host_key_fingerprint: Option<String>,
+    /// The host key algorithm, such as `ssh-ed25519`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub key_type: Option<String>,
+    /// The sign-in methods the server offers, such as `publickey` and
+    /// `password`.
+    pub methods: Vec<String>,
+    /// Whether the credential signed in.
+    pub auth_ok: bool,
+    /// Whether the SFTP subsystem opened.
+    pub sftp_ok: bool,
+    /// The default directory the SFTP session reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_cwd: Option<String>,
+    /// Why the probe stopped, in a sentence that names no credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
 /// One Computer Grant and the Computer it now covers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -3389,6 +3423,20 @@ mod tests {
                 CommandCall::ComputerDelete { .. } => {
                     result_type("computer_delete").expect("the map answers computer_delete");
                     "computer_delete"
+                }
+                CommandCall::ComputerSshProbe(..) => {
+                    result_type("computer_ssh_probe").expect("the map answers computer_ssh_probe");
+                    "computer_ssh_probe"
+                }
+                CommandCall::ComputerSshCreate(..) => {
+                    result_type("computer_ssh_create")
+                        .expect("the map answers computer_ssh_create");
+                    "computer_ssh_create"
+                }
+                CommandCall::ComputerSshUpdate(..) => {
+                    result_type("computer_ssh_update")
+                        .expect("the map answers computer_ssh_update");
+                    "computer_ssh_update"
                 }
                 CommandCall::BotCreate(..) => {
                     result_type("bot_create").expect("the map answers bot_create");

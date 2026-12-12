@@ -77,7 +77,7 @@ const VAULT_VALUE: &str = "deploy-key-4f2c-9a11";
 const BIN: &str = env!("CARGO_BIN_EXE_neha");
 
 /// A running `neha serve`, kept alive until it drops.
-struct SpaceProcess {
+pub(crate) struct SpaceProcess {
     child: Child,
     lines: mpsc::Receiver<String>,
     output: String,
@@ -107,7 +107,7 @@ impl Drop for SpaceProcess {
 
 /// Starts `neha serve` and waits for its address, and its invitation on a
 /// fresh Space.
-fn serve(home: &Path) -> (SpaceProcess, String, Option<String>) {
+pub(crate) fn serve(home: &Path) -> (SpaceProcess, String, Option<String>) {
     serve_on(home, 0)
 }
 
@@ -795,8 +795,20 @@ fn serve_failure(
     }
 }
 
-fn cli(home: &Path, credential: &Path, arguments: &[&str]) -> Output {
+pub(crate) fn cli(home: &Path, credential: &Path, arguments: &[&str]) -> Output {
     cli_in(None, home, credential, arguments)
+}
+
+/// Runs the CLI with extra environment variables.
+pub(crate) fn cli_with_env(
+    home: &Path,
+    credential: &Path,
+    arguments: &[&str],
+    environment: &[(&str, &str)],
+) -> Output {
+    let mut command = cli_command(home, credential);
+    command.args(arguments).envs(environment.iter().copied());
+    command.output().expect("neha runs")
 }
 
 /// The environment every CLI command in these tests runs with.
@@ -806,7 +818,12 @@ fn cli_command(home: &Path, credential: &Path) -> Command {
         .env("NEHA_HOME", home)
         .env("NEHA_CREDENTIAL", credential)
         .env("NEHA_PROVIDER_KEY", "sk-test")
-        .env("NEHA_PASSWORD", PASSWORD);
+        .env("NEHA_PASSWORD", PASSWORD)
+        // An SSH Computer test names its own sources and target; a
+        // developer's shell environment must not pick them.
+        .env_remove("NEHA_SSH_KEY_FILE")
+        .env_remove("NEHA_SSH_PASSPHRASE")
+        .env_remove("NEHA_SSH_PASSWORD");
 
     command
 }
@@ -845,7 +862,7 @@ fn run_with_vault_value(home: &Path, credential: &Path, value: &str, arguments: 
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-fn run(home: &Path, credential: &Path, arguments: &[&str]) -> String {
+pub(crate) fn run(home: &Path, credential: &Path, arguments: &[&str]) -> String {
     let output = cli(home, credential, arguments);
     assert!(
         output.status.success(),

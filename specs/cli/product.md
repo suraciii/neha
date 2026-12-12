@@ -335,9 +335,11 @@ On the Space's own machine it finds the startup ticket under Neha's configuratio
 
 `--ticket-file` names another file. `neha computer run` starts the machine again after a stop.
 
-`neha computer list` shows the Computers the User owns, Local and Hosted. On a worker-backed Space it includes the Default Computer, whose line carries `[default]`.
+`neha computer list` shows the Computers the User owns, Local, Hosted, and SSH. On a worker-backed Space it includes the Default Computer, whose line carries `[default]`.
 
 A worker-backed Hosted Computer shows `awake 14m`, `asleep`, or `starting` and a `draining` mark, with the rate when it is above zero. A process-local Hosted Computer shows `online` and carries no `[default]` mark.
+
+An SSH Computer shows `user@host:port` and its connection state: `Ready`, `Connected`, or `Unreachable` with the Space's reason. A read-only SSH Computer carries `[read-only]`.
 
 A Computer with Bots shows a `home:` line listing the Bots that live there, and a `granted:` line listing the Bots a Computer Grant lets use it. A line with no Bots is omitted. Only the Computer's owner reads either line.
 
@@ -347,11 +349,45 @@ Only the Computer's owner resets it, and only a Hosted Computer is reset. A Comp
 
 `neha computer revoke <computer>` withdraws a Local Computer's credential and disconnects its Computer process. Only the Computer's owner revokes it, and a Hosted Computer is withdrawn by its Worker instead. The record stays listed offline, and pairing the machine again creates a new Computer.
 
-`neha computer grant <computer> <bot>` lets one of the User's own Bots use one of their own Local Computers beside its Home Computer, and `neha computer ungrant <computer> <bot>` revokes that use. Both are idempotent and name only the caller's Computer and Bot.
+`neha computer delete <computer>` removes a Hosted or SSH Computer that has no Bots. The Space's Default Computer cannot be deleted.
 
-Neither command touches the machine's pairing credential. A grant that would put a second Bot on an exclusive Computer is refused with the reason, and a revoke takes effect at the next action that names that Computer.
+An SSH Computer also waits until no Bot Grant and no Run names it, and its stored key goes with it. The Space's refusal reason prints on standard error.
+
+`neha computer grant <computer> <bot>` lets one of the User's own Bots use one of their own Local or SSH Computers beside its Home Computer, and `neha computer ungrant <computer> <bot>` revokes that use. Both are idempotent and name only the caller's Computer and Bot.
+
+Neither command changes the Computer's credential. A grant that would put a second Bot on an exclusive Computer is refused with the reason, and a revoke takes effect at the next action that names that Computer.
 
 `neha computer create` makes a Hosted Computer. `--name` names it, and `--shared` or `--exclusive` chooses who MAY use it; exclusive is the default. `neha computer update <computer> --shared` makes an exclusive Computer shared; `--exclusive` is refused while more than one Bot uses it.
+
+An SSH Computer is a host the Space reaches over SSH, with no agent installed on it.
+
+`neha computer ssh probe <target>` checks an SSH host without recording it. It prints the host key fingerprint, the key type, and the sign-in methods the host offers. `--computer <computer>` re-tests an SSH Computer with its stored key and fingerprint.
+
+`<target>` is `user@host`, `user@host:port`, or `user@[ipv6]:port`; the port defaults to 22. With a credential and `--fingerprint`, the command tests the sign-in and prints the SFTP and default directory results.
+
+Without `--fingerprint`, a named credential asks `Trust this host key and continue? [y/N]` on a terminal.
+
+A non-interactive run fails and names the `--fingerprint` value to pass. A probe with no credential and no `--fingerprint` stops after the host key.
+
+A probe that cannot reach the host or sign in exits with a nonzero status and prints the Space's reason on standard error.
+
+An SSH credential comes from `--key-file`, `--password-file`, or a prompt that hides the input. An explicit option wins over an environment variable.
+
+`NEHA_SSH_KEY_FILE` names the key file when no option names one, `NEHA_SSH_PASSPHRASE` holds its passphrase, and `NEHA_SSH_PASSWORD` holds the password. A private key, passphrase, or password never comes from a command argument.
+
+`neha computer ssh add <target> --name <name>` adds an SSH Computer. The command tests the host key and the credential before it records the Computer.
+
+Without `--fingerprint` it prints the fingerprint and asks `Trust this host key and continue? [y/N]` on a terminal. A non-interactive run fails and names the `--fingerprint` value to pass instead.
+
+`--workspace` sets the default remote directory for relative paths. A non-empty value MUST be an absolute path such as `/srv/app`. An empty value uses the login directory.
+
+`--read-only` refuses every action that runs or writes there, and `--shared` or `--exclusive` chooses who MAY use it. Shared is the default.
+
+`neha computer ssh update <computer>` changes one of the User's SSH Computers. `--name`, `--host`, `--port`, `--username`, `--key-file`, `--workspace`, `--read-only on|off`, `--shared`, and `--exclusive` each change their field.
+
+`--password` or `--password-file` replaces the stored key with a password. Only one of the two MAY be given.
+
+A change to `--host` or `--port` needs `--fingerprint` with the new host key. An empty `--workspace` uses the login directory.
 
 `neha computer wake <computer>` wakes a worker-backed Hosted Computer, and `neha computer stop <computer>` stops one. Both work on the Default Computer, and a Space refusal prints the reason on standard error and exits with status 2; another failure exits with status 1.
 
@@ -391,7 +427,7 @@ A reset names no value: giving `--model` with `--reset-model`, or `--thinking` w
 
 `neha bot rename <bot> <name>` changes the Bot's name; the browser's [Bot details panel](../client/product.md#bots) does the same.
 
-The access commands below change file access for a Bot on a Local Computer. Only the Bot's owner can change it, and the next Run uses the new access. A Bot on a Hosted Computer refuses a file-access change because its Workspace is its only write range.
+The access commands below change file access for a Bot on a Local Computer. Only the Bot's owner can change it, and the next Run uses the new access. A Bot on a Hosted or SSH Computer refuses a file-access change.
 
 `neha bot grant <bot> <path>` adds write access to one folder, and `neha bot revoke <bot> <path>` takes that access away. The folder MUST exist on the Local Computer, which resolves the absolute path when it opens the write root; the client that grants it does not need to hold that folder.
 
@@ -409,7 +445,9 @@ Only the Bot's owner can change a Bot's file access. A run uses the file access 
 
 `on` prints the risk, which names the configuration directory the Bot can then read, and asks for confirmation at a terminal. Without a terminal it needs `--yes`, and `off` asks for no confirmation.
 
-`neha chat send --cwd <path>` starts that run's actions in the named directory on a Local Computer. Without it they start in the Bot's own directory inside its Computer's Workspace. A Hosted Computer starts the run in that directory and refuses `--cwd`; its shell can reach the rest of the Computer's Workspace.
+`neha chat send --cwd <path>` starts that run's actions in the named directory on a Local or SSH Computer. Without it they start in the Bot's own directory inside its Computer's Workspace.
+
+A Hosted Computer starts the run in that directory and refuses `--cwd`; its shell can reach the rest of the Computer's Workspace. An SSH Computer starts the run in its default remote directory, or in the login directory when it names none.
 
 The directory is that run's write root, is recorded with the run and shown on an approval card, and grants nothing to a later run. A path that is not absolute is refused.
 
@@ -751,7 +789,7 @@ An Approval rule naming a tool outside the loop MUST be offered by an MCP server
 
 An Approval rule that names no server matches that tool on every server that offers it. One that names a server matches only that server's tool.
 
-An Approval rule for a Computer Action applies to either Computer kind; on a Hosted Computer an Ask rule makes that action wait. An Approval rule for `run_skill_script` or an MCP server's tool belongs to a Bot on either Computer.
+An Approval rule for a Computer Action applies to any Computer kind; on a Hosted Computer an Ask rule makes that action wait. An Approval rule for `run_skill_script` or an MCP server's tool belongs to a Bot on any Computer.
 
 A shell Approval rule can name how the command starts. A file tool with a path, such as `read_file`, `write_file`, or `list_files`, can name a path prefix.
 

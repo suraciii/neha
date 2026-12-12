@@ -864,21 +864,34 @@ fn resolve_cwd(
             .computers
             .get(&bot.computer)
             .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
-        let access = context
-            .links
-            .access_capabilities(computer.id)
-            .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
-        if access.path_style == neha::folder::PathStyle::Posix && requested.trim().is_empty() {
+        // An SSH Computer is dialed by this process, not through a channel, so
+        // its view is the whole declaration: it records a POSIX default
+        // directory and accepts a run directory. Every Computer reached
+        // through a channel keeps the capabilities its daemon reported.
+        let (supports_cwd, path_style, hosted) = if computer.kind == "ssh" {
+            (computer.supports_cwd, computer.path_style, false)
+        } else {
+            let access = context
+                .links
+                .access_capabilities(computer.id)
+                .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
+            (
+                access.supports_cwd,
+                access.path_style,
+                computer.kind == "hosted",
+            )
+        };
+        if path_style == neha::folder::PathStyle::Posix && requested.trim().is_empty() {
             None
         } else {
-            if !access.supports_cwd {
-                return Err(ApiError::invalid_argument(if computer.kind == "hosted" {
+            if !supports_cwd {
+                return Err(ApiError::invalid_argument(if hosted {
                     "a Hosted Computer works only in its Workspace"
                 } else {
                     "this Computer does not support a run working directory"
                 }));
             }
-            Some(admission::working_directory(requested, access.path_style)?)
+            Some(admission::working_directory(requested, path_style)?)
         }
     } else {
         None

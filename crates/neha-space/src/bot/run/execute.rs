@@ -32,6 +32,7 @@ use crate::model::{ModelClient, SpaceModel};
 use crate::remote::RemoteRuntime;
 use crate::secrets::Secrets;
 use crate::server::FanoutRouter;
+use crate::ssh::{SshPool, SshRuntime, SshTarget};
 use crate::state::{
     ActionView, ComputerView, ModelView, ProviderView, RunStatus, RunView, SharedRuntime,
 };
@@ -716,6 +717,16 @@ pub(crate) fn bot_environment(
     links: &ComputerLinks,
 ) -> Result<Vec<(String, String)>, ApiError> {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    // An SSH Computer runs commands on a host outside the Space. That host
+    // never receives the run token, the Space's origin, or the Chat identifier:
+    // nothing in its environment could be fenced or removed afterwards.
+    if state
+        .computers
+        .get(&pending.computer)
+        .is_some_and(|computer| computer.kind == "ssh")
+    {
+        return Ok(Vec::new());
+    }
     let Some(url) = runtime
         .lock()
         .map_err(|_| ApiError::internal("runtime state lock"))?
@@ -1591,23 +1602,114 @@ pub(crate) fn restore_loaded_mcp_tools(
 /// The runtime a run works on.
 ///
 /// The loop needs one type whatever the Computer is, so this enum forwards to
-/// the managed runtime or the real Computer's channel.
+/// the managed runtime, the real Computer's channel, or the Space's own SSH
+/// client.
 pub(crate) enum RunRuntime {
     /// A workspace inside the Space.
     Managed(LocalRuntime),
     /// A Bot's folder on a real Computer, across its channel.
     Remote(RemoteRuntime),
+    /// An SSH Computer, dialed by this process and never through a channel.
+    Ssh(SshRuntime),
+}
+
+/// Builds the runtime one Run's actions use on an SSH Computer.
+///
+/// The Run's working directory, when it names one, is the remote base
+/// directory; otherwise the Computer's recorded workspace is. A Computer whose
+/// recorded settings cannot be read fails here, before any action reaches a
+/// host this process cannot identify.
+///
+/// The settings and the generation come from one
+/// [`SshPool::consistent`](crate::ssh::SshPool::consistent) snapshot: taking
+/// them in two steps would let a settings change land between them and leave a
+/// runtime that believes the old settings are current. The returned generation
+/// is the one the runtime holds, for a caller that caches the runtime by
+/// generation.
+pub(crate) async fn ssh_runtime(
+    pool: Arc<SshPool>,
+    state: crate::state::StateRef<'_>,
+    computer: Id,
+    cwd: Option<&str>,
+    timeout: std::time::Duration,
+) -> Result<(RunRuntime, u64), String> {
+    // The settings and the credential a dial reads must belong to the same
+    // moment, and this snapshot's generation must be that moment's: otherwise
+    // an update could land between the two reads and the runtime would hold
+    // the old settings while claiming the new generation.
+    let ((config, workspace), generation) = pool
+        .consistent(computer, || async {
+            let view = state
+                .read()
+                .map_err(|_| "the Space state is locked".to_owned())?
+                .computers
+                .get(&computer)
+                .cloned()
+                .ok_or_else(|| "the SSH Computer does not exist".to_owned())?;
+            let config = view
+                .ssh
+                .ok_or_else(|| "the SSH Computer's connection settings are missing".to_owned())?;
+
+            Ok((config, view.workspace))
+        })
+        .await?;
+    let target = SshTarget {
+        computer,
+        config,
+        workspace,
+    };
+    let runtime = SshRuntime::new(pool, target, generation, timeout);
+    let runtime = match cwd {
+        Some(cwd) => runtime.with_working_dir(cwd),
+        None => runtime,
+    };
+
+    Ok((RunRuntime::Ssh(runtime), generation))
 }
 
 impl RunRuntime {
+    /// Returns why nothing more may run on this Run's Computer.
+    ///
+    /// An SSH Computer keeps the settings and credential its Run started with,
+    /// but the owner may change them while the Run works. The pool's generation
+    /// then moved past the runtime's snapshot, and an action dispatched now
+    /// would reach a host under settings this Run never agreed to. The dispatch
+    /// checks here before it sends anything, so the refusal never dials.
+    pub(crate) fn stale_reason(&self) -> Option<String> {
+        match self {
+            Self::Ssh(runtime) => runtime
+                .is_stale()
+                .then(|| crate::ssh::CHANGED_AFTER_START.to_owned()),
+            Self::Managed(_) | Self::Remote(_) => None,
+        }
+    }
+
+    /// The digest of the SSH settings this runtime holds, when it acts on an
+    /// SSH Computer.
+    ///
+    /// An approval card records the digest of each SSH Computer it was
+    /// written for. Dispatch compares that record with the runtime it bound —
+    /// the one the action will actually use — so a card whose Computer changed
+    /// while it waited cannot read from or write to another machine. A Local
+    /// or Hosted Computer has its own fence and no digest.
+    pub(crate) fn ssh_settings_digest(&self) -> Option<String> {
+        match self {
+            Self::Ssh(runtime) => Some(runtime.settings_digest()),
+            Self::Managed(_) | Self::Remote(_) => None,
+        }
+    }
+
     /// Replaces the environment the next action sees.
     ///
     /// The Vault is resolved per action, so an entry the User removes while the
-    /// Bot works stops arriving at the next one.
+    /// Bot works stops arriving at the next one. An SSH Computer receives no
+    /// environment at all: its host never holds the Space's token, and a
+    /// credential is never handed to a machine the Space cannot fence.
     pub(crate) fn set_env(&self, env: Vec<(String, String)>) {
         match self {
             Self::Managed(runtime) => runtime.set_env(env),
             Self::Remote(runtime) => runtime.set_env(env),
+            Self::Ssh(_) => {}
         }
     }
 
@@ -1615,11 +1717,13 @@ impl RunRuntime {
     ///
     /// The Space never writes these bytes itself: the Computer receives them
     /// with the action and lands them in its own sandbox, then removes them when
-    /// the action ends.
+    /// the action ends. An SSH Computer receives none: there is no sandbox on
+    /// its host that could remove them after the action.
     pub(crate) fn set_secret_files(&self, files: Vec<(String, String)>) {
         match self {
             Self::Managed(runtime) => runtime.set_secret_files(files),
             Self::Remote(runtime) => runtime.set_secret_files(files),
+            Self::Ssh(_) => {}
         }
     }
 }
@@ -1641,6 +1745,9 @@ impl RunRuntime {
             let result = match self {
                 Self::Managed(runtime) => runtime.execute(action).await,
                 Self::Remote(runtime) => runtime.execute_at(action, screen_generation).await,
+                // An SSH Computer has no screen, so no generation can judge
+                // its actions: the runtime refuses every screen action.
+                Self::Ssh(runtime) => runtime.execute(action).await,
             };
             crate::metrics::install().action(
                 &format!("{:?}", result.status).to_lowercase(),
@@ -1662,6 +1769,7 @@ impl ComputerRuntime for RunRuntime {
         match self {
             Self::Managed(runtime) => runtime.take_picture(),
             Self::Remote(runtime) => runtime.take_picture(),
+            Self::Ssh(runtime) => runtime.take_picture(),
         }
     }
 
@@ -1675,6 +1783,7 @@ impl ComputerRuntime for RunRuntime {
             match self {
                 Self::Managed(runtime) => runtime.read_bytes(&path).await,
                 Self::Remote(runtime) => runtime.read_bytes(&path).await,
+                Self::Ssh(runtime) => runtime.read_bytes(&path).await,
             }
         }
     }
@@ -1690,6 +1799,7 @@ impl ComputerRuntime for RunRuntime {
             match self {
                 Self::Managed(runtime) => runtime.write_bytes(&path, bytes).await,
                 Self::Remote(runtime) => runtime.write_bytes(&path, bytes).await,
+                Self::Ssh(runtime) => runtime.write_bytes(&path, bytes).await,
             }
         }
     }
@@ -1799,7 +1909,7 @@ async fn finish_failed_completion(
     // The Run ends before its recorder rebuilt the live flag; the record is the
     // one source that cannot launder a tainted Run.
     let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
-    match finish_completion(
+    match Box::pin(finish_completion(
         store,
         state,
         pending,
@@ -1810,7 +1920,7 @@ async fn finish_failed_completion(
         },
         runs,
         Some(tainted),
-    )
+    ))
     .await?
     {
         Finished::SteersPending => Err(ApiError::internal(
@@ -2123,7 +2233,16 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         } else if let Some(step) = start_step.take() {
             request = request.with_start_step(step);
         }
-        let outcome = match neha_loop::run(&runtime, &space_model, &mut recorder, request).await {
+        // The loop's future is large in a debug build. Boxing it keeps the
+        // worker's stack for the resumed Run, not for one await point.
+        let outcome = match Box::pin(neha_loop::run(
+            &runtime,
+            &space_model,
+            &mut recorder,
+            request,
+        ))
+        .await
+        {
             Ok(RunOutcome::Waiting { .. }) => {
                 // The approval request is the record's bookmark; the run
                 // finishes after the acting User answers.
@@ -2193,14 +2312,14 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                 succeeded: false,
             },
         };
-        match finish_completion(
+        match Box::pin(finish_completion(
             store,
             state,
             &pending,
             outcome,
             runs,
             Some(recorder.tainted),
-        )
+        ))
         .await?
         {
             Finished::SteersPending => {
@@ -2231,11 +2350,14 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use neha::id::Id;
     use serde_json::json;
 
+    use super::PendingRun;
     use super::settle_completion;
-    use crate::state::{RunView, SharedState, State};
+    use crate::state::{RunView, SharedRuntime, SharedState, State};
 
     fn run_view(run: Id) -> RunView {
         let mut view: RunView = serde_json::from_value(json!({
@@ -2485,6 +2607,175 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["mcp__docs__child"],
             "a child Run rebuilds its loader answer and not a Memory answer"
+        );
+    }
+
+    /// The one Run request an environment test reads.
+    fn pending_run(bot: &crate::state::BotView, run: &RunView, computer: Id) -> PendingRun {
+        use crate::state::{ChatStatus, ChatView, ConversationView};
+
+        let chat = ChatView {
+            id: bot.chat,
+            owner: bot.owner,
+            bot: bot.id,
+            status: ChatStatus::Idle,
+            active_run: None,
+            plan: None,
+            waiting: None,
+            background: None,
+        };
+        let model = serde_json::from_value(json!({
+            "id": Id::new(),
+            "provider": Id::new(),
+            "name": "model",
+            "context_limit": 1000,
+            "max_output": 100,
+            "reads_images": false,
+            "thinks": false,
+            "is_default": false,
+        }))
+        .unwrap();
+        let provider = serde_json::from_value(json!({
+            "id": Id::new(),
+            "protocol": "chat_completions",
+            "base_url": "http://127.0.0.1:9/v1",
+        }))
+        .unwrap();
+        PendingRun {
+            subagent: None,
+            input: None,
+            run: run.id,
+            chat: ConversationView::Chat(chat),
+            bot: bot.clone(),
+            computer,
+            acting: bot.owner,
+            message: run.message,
+            command: run.command,
+            settles_command: true,
+            allow_silent: false,
+            origin: neha::record::RunOrigin::User,
+            quiet: false,
+            standing_command: None,
+            cwd: None,
+            access: Default::default(),
+            once_grant: None,
+            once_read_grant: None,
+            model,
+            provider,
+            api_key: String::new(),
+            thinking: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ssh_home_run_receives_no_environment() {
+        let owner = Id::new();
+        let computer = Id::new();
+        let mut bot = crate::commands::fixtures::bot_view();
+        bot.owner = owner;
+        bot.computer = computer;
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.bot = bot.id;
+        run.chat = bot.chat;
+        run.acting = owner;
+        run.computer = Some(computer);
+        let mut state = State::default();
+        state.bots.insert(bot.id, bot.clone());
+        state.runs.insert(run.id, run.clone());
+        state.computers.insert(
+            computer,
+            crate::entities::recorded_computer(
+                computer,
+                owner,
+                "ssh".to_owned(),
+                "/srv".to_owned(),
+                "Build Box".to_owned(),
+                neha::record::ComputerSharing::Shared,
+                false,
+                Some(neha::record::SshComputerConfig {
+                    host: "build.example.com".to_owned(),
+                    port: 22,
+                    username: "ada".to_owned(),
+                    host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                        .to_owned(),
+                    auth_kind: neha::record::SshAuthKind::PrivateKey,
+                    read_only: false,
+                }),
+            )
+            .unwrap(),
+        );
+        let shared = SharedState::from_state(state);
+        let runtime = SharedRuntime::default();
+        runtime.lock().expect("the runtime state").url = Some("http://127.0.0.1:1".to_owned());
+        let pending = pending_run(&bot, &run, computer);
+
+        let environment = super::bot_environment(
+            &shared,
+            &runtime,
+            &pending,
+            false,
+            &crate::computer_link::ComputerLinks::default(),
+        )
+        .expect("the environment resolves");
+
+        assert!(
+            environment.is_empty(),
+            "an SSH host receives no environment: {environment:?}"
+        );
+        assert!(
+            runtime
+                .lock()
+                .expect("the runtime state")
+                .bot_tokens
+                .is_empty(),
+            "no run token is minted for a host that cannot carry one"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_ssh_runtime_refuses_and_a_managed_one_never_goes_stale() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let secrets = std::sync::Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
+        let pool = crate::ssh::SshPool::new(secrets, crate::ssh::SshEgress::private_for_test());
+        let computer = Id::new();
+        let ssh = super::RunRuntime::Ssh(crate::ssh::SshRuntime::new(
+            std::sync::Arc::clone(&pool),
+            crate::ssh::SshTarget {
+                computer,
+                config: neha::record::SshComputerConfig {
+                    host: "127.0.0.1".to_owned(),
+                    port: 2222,
+                    username: "tester".to_owned(),
+                    host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                        .to_owned(),
+                    auth_kind: neha::record::SshAuthKind::Password,
+                    read_only: false,
+                },
+                workspace: String::new(),
+            },
+            pool.generation(computer),
+            Duration::from_secs(1),
+        ));
+        assert!(
+            ssh.stale_reason().is_none(),
+            "a runtime that just took its snapshot is not stale"
+        );
+
+        // The owner's change moves the Computer to a new generation: the
+        // snapshot no longer describes the host the action would reach.
+        pool.evict(computer);
+        assert_eq!(
+            ssh.stale_reason().as_deref(),
+            Some(crate::ssh::CHANGED_AFTER_START),
+            "a stale snapshot names the change in the pool's words"
+        );
+
+        let managed =
+            super::RunRuntime::Managed(neha_computer::LocalRuntime::new(directory.path()).unwrap());
+        assert!(
+            managed.stale_reason().is_none(),
+            "a Computer inside this process has no settings snapshot to outlive"
         );
     }
 }

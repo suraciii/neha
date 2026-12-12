@@ -94,7 +94,7 @@ The Rust types are the single source of the client's wire types. [`crates/neha-w
 
 ### Computer channel
 
-A Computer connects out and listens on no network port. Control and data share one HTTPS connection, and each screen is its own outbound WebSocket. [Computer](../specs/computer/design.md) states the Laws.
+A Local Computer and a Worker connect out and listen on no network port; the Space dials an SSH Computer over SSH instead. Control and data share one HTTPS connection, and each screen is its own outbound WebSocket. [Computer](../specs/computer/design.md) states the Laws.
 
 ### Model access
 
@@ -132,7 +132,7 @@ The [Kernel](../CONTEXT.md) and Neha's built-in components stay fixed; internal 
 
 ## Where authority is enforced
 
-Multiple gates govern a Bot's Runs and Actions: the Computer's owner grants what the Bot can reach on that machine, and Approval stays with the work—in a Chat the Acting User answers Approvals and Questions, while in a Group or Board any User with `Post` or `Manage` may answer them. Credential requests are always answered only by the Acting User, and Space management Approvals follow Space management authority (only the Acting User or the Bot's owner may answer). Before a Run calls a Model, the Space also enforces Model-scope and spend gates: Personal Models are restricted to private Bots (`owner_only`, in no Group, and on no shared Board) owned by the Acting User, and Space or Deployment Models enforce Space Member monthly quotas and Deployment credit balances. The same authority admits a worker-backed Hosted Computer's runtime before its Worker starts and drains it when the balance ends. [Bot](../specs/bot/design.md) states which text is an instruction and which is data, [Billing](../specs/billing/product.md) states admission and drain, [Model](../specs/model/product.md) states Model-scope and price rules, and [Space](../specs/space/design.md) states what the Space checks before it authenticates a request.
+Multiple gates govern a Bot's Runs and Actions: the Computer's owner grants what the Bot can reach on that machine, and Approval stays with the work—in a Chat the Acting User answers Approvals and Questions, while in a Group or Board any User with `Post` or `Manage` may answer them. Credential requests are always answered only by the Acting User, and Space management Approvals follow Space management authority (only the Acting User or the Bot's owner may answer). Before a Run calls a Model, the Space also enforces Model-scope and spend gates: Personal Models are restricted to private Bots (`owner_only`, in no Group, and on no shared Board) owned by the Acting User, and Space or Deployment Models enforce Space Member monthly quotas and Deployment credit balances. The same authority admits a worker-backed Hosted Computer's runtime before its Worker starts and drains it when the balance ends. For an SSH Computer, the owner's read-only setting and a per-action Approval govern each action, and the Deployment's outbound address policy governs the connection. [Bot](../specs/bot/design.md) states which text is an instruction and which is data, [Billing](../specs/billing/product.md) states admission and drain, [Model](../specs/model/product.md) states Model-scope and price rules, [Computer](../specs/computer/design.md#ssh-computers) states the SSH rules, and [Space](../specs/space/design.md) states what the Space checks before it authenticates a request.
 
 ## Repository layout
 
@@ -169,7 +169,7 @@ The Android shell keeps the Capacitor bridge on its bundled address and error pa
 Within `crates/neha-space`, modules follow a target five-tier Feature-Sliced Design layering (`shared` → `upstream` → `bot` → `board` → `app`) matching the unidirectional context map in [CONTEXT.md](../CONTEXT.md#relationships):
 
 - **`shared`**: Unified database execution (`db`), Record storage (`store`, `commit`, `state`, `projection`, `entities`, `schema`), Control Plane seams (`seam`), lock ordering (`locks`), secrets/blobs/config, and observability (`diagnostics`, `metrics`).
-- **`upstream`**: Bounded contexts ordered below `bot`, `board`, and `app`: Messaging (`conversation`), Computer (`computer`, `computer_link`, `screens`, `remote`, `workers`), Model access (`model`), Billing (`billing`, `compute_meter`), Vault (`vault`), and Plugin/MCP re-exports from `neha-mcp`.
+- **`upstream`**: Bounded contexts ordered below `bot`, `board`, and `app`: Messaging (`conversation`), Computer (`computer`, `computer_link`, `ssh`, `screens`, `remote`, `workers`), Model access (`model`), Billing (`billing`, `compute_meter`), Vault (`vault`), and Plugin/MCP re-exports from `neha-mcp`.
 - **`bot`**: Bot execution, Runs, Memory, Approvals, Questions, and Automations (`bot`).
 - **`board`**: Board access rules and the single commit-time policy reactor (`board::commit_reactor`) installed on `ProjectedStore`, which derives `TaskStateChanged` drafts atomically from Run lifecycle events inside the write lock so `bot`, `vault`, `dispatch`, and `screens` never depend on `board`.
 - **`app`**: Cross-context coordinators (`dispatch`), command routing (`commands`), and the HTTP/WebSocket server (`server`, `space`).

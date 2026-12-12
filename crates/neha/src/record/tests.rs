@@ -1757,6 +1757,7 @@ fn a_computer_kind_reads_its_old_names_and_writes_the_new_ones() {
         ("real", ComputerKind::Local),
         ("hosted", ComputerKind::Hosted),
         ("managed", ComputerKind::Hosted),
+        ("ssh", ComputerKind::Ssh),
     ] {
         let decoded = EventKind::ComputerCreated
             .decode(&computer_created_data(recorded))
@@ -1776,6 +1777,10 @@ fn a_computer_kind_reads_its_old_names_and_writes_the_new_ones() {
         serde_json::to_value(ComputerKind::Hosted).unwrap(),
         serde_json::json!("hosted")
     );
+    assert_eq!(
+        serde_json::to_value(ComputerKind::Ssh).unwrap(),
+        serde_json::json!("ssh")
+    );
 }
 
 #[test]
@@ -1784,6 +1789,8 @@ fn a_computer_sharing_change_round_trips() {
     let data = ComputerUpdated {
         computer,
         sharing: ComputerSharing::Shared,
+        ssh: None,
+        workspace: None,
     };
     let value = serde_json::json!({"computer": computer, "sharing": "shared"});
     assert_eq!(

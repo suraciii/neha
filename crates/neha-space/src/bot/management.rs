@@ -306,6 +306,7 @@ fn list_bots(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value> {
                     computer,
                     &plane.runtime,
                     &plane.links,
+                    &plane.ssh,
                     plane.worker_runtime.as_deref(),
                     plane.compute_meter.as_ref(),
                 )
@@ -365,6 +366,7 @@ fn list_computers(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value>
                 computer,
                 &plane.runtime,
                 &plane.links,
+                &plane.ssh,
                 plane.worker_runtime.as_deref(),
                 plane.compute_meter.as_ref(),
             ))

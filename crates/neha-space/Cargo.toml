@@ -36,6 +36,8 @@ neha-space-api = { path = "../neha-space-api" }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest"] }
 rand.workspace = true
 reqwest = { workspace = true, features = ["form", "json", "query", "rustls", "stream"] }
+russh = "0.66"
+russh-sftp = "4"
 rustls.workspace = true
 serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true

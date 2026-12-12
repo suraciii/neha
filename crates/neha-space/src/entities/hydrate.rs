@@ -9,7 +9,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
-use neha::record::{PageAccess, PlanEntry, RunReply, RunStatus, SkippedCall, TaskState};
+use neha::record::{
+    ComputerSharing, PageAccess, PlanEntry, RunReply, RunStatus, SkippedCall, SshComputerConfig,
+    TaskState,
+};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 
@@ -25,6 +28,77 @@ use super::dto::{
     ActionDto, ApprovalCardDto, ENTITY_DTO_VERSION, EntityKindName, EntityPayload, RunAnswerKind,
     StepDto,
 };
+
+/// Builds the durable view one recorded Computer describes.
+///
+/// Event replay and Hot hydration both reconstruct a Computer from the values
+/// the record holds, so this function is the one place that decides what each
+/// kind serves. It fails closed when the SSH settings disagree with the kind:
+/// an SSH Computer always records them, and no other kind does.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recorded_computer(
+    id: Id,
+    owner: Id,
+    kind: String,
+    workspace: String,
+    name: String,
+    sharing: ComputerSharing,
+    space: bool,
+    ssh: Option<SshComputerConfig>,
+) -> Result<ComputerView, &'static str> {
+    let ssh = match (kind.as_str(), ssh) {
+        ("ssh", Some(config)) => Some(config),
+        ("ssh", None) => return Err("an SSH Computer records its connection settings"),
+        (_, None) => None,
+        (_, Some(_)) => return Err("only an SSH Computer records SSH settings"),
+    };
+    let local = kind == "local";
+    let ssh_kind = kind == "ssh";
+    let sandboxed = match kind.as_str() {
+        "hosted" => Some(true),
+        "ssh" => Some(false),
+        _ => None,
+    };
+    Ok(ComputerView {
+        id,
+        owner,
+        kind,
+        online: true,
+        workspace,
+        name,
+        sharing,
+        space,
+        // The record does not know how this Space runs Hosted Computers or
+        // which screen a machine can serve; the view overlays both.
+        screen: false,
+        supports_local_viewing: false,
+        supports_local_control: false,
+        screen_viewers: None,
+        app_control: false,
+        permissions: Vec::new(),
+        // The record does not know a worker's runtime phase either.
+        asleep: false,
+        starting: false,
+        awake_since: None,
+        draining_reason: None,
+        // A Local Computer declares what it serves at its handshake; a Hosted
+        // Computer serves neither grants nor full access, and neither does an
+        // SSH Computer, whose host has no Neha to fence a folder.
+        supports_grants: local,
+        supports_full_access: local,
+        // An SSH Computer names a default remote directory, so a Run may pick
+        // one there; a Hosted Computer works only in its Workspace.
+        supports_cwd: local || ssh_kind,
+        path_style: Default::default(),
+        // A Hosted Computer always runs in the Space's own sandbox. An SSH
+        // Computer runs actions as the remote user, with no fence at all.
+        sandboxed,
+        home_bots: Vec::new(),
+        granted_bots: Vec::new(),
+        ssh,
+        ssh_status: None,
+    })
+}
 
 /// Reconstructs Hot [`State`] from a trusted Space's `space_entities` and Hot
 /// projection rows.
@@ -136,35 +210,18 @@ pub(crate) fn hydrate_hot_state_checked(
                 state.bots.insert(view.id, view);
             }
             EntityPayload::Computer(dto) => {
-                let local = dto.kind == "local";
-                let sandboxed = (dto.kind == "hosted").then_some(true);
-                let view = ComputerView {
-                    id: dto.id,
-                    owner: dto.owner,
-                    kind: dto.kind,
-                    online: true,
-                    workspace: dto.workspace.unwrap_or_default(),
-                    name: dto.name,
-                    sharing: dto.sharing,
-                    space: dto.space,
-                    screen: false,
-                    supports_local_viewing: false,
-                    supports_local_control: false,
-                    screen_viewers: None,
-                    app_control: false,
-                    permissions: Vec::new(),
-                    asleep: false,
-                    starting: false,
-                    awake_since: None,
-                    draining_reason: None,
-                    supports_grants: local,
-                    supports_full_access: local,
-                    supports_cwd: local,
-                    path_style: neha::folder::PathStyle::default(),
-                    sandboxed,
-                    home_bots: Vec::new(),
-                    granted_bots: Vec::new(),
-                };
+                let id = dto.id;
+                let view = recorded_computer(
+                    id,
+                    dto.owner,
+                    dto.kind,
+                    dto.workspace.unwrap_or_default(),
+                    dto.name,
+                    dto.sharing,
+                    dto.space,
+                    dto.ssh,
+                )
+                .map_err(|reason| invalid("computers", &id.to_string(), reason.to_owned()))?;
                 state.computers.insert(view.id, view);
             }
             EntityPayload::Chat(dto) => {
@@ -931,12 +988,14 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
         replayed.computer_order
     );
     // Hosted Computers omit their runtime-overlaid workspace from ComputerDto.
+    // An SSH Computer's default remote directory is recorded state, so it does
+    // survive the round trip.
     let normalize_computers = |computers: &HashMap<Id, ComputerView>| {
         computers
             .iter()
             .map(|(id, view)| {
                 let mut view = view.clone();
-                if view.kind != "local" {
+                if view.kind == "hosted" {
                     view.workspace.clear();
                 }
                 (*id, view)

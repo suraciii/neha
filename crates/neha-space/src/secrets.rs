@@ -60,6 +60,34 @@ pub struct Secrets {
 type McpRefreshGates =
     std::sync::Mutex<std::collections::BTreeMap<(Id, Option<Id>), Arc<tokio::sync::Mutex<()>>>>;
 
+/// The credential an SSH Computer signs in with. Its Debug form names no secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SshSecret {
+    /// A private key, with the passphrase that decrypts it when it is encrypted.
+    PrivateKey {
+        /// The private key in OpenSSH or PEM form.
+        private_key: String,
+        /// The passphrase that decrypts the key, when it is encrypted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passphrase: Option<String>,
+    },
+    /// A password.
+    Password {
+        /// The password that signs in.
+        password: String,
+    },
+}
+
+impl std::fmt::Debug for SshSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PrivateKey { .. } => formatter.write_str("PrivateKey(<redacted>)"),
+            Self::Password { .. } => formatter.write_str("Password(<redacted>)"),
+        }
+    }
+}
+
 impl Secrets {
     /// Loads the master key and binds this handle to one Space database.
     ///
@@ -788,6 +816,65 @@ impl Secrets {
         String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)
     }
 
+    /// Seals one SSH Computer's credential into an atomic [`SecretWrite`].
+    pub(crate) fn seal_ssh_credential_write(
+        &self,
+        computer: Id,
+        secret: &SshSecret,
+    ) -> Result<SecretWrite, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = ssh_credential_name(computer);
+        let value = serde_json::to_vec(secret).map_err(|_| SecretsError::Encrypt)?;
+        let ciphertext = self.seal_named(&name, &value)?;
+        Ok(SecretWrite::Upsert { name, ciphertext })
+    }
+
+    /// Builds an atomic [`SecretWrite`] that deletes one SSH Computer's credential.
+    pub(crate) fn delete_ssh_credential_write(
+        &self,
+        computer: Id,
+    ) -> Result<SecretWrite, SecretsError> {
+        self.ensure_secrets_ready()?;
+        Ok(SecretWrite::Delete {
+            name: ssh_credential_name(computer),
+        })
+    }
+
+    /// Opens one SSH Computer's credential.
+    ///
+    /// An absent row means the Computer has no stored credential. The value is
+    /// decoded only when a connection is made and is dropped right after.
+    pub(crate) async fn ssh_credential(
+        &self,
+        computer: Id,
+    ) -> Result<Option<SshSecret>, SecretsError> {
+        self.ensure_secrets_ready()?;
+        let name = ssh_credential_name(computer);
+        let Some(sealed) = self.store.secret(&name).await? else {
+            return Ok(None);
+        };
+        let plain = self.open_named(&name, &sealed)?;
+        serde_json::from_slice(&plain)
+            .map(Some)
+            .map_err(|_| SecretsError::Corrupt)
+    }
+
+    /// Stores one sealed SSH credential for a test that has no command to append it.
+    #[cfg(test)]
+    pub(crate) async fn store_ssh_credential_for_test(
+        &self,
+        computer: Id,
+        secret: &SshSecret,
+    ) -> Result<(), SecretsError> {
+        let SecretWrite::Upsert { name, ciphertext } =
+            self.seal_ssh_credential_write(computer, secret)?
+        else {
+            return Ok(());
+        };
+        self.store.put_secret(name, ciphertext).await?;
+        Ok(())
+    }
+
     /// Seals one Vault value for storage beside the record.
     ///
     /// The entry, owner, and generation are authenticated as associated data, so
@@ -1340,6 +1427,10 @@ fn worker_name(computer: Id) -> String {
     format!("worker:{computer}")
 }
 
+fn ssh_credential_name(computer: Id) -> String {
+    format!("ssh:{computer}")
+}
+
 fn load_or_create_master_key(path: &PathBuf) -> Result<[u8; KEY_BYTES], SecretsError> {
     if path.exists() {
         let bytes = fs::read(path)?;
@@ -1420,12 +1511,13 @@ mod tests {
     use neha::record::OAuthTokenAuthMethod;
 
     use super::{
-        OAuthCredential, Secrets, SecretsError, StoredMcpCredential, open_secret_read_only_with_kek,
+        OAuthCredential, Secrets, SecretsError, SshSecret, StoredMcpCredential,
+        open_secret_read_only_with_kek,
     };
     use crate::config::DeploymentMode;
     use crate::home::Home;
     use crate::kek::{EnvKek, KekProvider, open_master_key};
-    use crate::store::Store;
+    use crate::store::{SecretWrite, Store};
 
     #[tokio::test]
     async fn a_provider_key_survives_reopening_the_database() {
@@ -1776,6 +1868,43 @@ mod tests {
         assert_eq!(first, second);
         assert!(!first.is_empty());
         assert!(!home.root().join("state/workers").exists());
+    }
+
+    #[tokio::test]
+    async fn an_ssh_credential_round_trips_without_naming_its_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let computer = Id::new();
+        let credential = SshSecret::PrivateKey {
+            private_key: "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-key-body\n\
+                          -----END OPENSSH PRIVATE KEY-----\n"
+                .to_owned(),
+            passphrase: Some("hunter2".to_owned()),
+        };
+        let debug = format!("{credential:?}");
+        assert!(!debug.contains("secret-key-body"), "{debug}");
+        assert!(!debug.contains("hunter2"), "{debug}");
+
+        let SecretWrite::Upsert { name, ciphertext } = secrets
+            .seal_ssh_credential_write(computer, &credential)
+            .unwrap()
+        else {
+            panic!("an SSH credential write is an upsert");
+        };
+        assert_eq!(name, format!("ssh:{computer}"));
+        secrets.store.put_secret(name, ciphertext).await.unwrap();
+        assert_eq!(
+            secrets.ssh_credential(computer).await.unwrap(),
+            Some(credential)
+        );
+
+        let SecretWrite::Delete { name } = secrets.delete_ssh_credential_write(computer).unwrap()
+        else {
+            panic!("an SSH credential delete is a delete");
+        };
+        secrets.store.delete_secret(name).await.unwrap();
+        assert_eq!(secrets.ssh_credential(computer).await.unwrap(), None);
     }
 
     #[tokio::test]

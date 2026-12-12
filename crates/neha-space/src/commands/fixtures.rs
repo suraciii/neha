@@ -71,31 +71,39 @@ impl TestSpace {
             })
         });
         let blobs = Blobs::open(&home, &Storage::Local).unwrap();
-        let secrets = Secrets::load(&home, store.record(), store.space_scope().to_owned())
-            .await
-            .unwrap();
+        let secrets = Arc::new(
+            Secrets::load(&home, store.record(), store.space_scope().to_owned())
+                .await
+                .unwrap(),
+        );
         let identity = Identity::open(&home).await.unwrap();
         let catalog =
             CatalogStore::open(&home, &CatalogConfig::default(), SecurityPolicy::default());
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);
         crate::metrics::install_mcp_telemetry();
+        let config = SpaceConfig::default();
+        let ssh = crate::ssh::SshPool::new(
+            Arc::clone(&secrets),
+            crate::ssh::SshEgress::of(&config.policy.security),
+        );
         let plane = Arc::new(crate::commands::plane::CommandPlane {
             store,
             state,
             runtime,
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            config: Arc::new(SpaceConfig::default()),
+            config: Arc::new(config),
             local_hosted: Some(LocalSandboxRoot::from_home(&home)),
             local_plugins: Some(crate::local::local_plugin_root(&home)),
             blobs: Arc::new(blobs),
-            secrets: Arc::new(secrets),
+            secrets,
             identity,
             links: Arc::new(if hosted_workers {
                 ComputerLinks::with_hosted_workers()
             } else {
                 ComputerLinks::new()
             }),
+            ssh,
             screens: Arc::new(crate::screens::Screens::default()),
             presence: crate::presence::Presence::default(),
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),

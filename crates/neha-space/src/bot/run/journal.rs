@@ -220,6 +220,25 @@ pub(crate) fn draining_refusal(
     worker?.draining_reason(computer)
 }
 
+/// Decides one direct SSH action again against the settings a dispatch bound.
+///
+/// A call an Allow rule ran without a card has no answer to compare its
+/// settings with. The approval policy has one authoritative implementation, so
+/// dispatch asks it again with the snapshot of the runtime that will run the
+/// action; `Ok(false)` means the decision that allowed the call no longer
+/// allows it on the machine the runtime would reach.
+pub(crate) fn bound_ssh_decision_holds(
+    state: &State,
+    log: &RunLog<'_>,
+    call: &LoopCall,
+    bound: (&neha::record::SshComputerConfig, &str),
+) -> Result<bool, LoopError> {
+    Ok(matches!(
+        approval::plan_approval_bound(state, log, call, Some(bound))?,
+        ApprovalPlan::Allow(_)
+    ))
+}
+
 /// Where one run records what it does.
 ///
 /// The log borrows the same command authority the server and the Run's pump
@@ -1790,6 +1809,12 @@ impl Recorder for RunRecorder<'_> {
                             Some(script.sha256.clone()),
                         )
                     });
+                // A card that approves a copy records both ends now: the
+                // precheck resolved the source when it planned the card, and
+                // dispatch copies from that identifier. A Computer renamed
+                // while the card waits therefore cannot move the bytes to
+                // another host.
+                let transfer_from = card.transfer_from;
                 let mut data = json!({
                     "approval": approval,
                     "run": self.log.run,
@@ -1803,7 +1828,7 @@ impl Recorder for RunRecorder<'_> {
                     "call": call.call,
                     "tool": call.tool,
                     "arguments": call.arguments,
-                    "summary": approval_summary(call, self.log.cwd.as_deref(), card.path_style),
+                    "summary": approval_summary(call, card.cwd.as_deref(), card.path_style),
                     "reason": card.reason,
                     "ambiguous": card.ambiguous,
                     "skill": skill_id,
@@ -1814,12 +1839,28 @@ impl Recorder for RunRecorder<'_> {
                     "lasting_scope_display": card.lasting_scope_display,
                     "grant_folder": card.grant_folder,
                     "read_grant_folder": card.read_grant_folder,
-                    "cwd": self.log.cwd.clone(),
+                    "cwd": card.cwd,
                     "path_style": card.path_style,
                     "cautions": cautions(&call.tool),
                     "decision": self.log.decision(),
                     "expires_at": self.log.expires_at()?,
                 });
+                if let Some(source) = transfer_from {
+                    data["transfer_from"] = json!(source);
+                }
+                // A card about an SSH Computer records the settings it was
+                // made for. Dispatch compares the digest with the target as
+                // it is then, so a change while the card waited refuses the
+                // action instead of reaching another directory or host.
+                if let Some(settings) = card.ssh_settings {
+                    data["ssh_settings"] = json!(settings);
+                }
+                // A copy's card records the source end's settings as well:
+                // dispatch reads through the source runtime it binds, so the
+                // other end must be sealed for the same moment.
+                if let Some(settings) = card.transfer_from_settings {
+                    data["transfer_from_settings"] = json!(settings);
+                }
                 add_approval_skips(&mut data, skipped, handoff);
                 let drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
                 self.log.append(drafts).await?;

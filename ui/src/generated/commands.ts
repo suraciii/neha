@@ -3349,6 +3349,44 @@ allow_personal_providers: boolean,
 user: string, };
 
 /**
+ * What an SSH probe learned about a host.
+ */
+export type SshProbeResult = { 
+/**
+ * Whether the host answered.
+ */
+reachable: boolean, 
+/**
+ * The host key fingerprint in OpenSSH form, when the host answered.
+ */
+host_key_fingerprint?: string, 
+/**
+ * The host key algorithm, such as `ssh-ed25519`.
+ */
+key_type?: string, 
+/**
+ * The sign-in methods the server offers, such as `publickey` and
+ * `password`.
+ */
+methods: Array<string>, 
+/**
+ * Whether the credential signed in.
+ */
+auth_ok: boolean, 
+/**
+ * Whether the SFTP subsystem opened.
+ */
+sftp_ok: boolean, 
+/**
+ * The default directory the SFTP session reports.
+ */
+default_cwd?: string, 
+/**
+ * Why the probe stopped, in a sentence that names no credential.
+ */
+error?: string, };
+
+/**
  * The Standing Work a removal ended.
  */
 export type StandingWorkRemoveResult = { 
@@ -3955,6 +3993,9 @@ export type CommandResultMap = {
   computer_admin_inventory: ComputerAdminInventory;
   computer_admin_stop: ComputerMachineResult;
   computer_delete: ComputerDeleteResult;
+  computer_ssh_probe: SshProbeResult;
+  computer_ssh_create: ComputerView;
+  computer_ssh_update: ComputerView;
   bot_create: BotCreateResult;
   bot_update: BotUpdateResult;
   bot_sharing: BotSharingResult;

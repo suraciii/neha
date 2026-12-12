@@ -75,6 +75,12 @@ pub(super) async fn admit(
         | CommandCall::VaultReplace { .. } => {
             bound_fingerprint(context.secrets, "vault", command_id, account.id, command)?
         }
+        // An SSH create or update carries a key or password the Record never
+        // keeps. Its fingerprint is keyed for the same reason a Vault value's
+        // is: the command table must not confirm a guessed secret offline.
+        CommandCall::ComputerSshCreate(_) | CommandCall::ComputerSshUpdate(_) => {
+            bound_fingerprint(context.secrets, "ssh", command_id, account.id, command)?
+        }
         _ => fingerprint(command)?,
     };
     // The record decides a role; the account row is what authenticates the
@@ -184,6 +190,7 @@ command_specs! {
         CommandCall::ComputerList => Spec::read(),
         CommandCall::ComputerCapabilities => Spec::read(),
         CommandCall::ComputerAdminInventory => Spec::read(),
+        CommandCall::ComputerSshProbe(_) => Spec::read(),
         CommandCall::BotList => Spec::read(),
         CommandCall::BotShow { .. } => Spec::read(),
         CommandCall::ChatList => Spec::read(),
@@ -270,6 +277,8 @@ command_specs! {
         CommandCall::ComputerStop { .. } => Spec::write(),
         CommandCall::ComputerAdminStop { .. } => Spec::write(),
         CommandCall::ComputerDelete { .. } => Spec::write(),
+        CommandCall::ComputerSshCreate(_) => Spec::write(),
+        CommandCall::ComputerSshUpdate(_) => Spec::write(),
         CommandCall::BotCreate(_) => Spec::write(),
         CommandCall::BotUpdate(_) => Spec::write(),
         CommandCall::BotSharing(_) => Spec::write(),

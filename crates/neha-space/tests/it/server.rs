@@ -45,6 +45,7 @@ mod screen_tools;
 mod screen_viewing;
 mod skills;
 mod space_management;
+mod ssh_runs;
 mod standing_work;
 mod startup;
 mod subagents;

@@ -849,6 +849,13 @@ impl SpaceServer {
         if let Some(runtime) = &worker_runtime {
             runtime.set_link_table(Arc::downgrade(&links));
         }
+        // One pool serves every SSH Computer this process reaches. The
+        // deployment's outbound policy decides which addresses it may dial.
+        let secrets = Arc::new(secrets);
+        let ssh = crate::ssh::SshPool::new(
+            Arc::clone(&secrets),
+            crate::ssh::SshEgress::of(&policy.security),
+        );
         let server = Self {
             _home_lock: home_lock,
             ownership,
@@ -868,6 +875,7 @@ impl SpaceServer {
                 fanout: Arc::clone(&fanout),
                 revocations,
                 links,
+                ssh,
                 screens: Arc::new(crate::screens::Screens::with_state(state)),
                 presence: crate::presence::Presence::with_clock(presence_clock),
                 pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
@@ -2058,20 +2066,22 @@ async fn diagnostics(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
+        // A Computer is online exactly as its view says: an SSH Computer while
+        // this process last reached it, a Local or worker-backed Hosted one
+        // while its channel is up, and a process-local Hosted one whenever the
+        // Space is.
+        let online = |computer: &crate::state::ComputerView| match computer.kind.as_str() {
+            "ssh" => matches!(
+                server.plane.ssh.status(computer.id),
+                crate::ssh::SshStatus::Connected | crate::ssh::SshStatus::Ready
+            ),
+            "local" => server.links.online(computer.id),
+            "hosted" => !server.links.hosted_workers() || server.links.online(computer.id),
+            _ => true,
+        };
         let computers = json!({
-            // A simulated Computer is online whenever the Space is; a remote
-            // one only while its channel is up, exactly as the Computer views
-            // show it.
-            "online": state.computers.values().filter(|computer| {
-                let remote = computer.kind == "local"
-                    || (computer.kind == "hosted" && server.links.hosted_workers());
-                !remote || server.links.online(computer.id)
-            }).count(),
-            "offline": state.computers.values().filter(|computer| {
-                let remote = computer.kind == "local"
-                    || (computer.kind == "hosted" && server.links.hosted_workers());
-                remote && !server.links.online(computer.id)
-            }).count(),
+            "online": state.computers.values().filter(|computer| online(computer)).count(),
+            "offline": state.computers.values().filter(|computer| !online(computer)).count(),
         });
         (
             state.users.len(),

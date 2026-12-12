@@ -713,6 +713,8 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
                 sandboxed: None,
                 granted_bots: Vec::new(),
                 home_bots: Vec::new(),
+                ssh: None,
+                ssh_status: None,
             },
         );
         let (events, _) = tokio::sync::broadcast::channel(64);
@@ -1803,6 +1805,7 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
         run: run_id,
         bot,
         computer: Id::new(),
+        transfer_from: None,
         chat,
         thread: None,
         acting: user,
@@ -1826,6 +1829,8 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
         read_grant_folder: None,
         cwd: None,
         path_style: None,
+        ssh_settings: None,
+        transfer_from_settings: None,
         cautions: Vec::new(),
         decided: None,
         expires_at: Some(due),

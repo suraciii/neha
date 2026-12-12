@@ -8,20 +8,22 @@ Owned by computer. A Computer depends on [Space](../space/product.md) to be reac
 
 1. A new Bot starts on its owner's Default Computer, unless its owner creates it on another Computer.
 2. A Local Computer runs Neha and connects out to the Space.
-3. A Bot does what its Computer can do.
-4. Where Neha cannot set up an isolated environment, a Space has no Hosted Computer.
-5. A worker-backed Hosted Computer MAY be asleep, and a Computer tool, Hosted Watcher check, Watch, or Wake wakes it.
-6. A worker-backed Hosted Computer runs only while [Billing](../billing/product.md#admission) admits its Hosted Compute.
-7. Every Bot has exactly one Home Computer. An action that names no Computer runs there, and so does every Watcher.
-8. A Computer Grant applies only in the Computer owner's own private Chat, during a Run that owner started.
-9. Revoking a Computer Grant takes effect at the next admission check; an approval that is already waiting no longer runs.
-10. An exclusive Computer is used by one Bot counted across its Home Bots and its granted Bots.
+3. An SSH Computer runs no Neha; the Space reaches it over SSH under the owner's approval rules.
+4. A Bot does what its Computer can do.
+5. Where Neha cannot set up an isolated environment, a Space has no Hosted Computer.
+6. A worker-backed Hosted Computer MAY be asleep, and a Computer tool, Hosted Watcher check, Watch, or Wake wakes it.
+7. A worker-backed Hosted Computer runs only while [Billing](../billing/product.md#admission) admits its Hosted Compute.
+8. Every Bot has exactly one Home Computer. An action that names no Computer runs there, and so does every Watcher.
+9. A Computer Grant applies only in the Computer owner's own private Chat, during a Run that owner started.
+10. Revoking a Computer Grant takes effect at the next admission check; an approval that is already waiting no longer runs.
+11. An exclusive Computer is used by one Bot counted across its Home Bots and its granted Bots.
 
 ## Kinds
 
 | Kind | Who provides it | What it has |
 | --- | --- | --- |
 | Local | The User, on a machine they control | The machine's own files, logins, and software |
+| SSH | The User, on a host they hold an account on | The account's own files, logins, and software, reached over SSH |
 | Hosted | Neha, on the deployment's infrastructure | An isolated environment Neha sets up, with files of its own, a terminal, and a browser |
 
 A User owns each Hosted Computer they create or receive. The Default Computer is the Hosted Computer every User receives by default: it needs no creation step, it is shared and cannot become exclusive, and the browser client offers no reset or sharing step for it.
@@ -57,7 +59,9 @@ A User owns the Hosted Computers they create or receive. They can create a Hoste
 | Shared | Any of the owner's Bots |
 | Exclusive | One Bot, counted across Home and granted use; another Bot MAY use it only after the owner makes it shared |
 
-The owner creates a Bot on a Computer they own, and can move a Bot between their Computers. Moving works between Hosted and Local Computers in either direction. [Bot](../bot/product.md#moving-a-bot) covers what the Bot takes with it and what stays on the old Computer.
+The owner creates a Bot on a Computer they own, and can move a Bot between their Computers. Moving works between Hosted, Local, and SSH Computers in any direction. [Bot](../bot/product.md#moving-a-bot) covers what the Bot takes with it and what stays on the old Computer.
+
+A Bot that carries granted folders or full access MUST revoke them before it moves to an SSH Computer, which serves neither.
 
 Several Bots can be assigned to one shared Computer, and share its files and logins. On a Local Computer they also share the machine's processes. The Computer Workspace is shared either way.
 
@@ -75,11 +79,11 @@ A Grant applies only while all of these hold:
 
 A Run MAY reach a granted Computer only when its Action names that Computer. A granted Computer never blocks a Message and is never woken because a Run started.
 
-A Grant names a Local Computer only in this version; granting a Hosted Computer is refused with that explanation, so no Worker is woken for a granted target. A granted Local Computer that is offline answers with a readable error before any approval card.
+A Grant names a Local Computer or an SSH Computer in this version; granting a Hosted Computer is refused with that explanation, so no Worker is woken for a granted target. A granted Local Computer that is offline answers with a readable error before any approval card.
 
-Each Computer carries its own folders, full access, Approval rules, and screen generation. A lasting Allow on the Home Computer never covers a granted Computer, and a record written before Grants existed covers the Home Computer only.
+Each Computer carries its own Approval rules, and its own folder grants, full access, and screen generation where it offers them. A lasting Allow on the Home Computer never covers a granted Computer, and a record written before Grants existed covers the Home Computer only.
 
-A Run that read from outside a granted Local Computer (an MCP result, an Action on another Computer) MUST ask once before it executes or writes there. The actions are `shell`, `write_file`, `run_skill_script`, or a file written by `transfer_file`.
+A Run that read from outside a granted Local or SSH Computer (an MCP result, an Action on another Computer) MUST ask once before it executes or writes there. The actions are `shell`, `write_file`, `run_skill_script`, or a file written by `transfer_file`.
 
 That card cannot be skipped by Minimal prompts or Auto review and never writes a lasting rule. Reads and commands on the target Computer itself do not taint the Run.
 
@@ -112,6 +116,34 @@ A Computer that is offline keeps its Bots and their memory, and its Bots work ag
 A Message starts its Model turn without waiting for the Computer assigned to it. A Computer tool that needs an offline Local Computer answers with that reason before any approval card, and a worker-backed Hosted Computer wakes on its first Computer tool, Hosted Watcher check, Watch, or Wake.
 
 A run that already started keeps the Computer it started on; [design](design.md#moving-a-bot) covers the move, and the Chat shows the offline Computer.
+
+## Adding an SSH Computer
+
+A User adds an SSH Computer for a host they hold an account on. The Computers settings offer the form as an advanced entry, and `neha computer ssh add` creates the same Computer from the CLI.
+
+The form shows the host key's SHA-256 fingerprint first, and it tests the credential only after the User confirms that fingerprint.
+
+An SSH Computer MAY be read-only. A read-only one refuses `shell`, `write_file`, `run_skill_script`, and a `transfer_file` that writes there, and tells the Bot that it is read-only.
+
+A writable SSH Computer asks before each action that executes or writes there. Always allow covers only that Bot, that Acting User, and that Computer. A Watcher on it needs an Allow rule for its command, which [Automations](../bot/product.md#triggers) states.
+
+An SSH Computer has no Screen, no folder grants, and no full access. It MAY be a Bot's Home Computer or a Computer Grant's target.
+
+The default remote directory for relative paths MUST be an absolute path, such as `/srv/app`. An empty one uses the remote login directory.
+
+A Conversation's Files do not reach an SSH Computer, and its Bot cannot send or fetch them with a `neha` command. A Bot MAY copy one file between an SSH Computer and another Computer the Run MAY use with `transfer_file`, up to 16 MiB.
+
+Where the Deployment refuses private endpoints, an SSH Computer MUST name a publicly reachable host or one the Operator allowlisted. A Deployment that delegates tenant egress to an HTTP proxy refuses SSH Computers, because an SSH connection cannot use that proxy. A private host needs a Local Computer on its network instead.
+
+Editing an SSH Computer keeps the stored credential when the new credential is blank. A change of host or port MUST confirm the new host key fingerprint. Deleting the Computer removes its credential.
+
+Saving a new SSH Computer, or moving one to another host, checks the host key before anything is recorded. A host that presents another key is refused, and no credential is sent to it.
+
+A Run that already started stops using the Computer after its owner changes its settings or credential. The Bot says so. A new Message starts again with the new settings.
+
+A User owns at most 20 SSH Computers. A create past that limit changes nothing.
+
+An SSH Computer shows Ready before its first connection and after an idle connection closes, Connected while a connection is open, and Unreachable after an attempt fails. An action on an Unreachable SSH Computer fails and names the reason.
 
 ## Worker-backed Hosted Computers
 
