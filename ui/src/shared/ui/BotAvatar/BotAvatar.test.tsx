@@ -10,6 +10,10 @@ import BotAvatar, {
   type BotState,
   botColour,
   botValue,
+  CAT_COATS_IDS,
+  CAT_EARS_IDS,
+  catCoatsForName,
+  catEarsForName,
   DICE_POSES,
   describePicture,
   diceArt,
@@ -20,7 +24,9 @@ import BotAvatar, {
   grokbotGazeForName,
   grokbotShapeForName,
   nextGrokbotLook,
+  renderCatSvg,
   resolvePicture,
+  staticCatPose,
 } from "./index";
 
 afterEach(() => {
@@ -534,6 +540,253 @@ describe("BotAvatar", () => {
       expect(callbacks.size).toBeGreaterThan(0);
       liveView.unmount();
       expect(callbacks.size).toBe(0);
+    } finally {
+      if (hiddenDesc) Object.defineProperty(document, "hidden", hiddenDesc);
+      else delete (document as { hidden?: unknown }).hidden;
+    }
+  });
+
+  it("renders all 16 Neha Cats across states with unique mask and clipPath ids", () => {
+    const earsSet = new Set<string>();
+    const coatsSet = new Set<string>();
+    for (const name of CORPUS.slice(0, 200)) {
+      earsSet.add(catEarsForName(name));
+      coatsSet.add(catCoatsForName(name));
+    }
+    expect(earsSet.size).toBe(8);
+    expect(coatsSet.size).toBe(8);
+
+    for (let idx = 0; idx < CAT_EARS_IDS.length; idx += 1) {
+      const catId = CAT_EARS_IDS[idx];
+      const host = document.createElement("div");
+      host.innerHTML = renderCatSvg("A", idx + 1, staticCatPose("waiting", idx + 1), {
+        uid: `test-a-${idx}`,
+        state: "waiting",
+      });
+      const svg = host.querySelector("svg");
+      expect(svg?.getAttribute("viewBox")).toBe("-25 -30 306 306");
+      expect(svg?.getAttribute("data-cat-series")).toBe("A");
+      expect(svg?.getAttribute("data-cat-id")).toBe(catId);
+      expect(svg?.querySelector("mask")?.getAttribute("id")).toBe(`test-a-${idx}-cut`);
+      expect(svg?.querySelector("[data-cat-paw]")).toBeTruthy();
+    }
+
+    for (let idx = 0; idx < CAT_COATS_IDS.length; idx += 1) {
+      const catId = CAT_COATS_IDS[idx];
+      const host = document.createElement("div");
+      host.innerHTML = renderCatSvg("B", idx + 1, staticCatPose("working", idx + 1), {
+        uid: `test-b-${idx}`,
+        state: "working",
+      });
+      const svg = host.querySelector("svg");
+      expect(svg?.getAttribute("viewBox")).toBe("-25 -30 306 306");
+      expect(svg?.getAttribute("data-cat-series")).toBe("B");
+      expect(svg?.getAttribute("data-cat-id")).toBe(catId);
+      expect(svg?.querySelectorAll("[data-cat-feet]")).toHaveLength(2);
+    }
+
+    // Side-by-side cats get distinct clipPath and mask IDs so they never collide.
+    const view = render(() => (
+      <>
+        <BotAvatar name="A" picture={{ engine: "cat_coats", cat: "calico" }} state="working" />
+        <BotAvatar name="B" picture={{ engine: "cat_coats", cat: "calico" }} state="working" />
+        <BotAvatar
+          name="C"
+          picture={{ engine: "cat_ears", cat: "listen", colour: "blue" }}
+          state="waiting"
+        />
+        <BotAvatar
+          name="D"
+          picture={{ engine: "cat_ears", cat: "listen", colour: "red" }}
+          state="waiting"
+        />
+      </>
+    ));
+    const clipIds = Array.from(view.container.querySelectorAll("clipPath")).map((n) =>
+      n.getAttribute("id"),
+    );
+    const maskIds = Array.from(view.container.querySelectorAll("mask")).map((n) =>
+      n.getAttribute("id"),
+    );
+    expect(clipIds).toHaveLength(2);
+    expect(clipIds[0]).not.toBe(clipIds[1]);
+    expect(maskIds).toHaveLength(2);
+    expect(maskIds[0]).not.toBe(maskIds[1]);
+  });
+
+  it("blends Neha Cats live motion across state transitions and settles hold states cleanly", () => {
+    const callbacks = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextFrameId++;
+      callbacks.set(id, cb);
+      return id;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      callbacks.delete(id);
+    });
+
+    const [state, setState] = createSignal<BotState>("working");
+    const stillView = render(() => (
+      <BotAvatar
+        name="Mochi"
+        picture={{ engine: "cat_coats", cat: "calico" }}
+        state={state()}
+        pose="still"
+      />
+    ));
+    const liveView = render(() => (
+      <BotAvatar
+        name="Mochi"
+        picture={{ engine: "cat_coats", cat: "calico" }}
+        state={state()}
+        size="xl"
+        pose="front"
+      />
+    ));
+
+    // Still surface shows working feet without registering a rAF loop.
+    expect(stillView.container.querySelectorAll("[data-cat-feet]")).toHaveLength(2);
+    expect(stillView.container.querySelector("svg")?.getAttribute("data-cat-animating")).toBeNull();
+    // Live working loops actively.
+    expect(liveView.container.querySelector("svg")?.getAttribute("data-cat-animating")).toBe(
+      "true",
+    );
+    expect(callbacks.size).toBeGreaterThan(0);
+
+    // Transitioning working -> waiting raises the paw and stops ticking after 0.92s.
+    clock = 1500;
+    flush(() => setState("waiting"));
+    expect(liveView.container.querySelector("svg")?.getAttribute("data-cat-state")).toBe("waiting");
+    clock = 2500;
+    for (const cb of [...callbacks.values()]) {
+      callbacks.clear();
+      cb(clock);
+    }
+    expect(liveView.container.querySelector("[data-cat-paw]")).toBeTruthy();
+    expect(liveView.container.querySelector("svg")?.getAttribute("data-cat-animating")).toBeNull();
+    expect(callbacks.size).toBe(0);
+
+    // Transitioning working -> idle plays one-shot done celebration and cleans up on unmount.
+    clock = 3000;
+    flush(() => setState("working"));
+    clock = 3200;
+    flush(() => setState("idle"));
+    expect(liveView.container.querySelector("svg")?.getAttribute("data-cat-state")).toBe("done");
+    expect(callbacks.size).toBeGreaterThan(0);
+    liveView.unmount();
+    expect(callbacks.size).toBe(0);
+  });
+
+  it("pauses and resumes Neha Cats across tab visibility changes, honors reduced motion, and clears idle timers", () => {
+    const callbacks = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    const clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextFrameId++;
+      callbacks.set(id, cb);
+      return id;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      callbacks.delete(id);
+    });
+
+    const hiddenDesc = Object.getOwnPropertyDescriptor(document, "hidden");
+    let hidden = true;
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => hidden,
+    });
+
+    try {
+      // Starting while the tab is hidden renders a static frame with no rAF loop.
+      const view = render(() => (
+        <BotAvatar
+          name="Mochi"
+          picture={{ engine: "cat_coats", cat: "calico" }}
+          state="working"
+          size="sm"
+          pose="front"
+        />
+      ));
+      expect(view.container.querySelector("svg")?.getAttribute("data-cat-animating")).toBeNull();
+      expect(callbacks.size).toBe(0);
+
+      // Returning to the tab automatically starts live motion.
+      hidden = false;
+      flush(() => document.dispatchEvent(new Event("visibilitychange")));
+      expect(view.container.querySelector("svg")?.getAttribute("data-cat-animating")).toBe("true");
+      expect(callbacks.size).toBeGreaterThan(0);
+
+      // Hiding the tab pauses rAF and settles to static; returning resumes again.
+      hidden = true;
+      flush(() => document.dispatchEvent(new Event("visibilitychange")));
+      expect(view.container.querySelector("svg")?.getAttribute("data-cat-animating")).toBeNull();
+      expect(callbacks.size).toBe(0);
+
+      hidden = false;
+      flush(() => document.dispatchEvent(new Event("visibilitychange")));
+      expect(view.container.querySelector("svg")?.getAttribute("data-cat-animating")).toBe("true");
+      expect(callbacks.size).toBeGreaterThan(0);
+      view.unmount();
+      expect(callbacks.size).toBe(0);
+
+      // Idle pause timer is cleared cleanly on unmount.
+      vi.useFakeTimers();
+      const idleView = render(() => (
+        <BotAvatar
+          name="Mochi"
+          picture={{ engine: "cat_ears", cat: "listen", colour: "violet" }}
+          state="idle"
+          size="xl"
+          pose="front"
+        />
+      ));
+      expect(callbacks.size).toBe(0);
+      idleView.unmount();
+      vi.advanceTimersByTime(20_000);
+      expect(callbacks.size).toBe(0);
+      vi.useRealTimers();
+
+      // Reduced motion suppresses live animation completely.
+      const prevMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: () =>
+          ({
+            matches: true,
+            media: "(prefers-reduced-motion: reduce)",
+            onchange: null,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+            addListener: vi.fn(),
+            removeListener: vi.fn(),
+            dispatchEvent: vi.fn(),
+          }) as MediaQueryList,
+      });
+      try {
+        const reducedView = render(() => (
+          <BotAvatar
+            name="Mochi"
+            picture={{ engine: "cat_coats", cat: "calico" }}
+            state="working"
+            size="xl"
+            pose="front"
+          />
+        ));
+        expect(
+          reducedView.container.querySelector("svg")?.getAttribute("data-cat-animating"),
+        ).toBeNull();
+        expect(callbacks.size).toBe(0);
+        reducedView.unmount();
+      } finally {
+        if (prevMatchMedia) Object.defineProperty(window, "matchMedia", prevMatchMedia);
+        else delete (window as { matchMedia?: unknown }).matchMedia;
+      }
     } finally {
       if (hiddenDesc) Object.defineProperty(document, "hidden", hiddenDesc);
       else delete (document as { hidden?: unknown }).hidden;

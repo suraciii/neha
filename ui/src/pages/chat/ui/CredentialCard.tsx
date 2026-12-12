@@ -140,7 +140,12 @@ export default function CredentialCard(props: CredentialCardProps) {
           wanted. In a Group every request can come from another Bot, so the
           head names the one this Card belongs to. */}
       <header class="approval__head">
-        <BotAvatar name={props.botName} picture={props.botPicture} size="sm" />
+        <BotAvatar
+          name={props.botName}
+          picture={props.botPicture}
+          state={waiting() ? "waiting" : "idle"}
+          size="sm"
+        />
         <div class="approval__head-text">
           <h2>{props.request.label}</h2>
           <p class="approval__source">

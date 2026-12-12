@@ -35,7 +35,12 @@ export default function TakeoverCard(props: TakeoverCardProps) {
   return (
     <article class="approval takeover" tabindex="-1" aria-live="polite">
       <header class="approval__head">
-        <BotAvatar name={props.botName} picture={props.botPicture} size="sm" />
+        <BotAvatar
+          name={props.botName}
+          picture={props.botPicture}
+          state={props.readOnly ? "idle" : "waiting"}
+          size="sm"
+        />
         <div class="approval__head-text">
           <h2>
             {props.botName} · {t("chat.takeover.heading")}

@@ -7,9 +7,35 @@ import {
   eraseAvatarEngine,
 } from "../engine";
 import { type BotColour, pictureColour } from "../palette";
+import { catCoatsEngine, catEarsEngine } from "./cats";
 import { diceEngine } from "./dice";
 import { grokbotEngine } from "./grokbot";
 
+export type {
+  CatCoatsPicture,
+  CatEarsPicture,
+  CatMotionState,
+  CatPose,
+  CatRenderOptions,
+  CatSeries,
+} from "./cats";
+export {
+  act as catAct,
+  botStateToCatMotion,
+  CAT_COATS_IDS,
+  CAT_DURATIONS,
+  CAT_EARS_IDS,
+  CAT_MOTION_STATES,
+  CAT_PEAKS,
+  catCoatsEngine,
+  catCoatsForName,
+  catEarsEngine,
+  catEarsForName,
+  mixPose as mixCatPose,
+  renderCatSvg,
+  reshapePath as reshapeCatPath,
+  staticCatPose,
+} from "./cats";
 export type { DiceArt, DiceArtOptions, DicePicture, DicePose } from "./dice";
 export { botValue, DICE_POSES, diceArt, diceEngine, dieValue } from "./dice";
 export type { GrokbotArt, GrokbotArtOptions, GrokbotPicture, GrokbotPoseArt } from "./grokbot";
@@ -31,6 +57,8 @@ export {
 export const ENGINE_REGISTRY = {
   dice: diceEngine,
   grokbot: grokbotEngine,
+  cat_ears: catEarsEngine,
+  cat_coats: catCoatsEngine,
 } satisfies {
   [K in BotPictureEngine]: AvatarEngine<Extract<BotPicture, { engine: K }>>;
 };
@@ -40,6 +68,8 @@ const DEFAULT_ERASED_ENGINE: AnyAvatarEngine = eraseAvatarEngine(ENGINE_REGISTRY
 export const AVATAR_ENGINES: readonly AnyAvatarEngine[] = [
   DEFAULT_ERASED_ENGINE,
   eraseAvatarEngine(ENGINE_REGISTRY.grokbot),
+  eraseAvatarEngine(ENGINE_REGISTRY.cat_ears),
+  eraseAvatarEngine(ENGINE_REGISTRY.cat_coats),
 ];
 
 const LAST_ENGINE_STORAGE_KEY = "neha.avatarEngine";

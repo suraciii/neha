@@ -154,7 +154,13 @@ export default function ActivityCard(props: ActivityCardProps) {
         {/* The picture is decorative: the row sits inside the Bot's Chat, whose
             header names the Bot, and this button's own name is the Run's
             state. The picture never carries the Bot's identity alone. */}
-        <BotAvatar name={props.botName} picture={props.botPicture} size="sm" />
+        <BotAvatar
+          name={props.botName}
+          picture={props.botPicture}
+          state={props.failed ? "blocked" : props.stopped ? "idle" : "working"}
+          pose={props.failed || props.stopped ? "still" : "front"}
+          size="sm"
+        />
         <Show when={props.showBot}>
           <span class="activity__bot">{props.botName}</span>
         </Show>

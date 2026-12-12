@@ -31,6 +31,9 @@ export interface AvatarControlsProps<P extends BotPicture = BotPicture> {
   picture: P;
   name: string;
   disabled?: boolean;
+  /** Optional interactive motion state preview driven by the editor. */
+  previewState?: BotState;
+  onPreviewState?: (state: BotState) => void;
   onChange: (next: P, meta?: AvatarChangeMeta) => void;
 }
 

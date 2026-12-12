@@ -1,10 +1,10 @@
 use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotUpdate, COMPACTION_CAPABILITY,
-    ClientFrame, CommandCall, GrokbotGaze, GrokbotShape, MCP_OAUTH_CLIENT_CAPABILITY,
-    MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MEMORY_CAPABILITY, McpAdd, McpAppCall, McpAppResource,
-    McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY,
-    PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY,
-    STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
+    CatCoatsId, CatEarsId, ClientFrame, CommandCall, GrokbotGaze, GrokbotShape,
+    MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MEMORY_CAPABILITY, McpAdd,
+    McpAppCall, McpAppResource, McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY,
+    PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol,
+    SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
     ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
     VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, event_capability,
 };
@@ -266,6 +266,39 @@ fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
         "{\"engine\":\"grokbot\",\"shape\":\"blob\",\"gaze\":\"down\",\"colour\":\"blue\"}",
     );
     assert!(bad_gaze.is_err(), "an unknown grokbot gaze is refused");
+
+    let cat_ears = BotPicture::CatEars {
+        cat: CatEarsId::Perch,
+        colour: BotPictureColour::Violet,
+    };
+    let cat_ears_json = serde_json::to_string(&cat_ears).unwrap();
+    assert_eq!(
+        cat_ears_json,
+        "{\"engine\":\"cat_ears\",\"cat\":\"perch\",\"colour\":\"violet\"}"
+    );
+    assert_eq!(
+        serde_json::from_str::<BotPicture>(&cat_ears_json).unwrap(),
+        cat_ears
+    );
+    assert!(cat_ears.validate().is_ok());
+
+    let cat_coats = BotPicture::CatCoats {
+        cat: CatCoatsId::Calico,
+    };
+    let cat_coats_json = serde_json::to_string(&cat_coats).unwrap();
+    assert_eq!(
+        cat_coats_json,
+        "{\"engine\":\"cat_coats\",\"cat\":\"calico\"}"
+    );
+    assert_eq!(
+        serde_json::from_str::<BotPicture>(&cat_coats_json).unwrap(),
+        cat_coats
+    );
+    assert!(cat_coats.validate().is_ok());
+
+    let bad_cat: Result<BotPicture, _> =
+        serde_json::from_str("{\"engine\":\"cat_coats\",\"cat\":\"sphynx\"}");
+    assert!(bad_cat.is_err(), "an unknown cat coat is refused");
 }
 
 #[test]

@@ -589,9 +589,9 @@ describe("App bots", () => {
     chooseNewBot(view);
     await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
 
-    // The create dialog offers both built-in series (defaulting to dice) and
+    // The create dialog offers all built-in series (defaulting to dice) and
     // the eleven coat colours, opening on violet with the first roll.
-    expect(formRoot().querySelectorAll("[data-avatar-series]")).toHaveLength(2);
+    expect(formRoot().querySelectorAll("[data-avatar-series]")).toHaveLength(4);
     expect(formRoot().querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
     const preview = () => formRoot().querySelector(".create-bot__preview .bav");
     expect(preview()?.getAttribute("data-avatar-engine")).toBe("dice");
@@ -666,6 +666,39 @@ describe("App bots", () => {
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Grok",
       picture: { engine: "grokbot", shape: "cloud", gaze: "left", colour: "blue" },
+    });
+  });
+
+  it("can create a Bot with the Neha Cats illustrated series and preview its motion states", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats = [];
+    const view = await openBotsList();
+    chooseNewBot(view);
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
+
+    type(view, "bot_name", "Mochi");
+    await readyToCreate(view);
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-avatar-series="cat_coats"]')),
+    );
+    // Series B illustrated cats own fixed fur palettes and render no coat swatches.
+    expect(formRoot().querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
+    flush(() => fireEvent.click(element<HTMLButtonElement>(doc(), '[data-cat-option="calico"]')));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-cat-state-option="waiting"]')),
+    );
+
+    const preview = formRoot().querySelector(".create-bot__preview .bav");
+    expect(preview?.getAttribute("data-avatar-engine")).toBe("cat_coats");
+    expect(preview?.classList.contains("bav--waiting")).toBe(true);
+    expect(preview?.querySelector("svg")?.getAttribute("data-cat-id")).toBe("calico");
+
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Mochi",
+      picture: { engine: "cat_coats", cat: "calico" },
     });
   });
 
