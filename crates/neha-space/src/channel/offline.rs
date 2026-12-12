@@ -644,10 +644,10 @@ impl OfflineSpace {
                 let mut tx = ScopedPgTx::begin_read(pool, *space)
                     .await
                     .map_err(|error| SecretsError::Store(error.to_string()))?;
-                let sealed_master = crate::store::aux::master_key(&mut tx.exec(), &scope)
+                let sealed_master = crate::store::auxiliary::master_key(&mut tx.exec(), &scope)
                     .await
                     .map_err(|error| SecretsError::Store(error.to_string()))?;
-                let sealed_secret = crate::store::aux::secret(&mut tx.exec(), name)
+                let sealed_secret = crate::store::auxiliary::secret(&mut tx.exec(), name)
                     .await
                     .map_err(|error| SecretsError::Store(error.to_string()))?;
                 tx.commit()
@@ -692,7 +692,7 @@ impl OfflineSpace {
                 let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
                     .await
                     .map_err(|error| SecretsError::Store(error.to_string()))?;
-                crate::store::aux::delete_secret(&mut tx.exec(), name)
+                crate::store::auxiliary::delete_secret(&mut tx.exec(), name)
                     .await
                     .map_err(|error| SecretsError::Store(error.to_string()))?;
                 tx.commit()
