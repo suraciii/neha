@@ -2319,6 +2319,8 @@ async fn a_board_task_reports_one_completion_across_its_claim_and_delivery_runs(
     let mut delivery_view = state.runs[&claim].clone();
     delivery_view.id = delivery;
     delivery_view.origin = neha::record::RunOrigin::SubagentDelivery;
+    // A Board Task delivery continues the claim's binding Run.
+    delivery_view.subagent_parent = Some(claim);
     state.runs.insert(delivery, delivery_view);
     let (_directory, push) = push().await;
     let claim_end = event(
@@ -2471,6 +2473,8 @@ async fn a_legacy_group_tasks_claim_and_delivery_runs_report_one_completion() {
     let mut delivery_view = state.runs[&claim].clone();
     delivery_view.id = delivery;
     delivery_view.origin = neha::record::RunOrigin::SubagentDelivery;
+    // A Board Task delivery continues the claim's binding Run.
+    delivery_view.subagent_parent = Some(claim);
     state.runs.insert(delivery, delivery_view);
     let (_directory, push) = push().await;
     let claim_end = event(
@@ -2500,6 +2504,37 @@ async fn a_legacy_group_tasks_claim_and_delivery_runs_report_one_completion() {
     );
     assert_eq!(notices[0].account, owner);
     assert_eq!(notices[0].kind, "finished");
+}
+
+#[tokio::test]
+async fn a_task_root_keeps_the_group_notice_for_ordinary_runs_and_deliveries() {
+    let (_directory, push) = push().await;
+    for (origin, parent) in [
+        (neha::record::RunOrigin::User, None),
+        (neha::record::RunOrigin::SubagentDelivery, None),
+    ] {
+        let (mut state, owner, _bot, group, base, _root, _task) = group_task_state();
+        let run = Id::new();
+        let mut view = state.runs[&base].clone();
+        view.id = run;
+        view.origin = origin;
+        // An ordinary Group delivery continues no Board Task claim.
+        view.subagent_parent = parent;
+        state.runs.insert(run, view);
+        let finished = event(
+            EventKind::RunFinished,
+            owner,
+            serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+        );
+        let notices = push.notices(&finished, &state);
+        assert_eq!(
+            notices.len(),
+            1,
+            "an ordinary {origin:?} Run on a Task Root keeps the Group notice"
+        );
+        assert_eq!(notices[0].account, owner);
+        assert_eq!(notices[0].scope, NotificationScope::Group { group });
+    }
 }
 
 #[tokio::test]

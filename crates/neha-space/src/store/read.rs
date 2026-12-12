@@ -987,6 +987,11 @@ pub(crate) struct PushRun {
     pub(crate) origin: RunOrigin,
     pub(crate) quiet: bool,
     pub(crate) subagent: Option<Id>,
+    /// The Run a delivery continues, when this Run is a Subagent delivery.
+    ///
+    /// Only a Board Task delivery names its binding claim Run; an ordinary
+    /// Group or Chat delivery carries none.
+    pub(crate) subagent_parent: Option<Id>,
     pub(crate) reply: Option<Id>,
 }
 
@@ -2440,6 +2445,7 @@ impl PushRun {
             origin: scalar(origin)?,
             quiet: boolean(row.get_int("quiet")?)?,
             subagent: optional_id(row.get_opt_str("subagent")?)?,
+            subagent_parent: optional_id(row.get_opt_str("subagent_parent")?)?,
             reply: optional_id(row.get_opt_str("reply_id")?)?,
         })
     }

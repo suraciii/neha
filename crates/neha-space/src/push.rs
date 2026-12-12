@@ -1312,6 +1312,7 @@ fn projections_from_state(state: &State) -> PushNotifications {
                 origin: run.origin,
                 quiet: run.quiet,
                 subagent: run.subagent,
+                subagent_parent: run.subagent_parent,
                 reply: run.reply,
             },
         );
@@ -1354,20 +1355,19 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
         RunStatus::Failed => "failed",
         _ => return None,
     };
-    // A Task's claim and delivery Runs end here too, but a Task's owner is
-    // notified from its own terminal transition. The Task Root is the source
-    // both kinds use, whichever container holds the Task: a legacy Group Task
-    // Root can address its Bot, and a claim Run may finish before, or instead
-    // of, settling the Task.
+    // A Task's claim and its bound delivery Runs end here too, but a Task's
+    // owner is notified from its own terminal transition. The Task Root is the
+    // source both kinds use, whichever container holds the Task: a legacy
+    // Group Task Root can address its Bot, and a claim Run may finish before,
+    // or instead of, settling the Task. An ordinary Group delivery names no
+    // binding parent and keeps the Group notice rule.
     let task_run = state
         .tasks
         .values()
         .any(|task| task.group == run.chat && task.root_message == source.id);
     if task_run
-        && matches!(
-            run.origin,
-            RunOrigin::BoardTask | RunOrigin::SubagentDelivery
-        )
+        && (run.origin == RunOrigin::BoardTask
+            || (run.origin == RunOrigin::SubagentDelivery && run.subagent_parent.is_some()))
     {
         return None;
     }
