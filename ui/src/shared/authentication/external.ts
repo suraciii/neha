@@ -3,6 +3,7 @@
 // provider, and its `callback` route returns to a page that reads the failure
 // or the link it made below from its own address. These helpers keep every
 // sign-in surface building that URL and explaining that answer the same way.
+import { api, type ExternalSignInRequest } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 
 /** The query values a provider sign-in must carry through the redirect. */
@@ -15,25 +16,45 @@ export interface ExternalStartOptions {
   spaceInvite?: string;
 }
 
-/** The start route on this Deployment, with only the values that were given. */
+/**
+ * The start route on this Deployment, carrying only a return path.
+ *
+ * An invitation token is a secret and never enters this URL: a sign-in that
+ * redeems one asks the route for the provider's address in a request body
+ * instead (see `externalSignInUrl`).
+ */
 export function externalStartUrl(providerId: string, options: ExternalStartOptions = {}): string {
-  const query: string[] = [];
-  if (options.returnTo) query.push(`return_to=${encodeURIComponent(options.returnTo)}`);
-  if (options.invite) query.push(`invite=${encodeURIComponent(options.invite)}`);
-  if (options.spaceInvite) query.push(`space_invite=${encodeURIComponent(options.spaceInvite)}`);
-  const suffix = query.length === 0 ? "" : `?${query.join("&")}`;
-  return `${window.location.origin}/api/host/oauth/${encodeURIComponent(providerId)}/start${suffix}`;
+  const query = options.returnTo ? `?return_to=${encodeURIComponent(options.returnTo)}` : "";
+  return `${window.location.origin}/api/host/oauth/${encodeURIComponent(providerId)}/start${query}`;
+}
+
+/**
+ * The address to hand the browser to start a provider sign-in.
+ *
+ * An invitation token must never reach a URL query, where reverse proxies,
+ * gateways, and browser history would record it. A sign-in that redeems one
+ * therefore asks the Control Plane for the provider's address in a POST body
+ * and hands the browser to the answer. A sign-in without an invitation keeps
+ * the older GET route, which redirects the browser itself.
+ */
+export async function externalSignInUrl(
+  providerId: string,
+  options: ExternalStartOptions = {},
+): Promise<string> {
+  if (!options.invite && !options.spaceInvite) {
+    return externalStartUrl(providerId, { returnTo: options.returnTo });
+  }
+  const request: ExternalSignInRequest = { providerId };
+  if (options.returnTo) request.returnTo = options.returnTo;
+  if (options.invite) request.invite = options.invite;
+  if (options.spaceInvite) request.spaceInvite = options.spaceInvite;
+  const answer = await api.startExternalSignIn(request);
+  return answer.url;
 }
 
 /** The failure code the callback returned, when this page is its landing page. */
 export function oauthErrorCode(): string | null {
   const value = new URLSearchParams(window.location.search).get("oauth_error")?.trim();
-  return value === undefined || value === "" ? null : value;
-}
-
-/** The provider the callback linked, when this page is its landing page. */
-export function oauthLinkedProvider(): string | null {
-  const value = new URLSearchParams(window.location.search).get("oauth_linked")?.trim();
   return value === undefined || value === "" ? null : value;
 }
 
@@ -79,11 +100,6 @@ function clearOAuthParam(name: string): void {
 /** Drops the consumed `oauth_error` so a reload does not explain it again. */
 export function clearOAuthError(): void {
   clearOAuthParam("oauth_error");
-}
-
-/** Drops the consumed `oauth_linked` so a reload does not announce it again. */
-export function clearOAuthLinked(): void {
-  clearOAuthParam("oauth_linked");
 }
 
 /** Drops the consumed `oauth_pending` so a reload does not finish it again. */

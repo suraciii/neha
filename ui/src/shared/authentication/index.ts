@@ -5,13 +5,12 @@ export { createResendCooldown, type ResendCooldown } from "./cooldown";
 export { default as ExternalProviders } from "./ExternalProviders";
 export {
   clearOAuthError,
-  clearOAuthLinked,
   clearOAuthPending,
   type ExternalStartOptions,
+  externalSignInUrl,
   externalStartUrl,
   oauthErrorCode,
   oauthErrorText,
-  oauthLinkedProvider,
   oauthPendingLink,
 } from "./external";
 export { default as LoginView } from "./LoginView";

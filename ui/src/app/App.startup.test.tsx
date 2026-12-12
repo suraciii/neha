@@ -143,8 +143,51 @@ describe("App startup", () => {
     );
 
     // The provider round trip lands on the approval page, not the workspace.
-    expect(assign).toHaveBeenCalledWith(
-      `${window.location.origin}/api/host/oauth/google/start?return_to=%2Fdevice%3Fcode%3DABCD-2345`,
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(
+        `${window.location.origin}/api/host/oauth/google/start?return_to=%2Fdevice%3Fcode%3DABCD-2345`,
+      ),
+    );
+  });
+
+  it("keeps a failed external sign-in and its return target on the address bar", async () => {
+    // The callback answers a failed sign-in on `/login`, naming the reason and
+    // where the visitor was going. A signed-out visitor must see both, and the
+    // retry must still carry the return target.
+    history.replaceState(
+      {},
+      "",
+      "/login?oauth_error=cancelled&return_to=%2Fdevice%3Fcode%3DABCD-EFGH",
+    );
+    vi.mocked(api.deploymentConfig).mockResolvedValue({
+      ...config,
+      external_providers: [{ id: "google", kind: "google", display_name: "Google" }],
+    });
+    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = render(() => <App />);
+
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toContain(
+        "Sign-in was cancelled before it finished",
+      ),
+    );
+    expect(location.pathname).toBe("/login");
+    expect(new URLSearchParams(location.search).get("return_to")).toBe("/device?code=ABCD-EFGH");
+
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Continue with Google" })).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ),
+    );
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(
+        `${window.location.origin}/api/host/oauth/google/start?return_to=%2Fdevice%3Fcode%3DABCD-EFGH`,
+      ),
     );
   });
 

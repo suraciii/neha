@@ -862,7 +862,9 @@ export default function AccountSection(props: {
           </div>
         </Show>
 
-        <Show when={manageInline()}>
+        {/* A Deployment that turned password sign-in off has no password to
+            change here; it admits people another way. */}
+        <Show when={manageInline() && props.deployment?.password_login !== false}>
           <form
             class="panel__form settings-account__block"
             onSubmit={(event) => {
@@ -940,9 +942,10 @@ export default function AccountSection(props: {
           </form>
         </Show>
 
-        {/* The providers this Deployment configured, each linked or offered.
-            A Deployment with none shows nothing about external sign-in. */}
-        <Show when={(props.deployment?.external_providers?.length ?? 0) > 0}>
+        {/* External sign-in is managed on the entry that owns this Account. A
+            Deployment that stopped configuring providers still lists links
+            that outlived them, so the User can clean them up. */}
+        <Show when={manageInline()}>
           <ExternalIdentities
             providers={props.deployment?.external_providers ?? []}
             passwordLogin={props.deployment?.password_login !== false}

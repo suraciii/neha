@@ -72,6 +72,7 @@ import {
   fragmentToken,
   LoginView,
   normalizeDeviceCode,
+  oauthErrorCode,
   ResetView,
   returnToFromLocation,
   SetupView,
@@ -354,12 +355,12 @@ export default function App() {
 
   // The callback values a Provider link can return with. A `/account` path that
   // carries one of them asks for the Account pane, not for the workspace.
+  const atAccountRoute = () => location.pathname.replace(/\/+$/, "") === "/account";
+
   function accountCallbackQuery(): string {
-    if (location.pathname.replace(/\/+$/, "") !== "/account") return "";
+    if (!atAccountRoute()) return "";
     const params = new URLSearchParams(location.search);
-    const answered = ["oauth_pending", "oauth_error", "oauth_linked"].some((name) =>
-      params.has(name),
-    );
+    const answered = ["oauth_pending", "oauth_error"].some((name) => params.has(name));
     return answered ? location.search : "";
   }
 
@@ -791,9 +792,7 @@ export default function App() {
       setHostFallback(false);
       if (
         config.ux_mode === "single" &&
-        (location.pathname === "/your-spaces" ||
-          location.pathname === "/admin" ||
-          location.pathname === "/account")
+        (location.pathname === "/your-spaces" || location.pathname === "/admin" || atAccountRoute())
       ) {
         // A link's callback returns to the Account page with the value that
         // finishes it. The SingleOrigin entry renders Account security in
@@ -813,7 +812,15 @@ export default function App() {
         setAuthMode("login");
       }
       const returnTo = returnToFromLocation();
-      if (returnTo !== "" && location.pathname === "/login") {
+      // A failed Provider sign-in answers on `/login` with the reason and where
+      // the visitor was going. Rewriting the address would swallow both, so
+      // only a signed-in visitor, or a page with no failure to explain, leaves
+      // `/login` for the value it carries.
+      if (
+        returnTo !== "" &&
+        location.pathname === "/login" &&
+        (config.account !== null || oauthErrorCode() === null)
+      ) {
         history.replaceState(null, "", returnTo);
         syncEntryRoute();
         const returnedPath = new URL(location.href).pathname;

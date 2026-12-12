@@ -531,3 +531,76 @@ describe("the Deployment root", () => {
     );
   });
 });
+
+describe("HostApp external sign-in return targets", () => {
+  const providerUrl = "https://accounts.google.test/o/oauth2/auth?state=abc";
+  const signedOutConfig: DeploymentConfig = {
+    ...config,
+    account: null,
+    external_providers: [{ id: "google", kind: "google", display_name: "Google" }],
+  };
+
+  it("keeps the Space entry as the return target of a provider sign-in", async () => {
+    history.replaceState({}, "", "/login?space=space-1");
+    const assign = mockLocationAssign();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer(signedOutConfig);
+      throw new Error(`unexpected request ${path}`);
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Continue with Google" })).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ),
+    );
+
+    // The callback comes back to this entry so the Space can be entered, not
+    // to Your Spaces where the Space the visitor opened would be forgotten.
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(
+        `${window.location.origin}/api/host/oauth/google/start?return_to=%2Flogin%3Fspace%3Dspace-1`,
+      ),
+    );
+  });
+
+  it("keeps an Account invitation when the invitation lands on sign-in", async () => {
+    history.replaceState({}, "", "/invite#account-secret");
+    const assign = mockLocationAssign();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer(signedOutConfig);
+      if (path === "/api/host/oauth/google/start") return answer({ url: providerUrl });
+      throw new Error(`unexpected request ${path}`);
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Already have an account? Sign in" })).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Already have an account? Sign in" })),
+    );
+    await waitFor(() =>
+      expect(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ),
+    );
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(providerUrl));
+    const start = fetchSpy.mock.calls.find(
+      ([path]) => String(path) === "/api/host/oauth/google/start",
+    );
+    expect(start?.[1]?.method).toBe("POST");
+    expect(start?.[1]?.body).toBe(JSON.stringify({ invite: "account-secret" }));
+  });
+});

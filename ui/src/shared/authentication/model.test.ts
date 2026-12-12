@@ -26,6 +26,13 @@ describe("entry failures", () => {
       "Use a display name of 1 to 64 characters.",
     );
   });
+
+  it("names a Deployment that turned password sign-in off", () => {
+    const refused = new ApiError(403, "password_login_disabled", "password sign-in is off");
+    expect(entryError(refused, "login", true)).toBe(
+      "This Deployment signs people in with an identity provider, so password sign-in is turned off.",
+    );
+  });
 });
 
 describe("device codes", () => {

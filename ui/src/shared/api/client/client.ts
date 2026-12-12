@@ -94,6 +94,18 @@ export type EmailOtpResult = (HostAccount & { created?: boolean; url?: string })
 
 export type OpenRegisterResult = HostAccount & { url?: string };
 
+/**
+ * What starts a provider sign-in. An invitation token is a secret, so a
+ * sign-in that redeems one asks for the provider's address in a POST body
+ * instead of putting the token in the start route's URL.
+ */
+export interface ExternalSignInRequest {
+  providerId: string;
+  returnTo?: string;
+  invite?: string;
+  spaceInvite?: string;
+}
+
 /** Builds the Space-page deployment context from `/api/space/bootstrap`. */
 export function deploymentFromSpaceBootstrap(
   bootstrap: SpaceBootstrap,
@@ -324,6 +336,18 @@ export const api = {
   // a browser navigation: the answer names the provider URL to hand the
   // browser to.
   identities: () => apiRequest<IdentitiesResponse>("/api/host/identities"),
+  // Starts a provider sign-in whose invitation must stay out of every URL.
+  // The answer names the provider's address; handing the browser to it is the
+  // caller's part, exactly as for a link.
+  startExternalSignIn: (request: ExternalSignInRequest) =>
+    apiRequest<UrlResponse>(`/api/host/oauth/${encodeURIComponent(request.providerId)}/start`, {
+      method: "POST",
+      body: JSON.stringify({
+        ...(request.returnTo === undefined ? {} : { return_to: request.returnTo }),
+        ...(request.invite === undefined ? {} : { invite: request.invite }),
+        ...(request.spaceInvite === undefined ? {} : { space_invite: request.spaceInvite }),
+      }),
+    }),
   linkIdentity: (providerId: string) =>
     apiRequest<UrlResponse>(`/api/host/oauth/${encodeURIComponent(providerId)}/link`, {
       method: "POST",

@@ -161,7 +161,8 @@ The Deployment's `[auth]` table in `host/config.toml` or the Cluster root `confi
 
 | Route | Contract |
 | --- | --- |
-| `GET /api/host/oauth/{provider}/start` | Redirects to the provider with a one-time `state`, PKCE `S256`, an OIDC `nonce`, and a browser-binding cookie |
+| `GET /api/host/oauth/{provider}/start` | Redirects to the provider with a one-time `state`, PKCE `S256`, an OIDC `nonce`, and a browser-binding cookie. It accepts only `return_to`, never an invitation token |
+| `POST /api/host/oauth/{provider}/start` | Starts the same ceremony from a JSON body carrying `return_to`, `invite`, or `space_invite`, and answers the provider address with the binding cookie |
 | `GET /api/host/oauth/{provider}/callback` | Consumes the `state` once, checks the binding cookie, exchanges the code, reads the identity, and admits or links one Account |
 | `GET /api/host/identities` | Lists the calling Account's links with the configured provider's identifier, kind, display name, recorded email, and creation time, oldest first |
 | `POST /api/host/oauth/{provider}/link` | Starts the same ceremony bound to the calling Account and Session and answers the provider address to follow |
@@ -174,9 +175,31 @@ Only the browser that started the link can redeem that token, on the same origin
 
 The confirmation links the pair and answers `409 identity_taken` rather than moving one another Account holds.
 
+An invitation token is a secret, so it MUST NOT travel in a URL query or a path. A page that holds one sends it in the `POST` start body and keeps it in the URL fragment.
+
+A refused or cancelled ceremony MUST land back on the page it started from as `?oauth_error=<reason>#<token>`, so the User sees the reason and retries without losing it. Only a callback whose browser binding held MAY return the token; a callback that fails that check lands on the same page without it.
+
+Every write that changes sign-in state MUST come from the Deployment's own origin, so starting a link, confirming one, and removing one enforce that like the other writes. A request without an `Origin` header is a non-browser client and follows the same rule as the rest of the API.
+
 A way in counts only when the Deployment would actually offer it. Removing a link therefore judges a stored password by whether password sign-in is on, and keeps only links whose provider is still configured. Every count that decides the guard is read in the same transaction as the delete, so two removals cannot both count a third way in.
 
+Outbound sign-in traffic MUST use the Deployment's own outbound policy. A configured `NEHA_OUTBOUND_PROXY` carries every discovery, token, key-set, and UserInfo request, and the environment's own proxy variables MUST NOT bypass it.
+
+When the policy does not admit private endpoints, every endpoint the provider publishes MUST be `https`, and a loopback literal MUST be refused even over TLS. Only a policy that admits private endpoints MAY reach a plaintext or loopback address.
+
 An external access token and an `id_token` are read only in the callback. They MUST NOT be stored or logged, and MUST NOT enter the Vault; a Bot reaches an external tool through [MCP OAuth](../plugin/design.md#oauth) instead.
+
+### Microsoft Entra ID
+
+A `microsoft` provider names a `tenant`: `common`, `organizations`, `consumers`, or one tenant GUID. The value is stored lower case, and a tenant domain name is refused because Entra ID signs its issuers with the GUID.
+
+The signed `iss` and `tid` MUST agree: `common` and `organizations` accept any tenant GUID in both but never the literal `common`; `organizations` refuses the consumer tenant; `consumers` accepts only the consumer tenant; a tenant GUID accepts only itself. A discovery document MAY publish the `{tenantid}` template in place of the sentinel, and that substitution belongs to discovery alone.
+
+Entra ID does not always report whether it verified an address, so its `id_token` is judged by three signals. They are the `email_verified` claim, the consumer tenant (a personal account, whose address Microsoft verified), and the `xms_edov` claim that an optional declaration publishes once a tenant proves it owns the address domain.
+
+Anything else stays unverified, so a multi-tenant deployment never trusts an address an arbitrary tenant merely asserted.
+
+An Operator who runs one tenant and has not configured the optional claim MAY set `trust_unverified_email = true`. The configuration accepts that only for a single tenant GUID.
 
 The one-time `state`, PKCE verifier, `nonce`, and browser binding are transient authentication state. [Cluster deployments](#cluster-deployments) states their authority.
 

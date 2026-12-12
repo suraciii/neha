@@ -89,6 +89,7 @@ export function messageFor(reason: unknown): string {
     if (reason.code === "rate_limited") return t("error.rate");
     if (reason.code === "quota") return t("error.quota");
     if (reason.code === "invalid_argument") return t("error.invalid");
+    if (reason.code === "password_login_disabled") return t("error.passwordLoginDisabled");
     return t("error.generic");
   }
   if (reason instanceof TypeError) return t("error.unreachable");

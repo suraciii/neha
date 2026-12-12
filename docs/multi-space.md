@@ -486,12 +486,22 @@ a plain HTTP issuer.
 | Another OIDC provider | The URL that serves `/.well-known/openid-configuration` |
 
 Microsoft Entra ID uses the `microsoft` kind, so it names a `tenant` instead of
-an `issuer`: `common`, `organizations`, or the tenant UUID. Use the tenant UUID
-to accept one tenant only.
+an `issuer`: `common`, `organizations`, `consumers`, or the tenant UUID. Use the
+tenant UUID to accept one tenant only. Entra ID signs its issuers with that
+GUID, so the tenant's domain name is not accepted.
+
+Entra ID reports a verified address through `email_verified`, through the
+consumer tenant of a personal Microsoft account, or through the `xms_edov`
+claim. That claim is an optional token declaration: add `xms_edov` in the App
+Registration's token configuration to accept organization accounts without
+trusting an unverified address. Personal Microsoft accounts work without it.
 
 An identity provider that never reports whether it verified an address is
 refused by default. Set `trust_unverified_email = true` only for an internal
-OIDC provider whose accounts are known to have verified addresses.
+OIDC provider whose accounts are known to have verified addresses. A
+`microsoft` provider accepts that setting only with one tenant UUID; on
+`common`, `organizations`, or `consumers` the deployment refuses to start,
+because any tenant could then assert another's address.
 
 ### Admission through a provider
 
@@ -527,6 +537,10 @@ Keep an offline recovery path. Stop the deployment and run
 `neha deployment reset-password --account <username-or-email>` when an Operator
 loses access to the provider; [Users](users.md#sessions-and-passwords) covers
 the command and the PostgreSQL variant.
+
+That new password signs in only while password sign-in is on. After resetting
+it, set `password_login = true`, start the deployment, sign in, repair the
+Account's sign-in methods, and turn password sign-in off again.
 
 ## Account invitations
 

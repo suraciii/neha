@@ -43,7 +43,7 @@ pub(crate) fn router(hosting: Arc<ControlPlane>) -> Router {
         .route("/api/host/register", post(register_open))
         .route(
             "/api/host/oauth/{provider}/start",
-            get(start_external_sign_in),
+            get(start_external_sign_in).post(start_external_sign_in_json),
         )
         .route(
             "/api/host/oauth/{provider}/callback",
@@ -1139,10 +1139,6 @@ fn require_password_login(hosting: &ControlPlane) -> Result<(), HostApiError> {
 struct ExternalStartQuery {
     #[serde(default)]
     return_to: Option<String>,
-    #[serde(default)]
-    invite: Option<String>,
-    #[serde(default)]
-    space_invite: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1185,14 +1181,61 @@ async fn start_external_sign_in(
             &origin,
             ExternalStart {
                 return_to: query.return_to,
-                invite: query.invite,
-                space_invite: query.space_invite,
+                // A GET is the browser's own navigation, and its query reaches
+                // every access log on the way. Invitations travel in a body.
+                invite: None,
+                space_invite: None,
                 link_account: None,
                 link_session: None,
             },
         )
         .await?;
     Ok(redirect_step(step))
+}
+
+/// The body one page sends to start a sign-in that carries an invitation.
+#[derive(Deserialize)]
+struct ExternalStartRequest {
+    #[serde(default)]
+    return_to: Option<String>,
+    #[serde(default)]
+    invite: Option<String>,
+    #[serde(default)]
+    space_invite: Option<String>,
+}
+
+/// Starts one external sign-in from a request body and answers its address.
+///
+/// An invitation token is a way in, so it never rides in a URL that a reverse
+/// proxy, Gateway, or browser history records: the page hands it to this route
+/// and follows the provider address it answers. The binding cookie is set here
+/// exactly as the redirecting GET does, so the callback still matches the
+/// browser that started the trip.
+async fn start_external_sign_in_json(
+    State(hosting): State<Arc<ControlPlane>>,
+    AxumPath(provider): AxumPath<String>,
+    headers: HeaderMap,
+    Json(request): Json<ExternalStartRequest>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let origin = external_origin(&hosting, &headers);
+    let step = hosting
+        .external_start(
+            &provider,
+            &headers,
+            &origin,
+            ExternalStart {
+                return_to: request.return_to,
+                invite: request.invite,
+                space_invite: request.space_invite,
+                link_account: None,
+                link_session: None,
+            },
+        )
+        .await?;
+    let mut response = Json(UrlResponse { url: step.location }).into_response();
+    set_step_cookies(response.headers_mut(), step.cookies);
+    Ok(response)
 }
 
 /// Finishes one external sign-in the provider answered.
@@ -1296,6 +1339,7 @@ async fn start_identity_link(
     AxumPath(provider): AxumPath<String>,
     headers: HeaderMap,
 ) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
     let origin = external_origin(&hosting, &headers);
     let step = hosting
         .external_start(
@@ -1340,7 +1384,9 @@ async fn remove_linked_identity(
     State(hosting): State<Arc<ControlPlane>>,
     HostAuthed { account, .. }: HostAuthed,
     AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
 ) -> Result<StatusCode, HostApiError> {
+    require_origin(&headers, &hosting)?;
     let identity: Id = id
         .parse()
         .map_err(|_| HostApiError::invalid("enter a linked account identifier"))?;

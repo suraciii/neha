@@ -971,7 +971,9 @@ impl DeploymentRuntime {
             0
         };
         let auth = neha_space::config::AuthConfig::default();
-        let external_sign_in = crate::oauth::ExternalSignIn::new(&auth, policy.security.clone());
+        // The test runtime configures no provider, so there is nothing to build.
+        let external_sign_in = crate::oauth::ExternalSignIn::new(&auth, policy.security.clone())
+            .expect("an empty provider list builds no client");
         let key = [7; 32];
         store.set_subject_key(key);
         let hosting = Arc::new(Self {
@@ -1319,6 +1321,7 @@ impl DeploymentRuntime {
             None
         } else {
             crate::oauth::ExternalSignIn::new(&auth, policy.security.clone())
+                .map_err(HostingError::Message)?
         };
         config.storage = storage.clone();
         config.worker_config = workers.supervisor().cloned();
@@ -1666,7 +1669,8 @@ impl DeploymentRuntime {
             },
         )?);
         let auth = neha_space::config::AuthConfig::default();
-        let external_sign_in = crate::oauth::ExternalSignIn::new(&auth, policy.security.clone());
+        let external_sign_in = crate::oauth::ExternalSignIn::new(&auth, policy.security.clone())
+            .map_err(HostingError::Message)?;
         let auth_state = auth_state::postgres(pool.clone());
         let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
         let external_passkeys = config.external_origin.as_deref().and_then(|origin| {

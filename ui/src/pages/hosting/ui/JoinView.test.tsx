@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import JoinView, { type JoinViewProps } from "./JoinView";
@@ -10,9 +11,6 @@ function joinProps(): JoinViewProps {
   const [email, setEmail] = createSignal("member@example.test");
   return {
     inviteToken: "invitation-token",
-    inviteLogin: false,
-    login: () => {},
-    setEmail,
     account: null,
     config: { email_delivery: true },
     busy: false,
@@ -108,7 +106,10 @@ describe("JoinView external sign-in", () => {
     external_providers: [{ id: "google", kind: "google", display_name: "Google" }],
   };
 
-  it("carries the Account invitation into the provider start", () => {
+  const providerUrl = "https://accounts.google.test/o/oauth2/auth?state=abc";
+
+  it("carries the Account invitation into the provider start", async () => {
+    const start = vi.spyOn(api, "startExternalSignIn").mockResolvedValue({ url: providerUrl });
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
     const props = joinProps();
     // The Host App mounts JoinView only in its create-account mode; the login
@@ -122,9 +123,38 @@ describe("JoinView external sign-in", () => {
       ),
     );
 
-    expect(assign).toHaveBeenCalledWith(
-      `${window.location.origin}/api/host/oauth/google/start?invite=invitation-token`,
+    await vi.waitFor(() =>
+      expect(start).toHaveBeenCalledWith({
+        providerId: "google",
+        invite: "invitation-token",
+      }),
     );
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(providerUrl));
+  });
+
+  it("keeps the invitation on a refused return so the sign-in can be retried", async () => {
+    history.replaceState(null, "", "/invite?oauth_error=cancelled#invitation-token");
+    const start = vi.spyOn(api, "startExternalSignIn").mockResolvedValue({ url: providerUrl });
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const props = joinProps();
+    const view = render(() => <JoinView {...props} config={withProviders} />);
+
+    // The failure is explained in place, and the token still reaches the retry.
+    expect(view.getByRole("alert").textContent).toContain(
+      "Sign-in was cancelled before it finished",
+    );
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(start).toHaveBeenCalledWith({
+        providerId: "google",
+        invite: "invitation-token",
+      }),
+    );
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(providerUrl));
   });
 
   it("explains a failure when the callback returns without the invitation token", () => {
@@ -136,7 +166,8 @@ describe("JoinView external sign-in", () => {
     expect(window.location.search).toBe("");
   });
 
-  it("offers only external sign-in when password sign-in is off", () => {
+  it("offers only external sign-in when password sign-in is off", async () => {
+    const start = vi.spyOn(api, "startExternalSignIn").mockResolvedValue({ url: providerUrl });
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
     const props = joinProps();
     const config = { ...withProviders, password_login: false };
@@ -155,9 +186,13 @@ describe("JoinView external sign-in", () => {
         view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
       ),
     );
-    expect(assign).toHaveBeenCalledWith(
-      `${window.location.origin}/api/host/oauth/google/start?invite=invitation-token`,
+    await vi.waitFor(() =>
+      expect(start).toHaveBeenCalledWith({
+        providerId: "google",
+        invite: "invitation-token",
+      }),
     );
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(providerUrl));
     cleanup();
 
     // An Account that is already signed in still accepts the invitation; the

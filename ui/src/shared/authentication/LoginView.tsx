@@ -21,7 +21,13 @@ export interface LoginViewProps {
   config: DeploymentConfig | null;
   returnTo?: string;
   deviceCode?: string | null;
+  /** The Space invitation this sign-in accepts once the Account exists. */
   invitationToken?: string;
+  /**
+   * The Account invitation this sign-in redeems. It is kept apart from
+   * `invitationToken` (a Space invitation) because the two finish differently.
+   */
+  accountInvitationToken?: string;
   clearFragmentOnSubmit?: boolean;
   onAuthed?: (account: HostAccount) => void | Promise<void>;
 }
@@ -36,10 +42,12 @@ export default function LoginView(props: LoginViewProps) {
   const openRegistration = () =>
     passwordLogin() && props.config?.registration_mode === "open" && !props.invitationToken;
   const emailOtpEnabled = () => props.config?.email_otp_enabled === true && !props.invitationToken;
-  // A Deployment that signs people in with an email code leads with it; every
-  // other entry point still opens on the password it has always used.
+  // An email code leads whenever there is no password form to lead with (a
+  // Deployment with password sign-in off), and open registration leads with it
+  // as well. Every other entry point still opens on the password it has always
+  // used.
   const [mode, setMode] = createSignal<AuthMode>(
-    openRegistration() && emailOtpEnabled() ? "otp" : "password",
+    emailOtpEnabled() && (!passwordLogin() || openRegistration()) ? "otp" : "password",
   );
   const [identifier, setIdentifier] = createSignal("");
   const [displayName, setDisplayName] = createSignal("");
@@ -77,12 +85,11 @@ export default function LoginView(props: LoginViewProps) {
   if (initialOAuthError !== null) clearOAuthError();
   const externalReturnTo = () =>
     props.returnTo ?? new URLSearchParams(window.location.search).get("return_to") ?? undefined;
-  const externalInvite = () =>
-    new URLSearchParams(window.location.search).get("invite") ?? undefined;
-  const externalSpaceInvite = () =>
-    props.invitationToken ??
-    new URLSearchParams(window.location.search).get("space_invite") ??
-    undefined;
+  // An invitation token reaches this page through its props, never the query:
+  // the Control Plane reads it only from a POST body. A query value a stale
+  // link still carries is ignored, exactly as the Control Plane ignores it.
+  const externalInvite = () => props.accountInvitationToken;
+  const externalSpaceInvite = () => props.invitationToken;
   const noSignInMethod = () =>
     !passwordLogin() &&
     (props.config?.external_providers?.length ?? 0) === 0 &&
