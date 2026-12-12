@@ -424,6 +424,13 @@ pub(crate) async fn channel_inbound_seen(
     Ok(exec.fetch_i64(q).await? > 0)
 }
 
+/// How long an `inflight` receipt may block a retry after its poller died.
+///
+/// A live route renews its connection lease while it downloads media; a
+/// receipt older than this cannot belong to a live route, so a later poller
+/// may safely claim it again.
+const INFLIGHT_RECLAIM_US: i64 = 10 * 60 * 1_000_000;
+
 /// Claims one external message for delivery; false means it was already claimed.
 pub(crate) async fn begin_channel_inbound(
     exec: &mut DbExec<'_>,
@@ -431,6 +438,23 @@ pub(crate) async fn begin_channel_inbound(
     message_id: &str,
     created_at: i64,
 ) -> Result<bool, StoreError> {
+    // A receipt left `inflight` by a dead process must not skip the message
+    // forever. Reclaim only a stale one; a routed/dropped row stays final.
+    let mut stale = exec.sql();
+    stale
+        .push("UPDATE channel_inbound_messages SET action = 'inflight', created_at = ")
+        .bind(created_at)
+        .push(" WHERE ")
+        .where_space()
+        .push("connection_id = ")
+        .bind(connection)
+        .push(" AND message_id = ")
+        .bind(message_id)
+        .push(" AND action = 'inflight' AND created_at < ")
+        .bind(created_at.saturating_sub(INFLIGHT_RECLAIM_US));
+    if exec.execute(stale).await? > 0 {
+        return Ok(true);
+    }
     let mut q = exec.sql();
     q.insert("channel_inbound_messages")
         .col("connection_id", connection)

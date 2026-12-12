@@ -310,6 +310,44 @@ pub mod test_support {
 
     use neha::id::Id;
 
+    /// Enables or disables the process-level channel manager for the
+    /// deployments a test starts afterwards.
+    pub fn set_channel_manager_for_test(enabled: bool) {
+        crate::channel::set_manager_for_test(enabled);
+    }
+
+    /// Returns the PostgreSQL Pod id of one running Cluster deployment.
+    #[cfg(feature = "postgres")]
+    pub fn pod_id_for_test(running: &super::RunningHosting) -> Option<String> {
+        running
+            .hosting
+            .placement
+            .cluster_node()
+            .map(|node| node.pod_id().to_string())
+    }
+
+    /// Marks one running Cluster deployment's Pod draining in PostgreSQL.
+    ///
+    /// The marked node stops competing in the channel poller election while a
+    /// Space it already serves keeps answering requests.
+    #[cfg(feature = "postgres")]
+    pub async fn drain_pod_for_test(running: &super::RunningHosting) -> Result<(), String> {
+        let node = running
+            .hosting
+            .placement
+            .cluster_node()
+            .ok_or_else(|| "the deployment is not a Cluster Space Pod".to_owned())?;
+        node.drain().await.map_err(|error| error.to_string())
+    }
+
+    /// Self-fences one running Cluster deployment's Pod.
+    #[cfg(feature = "postgres")]
+    pub fn fence_pod_for_test(running: &super::RunningHosting) {
+        if let Some(node) = running.hosting.placement.cluster_node() {
+            node.expire_watchdog_for_test();
+        }
+    }
+
     /// Pauses the next runtime open for one Space before it activates.
     /// The first notification is reached; the second releases it.
     pub fn pause_open_for_test(
@@ -1618,6 +1656,40 @@ impl DeploymentRuntime {
         gateway_secret: &str,
         trusted_proxies: &str,
     ) -> Result<RunningHosting, HostingError> {
+        Self::start_postgres_for_test_with_kek(
+            config,
+            listener,
+            role,
+            pool,
+            control,
+            host_key,
+            gateway_secret,
+            trusted_proxies,
+            None,
+        )
+        .await
+    }
+
+    /// Starts a real PostgreSQL Cluster Hosting listener with the deployment
+    /// KEK a channel integration fixture needs to unseal a Space master key.
+    ///
+    /// A production Cluster always resolves `NEHA_KEK` / `NEHA_KEK_FILE`; the
+    /// plainer test constructor passes `None`, which keeps the Space master
+    /// key in the Space home directory and therefore cannot serve a Space from
+    /// another Pod.
+    #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_postgres_for_test_with_kek(
+        config: Config,
+        listener: TcpListener,
+        role: Role,
+        pool: sqlx::PgPool,
+        control: sqlx::PgPool,
+        host_key: [u8; 32],
+        gateway_secret: &str,
+        trusted_proxies: &str,
+        kek: Option<Arc<dyn neha_space::kek::KekProvider>>,
+    ) -> Result<RunningHosting, HostingError> {
         let workers =
             neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
         let policy = DeploymentPolicy::resolve(
@@ -1729,7 +1801,7 @@ impl DeploymentRuntime {
             default_space_lock: tokio::sync::Mutex::new(()),
             shared_transport,
             workers,
-            kek: None,
+            kek,
             containerized: false,
             database_plan: neha_space::DatabasePlan::Sqlite,
             unfreeze_timeout: Duration::from_secs(2),

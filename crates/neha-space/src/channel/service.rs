@@ -341,11 +341,15 @@ impl Channels {
     /// the Owner Pod may be another process with a warm cache. Reading the row
     /// before a delivery or an API answer keeps the cache from claiming active
     /// after the poller retired the token.
-    pub(crate) async fn refresh_connection(&self, id: Id) -> Result<(), crate::store::StoreError> {
+    pub(crate) async fn refresh_connection(&self, id: Id) -> Result<(), String> {
         // Serialize with a confirmation: a row read before a new token must not
         // roll the cache back to the old generation.
         let _lifecycle = self.lifecycle.lock().await;
-        let row = self.store.channel_connection(id).await?;
+        let row = self
+            .store
+            .channel_connection(id)
+            .await
+            .map_err(|error| error.to_string())?;
         let cached_generation = self
             .connection(id)
             .map(|connection| connection.token_generation);
@@ -371,10 +375,10 @@ impl Channels {
                     .secrets
                     .get_named_secret(&secret_name(id))
                     .await
-                    .ok()
-                    .flatten();
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "the channel token is missing".to_owned())?;
                 let mut fresh = ChannelConnection::from_stored(row);
-                fresh.token = token;
+                fresh.token = Some(token);
                 if let Ok(mut state) = self.state.write() {
                     state.connections.insert(id, fresh);
                 }
@@ -1341,6 +1345,43 @@ mod tests {
         assert_eq!(again.id, historical.id);
         assert_eq!(again.token_generation, historical.token_generation + 2);
         assert_eq!(store.channel_connections().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_confirmations_share_one_row_and_advance_generation() {
+        let (_directory, store, secrets) = test_store().await;
+        let user = Id::new();
+        let channels = Channels::open_with_enabled(store.clone(), secrets, true).await;
+        let (first, second) = tokio::join!(
+            channels.store_confirmed(user, None, None, credentials()),
+            channels.store_confirmed(user, None, None, credentials()),
+        );
+        let first = first.expect("the first confirmation");
+        let second = second.expect("the second confirmation");
+        assert_eq!(first.id, second.id, "one unique-key row");
+        let mut generations = [first.token_generation, second.token_generation];
+        generations.sort_unstable();
+        assert_eq!(
+            generations,
+            [1, 2],
+            "each confirmation consumes a generation"
+        );
+        assert_eq!(channels.connections().len(), 1);
+        assert_eq!(store.channel_connections().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_scan_cannot_store_credentials() {
+        let (_directory, store, secrets) = test_store().await;
+        let user = Id::new();
+        let channels = Channels::open_with_enabled(store.clone(), secrets, true).await;
+        let error = channels
+            .store_confirmed(user, Some(Id::new()), None, credentials())
+            .await
+            .expect_err("the pending scan is gone");
+        assert_eq!(error.code(), neha::error::ErrorCode::Unavailable);
+        assert!(store.channel_connections().await.unwrap().is_empty());
+        assert!(channels.connections().is_empty());
     }
 
     #[test]

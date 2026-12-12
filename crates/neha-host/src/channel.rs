@@ -101,9 +101,14 @@ pub(crate) fn spawn(hosting: Weak<DeploymentRuntime>) -> JoinHandle<()> {
 static TEST_MANAGER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Enables the manager inside a test binary.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn set_manager_for_test(enabled: bool) {
+    TEST_MANAGER.store(enabled, std::sync::atomic::Ordering::SeqCst);
+}
+
 #[cfg(test)]
 pub(crate) fn enable_manager_for_test() {
-    TEST_MANAGER.store(true, std::sync::atomic::Ordering::SeqCst);
+    set_manager_for_test(true);
 }
 
 /// One connection's running poll task.

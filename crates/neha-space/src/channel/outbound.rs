@@ -1139,7 +1139,7 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
         // A Question, Credential, or takeover card cannot be answered safely
         // against another Bot's target; send the User to the client instead of
         // inviting a reply the channel would route elsewhere.
-        format!("有一条待处理请求，请在 Neha 客户端查看并回答。")
+        "有一条待处理请求，请在 Neha 客户端查看并回答。".to_owned()
     } else {
         waiting_text(&card)
     };
