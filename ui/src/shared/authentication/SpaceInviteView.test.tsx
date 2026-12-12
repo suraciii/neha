@@ -593,9 +593,7 @@ describe("Space invitation external sign-in", () => {
       <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
     ));
 
-    await waitFor(() =>
-      expect(view.getByRole("button", { name: "Join in browser" })).toBeTruthy(),
-    );
+    await waitFor(() => expect(view.getByRole("button", { name: "Join in browser" })).toBeTruthy());
     expect(view.queryByRole("button", { name: "Open in Neha Desktop" })).toBeNull();
   });
 

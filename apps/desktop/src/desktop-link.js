@@ -68,6 +68,26 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
     return answer.response === 1;
   }
 
+  /** Tells the person a link could not open, without repeating its code. */
+  async function reportFailure(origin) {
+    const dialog = electron.dialog;
+    if (!dialog?.showMessageBox) return;
+    const chinese = ctx.effectiveLocale?.() === "zh-CN";
+    const options = {
+      type: "error",
+      buttons: chinese ? ["好"] : ["OK"],
+      defaultId: 0,
+      noLink: true,
+      title: chinese ? "无法打开邀请" : "Invitation could not open",
+      message: chinese ? "无法打开这个邀请" : "This invitation could not open",
+      detail: chinese
+        ? `来自 ${origin} 的链接可能已过期。请回到邀请页面再试一次。`
+        : `The link from ${origin} may have expired. Return to the invitation page and try again.`,
+    };
+    if (ctx.mainWindow) await dialog.showMessageBox(ctx.mainWindow, options);
+    else await dialog.showMessageBox(options);
+  }
+
   /** Redeems one link and opens the Space it hands over. */
   async function redeem(value) {
     const link = parse(value);
@@ -86,18 +106,21 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
       );
       if (!response.ok) {
         ctx.log(`a Space link was refused (${response.status})`);
+        await reportFailure(link.origin);
         return;
       }
       const body = await response.json();
       const url = typeof body?.url === "string" ? body.url : "";
       if (url === "") {
         ctx.log("a Space link answered without a Space");
+        await reportFailure(link.origin);
         return;
       }
       await ctx.addRemoteSpace(url);
       ctx.showMainWindow();
     } catch (error) {
       ctx.log("a Space link could not be redeemed:", error?.message || String(error));
+      await reportFailure(link.origin);
     }
   }
 

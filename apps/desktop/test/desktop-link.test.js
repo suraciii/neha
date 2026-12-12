@@ -109,14 +109,15 @@ test("anything but a join link on a safe origin is ignored", async () => {
   assert.deepEqual(opened, []);
 });
 
-test("a refused code opens nothing", async () => {
-  const { link, opened } = shell(() => ({ ok: false, status: 404 }));
+test("a refused code opens nothing and says so", async () => {
+  const { link, opened, dialogs } = shell(() => ({ ok: false, status: 404 }));
   link.markDesktopLinkReady();
   await link.handleDesktopLink(
     `neha://join?code=${"c".repeat(43)}&origin=https%3A%2F%2Facme.example`,
   );
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(opened, []);
+  assert.equal(dialogs.length, 2, "one confirmation, one failure");
 });
 
 test("a person who declines the confirmation spends no code", async () => {
