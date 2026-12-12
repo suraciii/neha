@@ -133,8 +133,10 @@ export function createRoute(deps: RouteDeps) {
   // asks the open surface to read again.
   const [taskEvents, setTaskEvents] = createSignal(0);
   // Board lists and an open Board follow Board events; a Task event alone does
-  // not re-read every Board list.
+  // not re-read every Board list. A Board's Messages and Files move a second
+  // counter, so the open Thread re-reads without re-reading every Board list.
   const [boardEvents, setBoardEvents] = createSignal(0);
+  const [boardContentEvents, setBoardContentEvents] = createSignal(0);
   const [boardOpenings, setBoardOpenings] = createSignal(0);
   const [threadRequest, setThreadRequest] = createSignal<{
     group: string;
@@ -846,6 +848,8 @@ export function createRoute(deps: RouteDeps) {
     setTaskEvents,
     boardEvents,
     setBoardEvents,
+    boardContentEvents,
+    setBoardContentEvents,
     boardOpenings,
     setBoardOpenings,
     threadRequest,

@@ -318,6 +318,7 @@ export interface ChatRuntimeDeps {
   setComputerEvents: Setter<number>;
   setTaskEvents: Setter<number>;
   setBoardEvents: Setter<number>;
+  setBoardContentEvents: Setter<number>;
   // Whether a conversation belongs to a standalone Board, so its Messages and
   // Files refresh the Board surfaces instead of a private Chat projection.
   isBoardConversation: (conversation: string) => boolean;
@@ -374,6 +375,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setComputerEvents,
     setTaskEvents,
     setBoardEvents,
+    setBoardContentEvents,
     isBoardConversation,
     setView,
     record,
@@ -2246,7 +2248,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       chat !== null &&
       isBoardConversation(chat)
     ) {
-      setBoardEvents((count) => count + 1);
+      // The Board's own surfaces re-read what the Message or File changed; the
+      // Board lists themselves did not change.
+      setBoardContentEvents((count) => count + 1);
       return;
     }
     if (applyGroupBoardEvent(groupEvents, event)) {

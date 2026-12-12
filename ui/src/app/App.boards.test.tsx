@@ -13,7 +13,6 @@ import {
   element,
   mobile,
   openChat,
-  record,
   renderApp,
   rosterRow,
   useView,
@@ -475,6 +474,5 @@ describe("a standalone Board", () => {
     expect(view.container.querySelector(".chat__name-group")).toBeNull();
     // The Boards list stays one step away.
     expect(element(view, ".boards-page__empty button").textContent).toBe("All Boards");
-    record("neha.board.updated", { board: "board1", name: "Launch Board" });
   });
 });

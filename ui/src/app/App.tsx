@@ -430,6 +430,7 @@ export default function App() {
     libraryOpenings,
     taskEvents,
     boardEvents,
+    boardContentEvents,
     boardOpenings,
     board,
     openBoard,
@@ -540,6 +541,7 @@ export default function App() {
     setComputerEvents: route.setComputerEvents,
     setTaskEvents: route.setTaskEvents,
     setBoardEvents: route.setBoardEvents,
+    setBoardContentEvents: route.setBoardContentEvents,
     isBoardConversation: (conversation) =>
       [...boards.active(), ...boards.archived()].some((board) => board.board === conversation),
     account: () => shellState.account,
@@ -1640,7 +1642,7 @@ export default function App() {
                               groups={() => chatState.groups}
                               bots={() => chatState.bots}
                               users={() => chatState.users}
-                              events={() => boardEvents() + taskEvents()}
+                              events={() => boardEvents() + boardContentEvents() + taskEvents()}
                               openings={boardOpenings}
                               pageEvents={pageEvents}
                               notificationMuted={notificationMuted}

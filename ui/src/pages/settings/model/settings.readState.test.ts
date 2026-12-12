@@ -263,6 +263,7 @@ function harness(
         setComputerEvents: vi.fn(),
         setTaskEvents: vi.fn(),
         setBoardEvents: vi.fn(),
+        setBoardContentEvents: vi.fn(),
         isBoardConversation: () => false,
         setView: vi.fn(),
         settingsOpen: () => route.open,
