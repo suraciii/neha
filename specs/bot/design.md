@@ -55,11 +55,11 @@ The Bot's Computer can change, and a move changes only where its actions run.
 
 A Run MAY act on more than its Home Computer. A Computer Grant adds one target the owner allows. The Run resolves the target from the call's optional `computer` argument, checks the five grant conditions, and binds that Computer's runtime on first use.
 
-The Home Computer is always bound. A granted Local Computer is used only while its channel is up. This version grants Local Computers only, so a Hosted Computer is never woken for a granted target.
+The Home Computer is always bound. A granted Local Computer is used only while its channel is up, and a granted SSH Computer is dialed when an action names it. A Hosted Computer is never granted, so it is never woken for a granted target.
 
 The target is resolved before approval and re-checked after it, so a revoked grant cannot run.
 
-Every Computer keeps its own file access, Approval rules, and screen generation. The record names the Computer on `BotUpdated`, on each `RunAccess` entry, and on `ActionStarted`. A lasting rule without a Computer covers the Home Computer only.
+Every Computer keeps its own file access and Approval rules, and a Computer with a Screen keeps its own screen generation. The record names the Computer on `BotUpdated`, on each `RunAccess` entry, and on `ActionStarted`. A lasting rule without a Computer covers the Home Computer only.
 
 ## Built-in tools
 
@@ -73,7 +73,11 @@ High-frequency primitives, turn-control verbs, and actions whose container prefi
 
 High-frequency multi-step operations SHOULD consolidate into a bounded batch tool rather than mirroring thin single-step endpoints. Tool inputs SHOULD accept human-readable unique names alongside ids where the Model sees names, and every refusal MUST name the violated bound or valid candidates so the Model can fix the call on the next step.
 
-`list_computers` is a read-only Space tool: it reads the projection and live links, asks nothing, and taints nothing. `transfer_file` is a bounded write: it copies at most 16 MiB, both paths are checked against the target Computers' access, and the copy asks once for the cross-Computer move.
+`list_computers` is a read-only Space tool: it reads the projection and live state, asks nothing, and taints nothing. `transfer_file` is a bounded write: it copies at most 16 MiB, both paths are checked against the target Computers' access, and the copy asks once for the cross-Computer move.
+
+`list_computers` reports an SSH Computer's status as `ready`, `connected`, or `unreachable`, and names whether each Computer is read-only.
+
+When either end of `transfer_file` is an SSH Computer, the copy checks no folder fence, so the approval card is the boundary. A read-only SSH Computer refuses a file written to it.
 
 A tool that takes the optional `computer` argument MUST resolve an exact id first, then a name that names exactly one Computer the Run MAY use. An ambiguous name MUST fail with the candidates named.
 
@@ -260,6 +264,12 @@ The Space allows by default. It waits for the first action on a Local Computer f
 It also waits when an MCP server's tool writes, when a Space management write needs the Acting User's answer, or when a lasting Ask rule matches without a more specific Allow rule.
 
 A Hosted Computer is the Space's own sandbox. Its shell, file, screen, and enabled skill-script actions run without asking, and a lasting Ask rule is the only thing that makes one wait. A Local Computer keeps its machine-owner gate: the first use of the machine for the Bot and Acting User asks, and an app-control action asks its owner.
+
+An SSH Computer's shell, file, and skill-script actions go to a remote account the Space does not fence. A read-only SSH Computer refuses `shell`, `write_file`, `run_skill_script`, and a write by `transfer_file` before a card is written, and the refusal tells the Model that the Computer is read-only. Otherwise each of those actions asks with `ApprovalReason::SshAction`.
+
+Minimal prompts and Auto review MUST NOT skip that card. An Always allow writes an Allow rule bound to that Bot, Acting User, and SSH Computer, and no rule without that Computer covers it. An SSH Computer raises no first-use or first-script card, because each action already asks.
+
+A tainted Run on a granted SSH Computer asks the `cross_computer_pivot` card first, and that card cannot last.
 
 A read-only tool an MCP server gives the Bot runs without asking. The declaration's `readOnlyHint` and a conservative reading of the tool's name decide that together. A name that claims a write, or one the Space does not understand, is a write.
 

@@ -20,7 +20,7 @@ The Command surface negotiates a protocol window so a rolling upgrade need not a
 
 - Add a server-to-client optional field or a client-to-server command without bumping `PROTOCOL_VERSION`. A reader ignores fields it does not know, so a release may widen a payload without negotiation.
 - A Space accepts `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION` and answers `hello` in the caller's version: `ServerFrame::Hello.version` echoes the version the caller sent.
-- `MIN_PROTOCOL_VERSION` is the oldest reader that decodes everything this build sends. Version 28 added closed-enum values a 27 reader cannot decode, so this release accepts only `28..=28`; a later release widens the window once the previous reader is proven to read its payloads.
+- `MIN_PROTOCOL_VERSION` is the oldest reader that decodes everything this build sends. Version 30 added the closed `SshAction` approval reason a 29 reader cannot decode, so this release accepts only `30..=30`; a later release widens the window once the previous reader is proven to read its payloads.
 - Gate a new variant of a closed Rust enum the Space sends (`ServerFrame`, `ErrorCode`, `EventKind`, `DispatchTarget`, `HostFrame`) behind an existing capability: a reader that did not declare that capability cannot decode an unknown variant, so it must not receive one.
 - Remove a field or change its meaning by expanding first: keep the old form for one release, then remove it and advance `MIN_PROTOCOL_VERSION`. A client-to-server command follows the same two-version expand/contract.
 - Record `EventData` and `HOT_STATE_MANIFEST_VERSION` changes follow the database expand/contract flow. An older Space must not replay a newer manifest or downgrade a stored event.
