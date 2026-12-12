@@ -2833,7 +2833,7 @@ async fn a_ninth_process_session_is_refused() {
 }
 
 /// A Run's end ends every session it owned, including a descendant that left
-/// the process group.
+/// the direct child chain.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn process_stop_run_ends_every_session_of_a_run() {
@@ -2856,7 +2856,7 @@ async fn process_stop_run_ends_every_session_of_a_run() {
                     bot: bot.clone(),
                     run: "run-1".to_owned(),
                     command: format!(
-                        "setsid sh -c 'sleep 0.6; touch {}' >/dev/null 2>&1 & touch {}; sleep 30",
+                        "( sh -c 'sleep 0.6; touch {}' >/dev/null 2>&1 & ); touch {}; sleep 30",
                         alive.display(),
                         started.display()
                     ),
@@ -2917,7 +2917,7 @@ async fn process_stop_run_ends_every_session_of_a_run() {
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(
         !alive.exists(),
-        "a Run's end leaves no session descendant alive, including one in its own session"
+        "a Run's end leaves no detached session descendant alive"
     );
 }
 
@@ -2944,7 +2944,7 @@ async fn a_lost_channel_ends_a_process_tree() {
                     bot,
                     run: "run-1".to_owned(),
                     command: format!(
-                        "setsid sh -c 'sleep 0.6; touch {}' >/dev/null 2>&1 & touch {}; sleep 30",
+                        "( sh -c 'sleep 0.6; touch {}' >/dev/null 2>&1 & ); touch {}; sleep 30",
                         alive.display(),
                         started.display()
                     ),

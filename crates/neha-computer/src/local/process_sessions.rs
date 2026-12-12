@@ -1722,7 +1722,10 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: &format!(
-                        "setsid sh -c 'echo ready > {}; sleep 0.6; echo alive > {}' >/dev/null 2>&1 & sleep 30",
+                        // A double fork detaches the descendant from the
+                        // session's direct child chain on every one of this
+                        // crate's Unix platforms; `setsid(1)` is not portable.
+                        "( sh -c 'echo ready > {}; sleep 0.6; echo alive > {}' >/dev/null 2>&1 & ); sleep 30",
                         ready.display(),
                         marker.display()
                     ),
@@ -2175,7 +2178,7 @@ mod tests {
         };
         let pid_file = directory.path().join("child.pid");
         let command = format!(
-            "setsid sh -c 'echo $$ > {}; exec sleep 300' & while [ ! -s {} ]; do :; done; echo done",
+            "( sh -c 'echo $$ > {}; exec sleep 300' & ); while [ ! -s {} ]; do :; done; echo done",
             pid_file.display(),
             pid_file.display()
         );
@@ -2239,9 +2242,9 @@ mod tests {
                     run: owner.run,
                     // 16383 bytes put the three-byte middle character's first
                     // byte at the 16 KiB page boundary.
-                    command: "head -c 16383 /dev/zero | tr '\\0' a; \
+                    command: "dd if=/dev/zero bs=16383 count=1 2>/dev/null | tr '\\000' a; \
                               printf '\\344\\270\\255\\346\\226\\207'; \
-                              head -c 100 /dev/zero | tr '\\0' b",
+                              dd if=/dev/zero bs=100 count=1 2>/dev/null | tr '\\000' b",
                     pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
@@ -2362,7 +2365,7 @@ mod tests {
                 StartRequest {
                     bot: owner.bot,
                     run: owner.run,
-                    command: "head -c 40960 /dev/zero | tr '\\0' a",
+                    command: "dd if=/dev/zero bs=40960 count=1 2>/dev/null | tr '\\000' a",
                     pty: false,
                     wait: Duration::from_millis(0),
                     env: &[],
