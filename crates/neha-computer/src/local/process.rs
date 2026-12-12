@@ -32,7 +32,6 @@ const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// Formats a shell spawn failure, adding the Linux cgroup PID watermark when
 /// the kernel refused the fork because that limit was reached.
 pub(super) fn spawn_error(error: &std::io::Error) -> String {
-    let mut message = format!("cannot start a shell: {error}");
     #[cfg(target_os = "linux")]
     if error.raw_os_error() == Some(libc::EAGAIN)
         && let (Ok(current), Ok(max)) = (
@@ -40,13 +39,13 @@ pub(super) fn spawn_error(error: &std::io::Error) -> String {
             std::fs::read_to_string("/sys/fs/cgroup/pids.max"),
         )
     {
-        message.push_str(&format!(
-            " (pids: {}/{}; stop background processes and retry)",
+        return format!(
+            "cannot start a shell: {error} (pids: {}/{}; stop background processes and retry)",
             current.trim(),
             max.trim()
-        ));
+        );
     }
-    message
+    format!("cannot start a shell: {error}")
 }
 
 /// One registered Windows shell and the cancellation flag its result consumes.

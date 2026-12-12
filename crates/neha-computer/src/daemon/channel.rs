@@ -1590,9 +1590,7 @@ mod tests {
     #[tokio::test]
     async fn windows_screen_action_reconciles_grants_after_file_transfers() {
         use crate::channel::AccessFrame;
-        use crate::daemon::test_support::{
-            config, empty_runtimes, execute_frame, execute_frame_with_isolation,
-        };
+        use crate::daemon::test_support::{config, empty_runtimes, execute_frame_with_isolation};
         use crate::screen_driver::ScreenCommand;
         use crate::{HostFrame, WireAction};
         use std::process::Command;
