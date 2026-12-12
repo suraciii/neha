@@ -55,8 +55,8 @@ The roles the two themes share:
 | Sidebar | Roster ground |
 | Selected fill | Selected row, chosen pill |
 | Hairline | Column and row rules |
-| Strong line | Quiet control edges |
-| Field boundary | Field and pill edge |
+| Strong line | Quiet control and resting field edges |
+| Field boundary | Hover field edge, checkboxes, switches, and composer pill |
 | Quiet time | A Chat's centred time and day labels |
 
 The floors hold in both themes:
@@ -64,12 +64,12 @@ The floors hold in both themes:
 | Pair | Floor |
 | --- | --- |
 | Body, secondary, and placeholder text | 4.5:1 |
-| A form-field boundary on its surface | 3:1 |
+| Active control and hover/focus boundary on its surface | 3:1 |
 | A picture color on the ground | Artwork, not a text or control floor |
 
 Components use semantic tokens, not raw colors, and carry no theme-specific rule: one token list decides both themes. The client names the resolved theme on the document root as `data-theme`, and the stylesheet sets `color-scheme` from it, so native controls, scrollbars, and the caret draw in the same theme.
 
-Body text and placeholders keep at least 4.5:1 contrast in both themes, and the boundary of a form field keeps at least 3:1 against its surface. Each text role keeps the floor on every surface it appears on. A boundary that indicates focus keeps at least 3:1 against the surface behind it.
+Body text and placeholders keep at least 4.5:1 contrast in both themes. Each text role keeps the floor on every surface it appears on. Checkboxes, switches, the composer, and field hover or focus boundaries keep at least 3:1 against the surface behind them.
 
 A QR code uses fixed black modules on a white ground and quiet zone in both themes. These optical colors do not follow theme tokens or invert in Dark.
 
@@ -129,6 +129,7 @@ Controls MUST use one height scale across every surface (4px-grid steps plus 34p
 - Text buttons use four variants: primary (ink), quiet (bordered), danger, and ghost (borderless row action with a 40px minimum hit width). Links styled as buttons MUST NOT show an underline.
 - Icon buttons use three desktop sizes: 28px for dense inline triggers, 32px (8px corner) for page Back, dialog Close, row edit, and help, and 40px beside inputs such as catalog Refresh. On a phone, icon actions keep 40px targets while Back, Close, and attachment circles use 44px (with the 40px exceptions at 560px and narrower).
 - Multi-line textareas grow from an 88px minimum height and MUST NOT inherit the 40px single-line field height. Native `<select>` controls MUST inherit the interface font and draw the shared chevron token with matching right padding across themes.
+- Single-line inputs use a `--line-strong` resting border, `--control-line` on hover, and `--ink` on focus. Monospace fields (`.input.mono`) step down to 13px on desktop (16px on phones), and secret fields embed their visibility toggle inside the trailing edge.
 - Control choice follows option semantics: instant-apply booleans use the monochrome Switch, while form-submit booleans and multi-select lists use the styled Checkbox.
 - Closed 2–4 item self-evident choices use `SegmentedControl`, while closed choices that carry policy or safety explanations use a Radio list.
 - Open or growing enumerations (such as Language) and short dynamic lists use a styled `<select>`, while long dynamic vendor or Model lists use a searchable popover picker.
@@ -556,7 +557,7 @@ These patterns state composition; behavior is in [product.md](product.md).
 
 | Group | Contract | Source |
 | --- | --- | --- |
-| Color | White or near-black ground, black or light ink, one semantic role list per theme; no hue in the neutral roles; 4.5:1 body, placeholder, and selected-row text contrast; 3:1 form-field boundary. | `--ground`, `--ink`, `--accent`, `--control-line` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
+| Color | White or near-black ground, black or light ink, one semantic role list per theme; no hue in the neutral roles; 4.5:1 body, placeholder, and selected-row text contrast; `--line-strong` resting field edges stepping to 3:1 `--control-line` on hover, checkboxes, switches, and the composer. | `--ground`, `--ink`, `--accent`, `--line-strong`, `--control-line` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
 | Theme | System follows the device; Light and Dark pin the client; both themes stand behind one token list, and no component carries a theme-specific rule. | `data-theme` in [tokens.css](../../ui/src/shared/styles/tokens.css), the pre-paint script in [theme-boot.js](../../ui/public/theme-boot.js) |
 | Type | 13px functional floor; 14px body; role-named scale; Inter substitutes the product's Chirp under the OFL. | `--font-*`, `--text-*` in [tokens.css](../../ui/src/shared/styles/tokens.css) |
 | Space | 4px scale; the shared steps are tokens. | `--sp-*` in [tokens.css](../../ui/src/shared/styles/tokens.css) |

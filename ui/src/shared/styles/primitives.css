@@ -43,7 +43,7 @@
 
   .field {
     display: grid;
-    gap: 7px;
+    gap: 6px;
   }
 
   .field > .segmented {
@@ -61,7 +61,7 @@
     font-size: var(--text-sm);
     font-weight: 500;
     letter-spacing: 0.02em;
-    color: var(--ink-3);
+    color: var(--ink-2);
   }
 
   .field__hint {
@@ -74,11 +74,24 @@
     width: 100%;
     height: 40px;
     padding: 0 var(--sp-3);
-    border: 1px solid var(--control-line);
+    border: 1px solid var(--line-strong);
     border-radius: var(--r-md);
     background: var(--raised);
     color: var(--ink);
+    font-size: var(--text-md);
+    line-height: 1.4;
     transition: border-color 140ms var(--ease-soft);
+  }
+
+  /* Geist Mono sits optically taller and wider than Inter/CJK at the same pixel
+     step, so monospace field values step down to 13px to align beside 14px labels
+     and selects. */
+  .input.mono {
+    font-size: var(--text-sm);
+  }
+
+  .input:where(:hover:not(:disabled):not(:focus-visible):not([aria-invalid="true"])) {
+    border-color: var(--control-line);
   }
 
   /* A textarea grows to its own content: it never inherits the single-line
@@ -92,7 +105,7 @@
 
   .input:focus-visible {
     outline-offset: 0;
-    border-color: var(--accent-2);
+    border-color: var(--ink);
   }
 
   .input::placeholder {
@@ -110,10 +123,6 @@
     background-position: right 10px center;
     background-size: 15px 15px;
     cursor: pointer;
-  }
-
-  select.input:hover:not(:disabled) {
-    border-color: var(--ink-4);
   }
 
   select.input:disabled {
@@ -2046,6 +2055,7 @@
 
   .input--sm {
     height: var(--h-ctl-sm);
+    font-size: var(--text-sm);
   }
 
   .input--multiline {
@@ -2129,7 +2139,8 @@
     }
 
     /* iOS zooms a focused field under 16px, then leaves the page scrolled. */
-    .input {
+    .input,
+    .input.mono {
       font-size: 16px;
     }
 

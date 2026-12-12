@@ -38,24 +38,36 @@
   }
 
   .provider-key-field {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
   }
 
   .provider-key-field .input {
     flex: 1;
     min-width: 0;
+    padding-inline-end: 40px;
   }
 
   .provider-key-field__toggle {
-    flex: none;
+    position: absolute;
+    inset-inline-end: 4px;
+  }
+
+  @media (max-width: 900px) {
+    .provider-key-field .input {
+      padding-inline-end: 44px;
+    }
+
+    .provider-key-field__toggle {
+      inset-inline-end: 0;
+    }
   }
 
   .provider-preview__head {
     display: flex;
     flex-wrap: wrap;
-    align-items: start;
+    align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
   }
@@ -66,31 +78,72 @@
     font-weight: 600;
   }
 
+  .provider-preview__search {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .provider-preview__search > .icon {
+    position: absolute;
+    inset-inline-start: 10px;
+    color: var(--ink-4);
+    pointer-events: none;
+  }
+
+  .provider-preview__search > .input {
+    width: 100%;
+    padding-inline-start: 32px;
+  }
+
+  /* Flex column with flex: none rows keeps every row at its natural height
+     inside the scrolling viewport rather than compressing grid tracks. */
   .provider-preview__list {
-    display: grid;
+    display: flex;
+    flex-direction: column;
     max-height: 260px;
     overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
   }
 
   .provider-preview__row {
     display: grid;
-    gap: 4px;
-    padding: 10px 0;
+    flex: none;
+    gap: 3px;
+    padding: 10px 12px;
     border-top: 1px solid var(--line-soft);
+    transition: background-color 140ms var(--ease-soft);
+  }
+
+  .provider-preview__row:first-child {
+    border-top: 0;
   }
 
   .check.provider-preview__row--pick {
     display: grid;
+    flex: none;
     width: 100%;
-    min-height: 0;
+    min-height: auto;
     grid-template-columns: 18px minmax(0, 1fr);
     align-items: start;
-    gap: 4px 10px;
+    gap: 3px 10px;
     cursor: pointer;
+  }
+
+  .check.provider-preview__row--pick:hover {
+    background: var(--sidebar);
   }
 
   .check.provider-preview__row--pick > input {
     margin-top: 2px;
+  }
+
+  @media (max-width: 900px) {
+    .check.provider-preview__row--pick {
+      min-height: var(--h-ctl-md);
+    }
   }
 
   .provider-preview__name {
@@ -100,12 +153,14 @@
     gap: 6px;
     min-width: 0;
     font-size: var(--text-md);
+    font-weight: 500;
     overflow-wrap: anywhere;
   }
 
   .provider-preview__id {
     color: var(--ink-4);
     font-size: var(--text-sm);
+    font-weight: 400;
   }
 
   .provider-preview__meta {
@@ -140,14 +195,14 @@
 
   .provider-catalog__search > .icon {
     position: absolute;
-    inset-inline-start: 12px;
+    inset-inline-start: 10px;
     color: var(--ink-4);
     pointer-events: none;
   }
 
   .provider-catalog__search > .input {
     width: 100%;
-    padding-inline-start: 36px;
+    padding-inline-start: 32px;
   }
 
   /* Onboarding quick chooser: the same raised hairline card as the API-key
@@ -218,6 +273,7 @@
   }
 
   .provider-connect--step-card {
+    max-width: 560px;
     padding: var(--sp-4);
     border: 1px solid var(--line);
     border-radius: var(--r-xl);
@@ -359,7 +415,7 @@
     grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-3);
     min-width: 0;
-    max-width: 480px;
+    max-width: 560px;
     overflow-wrap: anywhere;
   }
 

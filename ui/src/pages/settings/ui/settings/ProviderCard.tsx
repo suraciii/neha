@@ -601,7 +601,7 @@ export default function ProviderCard(props: {
                     onInput={(event) => setEditKey(event.currentTarget.value)}
                   />
                   <button
-                    class="icon-btn icon-btn--lg icon-btn--outline provider-key-field__toggle"
+                    class="icon-btn provider-key-field__toggle"
                     type="button"
                     aria-label={showEditKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
                     title={showEditKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}

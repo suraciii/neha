@@ -1004,13 +1004,18 @@
   }
 
   .host__billing-model-options {
-    display: grid;
+    display: flex;
+    flex-direction: column;
     gap: 2px;
     max-height: 240px;
     overflow-y: auto;
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  .host__billing-model-options > li {
+    flex: none;
   }
 
   .host__billing-model-option {
