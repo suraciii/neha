@@ -1,6 +1,6 @@
 import { dynamic } from "@solidjs/web";
 import { createEffect, createSignal, Show } from "solid-js";
-import { ApiError, api } from "@/shared/api";
+import { ApiError, api, type DevicePreview } from "@/shared/api";
 import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
 import { type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
@@ -51,18 +51,18 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
   );
   const [code, setCode] = createSignal(normalizeDeviceCode(props.code ?? ""));
   const [codeDraft, setCodeDraft] = createSignal(normalizeDeviceCode(props.code ?? ""));
-  const [previewClient, setPreviewClient] = createSignal<string | null>(null);
+  const [preview, setPreview] = createSignal<DevicePreview | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   let heading: HTMLHeadingElement | undefined;
   let codeInput: HTMLInputElement | undefined;
 
   createEffect(code, (requested) => {
-    setPreviewClient(null);
+    setPreview(null);
     if (requested === "") return;
     let active = true;
     void api.devicePreview(formatDeviceCode(requested)).then(
-      (preview) => {
-        if (active && preview.client !== "") setPreviewClient(preview.client);
+      (answer) => {
+        if (active) setPreview(answer);
       },
       () => {
         // The preview adds context; it is not permission to approve.
@@ -72,6 +72,18 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
       active = false;
     };
   });
+
+  const isDesktop = () => preview()?.client_kind === "desktop";
+  const invitedSpace = () => preview()?.space ?? null;
+  const previewClient = () => {
+    const answer = preview();
+    if (answer === null) return null;
+    // The desktop app reuses the browser client, so its user agent says
+    // "Mac Chrome". The reader launched Neha's desktop app, and the copy
+    // they met names it that way.
+    if (answer.client_kind === "desktop") return t("device.approval.desktopClient");
+    return answer.client === "" ? null : answer.client;
+  };
 
   createEffect(
     () => state() === "ready",
@@ -85,21 +97,32 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
       name: props.account.display_name,
       role: props.account.role ? roleName(props.account.role) : "",
     };
-    if (previewClient() === null) {
+    const client = previewClient();
+    if (client === null) {
       return props.account.role
         ? t("device.approval.title", identity)
         : t("device.approval.titleNoRole", { name: identity.name });
     }
-    const client = previewClient();
-    if (client === null) return t("device.approval.titleNoRole", { name: identity.name });
+    if (isDesktop()) {
+      return props.account.role
+        ? t("device.approval.titleDesktop", identity)
+        : t("device.approval.titleDesktopNoRole", { name: identity.name });
+    }
     return props.account.role
       ? t("device.approval.titleNamed", { ...identity, client })
       : t("device.approval.titleNamedNoRole", { name: identity.name, client });
   };
 
+  const approveLabel = () => {
+    if (invitedSpace() === null) return t("device.approval.allow");
+    return isDesktop() ? t("device.approval.joinDesktop") : t("device.approval.joinOther");
+  };
+
   const headingText = () => {
     if (state() === "entry") return t("device.entry.title");
-    if (state() === "approved") return t("device.approved.title");
+    if (state() === "approved") {
+      return isDesktop() ? t("device.approved.titleDesktop") : t("device.approved.title");
+    }
     if (state() === "declined") return t("device.declined.title");
     if (state() === "invalid") return t("device.invalid.title");
     return approvalHeading();
@@ -229,6 +252,17 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
             <h1 ref={heading} class="terminal-approval__title" tabindex="-1">
               {headingText()}
             </h1>
+            <Show when={invitedSpace()}>
+              {(space) => (
+                <p class="terminal-approval__sub">
+                  {t("device.approval.joinSpace", { space: space().space_name })}
+                  <br />
+                  <span class="terminal-approval__note">
+                    {t("device.approval.invitedBy", { inviter: space().inviter })}
+                  </span>
+                </p>
+              )}
+            </Show>
             <p class="terminal-approval__sub">{t("device.approval.sub")}</p>
             <div class="terminal-approval__code">{formatDeviceCode(code())}</div>
             <p class="terminal-approval__note">{t("device.approval.note")}</p>
@@ -256,9 +290,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
                 disabled={busy()}
                 onClick={() => void allow()}
               >
-                {state() === "approving"
-                  ? t("device.approval.allowing")
-                  : t("device.approval.allow")}
+                {state() === "approving" ? t("device.approval.allowing") : approveLabel()}
               </button>
             </div>
           </Show>
@@ -268,7 +300,9 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
               ✓
             </div>
             <h1 class="terminal-approval__title">{t("device.approved.title")}</h1>
-            <p class="terminal-approval__sub">{t("device.approved.sub")}</p>
+            <p class="terminal-approval__sub">
+              {isDesktop() ? t("device.approved.subDesktop") : t("device.approved.sub")}
+            </p>
             <button
               class="link-btn terminal-approval__link"
               type="button"

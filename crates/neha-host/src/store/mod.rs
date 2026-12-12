@@ -600,6 +600,21 @@ pub struct DeviceLoginPreview {
     pub client: String,
     /// The remaining lifetime in whole seconds.
     pub expires_in: u64,
+    /// The kind of client that started the request, when it named one.
+    pub client_kind: Option<String>,
+    /// The Space invitation this request is joining with, when it carried one.
+    pub space: Option<DevicePreviewSpace>,
+}
+
+/// The public facts a pending device request reveals about the Space it joins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevicePreviewSpace {
+    /// The Space's readable name.
+    pub space_name: String,
+    /// The inviting Owner's display name.
+    pub inviter: String,
+    /// The role the invitation grants.
+    pub role: String,
 }
 
 /// The Account bound by one device-code approval.

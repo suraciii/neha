@@ -2,6 +2,7 @@ import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import {
   launcherBridge,
   type RemoteAccessView,
+  type RemoteLoginOutcome,
   type SpaceEntry,
   spacesBridge,
   validSpaceUrl,
@@ -46,6 +47,9 @@ export default function DesktopLauncher() {
   const [remoteUrl, setRemoteUrl] = createSignal("");
   const [connecting, setConnecting] = createSignal(false);
   const [addError, setAddError] = createSignal<string | null>(null);
+  // A remote Space that needs a sign-in finishes it in the system browser;
+  // the launcher keeps the page that started it on screen while it waits.
+  const [waiting, setWaiting] = createSignal<{ host: string } | null>(null);
 
   const [starting, setStarting] = createSignal(false);
   const [localError, setLocalError] = createSignal<string | null>(null);
@@ -67,7 +71,7 @@ export default function DesktopLauncher() {
   const available = () => launcher !== null || list !== null;
   const hasLocal = () => spaces().some((entry) => entry.kind === "local");
   const isFirstRun = () => available() && loaded() && listError() === null && spaces().length === 0;
-  const busy = () => starting() || connecting() || opening() !== null;
+  const busy = () => starting() || connecting() || waiting() !== null || opening() !== null;
 
   const remoteSummaryHost = () => {
     const summary = remoteSummary();
@@ -165,6 +169,7 @@ export default function DesktopLauncher() {
   }
 
   function cancelAdd() {
+    if (waiting()) void cancelWaiting();
     setRemoteUrl("");
     setAddError(null);
     setAdding(false);
@@ -183,6 +188,11 @@ export default function DesktopLauncher() {
     try {
       const result = launcher ? await launcher.connectRemote(value) : await list?.add(value);
       if (result === undefined || !result.ok) {
+        if (result?.waiting === true) {
+          setWaiting({ host: result.host ?? "" });
+          void watchRemoteLogin();
+          return;
+        }
         setAddError(result?.message ?? t("spaces.add.failed"));
         return;
       }
@@ -193,6 +203,33 @@ export default function DesktopLauncher() {
       setAddError(t("spaces.add.failed"));
     } finally {
       setConnecting(false);
+    }
+  }
+
+  /** Follows one browser approval until it lands, is refused, or is stopped. */
+  async function watchRemoteLogin() {
+    const bridge = launcher;
+    if (!bridge?.waitRemoteLogin) return;
+    let outcome: RemoteLoginOutcome | undefined;
+    try {
+      outcome = await bridge.waitRemoteLogin();
+    } catch {
+      outcome = { status: "failed" };
+    }
+    // An approval replaces this page with the Space; nothing is left to show.
+    if (outcome?.status === "approved") return;
+    setWaiting(null);
+    if (outcome?.status === "cancelled" || outcome?.status === "idle") return;
+    setAddError(outcome?.status === "expired" ? t("spaces.add.expired") : t("spaces.add.denied"));
+  }
+
+  async function cancelWaiting() {
+    setWaiting(null);
+    setAddError(null);
+    try {
+      await launcher?.cancelRemoteLogin?.();
+    } catch {
+      // The request expires on its own even when the shell cannot be told.
     }
   }
 
@@ -215,9 +252,16 @@ export default function DesktopLauncher() {
       if (!canGoBack) return;
       // Connecting disables the submit button and can leave focus on the page.
       function onEscape(event: KeyboardEvent) {
-        if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || busy()) return;
+        if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
         if (event.target instanceof HTMLSelectElement) return;
         event.preventDefault();
+        // A browser sign-in is the one busy state the person can still leave:
+        // Escape stops waiting without losing the address they entered.
+        if (waiting()) {
+          void cancelWaiting();
+          return;
+        }
+        if (busy()) return;
         cancelAdd();
       }
       document.addEventListener("keydown", onEscape);
@@ -230,73 +274,93 @@ export default function DesktopLauncher() {
     }
 
     return (
-      <form class="form desktop__add-form" onSubmit={(event) => void connect(event)}>
-        <div class="field">
-          <label class="field__label" for="space-url">
-            {props.welcome ? t("desktop.remote.url") : t("spaces.add.url")}
-          </label>
-          <div class="desktop__remote">
-            <Icon name="link" size="sm" />
-            <input
-              ref={input}
-              id="space-url"
-              class="input"
-              name="space_url"
-              inputmode="url"
-              autocomplete="off"
-              autocapitalize="off"
-              spellcheck={false}
-              placeholder={t("spaces.add.placeholder")}
-              value={remoteUrl()}
-              readonly={connecting()}
-              aria-invalid={addError() ? "true" : undefined}
-              aria-describedby={addError() ? "space-error" : undefined}
-              onInput={(event) => editAddress(event.currentTarget.value)}
-            />
-            <Show when={props.welcome && remoteUrl() && !connecting()}>
-              <IconButton
-                class="desktop__clear"
-                icon="x"
-                shape="circle"
-                label={t("desktop.remote.clear")}
-                onClick={() => {
-                  editAddress("");
-                  input.focus();
-                }}
+      <Show
+        when={!waiting()}
+        fallback={
+          <div class="form desktop__add-form" aria-busy="true">
+            <p class="desktop__waiting" role="status">
+              {t("spaces.add.waiting")}
+            </p>
+            <Show when={(waiting()?.host ?? "") !== ""}>
+              <p class="desktop__waiting-host">{waiting()?.host}</p>
+            </Show>
+            <p class="desktop__waiting-hint">{t("spaces.add.waitingHint")}</p>
+            <div class="desktop__add-actions">
+              <button class="btn btn--quiet" type="button" onClick={() => void cancelWaiting()}>
+                {t("common.cancel")}
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <form class="form desktop__add-form" onSubmit={(event) => void connect(event)}>
+          <div class="field">
+            <label class="field__label" for="space-url">
+              {props.welcome ? t("desktop.remote.url") : t("spaces.add.url")}
+            </label>
+            <div class="desktop__remote">
+              <Icon name="link" size="sm" />
+              <input
+                ref={input}
+                id="space-url"
+                class="input"
+                name="space_url"
+                inputmode="url"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck={false}
+                placeholder={t("spaces.add.placeholder")}
+                value={remoteUrl()}
+                readonly={connecting()}
+                aria-invalid={addError() ? "true" : undefined}
+                aria-describedby={addError() ? "space-error" : undefined}
+                onInput={(event) => editAddress(event.currentTarget.value)}
               />
+              <Show when={props.welcome && remoteUrl() && !connecting()}>
+                <IconButton
+                  class="desktop__clear"
+                  icon="x"
+                  shape="circle"
+                  label={t("desktop.remote.clear")}
+                  onClick={() => {
+                    editAddress("");
+                    input.focus();
+                  }}
+                />
+              </Show>
+            </div>
+            <Show when={addError()}>
+              <p id="space-error" class="banner banner--error" role="alert">
+                {addError()}
+              </p>
             </Show>
           </div>
-          <Show when={addError()}>
-            <p id="space-error" class="banner banner--error" role="alert">
-              {addError()}
-            </p>
-          </Show>
-        </div>
-        <div class="desktop__add-actions">
-          <Show when={!props.welcome}>
-            <button class="btn btn--quiet" type="button" disabled={busy()} onClick={cancelAdd}>
-              {t("common.cancel")}
-            </button>
-          </Show>
-          <button class="btn btn--primary" type="submit" disabled={busy() || !remoteUrl().trim()}>
-            {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
-            <Show when={props.welcome}>
-              <Icon name="arrow-right" />
+          <div class="desktop__add-actions">
+            <Show when={!props.welcome}>
+              <button class="btn btn--quiet" type="button" disabled={busy()} onClick={cancelAdd}>
+                {t("common.cancel")}
+              </button>
             </Show>
-          </button>
-          <Show when={canGoBack}>
-            <button
-              class="btn launcher__secondary"
-              type="button"
-              disabled={busy()}
-              onClick={cancelAdd}
-            >
-              <Icon name="chevron-left" size="sm" />
-              {t("common.back")}
+            <button class="btn btn--primary" type="submit" disabled={busy() || !remoteUrl().trim()}>
+              {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
+              <Show when={props.welcome}>
+                <Icon name="arrow-right" />
+              </Show>
             </button>
-          </Show>
-        </div>
-      </form>
+            <Show when={canGoBack}>
+              <button
+                class="btn launcher__secondary"
+                type="button"
+                disabled={busy()}
+                onClick={cancelAdd}
+              >
+                <Icon name="chevron-left" size="sm" />
+                {t("common.back")}
+              </button>
+            </Show>
+          </div>
+        </form>
+      </Show>
     );
   }
 

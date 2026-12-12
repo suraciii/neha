@@ -11,6 +11,7 @@
 //! [AuthStateBackend]: neha_space::auth_state::AuthStateBackend
 
 use std::net::IpAddr;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -18,7 +19,10 @@ use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 
-use super::{ControlPlane, DeviceApproval, DeviceLoginPreview, HostAccount, HostingError, store};
+use super::{
+    ControlPlane, DeviceApproval, DeviceLoginPreview, DevicePreviewSpace, HostAccount, HostError,
+    HostSession, HostingError, store,
+};
 use neha_space::auth_state::{self, RateLimitPermit};
 use neha_space::identity;
 
@@ -257,7 +261,7 @@ enum ConnectState {
 }
 
 /// One pending browser sign-in.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct ConnectDevice {
     /// The base64url SHA-256 digest of the normalized code.
     code_digest: String,
@@ -267,12 +271,39 @@ struct ConnectDevice {
     client_name: String,
     /// The pairing nonce that carried the phone here, when one did.
     pair_nonce: Option<String>,
+    /// The Space invitation this request joins with, when it carried one.
+    ///
+    /// The token is a way in, so it never appears in a `Debug` line.
+    #[serde(default)]
+    space_invite: Option<String>,
+    /// The client kind that started the request, when it named one.
+    #[serde(default)]
+    client_kind: Option<String>,
     /// The current decision.
     state: ConnectState,
     /// When the request was created, in Unix microseconds.
     created_at: i64,
     /// The deadline, in Unix microseconds.
     expires_at: i64,
+}
+
+impl std::fmt::Debug for ConnectDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectDevice")
+            .field("code_digest", &self.code_digest)
+            .field("poll_digest", &self.poll_digest)
+            .field("client_name", &self.client_name)
+            .field("client_kind", &self.client_kind)
+            .field("pair_nonce", &self.pair_nonce)
+            .field(
+                "space_invite",
+                &self.space_invite.as_ref().map(|_| "<redacted>"),
+            )
+            .field("state", &self.state)
+            .field("created_at", &self.created_at)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// The pairing nonce and QR link a desktop dialog opens with.
@@ -460,15 +491,48 @@ impl ControlPlane {
     ///
     /// A missing or spent nonce is not an error: the phone still receives a
     /// code, and a signed-in client may approve it by typing the code.
+    #[cfg(test)]
     pub(crate) async fn start_browser_connect(
         &self,
         source: IpAddr,
         client_name: &str,
         pair_nonce: Option<&str>,
     ) -> Result<ConnectStart, HostingError> {
+        self.start_browser_connect_with(source, client_name, pair_nonce, None, None)
+            .await
+    }
+
+    /// Accepts one client's start, optionally carrying a Space invitation.
+    ///
+    /// The invitation rides in this request body, never in a URL: an
+    /// invitation is a way in, and the approval page can then show the Space
+    /// and the person inviting before anyone decides anything.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_browser_connect_with(
+        &self,
+        source: IpAddr,
+        client_name: &str,
+        pair_nonce: Option<&str>,
+        space_invite: Option<&str>,
+        client_kind: Option<&str>,
+    ) -> Result<ConnectStart, HostingError> {
         // Drop malformed or oversized nonces before persisting anything into
         // transient storage; the phone still gets a manual approval code.
         let pair_nonce = pair_nonce.filter(|nonce| valid_connect_nonce(nonce));
+        let space_invite = match space_invite {
+            Some(token) if store::canonical_invitation_token(token) => Some(token.to_owned()),
+            Some(_) => {
+                return Err(HostingError::Host(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                )));
+            }
+            None => None,
+        };
+        // Only a Desktop may name its own kind; every other client keeps the
+        // coarse User-Agent answer so a request cannot relabel another one.
+        let client_kind = client_kind
+            .filter(|kind| *kind == "desktop")
+            .map(str::to_owned);
         let source_key = source.to_string();
         let now = auth_state::unix_micros_now();
         let _attempt = self
@@ -510,6 +574,8 @@ impl ControlPlane {
             poll_digest,
             client_name: client_name.to_owned(),
             pair_nonce: pair_nonce.map(str::to_owned),
+            space_invite,
+            client_kind,
             state: state.clone(),
             created_at: now,
             expires_at,
@@ -808,19 +874,40 @@ impl ControlPlane {
         if request.state != ConnectState::Pending {
             return None;
         }
+        let space = self
+            .invitation_preview(request.space_invite.as_deref())
+            .await;
         Some(DeviceLoginPreview {
             client: request.client_name,
             expires_in: u64::try_from(
                 (request.expires_at - auth_state::unix_micros_now()) / 1_000_000,
             )
             .unwrap_or(0),
+            client_kind: request.client_kind,
+            space,
+        })
+    }
+
+    /// The Space facts an invitation-carrying request shows before approval.
+    ///
+    /// A token that is expired, revoked, or spent reveals nothing, so the page
+    /// falls back to the plain device confirmation and the approval reports
+    /// the refusal.
+    async fn invitation_preview(&self, token: Option<&str>) -> Option<DevicePreviewSpace> {
+        let token = token?;
+        let info = self.lookup_space_invitation(token, None).await.ok()?;
+        Some(DevicePreviewSpace {
+            space_name: info.space_name,
+            inviter: info.inviter,
+            role: info.role,
         })
     }
 
     /// Approves one pending browser code for an Account.
     pub(crate) async fn approve_browser_connect(
-        &self,
-        account: Id,
+        self: &Arc<Self>,
+        account: &HostAccount,
+        session: &HostSession,
         code: &str,
     ) -> Result<Option<DeviceApproval>, HostingError> {
         let Some(device) = self.connect_device_of_code(code).await? else {
@@ -832,10 +919,10 @@ impl ControlPlane {
         match &stored.state {
             // A repeated approval by the same Account answers idempotently so
             // the desktop's retry after a dropped response is safe.
-            ConnectState::Approved { account_id } if *account_id == account.to_string() => {
-                let account = self
+            ConnectState::Approved { account_id } if *account_id == account.id.to_string() => {
+                let approved_account = self
                     .store
-                    .account(account)
+                    .account(account.id)
                     .await?
                     .ok_or(HostingError::NotFound("no such Account"))?;
                 // A prior approval may have recorded the device decision while
@@ -844,7 +931,7 @@ impl ControlPlane {
                     self.finish_connect_pair(nonce, &device, "approved").await?;
                 }
                 return Ok(Some(DeviceApproval {
-                    account,
+                    account: approved_account,
                     already_bound: true,
                 }));
             }
@@ -857,15 +944,23 @@ impl ControlPlane {
             }
             ConnectState::Pending => {}
         }
-        let Some(account_row) = self.store.account(account).await? else {
+        let Some(account_row) = self.store.account(account.id).await? else {
             return Err(HostingError::NotFound("no such Account"));
         };
         if account_row.status != "active" {
             return Err(HostingError::Forbidden("the Account cannot sign in"));
         }
+        // A request that carried an invitation joins the approving Account
+        // before its decision lands: one approval both joins and signs in. A
+        // refusal leaves the request pending, so the page explains the
+        // invitation and the person can retry with another Account.
+        if let Some(token) = stored.space_invite.as_deref() {
+            self.accept_space_invitation(account, session, token, None)
+                .await?;
+        }
         let approved = ConnectDevice {
             state: ConnectState::Approved {
-                account_id: account.to_string(),
+                account_id: account.id.to_string(),
             },
             ..stored.clone()
         };

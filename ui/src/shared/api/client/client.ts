@@ -188,6 +188,25 @@ export type SpaceInvitationLookup = SpaceInvitationInfo;
 export type SpaceInvitationRegistration = SpaceInvitationComplete;
 export type Session = SessionView;
 
+/** What a pending device code reveals before anyone approves it. */
+export interface DevicePreview {
+  /** The terminal's self-reported name. */
+  client: string;
+  /** The remaining lifetime in whole seconds. */
+  expires_in: number;
+  /** The client kind that started the request; the desktop app sends `desktop`. */
+  client_kind?: string;
+  /** The Space invitation this request joins with, when it carried one. */
+  space?: {
+    /** The Space's readable name. */
+    space_name: string;
+    /** The inviting Owner's display name. */
+    inviter: string;
+    /** The role the invitation grants. */
+    role: string;
+  };
+}
+
 /** One ceremony the Space started: its identifier and the options to run. */
 export interface PasskeyOptions {
   challenge: string;
@@ -565,7 +584,7 @@ export const api = {
   connectPairState: (nonce: string) =>
     apiRequest<ConnectPairState>(`/api/host/connect/pair/${encodeURIComponent(nonce)}`),
   devicePreview: (code: string) =>
-    apiRequest<{ client: string; expires_in: number }>("/api/host/devices/preview", {
+    apiRequest<DevicePreview>("/api/host/devices/preview", {
       method: "POST",
       body: JSON.stringify({ code }),
     }),

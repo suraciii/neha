@@ -717,6 +717,8 @@ impl HostStore {
         Ok(Some(DeviceLoginPreview {
             client: row.get_str("client_name")?,
             expires_in: u64::try_from((expires_at - now) / 1_000_000).unwrap_or_default(),
+            client_kind: None,
+            space: None,
         }))
     }
 

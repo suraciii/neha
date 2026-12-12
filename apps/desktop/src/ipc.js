@@ -163,12 +163,33 @@ function registerIpc() {
     if (!ctx.isTrustedPage(event.sender)) return { ok: false };
     const target = String(url);
     try {
-      await ctx.addRemoteSpace(target);
+      // A Space whose root has no session signs in through the browser: the
+      // shell's own view cannot finish a cross-origin provider redirect.
+      const began = await ctx.beginRemoteConnect(target);
+      if (began.status === "waiting") {
+        return { ok: false, waiting: true, host: began.host };
+      }
+      if (began.status === "failed") {
+        return { ok: false, message: "the browser did not open" };
+      }
+      await ctx.addRemoteSpace(target, began.bootstrap);
       return { ok: true };
     } catch (error) {
       ctx.logLoadError("could not connect to the Space", selection.originKey(target), error);
       return { ok: false, message: error?.message || String(error) };
     }
+  });
+
+  // The browser approval a remote sign-in waits on. The launcher learns the
+  // outcome so it can explain a refusal; an approval replaces this page.
+  ipcMain.handle(CHANNELS.remoteLoginWait, (event) => {
+    if (!isTrustedUiSender(event)) return { status: "idle" };
+    return ctx.waitRemoteLogin();
+  });
+
+  ipcMain.handle(CHANNELS.remoteLoginCancel, (event) => {
+    if (!isTrustedUiSender(event)) return { status: "idle" };
+    return ctx.cancelRemoteLogin();
   });
 
   // Remote Access belongs to the trusted launcher. Its probe runs here, in the

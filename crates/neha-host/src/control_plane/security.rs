@@ -866,46 +866,47 @@ impl ControlPlane {
 
     /// Approves a code and creates its ordinary CLI Host Session.
     pub(crate) async fn approve_device_login(
-        &self,
-        account: Id,
+        self: &Arc<Self>,
+        account: &HostAccount,
+        session: &HostSession,
         code: &str,
     ) -> Result<DeviceApproval, HostingError> {
         if let Some(approval) = self
             .store
-            .device_approval(code, account, Timestamp::now().as_microseconds())
+            .device_approval(code, account.id, Timestamp::now().as_microseconds())
             .await?
         {
             self.release_device_source(code).await;
             return Ok(approval);
         }
-        let permit = self.reserve_device_attempt(account).await?;
+        let permit = self.reserve_device_attempt(account.id).await?;
         let approval = self
             .store
-            .approve_device_login(code, account, Timestamp::now().as_microseconds())
+            .approve_device_login(code, account.id, Timestamp::now().as_microseconds())
             .await;
         let approval = match approval {
             Ok(approval) => approval,
             Err(error) => {
-                self.refund_device_attempt(account, &permit).await?;
+                self.refund_device_attempt(account.id, &permit).await?;
                 return Err(error.into());
             }
         };
         self.release_device_source(code).await;
         match approval {
             Some(approval) => {
-                self.refund_device_attempt(account, &permit).await?;
+                self.refund_device_attempt(account.id, &permit).await?;
                 Ok(approval)
             }
             // The code named a browser connection: approve that request and
             // let its own poll deliver the Session.
-            None => match self.approve_browser_connect(account, code).await {
+            None => match self.approve_browser_connect(account, session, code).await {
                 Ok(Some(approval)) => {
-                    self.refund_device_attempt(account, &permit).await?;
+                    self.refund_device_attempt(account.id, &permit).await?;
                     Ok(approval)
                 }
                 Ok(None) => Err(HostingError::NotFound("no such device login")),
                 Err(error) => {
-                    self.refund_device_attempt(account, &permit).await?;
+                    self.refund_device_attempt(account.id, &permit).await?;
                     Err(error)
                 }
             },
