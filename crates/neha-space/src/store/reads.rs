@@ -1548,7 +1548,7 @@ async fn read_runs(
     exec: &mut DbExec<'_>,
     request: RunReadRequest,
 ) -> Result<RunSnapshotBatch, StoreError> {
-    let watermark = super::aux::read_last_seq(exec).await?;
+    let watermark = super::auxiliary::read_last_seq(exec).await?;
     let mut snapshots = Vec::new();
     let mut detail = false;
     match request {

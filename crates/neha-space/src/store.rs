@@ -30,7 +30,7 @@ use rows::{
 
 mod append;
 pub(crate) mod append_rules;
-pub(crate) mod aux;
+pub(crate) mod auxiliary;
 pub(crate) mod billing;
 pub(crate) mod channel;
 #[cfg(feature = "postgres")]

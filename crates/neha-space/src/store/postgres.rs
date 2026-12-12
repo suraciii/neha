@@ -45,7 +45,7 @@ use super::{
     PlannedAppend, Projection, QuotaPolicyWrite, RawEventPage, ReadBackend, ReasoningSummary,
     RecordBackend, Routing, RoutingIds, StoreError, StoredChannelConnection,
     StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
-    append, aux, billing, channel, projection_metadata, reads,
+    append, auxiliary, billing, channel, projection_metadata, reads,
 };
 
 const PAGE_SIZE: usize = 256;
@@ -262,7 +262,7 @@ impl PostgresStore {
     pub async fn put_secret(&self, name: String, ciphertext: Vec<u8>) -> Result<(), StoreError> {
         let _write = self.write_lock.lock().await;
         let (mut tx, _) = self.begin_fenced_write().await?;
-        aux::put_secret_at(
+        auxiliary::put_secret_at(
             &mut tx.exec(),
             &name,
             &ciphertext,
@@ -299,7 +299,7 @@ impl PostgresStore {
     #[cfg(test)]
     pub async fn last_seq(&self) -> Result<Seq, StoreError> {
         let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-        let seq = aux::read_last_seq(&mut tx.exec()).await?;
+        let seq = auxiliary::read_last_seq(&mut tx.exec()).await?;
         tx.commit().await?;
         Ok(seq)
     }
@@ -315,7 +315,7 @@ impl PostgresStore {
 
     /// Clears every credential that belongs to a deleted Space generation.
     ///
-    /// Test-support entry point over [`aux::invalidate_restored_credentials_in`];
+    /// Test-support entry point over [`auxiliary::invalidate_restored_credentials_in`];
     /// the caller owns the transaction and its fencing assertion.
     #[cfg(feature = "test-support")]
     pub(crate) async fn invalidate_restored_credentials_in(
@@ -328,7 +328,7 @@ impl PostgresStore {
             conn: transaction,
             space_id: Some(uuid),
         };
-        aux::invalidate_restored_credentials_in(&mut exec).await
+        auxiliary::invalidate_restored_credentials_in(&mut exec).await
     }
 
     /// Writes a due-now wakeup and releases the writer lease in one transaction.
@@ -390,7 +390,7 @@ impl PostgresStore {
 
     async fn begin_fenced_write(&self) -> Result<(ScopedPgTx, Seq), StoreError> {
         let mut tx = ScopedPgTx::begin_fenced(&self.pool, self.space_id, &self.lease).await?;
-        let last = aux::read_last_seq_for_update(&mut tx.exec()).await?;
+        let last = auxiliary::read_last_seq_for_update(&mut tx.exec()).await?;
         Ok((tx, last))
     }
 
@@ -682,7 +682,8 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            let replaced = aux::replace_secret(&mut tx.exec(), name, expected, &ciphertext).await?;
+            let replaced =
+                auxiliary::replace_secret(&mut tx.exec(), name, expected, &ciphertext).await?;
             tx.commit().await?;
             Ok(replaced)
         })
@@ -691,7 +692,7 @@ impl RecordBackend for PostgresStore {
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let value = aux::secret(&mut tx.exec(), name).await?;
+            let value = auxiliary::secret(&mut tx.exec(), name).await?;
             tx.commit().await?;
             Ok(value)
         })
@@ -703,7 +704,7 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'a, Result<HashMap<String, Vec<u8>>, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let value = aux::secrets_for(&mut tx.exec(), names).await?;
+            let value = auxiliary::secrets_for(&mut tx.exec(), names).await?;
             tx.commit().await?;
             Ok(value)
         })
@@ -720,7 +721,7 @@ impl RecordBackend for PostgresStore {
                 ));
             }
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let value = aux::master_key(&mut tx.exec(), space_scope).await?;
+            let value = auxiliary::master_key(&mut tx.exec(), space_scope).await?;
             tx.commit().await?;
             Ok(value)
         })
@@ -740,7 +741,8 @@ impl RecordBackend for PostgresStore {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
             let value =
-                aux::get_or_create_master_key(&mut tx.exec(), &space_scope, &ciphertext).await?;
+                auxiliary::get_or_create_master_key(&mut tx.exec(), &space_scope, &ciphertext)
+                    .await?;
             tx.commit().await?;
             Ok(value)
         })
@@ -749,7 +751,7 @@ impl RecordBackend for PostgresStore {
     fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let value = aux::has_encrypted_rows(&mut tx.exec()).await?;
+            let value = auxiliary::has_encrypted_rows(&mut tx.exec()).await?;
             tx.commit().await?;
             Ok(value)
         })
@@ -758,7 +760,7 @@ impl RecordBackend for PostgresStore {
     fn legacy_import_done(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let value = aux::legacy_import_done(&mut tx.exec()).await?;
+            let value = auxiliary::legacy_import_done(&mut tx.exec()).await?;
             tx.commit().await?;
             Ok(value)
         })
@@ -772,7 +774,7 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            let value = aux::get_or_create_secret(&mut tx.exec(), &name, &ciphertext).await?;
+            let value = auxiliary::get_or_create_secret(&mut tx.exec(), &name, &ciphertext).await?;
             tx.commit().await?;
             Ok(value)
         })
@@ -782,7 +784,7 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            aux::delete_secret(&mut tx.exec(), &name).await?;
+            auxiliary::delete_secret(&mut tx.exec(), &name).await?;
             tx.commit().await?;
             Ok(())
         })
@@ -793,7 +795,7 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            aux::delete_secrets(&mut tx.exec(), &prefix).await?;
+            auxiliary::delete_secrets(&mut tx.exec(), &prefix).await?;
             tx.commit().await?;
             Ok(())
         })
@@ -1192,7 +1194,7 @@ impl RecordBackend for PostgresStore {
     fn push_subscriptions(&self) -> BoxFuture<'_, Result<Vec<StoredPushSubscription>, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let rows = aux::push_subscriptions(&mut tx.exec()).await?;
+            let rows = auxiliary::push_subscriptions(&mut tx.exec()).await?;
             tx.commit().await?;
             Ok(rows)
         })
@@ -1209,7 +1211,7 @@ impl RecordBackend for PostgresStore {
             #[cfg(not(feature = "test-support"))]
             let refuse_before_commit = false;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            aux::save_push_subscriptions(&mut tx.exec(), &subscriptions).await?;
+            auxiliary::save_push_subscriptions(&mut tx.exec(), &subscriptions).await?;
             if refuse_before_commit {
                 return Err(StoreError::Corrupt(
                     "a test refused this Push subscription save before commit".to_owned(),
@@ -1233,7 +1235,7 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            aux::import_legacy_state(&mut tx.exec(), &secrets, &subscriptions).await?;
+            auxiliary::import_legacy_state(&mut tx.exec(), &secrets, &subscriptions).await?;
             tx.commit().await?;
             Ok(())
         })
@@ -1262,7 +1264,7 @@ impl RecordBackend for PostgresStore {
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let seq = aux::read_last_seq(&mut tx.exec()).await?;
+            let seq = auxiliary::read_last_seq(&mut tx.exec()).await?;
             tx.commit().await?;
             Ok(seq)
         })
@@ -1303,7 +1305,7 @@ impl RecordBackend for PostgresStore {
     fn command(&self, command: Id) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let record = aux::command(&mut tx.exec(), command).await?;
+            let record = auxiliary::command(&mut tx.exec(), command).await?;
             tx.commit().await?;
             Ok(record)
         })
@@ -1315,7 +1317,7 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'a, Result<HashMap<Id, StoredVaultValue>, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let values = aux::vault_values_for(&mut tx.exec(), entries).await?;
+            let values = auxiliary::vault_values_for(&mut tx.exec(), entries).await?;
             tx.commit().await?;
             Ok(values)
         })
@@ -1330,7 +1332,8 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            aux::record_command_result(&mut tx.exec(), command, &fingerprint, &result).await?;
+            auxiliary::record_command_result(&mut tx.exec(), command, &fingerprint, &result)
+                .await?;
             tx.commit().await?;
             Ok(())
         })
@@ -1343,7 +1346,7 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<Option<neha_loop::Continuation>, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let value = aux::continuation(&mut tx.exec(), run, step).await?;
+            let value = auxiliary::continuation(&mut tx.exec(), run, step).await?;
             tx.commit().await?;
             Ok(value)
         })
@@ -1356,7 +1359,7 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<Option<StoredReasoning>, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let value = aux::reasoning(&mut tx.exec(), run, step).await?;
+            let value = auxiliary::reasoning(&mut tx.exec(), run, step).await?;
             tx.commit().await?;
             Ok(value)
         })
@@ -1369,7 +1372,7 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'a, Result<HashMap<u32, ReasoningSummary>, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let value = aux::reasoning_summaries(&mut tx.exec(), run, steps).await?;
+            let value = auxiliary::reasoning_summaries(&mut tx.exec(), run, steps).await?;
             tx.commit().await?;
             Ok(value)
         })
@@ -1382,7 +1385,7 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'a, Result<HashMap<u32, String>, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let value = aux::reasoning_texts(&mut tx.exec(), run, steps).await?;
+            let value = auxiliary::reasoning_texts(&mut tx.exec(), run, steps).await?;
             tx.commit().await?;
             Ok(value)
         })
@@ -1394,7 +1397,7 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'a, Result<HashMap<Id, StoredRunMetadata>, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
-            let value = aux::run_metadata(&mut tx.exec(), runs).await?;
+            let value = auxiliary::run_metadata(&mut tx.exec(), runs).await?;
             tx.commit().await?;
             Ok(value)
         })
@@ -1672,7 +1675,7 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            let existing = aux::claim_command(&mut tx.exec(), command, &fingerprint).await?;
+            let existing = auxiliary::claim_command(&mut tx.exec(), command, &fingerprint).await?;
             tx.commit().await?;
             Ok(existing)
         })
@@ -1686,7 +1689,7 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            aux::settle_command(&mut tx.exec(), command, &result).await?;
+            auxiliary::settle_command(&mut tx.exec(), command, &result).await?;
             tx.commit().await?;
             Ok(())
         })
@@ -1696,7 +1699,7 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            aux::invalidate_restored_credentials_in(&mut tx.exec()).await?;
+            auxiliary::invalidate_restored_credentials_in(&mut tx.exec()).await?;
             tx.commit().await?;
             Ok(())
         })
@@ -1716,7 +1719,7 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            aux::set_min_reader_version(&mut tx.exec(), version).await?;
+            auxiliary::set_min_reader_version(&mut tx.exec(), version).await?;
             tx.commit().await?;
             Ok(())
         })
@@ -1863,7 +1866,7 @@ pub(crate) async fn load_projection(
     space_id: Id,
 ) -> Result<(State, Seq), StoreError> {
     let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
-    let last = aux::read_last_seq(&mut tx.exec()).await?;
+    let last = auxiliary::read_last_seq(&mut tx.exec()).await?;
     let shape = sqlx::query(
         "SELECT COUNT(*) AS event_count, MIN(seq) AS min_seq, MAX(seq) AS max_seq \
          FROM events WHERE space_id = $1",

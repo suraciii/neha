@@ -644,7 +644,7 @@ impl SpaceBackend for PgSpaceBackend {
                 true,
             )
             .await?;
-            crate::store::aux::invalidate_restored_credentials_in(&mut tx.exec()).await?;
+            crate::store::auxiliary::invalidate_restored_credentials_in(&mut tx.exec()).await?;
             tx.commit().await?;
             Ok(u64::try_from(epoch).unwrap_or(0))
         })

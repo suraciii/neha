@@ -14,7 +14,7 @@ use crate::db::DbExec;
 
 use super::{
     AppendPlanner, AppendRequest, AppendResult, PlannedAppend, SecretWrite, StoreError,
-    VaultValueWrite, append_rules, aux, billing, rows,
+    VaultValueWrite, append_rules, auxiliary, billing, rows,
 };
 
 fn corrupt(reason: impl Into<String>) -> StoreError {
@@ -38,7 +38,7 @@ pub(crate) async fn append_in_tx(
     // On PostgreSQL, lock `space_cursors FOR UPDATE` before reading `commands`
     // so concurrent writers serialize on the cursor row in a single lock order.
     let pg_last_seq = if exec.dialect().is_postgres() {
-        Some(aux::read_last_seq_for_update(exec).await?)
+        Some(auxiliary::read_last_seq_for_update(exec).await?)
     } else {
         None
     };
@@ -68,7 +68,7 @@ pub(crate) async fn append_in_tx(
 
     let expected_seq = match pg_last_seq {
         Some(seq) => seq,
-        None => aux::read_last_seq(exec).await?,
+        None => auxiliary::read_last_seq(exec).await?,
     };
     if planner.is_some() && enforce_marker {
         let mut marker_q = exec.sql();
@@ -110,7 +110,7 @@ pub(crate) async fn append_in_tx(
         insert_event(exec, event.seq, &draft, event.at, request.command).await?;
     }
 
-    aux::write_last_seq(exec, last_seq).await?;
+    auxiliary::write_last_seq(exec, last_seq).await?;
 
     let stored_result = append_rules::stored_result(request.result.as_ref())?;
     let first_seq = events.first().expect("nonempty append").seq.as_i64();
@@ -142,25 +142,25 @@ pub(crate) async fn append_in_tx(
     }
 
     for run in finished_runs {
-        aux::delete_continuations_for_run(exec, &run).await?;
+        auxiliary::delete_continuations_for_run(exec, &run).await?;
     }
     if let Some(continuation) = request.continuation {
-        aux::write_continuation(exec, &continuation).await?;
+        auxiliary::write_continuation(exec, &continuation).await?;
     }
 
     if let Some(reasoning) = request.reasoning {
         match reasoning.row {
             Some(row) => {
-                aux::upsert_reasoning(exec, reasoning.run, reasoning.step, &row).await?;
+                auxiliary::upsert_reasoning(exec, reasoning.run, reasoning.step, &row).await?;
             }
             None => {
-                aux::delete_reasoning(exec, reasoning.run, reasoning.step).await?;
+                auxiliary::delete_reasoning(exec, reasoning.run, reasoning.step).await?;
             }
         }
     }
 
     if let Some(metadata) = request.run_metadata {
-        aux::upsert_run_metadata(exec, &metadata).await?;
+        auxiliary::upsert_run_metadata(exec, &metadata).await?;
     }
 
     for write in request.vault_writes {
@@ -200,13 +200,13 @@ pub(crate) async fn append_in_tx(
     for write in request.secret_writes {
         match write {
             SecretWrite::Upsert { name, ciphertext } => {
-                aux::put_secret_at(exec, &name, &ciphertext, secret_updated_at).await?;
+                auxiliary::put_secret_at(exec, &name, &ciphertext, secret_updated_at).await?;
             }
             SecretWrite::Delete { name } => {
-                aux::delete_secret(exec, &name).await?;
+                auxiliary::delete_secret(exec, &name).await?;
             }
             SecretWrite::DeletePrefix { prefix } => {
-                aux::delete_secrets(exec, &prefix).await?;
+                auxiliary::delete_secrets(exec, &prefix).await?;
             }
         }
     }
