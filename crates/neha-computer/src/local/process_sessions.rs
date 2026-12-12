@@ -622,10 +622,6 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .take();
-    // The leader is reaped here, so its id can be reused from now on. The
-    // session releases its permission to signal before anything else looks at
-    // an exit that a stop or a drop might race with.
-    session.disarm();
     let status = match wait {
         super::shell::SessionWait::Child(mut child) => {
             #[cfg(target_os = "macos")]
@@ -643,6 +639,18 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
         #[cfg(windows)]
         super::shell::SessionWait::Boxed(wait) => wait.await,
     };
+    // The leader is reaped now, so its id can be reused from this point on.
+    // The session releases its permission to signal before anything else
+    // looks at an exit that a stop or a drop might race with, and the private
+    // files and platform lease it held while it ran end with its command.
+    session.disarm();
+    drop(
+        session
+            ._guards
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take(),
+    );
     // A session that ended naturally must not leave a descendant behind: a
     // process that moved to its own process group is no longer reached by the
     // group signal, so the observed tree ends here before the exit is
@@ -743,16 +751,17 @@ impl ProcessManager {
                 .registry
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            // Reclaim first: a session whose process ended and whose output
+            // the caller has already read in full must not hold a slot
+            // against the next start.
+            registry.sessions.retain(|_, session| {
+                !(session.bot == request.bot && session.exited() && session.fully_read())
+            });
             if registry.sessions_for_bot(request.bot) >= MAX_SESSIONS_PER_BOT {
                 return Err(format!(
                     "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
                 ));
             }
-            // Reclaim a session whose process ended and whose output the
-            // caller has already read in full.
-            registry.sessions.retain(|_, session| {
-                !(session.bot == request.bot && session.exited() && session.fully_read())
-            });
             *registry.starting.entry(request.bot.to_owned()).or_insert(0) += 1;
             format!("process-{}", self.ids.fetch_add(1, Ordering::SeqCst) + 1)
         };
@@ -1018,21 +1027,30 @@ impl ProcessManager {
         }
     }
 
-    /// Ends every session one Run owns.
+    /// Ends every session one Run owns, and forgets its records.
     ///
     /// The Space sends this after the Run ended. It cannot wait for the exits:
     /// it runs where the Run's terminal event was observed, so it signals the
-    /// trees and lets their own tasks record the endings.
+    /// trees and lets their own tasks record the endings. The records are
+    /// removed here, because a cancelled Run's unread output, private files,
+    /// and slots must not outlive it: its Model is never going to read them.
     pub fn cancel_run(&self, owner: Owner<'_>) {
-        let registry = self
-            .registry
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        for session in registry
-            .sessions
-            .values()
-            .filter(|session| session.owns(owner))
-        {
+        let removed: Vec<Arc<Session>> = {
+            let mut registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let ids: Vec<String> = registry
+                .sessions
+                .iter()
+                .filter(|(_, session)| session.owns(owner))
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| registry.sessions.remove(&id))
+                .collect()
+        };
+        for session in removed {
             session.kill();
         }
     }
@@ -1219,7 +1237,7 @@ fn is_zero(value: &usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::LocalRuntime;
-    use super::{Cursors, Owner, ProcessManager, StartRequest};
+    use super::{Cursors, MAX_SESSIONS_PER_BOT, Owner, ProcessManager, StartRequest};
     use crate::channel::ProcessSignal;
     use std::time::Duration;
 
@@ -1457,6 +1475,153 @@ mod tests {
         assert!(
             super::interrupt_note(false, false).is_none(),
             "a Unix pipe session's process group receives SIGINT"
+        );
+    }
+
+    /// A cancelled Run takes its session records with it: unread output,
+    /// private files, and slots must not outlive the Run whose Model will
+    /// never read them.
+    #[tokio::test]
+    async fn a_cancelled_run_leaves_no_session_records() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let mut started = Vec::new();
+        for _ in 0..3 {
+            let reply = manager
+                .start(
+                    &runtime,
+                    StartRequest {
+                        bot: owner.bot,
+                        run: owner.run,
+                        command: "sleep 30",
+                        pty: false,
+                        wait: Duration::from_millis(0),
+                        env: &[],
+                        secret_files: &[],
+                    },
+                )
+                .await
+                .expect("the session starts");
+            started.push(reply.session);
+        }
+        assert_eq!(manager.list(owner).await.sessions.len(), 3);
+        manager.cancel_run(owner);
+        assert!(
+            manager.list(owner).await.sessions.is_empty(),
+            "a cancelled Run's records are removed at once"
+        );
+        assert!(
+            manager.session(owner, &started[0]).is_err(),
+            "a removed session can no longer be named"
+        );
+    }
+
+    /// Reclaiming a finished, fully read session happens before the concurrent
+    /// limit is judged, so eight finished sessions cannot block the next one.
+    #[tokio::test]
+    async fn finished_sessions_are_reclaimed_before_the_limit_is_judged() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        for _ in 0..MAX_SESSIONS_PER_BOT {
+            manager
+                .start(
+                    &runtime,
+                    StartRequest {
+                        bot: owner.bot,
+                        run: owner.run,
+                        command: "true",
+                        pty: false,
+                        wait: Duration::from_millis(0),
+                        env: &[],
+                        secret_files: &[],
+                    },
+                )
+                .await
+                .expect("the session starts");
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let listed = manager.list(owner).await.sessions;
+            if listed.len() == MAX_SESSIONS_PER_BOT && listed.iter().all(|info| info.exited) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "every finished session records its exit"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let next = manager
+            .start(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "true",
+                    pty: false,
+                    wait: Duration::from_millis(0),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await;
+        assert!(
+            next.is_ok(),
+            "a finished session no longer holds a slot: {next:?}"
+        );
+    }
+
+    /// The private files a session's command reads end with the command, even
+    /// while its record waits for a later read.
+    #[tokio::test]
+    async fn an_exited_session_releases_its_private_files() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    // The command lingers after printing, so the file is
+                    // observably present while it runs and gone after it ends.
+                    command: "printf '%s' \"$NEHA_TEST_SECRET\"; sleep 1",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[("NEHA_TEST_SECRET".to_owned(), "delivered-value".to_owned())],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let path = reply.stdout.text.trim().to_owned();
+        assert!(
+            std::path::Path::new(&path).exists(),
+            "the command reads its private file while it runs: {path:?}"
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !manager.list(owner).await.sessions[0].exited {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the session's command exits"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !std::path::Path::new(&path).exists(),
+            "the exit removes the private file: {path:?}"
         );
     }
 
