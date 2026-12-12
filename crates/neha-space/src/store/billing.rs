@@ -1,0 +1,727 @@
+//! Unified SQLite + PostgreSQL storage for Space usage billing ledgers, Hosted
+//! Compute usage ledgers, Space monthly quota policies, and per-Member quota
+//! overrides.
+
+use std::collections::HashMap;
+
+use neha::id::Id;
+use neha::seq::Seq;
+use neha::surface::MemberQuotaMode;
+use neha::usage::ProviderScope;
+
+use crate::db::{DbExec, DbVal, batch_chunks};
+
+use super::rows::{
+    ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow,
+    compute_usage_record_from_row, usage_record_from_row,
+};
+use super::{CommandRecord, MemberQuotaWrite, QuotaPolicyWrite, StoreError};
+
+/// The portable column list of `usage_records`.
+const USAGE_RECORD_COLUMNS: &str = "id, idempotency_key, created_at, month_key, day_key, \
+    acting_user_id, bot_id, bot_name, run_id, call_kind, provider_scope, provider_id, \
+    provider_name, model_name, uncached_input, cache_read, cache_write, output, reasoning, \
+    cost_micro_usd, cache_savings_micro_usd, pricing_status, deployment_synced";
+
+/// The portable column list of `compute_usage_records`.
+const COMPUTE_USAGE_RECORD_COLUMNS: &str = "id, idempotency_key, created_at, month_key, day_key, \
+    owner_user_id, computer_id, computer_name, is_default, session_id, slice_index, \
+    duration_seconds, billing_scope, rate_micro_usd_per_hour, cost_micro_usd, deployment_synced";
+
+fn corrupt(reason: impl Into<String>) -> StoreError {
+    StoreError::Corrupt(reason.into())
+}
+
+fn saturating_non_negative_u64(value: i64) -> u64 {
+    u64::try_from(value.max(0)).unwrap_or(0)
+}
+
+fn u64_to_db_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+const fn member_quota_mode_as_str(mode: MemberQuotaMode) -> &'static str {
+    match mode {
+        MemberQuotaMode::Default => "default",
+        MemberQuotaMode::Unlimited => "unlimited",
+        MemberQuotaMode::Custom => "custom",
+    }
+}
+
+fn parse_member_quota_mode(value: &str) -> MemberQuotaMode {
+    match value {
+        "unlimited" => MemberQuotaMode::Unlimited,
+        "custom" => MemberQuotaMode::Custom,
+        _ => MemberQuotaMode::Default,
+    }
+}
+
+/// Persists one immutable usage billing row idempotently.
+pub(crate) async fn record_usage(
+    exec: &mut DbExec<'_>,
+    row: &UsageRecordRow,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.insert("usage_records")
+        .col("id", row.id)
+        .col("idempotency_key", row.idempotency_key.as_str())
+        .col("created_at", row.created_at)
+        .col("month_key", row.month_key.as_str())
+        .col("day_key", row.day_key.as_str())
+        .col("acting_user_id", row.acting_user_id)
+        .col("bot_id", row.bot_id)
+        .col("bot_name", row.bot_name.as_deref())
+        .col("run_id", row.run_id)
+        .col("call_kind", row.call_kind.as_str())
+        .col("provider_scope", row.provider_scope.as_str())
+        .col("provider_id", row.provider_id)
+        .col("provider_name", row.provider_name.as_str())
+        .col("model_name", row.model_name.as_str())
+        .col("uncached_input", u64_to_db_i64(row.usage.uncached_input))
+        .col("cache_read", u64_to_db_i64(row.usage.cache_read))
+        .col("cache_write", u64_to_db_i64(row.usage.cache_write))
+        .col("output", u64_to_db_i64(row.usage.output))
+        .col("reasoning", u64_to_db_i64(row.usage.reasoning))
+        .col("cost_micro_usd", u64_to_db_i64(row.cost_micro_usd))
+        .col(
+            "cache_savings_micro_usd",
+            u64_to_db_i64(row.cache_savings_micro_usd),
+        )
+        .col("pricing_status", row.pricing_status.as_str())
+        .col(
+            "deployment_synced",
+            DbVal::I32(Some(i32::from(row.deployment_synced))),
+        )
+        .finish()
+        .on_conflict(&["idempotency_key"])
+        .push(" DO NOTHING");
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Reads immutable usage ledger rows filtered by Acting User, time bound, and scope.
+pub(crate) async fn usage_records(
+    exec: &mut DbExec<'_>,
+    acting_user: Option<Id>,
+    since_micros: Option<i64>,
+    exclude_personal: bool,
+) -> Result<Vec<UsageRecordRow>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(USAGE_RECORD_COLUMNS)
+        .push(" FROM usage_records WHERE ")
+        .where_space()
+        .push("1 = 1");
+    if let Some(user) = acting_user {
+        q.push(" AND acting_user_id = ").bind(user);
+    }
+    if let Some(since) = since_micros {
+        q.push(" AND created_at >= ").bind(since);
+    }
+    if exclude_personal {
+        q.push(" AND provider_scope IN ('space', 'deployment')");
+    }
+    q.push(" ORDER BY created_at ASC, id ASC");
+    let rows = exec.fetch_all(q).await?;
+    rows.iter().map(usage_record_from_row).collect()
+}
+
+/// Sums one Member's Space-provided (Space + Deployment) spend in `month_key`.
+pub(crate) async fn member_month_space_spend(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    month_key: &str,
+) -> Result<u64, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT CAST(COALESCE((SELECT SUM(cost_micro_usd) FROM usage_records WHERE ")
+        .where_space()
+        .push("month_key = ")
+        .bind(month_key)
+        .push(" AND acting_user_id = ")
+        .bind(user)
+        .push(
+            " AND provider_scope IN ('space', 'deployment')), 0) AS BIGINT) \
+             + CAST(COALESCE((SELECT SUM(cost_micro_usd) FROM compute_usage_records WHERE ",
+        )
+        .where_space()
+        .push("month_key = ")
+        .bind(month_key)
+        .push(" AND owner_user_id = ")
+        .bind(user)
+        .push("), 0) AS BIGINT)");
+    let total = exec.fetch_i64(q).await?;
+    Ok(saturating_non_negative_u64(total))
+}
+
+/// Sums every Member's Space-provided spend in `month_key`.
+pub(crate) async fn all_members_month_space_spend(
+    exec: &mut DbExec<'_>,
+    month_key: &str,
+) -> Result<HashMap<Id, u64>, StoreError> {
+    let mut totals: HashMap<Id, u64> = HashMap::new();
+    let mut q = exec.sql();
+    q.push(
+        "SELECT acting_user_id, CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS total \
+         FROM usage_records WHERE ",
+    )
+    .where_space()
+    .push("month_key = ")
+    .bind(month_key)
+    .push(" AND provider_scope IN ('space', 'deployment') GROUP BY acting_user_id");
+    for row in exec.fetch_all(q).await? {
+        let user = row
+            .get_str("acting_user_id")?
+            .parse::<Id>()
+            .map_err(|_| corrupt("usage acting_user_id"))?;
+        let total = row.get_i64("total")?;
+        totals.insert(user, saturating_non_negative_u64(total));
+    }
+
+    let mut q = exec.sql();
+    q.push(
+        "SELECT owner_user_id, CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS total \
+         FROM compute_usage_records WHERE ",
+    )
+    .where_space()
+    .push("month_key = ")
+    .bind(month_key)
+    .push(" GROUP BY owner_user_id");
+    for row in exec.fetch_all(q).await? {
+        let user = row
+            .get_str("owner_user_id")?
+            .parse::<Id>()
+            .map_err(|_| corrupt("compute usage owner_user_id"))?;
+        let total = saturating_non_negative_u64(row.get_i64("total")?);
+        let entry = totals.entry(user).or_default();
+        *entry = entry.saturating_add(total);
+    }
+    Ok(totals)
+}
+
+/// Sums recorded ledger cost and scope for each requested Run id.
+pub(crate) async fn run_costs(
+    exec: &mut DbExec<'_>,
+    runs: &[Id],
+) -> Result<HashMap<Id, RunCostTotals>, StoreError> {
+    if runs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut totals = HashMap::new();
+    for chunk in batch_chunks(exec.dialect(), runs) {
+        let ids: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT run_id, \
+             CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost, \
+             CAST(COALESCE(SUM(cache_savings_micro_usd), 0) AS BIGINT) AS savings, \
+             CAST(COALESCE(SUM(CASE WHEN pricing_status = 'unpriced' THEN 1 ELSE 0 END), 0) AS BIGINT) AS unpriced, \
+             MIN(provider_scope) AS scope \
+             FROM usage_records WHERE ",
+        )
+        .where_space()
+        .push("run_id ")
+        .in_strings(&ids)
+        .push(" GROUP BY run_id");
+        for row in exec.fetch_all(q).await? {
+            let run = row
+                .get_str("run_id")?
+                .parse::<Id>()
+                .map_err(|_| corrupt("usage run_id"))?;
+            let cost = row.get_i64("cost")?;
+            let savings = row.get_i64("savings")?;
+            let unpriced = row.get_i64("unpriced")?;
+            let scope_text = row.get_opt_str("scope")?;
+            totals.insert(
+                run,
+                RunCostTotals {
+                    cost_micro_usd: saturating_non_negative_u64(cost),
+                    cache_savings_micro_usd: saturating_non_negative_u64(savings),
+                    unpriced_calls: saturating_non_negative_u64(unpriced),
+                    provider_scope: scope_text.as_deref().and_then(ProviderScope::parse),
+                },
+            );
+        }
+    }
+    Ok(totals)
+}
+
+/// Reads the Space's monthly Member quota policy and optional Deployment default.
+pub(crate) async fn quota_policy(exec: &mut DbExec<'_>) -> Result<StoredQuotaPolicy, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by \
+         FROM space_quota_policy WHERE ",
+    )
+    .where_space()
+    .push("policy_key = 'default'");
+    let Some(row) = exec.fetch_optional(q).await? else {
+        return Ok(StoredQuotaPolicy::default());
+    };
+    let limit = row.get_opt_i64("default_monthly_limit_micro_usd")?;
+    let dep_model = row.get_opt_str("default_deployment_model")?;
+    let updated_at = row.get_i64("updated_at")?;
+    let updated_by = row.get_opt_str("updated_by")?;
+    Ok(StoredQuotaPolicy {
+        default_monthly_limit_micro_usd: limit.and_then(|v| u64::try_from(v).ok()),
+        default_deployment_model: dep_model
+            .map(|s| s.parse::<Id>())
+            .transpose()
+            .map_err(|_| corrupt("quota default_deployment_model"))?,
+        updated_at,
+        updated_by: updated_by
+            .map(|s| s.parse::<Id>())
+            .transpose()
+            .map_err(|_| corrupt("quota updated_by"))?,
+    })
+}
+
+/// Saves the Space's monthly Member quota policy and optional Deployment default.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn set_quota_policy(
+    exec: &mut DbExec<'_>,
+    policy: &StoredQuotaPolicy,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.insert("space_quota_policy")
+        .col("policy_key", "default")
+        .col(
+            "default_monthly_limit_micro_usd",
+            policy.default_monthly_limit_micro_usd.map(u64_to_db_i64),
+        )
+        .col("default_deployment_model", policy.default_deployment_model)
+        .col("updated_at", policy.updated_at)
+        .col("updated_by", policy.updated_by)
+        .finish()
+        .on_conflict(&["policy_key"])
+        .push(
+            " DO UPDATE SET \
+             default_monthly_limit_micro_usd = EXCLUDED.default_monthly_limit_micro_usd, \
+             default_deployment_model = EXCLUDED.default_deployment_model, \
+             updated_at = EXCLUDED.updated_at, \
+             updated_by = EXCLUDED.updated_by",
+        );
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Applies one targeted `space_quota_policy` mutation inside an open write
+/// transaction. Shared by command appends and standalone quota-policy updates.
+pub(crate) async fn apply_quota_policy_write_in_tx(
+    exec: &mut DbExec<'_>,
+    write: &QuotaPolicyWrite,
+) -> Result<(), StoreError> {
+    match write {
+        QuotaPolicyWrite::ClearDefaultDeploymentModel {
+            updated_at,
+            updated_by,
+        } => {
+            let mut q = exec.sql();
+            q.push(
+                "UPDATE space_quota_policy \
+                 SET default_deployment_model = NULL, updated_at = ",
+            )
+            .bind(*updated_at)
+            .push(", updated_by = ")
+            .bind(*updated_by)
+            .push(" WHERE ")
+            .where_space()
+            .push("policy_key = 'default' AND default_deployment_model IS NOT NULL");
+            exec.execute(q).await?;
+        }
+        QuotaPolicyWrite::SetDefaultDeploymentModel {
+            model,
+            updated_at,
+            updated_by,
+        } => {
+            let mut q = exec.sql();
+            q.insert("space_quota_policy")
+                .col("policy_key", "default")
+                .col("default_monthly_limit_micro_usd", None::<i64>)
+                .col("default_deployment_model", *model)
+                .col("updated_at", *updated_at)
+                .col("updated_by", *updated_by)
+                .finish()
+                .on_conflict(&["policy_key"])
+                .push(
+                    " DO UPDATE SET \
+                     default_deployment_model = EXCLUDED.default_deployment_model, \
+                     updated_at = EXCLUDED.updated_at, \
+                     updated_by = EXCLUDED.updated_by",
+                );
+            exec.execute(q).await?;
+        }
+        QuotaPolicyWrite::SetDefaultMonthlyLimit {
+            monthly_limit_micro_usd,
+            updated_at,
+            updated_by,
+        } => {
+            let mut q = exec.sql();
+            q.insert("space_quota_policy")
+                .col("policy_key", "default")
+                .col(
+                    "default_monthly_limit_micro_usd",
+                    monthly_limit_micro_usd.map(u64_to_db_i64),
+                )
+                .col("default_deployment_model", None::<Id>)
+                .col("updated_at", *updated_at)
+                .col("updated_by", *updated_by)
+                .finish()
+                .on_conflict(&["policy_key"])
+                .push(
+                    " DO UPDATE SET \
+                     default_monthly_limit_micro_usd = EXCLUDED.default_monthly_limit_micro_usd, \
+                     updated_at = EXCLUDED.updated_at, \
+                     updated_by = EXCLUDED.updated_by",
+                );
+            exec.execute(q).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Applies one targeted `space_quota_policy` update and records its command
+/// result inside the caller's open write transaction.
+///
+/// Returns `Ok(Some(record))` when `command` was already recorded with a
+/// matching fingerprint, leaving `space_quota_policy` untouched.
+pub(crate) async fn set_quota_policy_with_command(
+    exec: &mut DbExec<'_>,
+    write: &QuotaPolicyWrite,
+    command: Id,
+    fingerprint: &str,
+    result: &serde_json::Value,
+) -> Result<Option<CommandRecord>, StoreError> {
+    if let Some(record) = read_command_in_tx(exec, command).await? {
+        if record.fingerprint != fingerprint {
+            return Err(StoreError::IdempotencyConflict(command));
+        }
+        return Ok(Some(record));
+    }
+    apply_quota_policy_write_in_tx(exec, write).await?;
+    insert_zero_seq_command_in_tx(exec, command, fingerprint, result).await?;
+    Ok(None)
+}
+
+/// Lists all per-Member monthly quota overrides.
+pub(crate) async fn member_quotas(
+    exec: &mut DbExec<'_>,
+) -> Result<Vec<StoredMemberQuota>, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT user_id, mode, monthly_limit_micro_usd, updated_at, updated_by \
+         FROM space_member_quotas",
+    )
+    .where_space_only()
+    .push(" ORDER BY user_id ASC");
+    let rows = exec.fetch_all(q).await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let user_text = row.get_str("user_id")?;
+        let mode_text = row.get_str("mode")?;
+        let limit = row.get_opt_i64("monthly_limit_micro_usd")?;
+        let updated_at = row.get_i64("updated_at")?;
+        let updated_by_text = row.get_str("updated_by")?;
+        out.push(StoredMemberQuota {
+            user_id: user_text
+                .parse::<Id>()
+                .map_err(|_| corrupt("member quota user_id"))?,
+            mode: parse_member_quota_mode(&mode_text),
+            monthly_limit_micro_usd: limit.and_then(|v| u64::try_from(v).ok()),
+            updated_at,
+            updated_by: updated_by_text
+                .parse::<Id>()
+                .map_err(|_| corrupt("member quota updated_by"))?,
+        });
+    }
+    Ok(out)
+}
+
+async fn upsert_member_quota(
+    exec: &mut DbExec<'_>,
+    quota: &StoredMemberQuota,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.insert("space_member_quotas")
+        .col("user_id", quota.user_id)
+        .col("mode", member_quota_mode_as_str(quota.mode))
+        .col(
+            "monthly_limit_micro_usd",
+            quota.monthly_limit_micro_usd.map(u64_to_db_i64),
+        )
+        .col("updated_at", quota.updated_at)
+        .col("updated_by", quota.updated_by)
+        .finish()
+        .on_conflict(&["user_id"])
+        .push(
+            " DO UPDATE SET \
+             mode = EXCLUDED.mode, \
+             monthly_limit_micro_usd = EXCLUDED.monthly_limit_micro_usd, \
+             updated_at = EXCLUDED.updated_at, \
+             updated_by = EXCLUDED.updated_by",
+        );
+    exec.execute(q).await?;
+    Ok(())
+}
+
+async fn delete_member_quota_row(exec: &mut DbExec<'_>, user: Id) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("DELETE FROM space_member_quotas WHERE ")
+        .where_space()
+        .push("user_id = ")
+        .bind(user);
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Applies one per-Member quota mutation inside an open write transaction.
+pub(crate) async fn apply_member_quota_write_in_tx(
+    exec: &mut DbExec<'_>,
+    write: &MemberQuotaWrite,
+) -> Result<(), StoreError> {
+    match write {
+        MemberQuotaWrite::Upsert(quota) => upsert_member_quota(exec, quota).await,
+        MemberQuotaWrite::Delete { user } => delete_member_quota_row(exec, *user).await,
+    }
+}
+
+/// Upserts one Member's monthly quota override.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn set_member_quota(
+    exec: &mut DbExec<'_>,
+    quota: &StoredMemberQuota,
+) -> Result<(), StoreError> {
+    upsert_member_quota(exec, quota).await
+}
+
+/// Removes one Member's override so they inherit the Space default.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) async fn delete_member_quota(exec: &mut DbExec<'_>, user: Id) -> Result<(), StoreError> {
+    delete_member_quota_row(exec, user).await
+}
+
+/// Applies one per-Member quota mutation and records its command result inside
+/// the caller's open write transaction.
+///
+/// Returns `Ok(Some(record))` when `command` was already recorded with a
+/// matching fingerprint, leaving `space_member_quotas` untouched.
+pub(crate) async fn set_member_quota_with_command(
+    exec: &mut DbExec<'_>,
+    write: &MemberQuotaWrite,
+    command: Id,
+    fingerprint: &str,
+    result: &serde_json::Value,
+) -> Result<Option<CommandRecord>, StoreError> {
+    if let Some(record) = read_command_in_tx(exec, command).await? {
+        if record.fingerprint != fingerprint {
+            return Err(StoreError::IdempotencyConflict(command));
+        }
+        return Ok(Some(record));
+    }
+    apply_member_quota_write_in_tx(exec, write).await?;
+    insert_zero_seq_command_in_tx(exec, command, fingerprint, result).await?;
+    Ok(None)
+}
+
+/// Lists Deployment ledger rows whose Control Plane debit has not yet confirmed.
+pub(crate) async fn unsynced_deployment_usage(
+    exec: &mut DbExec<'_>,
+) -> Result<Vec<UsageRecordRow>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(USAGE_RECORD_COLUMNS)
+        .push(" FROM usage_records")
+        .indexed_by("usage_records_unsynced_deployment")
+        .push(" WHERE ")
+        .where_space()
+        .push("provider_scope = 'deployment' AND deployment_synced = 0 ORDER BY created_at ASC");
+    let rows = exec.fetch_all(q).await?;
+    rows.iter().map(usage_record_from_row).collect()
+}
+
+/// Returns whether any Model or Hosted Compute ledger row still awaits its
+/// Control Plane debit.
+pub(crate) async fn unsynced_deployment_pending(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT EXISTS(SELECT 1 FROM usage_records")
+        .indexed_by("usage_records_unsynced_deployment")
+        .push(" WHERE ")
+        .where_space()
+        .push(
+            "provider_scope = 'deployment' AND deployment_synced = 0) \
+             OR EXISTS(SELECT 1 FROM compute_usage_records",
+        )
+        .indexed_by("compute_usage_unsynced_deployment")
+        .push(" WHERE ")
+        .where_space()
+        .push("billing_scope = 'deployment' AND deployment_synced = 0)");
+    exec.fetch_bool(q).await.map_err(StoreError::from)
+}
+
+/// Sums local Deployment ledger costs whose Control Plane debit has not yet confirmed.
+pub(crate) async fn unsynced_deployment_spend_micro_usd(
+    exec: &mut DbExec<'_>,
+) -> Result<u64, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT CAST(COALESCE((SELECT SUM(cost_micro_usd) FROM usage_records")
+        .indexed_by("usage_records_unsynced_deployment")
+        .push(" WHERE ")
+        .where_space()
+        .push(
+            "provider_scope = 'deployment' AND deployment_synced = 0), 0) AS BIGINT) \
+             + CAST(COALESCE((SELECT SUM(cost_micro_usd) FROM compute_usage_records",
+        )
+        .indexed_by("compute_usage_unsynced_deployment")
+        .push(" WHERE ")
+        .where_space()
+        .push("billing_scope = 'deployment' AND deployment_synced = 0), 0) AS BIGINT)");
+    let total = exec.fetch_i64(q).await?;
+    Ok(saturating_non_negative_u64(total))
+}
+
+/// Marks one Deployment ledger row synced after the Control Plane confirms its debit.
+pub(crate) async fn mark_deployment_usage_synced(
+    exec: &mut DbExec<'_>,
+    id: Id,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("UPDATE usage_records SET deployment_synced = 1 WHERE ")
+        .where_space()
+        .push("id = ")
+        .bind(id);
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Records one immutable Hosted Compute ledger row idempotently.
+pub(crate) async fn record_compute_usage(
+    exec: &mut DbExec<'_>,
+    row: &ComputeUsageRecordRow,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.insert("compute_usage_records")
+        .col("id", row.id)
+        .col("idempotency_key", row.idempotency_key.as_str())
+        .col("created_at", row.created_at)
+        .col("month_key", row.month_key.as_str())
+        .col("day_key", row.day_key.as_str())
+        .col("owner_user_id", row.owner_user_id)
+        .col("computer_id", row.computer_id)
+        .col("computer_name", row.computer_name.as_str())
+        .col("is_default", DbVal::I32(Some(i32::from(row.is_default))))
+        .col("session_id", row.session_id.as_str())
+        .col("slice_index", u64_to_db_i64(row.slice_index))
+        .col("duration_seconds", u64_to_db_i64(row.duration_seconds))
+        .col("billing_scope", row.billing_scope.as_str())
+        .col(
+            "rate_micro_usd_per_hour",
+            u64_to_db_i64(row.rate_micro_usd_per_hour),
+        )
+        .col("cost_micro_usd", u64_to_db_i64(row.cost_micro_usd))
+        .col(
+            "deployment_synced",
+            DbVal::I32(Some(i32::from(row.deployment_synced))),
+        )
+        .finish()
+        .on_conflict(&["idempotency_key"])
+        .push(" DO NOTHING");
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Lists Hosted Compute ledger rows since a bound, optionally for one owner.
+pub(crate) async fn compute_usage_records(
+    exec: &mut DbExec<'_>,
+    since: Option<i64>,
+    owner: Option<Id>,
+) -> Result<Vec<ComputeUsageRecordRow>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(COMPUTE_USAGE_RECORD_COLUMNS)
+        .push(" FROM compute_usage_records WHERE ")
+        .where_space()
+        .push("1 = 1");
+    if let Some(since) = since {
+        q.push(" AND created_at >= ").bind(since);
+    }
+    if let Some(owner) = owner {
+        q.push(" AND owner_user_id = ").bind(owner);
+    }
+    q.push(" ORDER BY created_at ASC, id ASC");
+    let rows = exec.fetch_all(q).await?;
+    rows.iter().map(compute_usage_record_from_row).collect()
+}
+
+/// Lists Hosted Compute ledger rows whose Control Plane debit has not yet confirmed.
+pub(crate) async fn unsynced_compute_usage(
+    exec: &mut DbExec<'_>,
+) -> Result<Vec<ComputeUsageRecordRow>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(COMPUTE_USAGE_RECORD_COLUMNS)
+        .push(" FROM compute_usage_records")
+        .indexed_by("compute_usage_unsynced_deployment")
+        .push(" WHERE ")
+        .where_space()
+        .push("billing_scope = 'deployment' AND deployment_synced = 0 ORDER BY created_at ASC");
+    let rows = exec.fetch_all(q).await?;
+    rows.iter().map(compute_usage_record_from_row).collect()
+}
+
+/// Marks one Hosted Compute ledger row synced after the Control Plane confirms its debit.
+pub(crate) async fn mark_compute_usage_synced(
+    exec: &mut DbExec<'_>,
+    id: Id,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("UPDATE compute_usage_records SET deployment_synced = 1 WHERE ")
+        .where_space()
+        .push("id = ")
+        .bind(id);
+    exec.execute(q).await?;
+    Ok(())
+}
+
+async fn read_command_in_tx(
+    exec: &mut DbExec<'_>,
+    command: Id,
+) -> Result<Option<CommandRecord>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT fingerprint, last_seq, result FROM commands WHERE ")
+        .where_space()
+        .push("command_id = ")
+        .bind(command);
+    let Some(row) = exec.fetch_optional(q).await? else {
+        return Ok(None);
+    };
+    let fingerprint = row.get_str("fingerprint")?;
+    let last = row.get_i64("last_seq")?;
+    let last_seq = Seq::from_i64(last).ok_or_else(|| corrupt("command cursor"))?;
+    let stored = row.get_opt_str("result")?;
+    let result = stored
+        .map(|text| serde_json::from_str(&text).map_err(|_| corrupt("command result is not JSON")))
+        .transpose()?;
+    Ok(Some(CommandRecord {
+        fingerprint,
+        last_seq,
+        result,
+    }))
+}
+
+async fn insert_zero_seq_command_in_tx(
+    exec: &mut DbExec<'_>,
+    command: Id,
+    fingerprint: &str,
+    result: &serde_json::Value,
+) -> Result<(), StoreError> {
+    let stored = serde_json::to_string(result).map_err(|_| corrupt("command result"))?;
+    let mut q = exec.sql();
+    q.insert("commands")
+        .col("command_id", command)
+        .col("fingerprint", fingerprint)
+        .col("first_seq", 0_i64)
+        .col("last_seq", 0_i64)
+        .col("result", stored)
+        .finish();
+    exec.execute(q).await?;
+    Ok(())
+}

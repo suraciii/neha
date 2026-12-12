@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{space_query, space_query_scalar};
+use crate::db::{ScopedPgTx, set_space_config};
 use crate::store_error::StoreError;
 
 /// How often the single Pod membership row is renewed.
@@ -287,19 +287,22 @@ pub(crate) async fn write_next_wakeup(
     space_id: Id,
     next_due_at: Option<Timestamp>,
 ) -> Result<(), StoreError> {
+    let space_uuid = *space_id.as_uuid();
+    set_space_config(transaction, space_uuid).await?;
     match next_due_at {
         Some(at) => {
-            space_query(
-                space_id,
-                "INSERT INTO space_next_wakeups (next_due_at) VALUES (?) \
+            sqlx::query(
+                "INSERT INTO space_next_wakeups (space_id, next_due_at) VALUES ($1, $2) \
                  ON CONFLICT(space_id) DO UPDATE SET next_due_at = excluded.next_due_at",
             )
+            .bind(space_uuid)
             .bind(at.as_microseconds())
             .execute(transaction)
             .await?;
         }
         None => {
-            space_query(space_id, "DELETE FROM space_next_wakeups")
+            sqlx::query("DELETE FROM space_next_wakeups WHERE space_id = $1")
+                .bind(space_uuid)
                 .execute(transaction)
                 .await?;
         }
@@ -310,10 +313,13 @@ pub(crate) async fn write_next_wakeup(
 /// Returns one Space's persisted wakeup deadline.
 #[allow(dead_code)]
 pub async fn next_wakeup(pool: &PgPool, space_id: Id) -> Result<Option<Timestamp>, StoreError> {
+    let mut tx = ScopedPgTx::begin_read(pool, space_id).await?;
     let due: Option<i64> =
-        space_query_scalar(space_id, "SELECT next_due_at FROM space_next_wakeups")
-            .fetch_optional(pool)
+        sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+            .bind(*space_id.as_uuid())
+            .fetch_optional(tx.conn_mut())
             .await?;
+    tx.commit().await?;
     Ok(due.and_then(Timestamp::from_microseconds))
 }
 
@@ -344,15 +350,17 @@ pub(crate) async fn bump_fencing_token_in(
     transaction: &mut PgConnection,
     space_id: Id,
 ) -> Result<u64, StoreError> {
-    let token: i64 = space_query_scalar(
-        space_id,
-        "INSERT INTO space_leases (fencing_token, draining) VALUES (1, true) \
+    let space_uuid = *space_id.as_uuid();
+    set_space_config(transaction, space_uuid).await?;
+    let token: i64 = sqlx::query_scalar(
+        "INSERT INTO space_leases (space_id, fencing_token, draining) VALUES ($1, 1, true) \
          ON CONFLICT(space_id) DO UPDATE SET owner_id = NULL, owner_pod_id = NULL, \
          draining = true, heartbeat_at = NULL, \
          fencing_token = space_leases.fencing_token + 1 \
          RETURNING fencing_token",
     )
-    .fetch_one(&mut *transaction)
+    .bind(space_uuid)
+    .fetch_one(transaction)
     .await?;
     Ok(u64::try_from(token).unwrap_or(0))
 }
@@ -365,16 +373,19 @@ pub async fn record_worker_cleanup_in(
     epoch: u64,
     keep_data: bool,
 ) -> Result<(), StoreError> {
-    space_query(
-        space_id,
-        "INSERT INTO space_worker_cleanups (epoch, keep_data, created_at) VALUES (?, ?, ?) \
+    let space_uuid = *space_id.as_uuid();
+    set_space_config(transaction, space_uuid).await?;
+    sqlx::query(
+        "INSERT INTO space_worker_cleanups (space_id, epoch, keep_data, created_at) \
+         VALUES ($1, $2, $3, $4) \
          ON CONFLICT(space_id) DO UPDATE SET epoch = excluded.epoch, \
          keep_data = excluded.keep_data, created_at = excluded.created_at",
     )
+    .bind(space_uuid)
     .bind(i64::try_from(epoch).unwrap_or(i64::MAX))
     .bind(keep_data)
     .bind(Timestamp::now().as_microseconds())
-    .execute(&mut *transaction)
+    .execute(transaction)
     .await?;
     Ok(())
 }
@@ -386,13 +397,13 @@ pub async fn clear_worker_cleanup(
     space_id: Id,
     epoch: u64,
 ) -> Result<(), StoreError> {
-    space_query(
-        space_id,
-        "DELETE FROM space_worker_cleanups WHERE epoch = ?",
-    )
-    .bind(i64::try_from(epoch).unwrap_or(i64::MAX))
-    .execute(pool)
-    .await?;
+    let mut tx = ScopedPgTx::begin_space_tx(pool, space_id).await?;
+    sqlx::query("DELETE FROM space_worker_cleanups WHERE space_id = $1 AND epoch = $2")
+        .bind(*space_id.as_uuid())
+        .bind(i64::try_from(epoch).unwrap_or(i64::MAX))
+        .execute(tx.conn_mut())
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -402,13 +413,17 @@ pub async fn pending_worker_cleanup(
     pool: &PgPool,
     space_id: Id,
 ) -> Result<Option<(u64, bool)>, StoreError> {
-    let row = space_query(
-        space_id,
+    let mut tx = ScopedPgTx::begin_read(pool, space_id).await?;
+    let row = sqlx::query(
         "SELECT wc.epoch, wc.keep_data, sl.fencing_token AS current_epoch \
-         FROM space_worker_cleanups wc JOIN space_leases sl ON sl.space_id = wc.space_id",
+         FROM space_worker_cleanups wc \
+         JOIN space_leases sl ON sl.space_id = wc.space_id \
+         WHERE wc.space_id = $1 AND sl.space_id = $1",
     )
-    .fetch_optional(pool)
+    .bind(*space_id.as_uuid())
+    .fetch_optional(tx.conn_mut())
     .await?;
+    tx.commit().await?;
     let Some(row) = row else {
         return Ok(None);
     };
@@ -444,17 +459,22 @@ pub async fn due_wakeups_in(
 ) -> Result<Vec<Id>, StoreError> {
     let sql = format!(
         "SELECT w.next_due_at FROM space_next_wakeups w \
-         WHERE w.next_due_at <= (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+         WHERE w.space_id = $1 \
+           AND w.next_due_at <= (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
            AND NOT EXISTS ( \
                SELECT 1 FROM space_leases l \
                JOIN cluster_nodes n ON n.pod_id = l.owner_pod_id \
-               WHERE n.last_heartbeat >= now() - interval '{} seconds' \
+               WHERE l.space_id = $1 \
+                 AND n.last_heartbeat >= now() - interval '{} seconds' \
            )",
         neha::cluster::CLUSTER_LEASE_TTL_SECS,
     );
     let mut due = Vec::new();
     for space_id in candidates {
-        let next: Option<i64> = space_query_scalar(*space_id, &sql)
+        let space_uuid = *space_id.as_uuid();
+        set_space_config(transaction, space_uuid).await?;
+        let next: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(space_uuid)
             .fetch_optional(&mut **transaction)
             .await?;
         if next.is_some() {
@@ -471,12 +491,14 @@ pub async fn lease_for_test(
     pool: &PgPool,
     space_id: Id,
 ) -> Result<Option<(Option<Uuid>, i64, bool)>, StoreError> {
-    let row = space_query(
-        space_id,
-        "SELECT owner_pod_id, fencing_token, draining FROM space_leases",
+    let mut tx = ScopedPgTx::begin_read(pool, space_id).await?;
+    let row = sqlx::query(
+        "SELECT owner_pod_id, fencing_token, draining FROM space_leases WHERE space_id = $1",
     )
-    .fetch_optional(pool)
+    .bind(*space_id.as_uuid())
+    .fetch_optional(tx.conn_mut())
     .await?;
+    tx.commit().await?;
     row.map(|row| -> Result<_, sqlx::Error> {
         Ok((
             row.try_get("owner_pod_id")?,
@@ -505,9 +527,13 @@ pub async fn expire_pod_for_test(pool: &PgPool, pod_id: Uuid) -> Result<(), Stor
 #[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
 pub async fn fencing_token_for_test(pool: &PgPool, space_id: Id) -> Result<u64, StoreError> {
-    let token: i64 = space_query_scalar(space_id, "SELECT fencing_token FROM space_leases")
-        .fetch_one(pool)
-        .await?;
+    let mut tx = ScopedPgTx::begin_read(pool, space_id).await?;
+    let token: i64 =
+        sqlx::query_scalar("SELECT fencing_token FROM space_leases WHERE space_id = $1")
+            .bind(*space_id.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await?;
+    tx.commit().await?;
     Ok(u64::try_from(token).unwrap_or(0))
 }
 

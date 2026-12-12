@@ -25,16 +25,21 @@ use crate::postgres::lease::SpaceLease;
 use crate::projection::ProjectionMetadata;
 use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, State};
 use rows::{
-    ComputeBillingScope, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota,
-    StoredQuotaPolicy, UsageRecordRow,
+    ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow,
 };
 
+mod append;
 pub(crate) mod append_rules;
+pub(crate) mod aux;
+pub(crate) mod billing;
+pub(crate) mod channel;
 #[cfg(feature = "postgres")]
 pub(crate) mod postgres;
 pub(crate) mod preload;
 pub(crate) mod projected;
+mod projection_metadata;
 pub(crate) mod read;
+mod reads;
 pub(crate) mod rows;
 pub(crate) mod sqlite;
 
@@ -2557,66 +2562,6 @@ impl Store {
         self.backend.enforce_projection_marker_guard_for_test();
     }
 }
-
-/// Decodes one `compute_usage_records` row for a backend whose integer width
-/// and synced-flag type differ.
-macro_rules! impl_compute_usage_row_decoder {
-    ($name:ident, $row:ty, $flag:ty, $int:ty) => {
-        pub(crate) fn $name(row: &$row) -> Result<ComputeUsageRecordRow, StoreError> {
-            use sqlx::Row as _;
-            let unsigned = |value: $int, what: &'static str| {
-                u64::try_from(value)
-                    .map_err(|_| StoreError::Corrupt(format!("compute usage {what} is negative")))
-            };
-            Ok(ComputeUsageRecordRow {
-                id: row
-                    .try_get::<String, _>("id")?
-                    .parse()
-                    .map_err(|_| StoreError::Corrupt("compute usage id".to_owned()))?,
-                idempotency_key: row.try_get("idempotency_key")?,
-                created_at: row.try_get("created_at")?,
-                month_key: row.try_get("month_key")?,
-                day_key: row.try_get("day_key")?,
-                owner_user_id: row
-                    .try_get::<String, _>("owner_user_id")?
-                    .parse()
-                    .map_err(|_| StoreError::Corrupt("compute usage owner_user_id".to_owned()))?,
-                computer_id: row
-                    .try_get::<String, _>("computer_id")?
-                    .parse()
-                    .map_err(|_| StoreError::Corrupt("compute usage computer_id".to_owned()))?,
-                computer_name: row.try_get("computer_name")?,
-                is_default: row.try_get::<$flag, _>("is_default")? != 0,
-                session_id: row.try_get("session_id")?,
-                slice_index: unsigned(row.try_get("slice_index")?, "slice index")?,
-                duration_seconds: unsigned(row.try_get("duration_seconds")?, "duration")?,
-                billing_scope: {
-                    let scope: String = row.try_get("billing_scope")?;
-                    ComputeBillingScope::parse(&scope).ok_or_else(|| {
-                        StoreError::Corrupt("compute usage billing_scope".to_owned())
-                    })?
-                },
-                rate_micro_usd_per_hour: unsigned(row.try_get("rate_micro_usd_per_hour")?, "rate")?,
-                cost_micro_usd: unsigned(row.try_get("cost_micro_usd")?, "cost")?,
-                deployment_synced: row.try_get::<$flag, _>("deployment_synced")? != 0,
-            })
-        }
-    };
-}
-
-impl_compute_usage_row_decoder!(
-    decode_sqlite_compute_usage_row,
-    sqlx::sqlite::SqliteRow,
-    i64,
-    i64
-);
-#[cfg(feature = "postgres")]
-impl_compute_usage_row_decoder!(
-    decode_postgres_compute_usage_row,
-    sqlx::postgres::PgRow,
-    i32,
-    i64
-);
 
 #[cfg(test)]
 mod projection_recovery;

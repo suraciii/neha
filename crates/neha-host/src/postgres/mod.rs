@@ -174,8 +174,8 @@ mod tests {
             return;
         };
         let (pool, _schema) = test_pool(&url).await.unwrap();
-        neha_space::postgres::pg_query("UPDATE host_schema SET version = ?")
-            .bind(99_999)
+        sqlx::query("UPDATE host_schema SET version = $1")
+            .bind(99_999_i64)
             .execute(&*pool)
             .await
             .unwrap();
@@ -185,7 +185,7 @@ mod tests {
                 neha_space::schema::SchemaError::TooNew { found: 99_999, .. }
             ))
         ));
-        neha_space::postgres::pg_query("UPDATE host_schema SET version = ?")
+        sqlx::query("UPDATE host_schema SET version = $1")
             .bind(crate::HOST_SCHEMA_VERSION)
             .execute(&*pool)
             .await

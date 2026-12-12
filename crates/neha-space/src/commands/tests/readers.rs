@@ -15,15 +15,17 @@ use neha::surface::{
 use neha::time::Timestamp;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use sqlx::{Acquire as _, Connection as _, Row as _};
+use sqlx::{Connection as _, Row as _};
 
 use crate::Running;
 use crate::commands::Outcome;
+#[cfg(feature = "postgres")]
 use crate::config::Storage;
 use crate::home::Home;
 use crate::identity::{Account, Session};
 use crate::server::ApiError;
 use crate::state::{ActionView, RunStatus};
+#[cfg(feature = "postgres")]
 use crate::store::read::RunListQuery;
 use crate::store::{AppendRequest, ProjectedStore, Store, StoreError, StoreReader};
 
@@ -187,17 +189,20 @@ impl Fixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                crate::postgres::space_raw_query(
-                    *space,
+                let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, *space)
+                    .await
+                    .unwrap();
+                sqlx::query(
                     "UPDATE proj_runs SET usage_uncached_input = $2 \
                      WHERE space_id = $1 AND run_id = $3",
                 )
                 .bind(*space.as_uuid())
                 .bind(uncached_input)
                 .bind(run.to_string())
-                .execute(&**_pool)
+                .execute(tx.conn_mut())
                 .await
                 .unwrap();
+                tx.commit().await.unwrap();
             }
         }
     }
@@ -219,15 +224,18 @@ impl Fixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                crate::postgres::space_raw_query(
-                    *space,
+                let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, *space)
+                    .await
+                    .unwrap();
+                sqlx::query(
                     "UPDATE proj_runs SET started_at = NULL WHERE space_id = $1 AND run_id = $2",
                 )
                 .bind(*space.as_uuid())
                 .bind(run.to_string())
-                .execute(&**_pool)
+                .execute(tx.conn_mut())
                 .await
                 .unwrap();
+                tx.commit().await.unwrap();
             }
         }
     }
@@ -254,8 +262,10 @@ impl Fixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                crate::postgres::space_raw_query(
-                    *space,
+                let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, *space)
+                    .await
+                    .unwrap();
+                sqlx::query(
                     "UPDATE proj_standing_firings \
                      SET run_status = 'failed', run_error = 'private run failure' \
                      WHERE space_id = $1 AND work_id = $2 AND scheduled_at = $3",
@@ -263,9 +273,10 @@ impl Fixture {
                 .bind(*space.as_uuid())
                 .bind(work.to_string())
                 .bind(scheduled_at)
-                .execute(&**_pool)
+                .execute(tx.conn_mut())
                 .await
                 .unwrap();
+                tx.commit().await.unwrap();
             }
         }
     }
@@ -291,17 +302,20 @@ impl Fixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                crate::postgres::space_raw_query(
-                    *space,
+                let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, *space)
+                    .await
+                    .unwrap();
+                sqlx::query(
                     "UPDATE proj_standing_firings SET outcome_json = '{not json' \
                      WHERE space_id = $1 AND work_id = $2 AND scheduled_at = $3",
                 )
                 .bind(*space.as_uuid())
                 .bind(work.to_string())
                 .bind(scheduled_at)
-                .execute(&**_pool)
+                .execute(tx.conn_mut())
                 .await
                 .unwrap();
+                tx.commit().await.unwrap();
             }
         }
     }
@@ -330,17 +344,17 @@ impl Fixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                let mut connection = _pool.acquire().await.unwrap();
-                let mut transaction = connection.begin().await.unwrap();
+                let mut tx = crate::db::ScopedPgTx::begin_read(_pool, *space)
+                    .await
+                    .unwrap();
                 // Tiny fixtures do not yield natural index plans. This setting
                 // proves index availability and key shape only; it is not a
                 // claim about the production planner's chosen access path.
                 sqlx::query("SET LOCAL enable_seqscan = off")
-                    .execute(&mut *transaction)
+                    .execute(tx.conn_mut())
                     .await
                     .unwrap();
-                let rows = crate::postgres::space_raw_query(
-                    *space,
+                let rows = sqlx::query(
                     "EXPLAIN (FORMAT TEXT) SELECT seq FROM events \
                      WHERE space_id = $1 AND kind IN ($2, $3, $4) AND seq > $5 ORDER BY kind, seq",
                 )
@@ -349,7 +363,7 @@ impl Fixture {
                 .bind(EventKind::PluginUpdated.as_str())
                 .bind(EventKind::PluginRemoved.as_str())
                 .bind(0_i64)
-                .fetch_all(&mut *transaction)
+                .fetch_all(tx.conn_mut())
                 .await
                 .unwrap();
                 rows.iter()
@@ -406,25 +420,25 @@ impl Fixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                let mut connection = _pool.acquire().await.unwrap();
-                let mut transaction = connection.begin().await.unwrap();
+                let mut tx = crate::db::ScopedPgTx::begin_read(_pool, *space)
+                    .await
+                    .unwrap();
                 sqlx::query("SET LOCAL enable_seqscan = off")
-                    .execute(&mut *transaction)
+                    .execute(tx.conn_mut())
                     .await
                     .unwrap();
                 async fn plan(
-                    transaction: &mut sqlx::postgres::PgConnection,
+                    conn: &mut sqlx::postgres::PgConnection,
                     space: Id,
-                    sql: &str,
+                    sql: &'static str,
                     bindings: Vec<String>,
                 ) -> String {
-                    let mut query =
-                        crate::postgres::space_raw_query(space, sql).bind(*space.as_uuid());
+                    let mut query = sqlx::query(sql).bind(*space.as_uuid());
                     for binding in bindings {
                         query = query.bind(binding);
                     }
                     query
-                        .fetch_all(&mut *transaction)
+                        .fetch_all(conn)
                         .await
                         .unwrap()
                         .iter()
@@ -433,7 +447,7 @@ impl Fixture {
                         .join("\n")
                 }
                 let history = plan(
-                    &mut transaction,
+                    tx.conn_mut(),
                     *space,
                     "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
                      WHERE space_id = $1 AND acting_id = $2 AND subagent IS NULL \
@@ -443,7 +457,7 @@ impl Fixture {
                 )
                 .await;
                 let subagent = plan(
-                    &mut transaction,
+                    tx.conn_mut(),
                     *space,
                     "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
                      WHERE space_id = $1 AND subagent = $2 AND chat_id = $3 \
@@ -458,7 +472,7 @@ impl Fixture {
                 )
                 .await;
                 let thread = plan(
-                    &mut transaction,
+                    tx.conn_mut(),
                     *space,
                     "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
                      WHERE space_id = $1 AND chat_id = $2 AND thread_id IS NULL \
@@ -528,37 +542,41 @@ impl Fixture {
         };
         let foreign_space = Id::new();
         let foreign_message = Id::new();
-        crate::postgres::space_raw_query(
-            foreign_space,
-            "INSERT INTO proj_messages \
-             (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
-              runs_json, mentions_json, all_bots, compacted) \
-             VALUES ($1, $2, $3, $4, 'foreign', 'foreign', 0, 1, '[]', '[]', 0, 0)",
-        )
-        .bind(*foreign_space.as_uuid())
-        .bind(foreign_message.to_string())
-        .bind(foreign_chat.to_string())
-        .bind(json!({"kind": "user", "id": Id::new()}).to_string())
-        .execute(&**_pool)
-        .await
-        .unwrap();
         let foreign_file = Id::new();
-        crate::postgres::space_raw_query(
-            foreign_space,
-            "INSERT INTO proj_files \
-             (space_id, file_id, chat_id, name, name_folded, media_type, sha256, size, \
-              author, at, seq) \
-             VALUES ($1, $2, $3, 'foreign', 'foreign', 'application/octet-stream', \
-                     $4, 1, $5, 0, 1)",
-        )
-        .bind(*foreign_space.as_uuid())
-        .bind(foreign_file.to_string())
-        .bind(foreign_chat.to_string())
-        .bind("f".repeat(64))
-        .bind(json!({"kind": "user", "id": Id::new()}).to_string())
-        .execute(&**_pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, foreign_space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_messages \
+                 (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
+                  runs_json, mentions_json, all_bots, compacted) \
+                 VALUES ($1, $2, $3, $4, 'foreign', 'foreign', 0, 1, '[]', '[]', 0, 0)",
+            )
+            .bind(*foreign_space.as_uuid())
+            .bind(foreign_message.to_string())
+            .bind(foreign_chat.to_string())
+            .bind(json!({"kind": "user", "id": Id::new()}).to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_files \
+                 (space_id, file_id, chat_id, name, name_folded, media_type, sha256, size, \
+                  author, at, seq) \
+                 VALUES ($1, $2, $3, 'foreign', 'foreign', 'application/octet-stream', \
+                         $4, 1, $5, 0, 1)",
+            )
+            .bind(*foreign_space.as_uuid())
+            .bind(foreign_file.to_string())
+            .bind(foreign_chat.to_string())
+            .bind("f".repeat(64))
+            .bind(json!({"kind": "user", "id": Id::new()}).to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         let rows = self
             .reader()
             .messages_after(foreign_chat, None, Seq::ZERO, None)
@@ -573,21 +591,26 @@ impl Fixture {
                 .is_none()
         );
         let foreign_task = Id::new();
-        crate::postgres::space_raw_query(
-            foreign_space,
-            "INSERT INTO proj_tasks \
-             (space_id, task_id, group_id, root_message_id, thread_id, owner_id, state, \
-              created, changed_seq, tags_json, needs_json) \
-             VALUES ($1, $2, $3, $4, $4, $5, 'ready', 0, 1, '[]', '[]')",
-        )
-        .bind(*foreign_space.as_uuid())
-        .bind(foreign_task.to_string())
-        .bind(foreign_chat.to_string())
-        .bind(foreign_message.to_string())
-        .bind(Id::new().to_string())
-        .execute(&**_pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, foreign_space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_tasks \
+                 (space_id, task_id, group_id, root_message_id, thread_id, owner_id, state, \
+                  created, changed_seq, tags_json, needs_json) \
+                 VALUES ($1, $2, $3, $4, $4, $5, 'ready', 0, 1, '[]', '[]')",
+            )
+            .bind(*foreign_space.as_uuid())
+            .bind(foreign_task.to_string())
+            .bind(foreign_chat.to_string())
+            .bind(foreign_message.to_string())
+            .bind(Id::new().to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         assert!(
             self.reader()
                 .tasks_for_groups(&[foreign_chat], false)
@@ -629,26 +652,31 @@ impl Fixture {
         let foreign_acting = Id::new();
         let foreign_command = Id::new();
         let foreign_message = Id::new();
-        crate::postgres::space_raw_query(
-            foreign_space,
-            "INSERT INTO proj_runs \
-             (space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
-              quiet, standing_manual, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
-              usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, \
-              actions_json, plan_json, delivered) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, 0, 'succeeded', 1, 1, 0, \
-                     0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
-        )
-        .bind(*foreign_space.as_uuid())
-        .bind(foreign_run.to_string())
-        .bind(foreign_chat.to_string())
-        .bind(foreign_bot.to_string())
-        .bind(foreign_acting.to_string())
-        .bind(foreign_command.to_string())
-        .bind(foreign_message.to_string())
-        .execute(&**_pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, foreign_space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_runs \
+                 (space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
+                  quiet, standing_manual, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
+                  usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, \
+                  actions_json, plan_json, delivered) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, 0, 'succeeded', 1, 1, 0, \
+                         0, 0, 0, 0, 0, '[]', '[]', '[]', 0)",
+            )
+            .bind(*foreign_space.as_uuid())
+            .bind(foreign_run.to_string())
+            .bind(foreign_chat.to_string())
+            .bind(foreign_bot.to_string())
+            .bind(foreign_acting.to_string())
+            .bind(foreign_command.to_string())
+            .bind(foreign_message.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         assert!(
             self.reader()
                 .run_snapshot(foreign_run)
@@ -675,17 +703,22 @@ impl Fixture {
             runs.runs
         );
         let foreign_work = Id::new();
-        crate::postgres::space_raw_query(
-            foreign_space,
-            "INSERT INTO proj_standing_firings \
-             (space_id, work_id, scheduled_at, fired_at, seq, outcome_json) \
-             VALUES ($1, $2, 1, 0, 1, '{\"kind\":\"skipped\",\"reason\":\"paused\"}')",
-        )
-        .bind(*foreign_space.as_uuid())
-        .bind(foreign_work.to_string())
-        .execute(&**_pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, foreign_space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_standing_firings \
+                 (space_id, work_id, scheduled_at, fired_at, seq, outcome_json) \
+                 VALUES ($1, $2, 1, 0, 1, '{\"kind\":\"skipped\",\"reason\":\"paused\"}')",
+            )
+            .bind(*foreign_space.as_uuid())
+            .bind(foreign_work.to_string())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         assert!(
             self.reader()
                 .standing_history(foreign_work, 20)
@@ -789,8 +822,10 @@ impl ProjectionFixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                crate::postgres::space_raw_query(
-                    *space,
+                let mut tx = crate::db::ScopedPgTx::begin_space_tx(_pool, *space)
+                    .await
+                    .unwrap();
+                sqlx::query(
                     "UPDATE proj_standing_firings SET seq = $2 \
                      WHERE space_id = $1 AND work_id = $3 AND scheduled_at = $4",
                 )
@@ -798,9 +833,10 @@ impl ProjectionFixture {
                 .bind(seq)
                 .bind(work.to_string())
                 .bind(scheduled_at)
-                .execute(&**_pool)
+                .execute(tx.conn_mut())
                 .await
                 .unwrap();
+                tx.commit().await.unwrap();
             }
         }
     }
@@ -825,14 +861,16 @@ impl ProjectionFixture {
             }
             #[cfg(feature = "postgres")]
             Self::Postgres { _pool, space, .. } => {
-                let rows = crate::postgres::space_raw_query(
-                    *space,
+                let mut tx = crate::db::ScopedPgTx::begin_read(_pool, *space)
+                    .await
+                    .unwrap();
+                let rows = sqlx::query(
                     "SELECT scheduled_at, seq FROM proj_standing_firings \
                      WHERE space_id = $1 AND work_id = $2 ORDER BY scheduled_at",
                 )
                 .bind(*space.as_uuid())
                 .bind(work.to_string())
-                .fetch_all(&**_pool)
+                .fetch_all(tx.conn_mut())
                 .await
                 .unwrap();
                 rows.iter()

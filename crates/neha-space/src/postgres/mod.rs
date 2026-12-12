@@ -10,7 +10,6 @@
 pub mod cluster;
 #[doc(hidden)]
 pub mod lease;
-mod query;
 #[doc(hidden)]
 pub mod schema;
 
@@ -27,12 +26,6 @@ use crate::config::DeploymentMode;
 use crate::config::Storage;
 use crate::home::Home;
 
-#[allow(unused_imports)]
-#[doc(hidden)]
-pub use query::{
-    PgQuery, pg_query, pg_query_as, pg_query_scalar, space_query, space_query_control,
-    space_query_scalar, space_raw_query, space_raw_query_as, space_raw_query_scalar,
-};
 #[doc(hidden)]
 pub use schema::initialize;
 pub(crate) use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
@@ -1150,14 +1143,18 @@ mod tests {
             let connection = pool.acquire().await.unwrap();
             held.push((permit, connection));
         }
-        let value: i64 = super::space_query_scalar(other, "SELECT 1")
-            .fetch_one(&*pool)
+        let mut other_tx = crate::db::ScopedPgTx::begin_read(&pool, other)
             .await
             .unwrap();
+        let value: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(other_tx.conn_mut())
+            .await
+            .unwrap();
+        other_tx.commit().await.unwrap();
         assert_eq!(value, 1);
         assert!(super::lease::renew_for_test(&lease).await.unwrap());
         lease.release().await.unwrap();
-        let heartbeat: i64 = super::pg_query_scalar("SELECT 1")
+        let heartbeat: i32 = sqlx::query_scalar("SELECT 1")
             .fetch_one(&control_pool)
             .await
             .unwrap();

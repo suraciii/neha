@@ -2874,20 +2874,25 @@ mod tests {
             .unwrap();
         // A Run ended before the column existed.
         let space = neha::id::Id::new();
-        crate::postgres::space_raw_query(
-            space,
-            "INSERT INTO proj_runs (\
-             space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
-             quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
-             usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
-             steps_json, actions_json, plan_json\
-             ) VALUES ($1, 'run', 'chat', 'bot', 'acting', 'command', 'message', 'user', 0, \
-             'succeeded', 1, 1, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
-        )
-        .bind(*space.as_uuid())
-        .execute(&*pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO proj_runs (\
+                 space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
+                 quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
+                 usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+                 steps_json, actions_json, plan_json\
+                 ) VALUES ($1, 'run', 'chat', 'bot', 'acting', 'command', 'message', 'user', 0, \
+                 'succeeded', 1, 1, 0, 0, 0, 0, 0, 0, '[]', '[]', '[]')",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
 
         let mut transaction = connection.begin().await.unwrap();
         super::upgrade_space_tables_in_tx(&mut transaction)
@@ -2908,14 +2913,20 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(shape, ("integer".to_owned(), "YES".to_owned(), None));
-        let tainted: Option<i64> = crate::postgres::space_raw_query_scalar(
-            space,
-            "SELECT tainted FROM proj_runs WHERE space_id = $1 AND run_id = 'run'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&*pool)
-        .await
-        .unwrap();
+        let tainted: Option<i32> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            let value = sqlx::query_scalar(
+                "SELECT tainted FROM proj_runs WHERE space_id = $1 AND run_id = 'run'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            value
+        };
         assert_eq!(
             tainted, None,
             "an end written before the column existed fails closed to tainted"
@@ -3146,28 +3157,37 @@ mod tests {
         // A marker written before this table existed must be dropped when the
         // expansion creates it, so the next Space open rebuilds from seq0.
         let space = neha::id::Id::new();
-        crate::postgres::space_raw_query(
-            space,
-            "INSERT INTO meta (space_id, key, value) VALUES \
-             ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', '3')",
-        )
-        .bind(*space.as_uuid())
-        .execute(&*pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES \
+                 ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', '3')",
+            )
+            .bind(*space.as_uuid())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         sqlx::query("DROP TABLE proj_file_scopes")
             .execute(&admin)
             .await
             .unwrap();
         crate::postgres::initialize(&admin).await.unwrap();
-        let cursor: Option<String> = crate::postgres::space_raw_query_scalar(
-            space,
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_optional(&*pool)
-        .await
-        .unwrap();
+        let cursor: Option<String> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_optional(tx.conn_mut())
+            .await
+            .unwrap()
+        };
         assert_eq!(cursor, None, "the missing table must invalidate trust");
         let present: bool =
             sqlx::query_scalar("SELECT to_regclass('proj_file_scopes') IS NOT NULL")
@@ -3245,29 +3265,38 @@ mod tests {
         // The expansion creates the table and clears the marker so the next
         // Space open rebuilds from seq0.
         let space = neha::id::Id::new();
-        crate::postgres::space_raw_query(
-            space,
-            "INSERT INTO meta (space_id, key, value) VALUES \
-             ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', $2)",
-        )
-        .bind(*space.as_uuid())
-        .bind(crate::projection::HOT_STATE_MANIFEST_VERSION)
-        .execute(&*pool)
-        .await
-        .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO meta (space_id, key, value) VALUES \
+                 ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', $2)",
+            )
+            .bind(*space.as_uuid())
+            .bind(crate::projection::HOT_STATE_MANIFEST_VERSION)
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
         sqlx::query("DROP TABLE proj_message_cursors")
             .execute(&admin)
             .await
             .unwrap();
         crate::postgres::initialize(&admin).await.unwrap();
-        let cursor: Option<String> = crate::postgres::space_raw_query_scalar(
-            space,
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_optional(&*pool)
-        .await
-        .unwrap();
+        let cursor: Option<String> = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+            )
+            .bind(*space.as_uuid())
+            .fetch_optional(tx.conn_mut())
+            .await
+            .unwrap()
+        };
         assert_eq!(cursor, None, "the missing table must invalidate trust");
         let present: bool =
             sqlx::query_scalar("SELECT to_regclass('proj_message_cursors') IS NOT NULL")
@@ -3376,25 +3405,25 @@ mod tests {
         for (space, manifest) in [(v2, "2"), (v3, "3")] {
             // The old writer gates an append on projection_seq matching its
             // last_seq, so the fixture models a serving Space.
-            crate::postgres::space_raw_query(
-                space,
-                "INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 1)",
-            )
-            .bind(*space.as_uuid())
-            .execute(&owner)
-            .await
-            .unwrap();
-            crate::postgres::space_raw_query(
-                space,
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&owner, space)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 1)")
+                .bind(*space.as_uuid())
+                .execute(tx.conn_mut())
+                .await
+                .unwrap();
+            sqlx::query(
                 "INSERT INTO meta (space_id, key, value) VALUES \
                  ($1, 'projection_seq', '1'), ($1, 'hot_state_manifest_version', $2), \
                  ($1, 'max_authority_kind_version', '36')",
             )
             .bind(*space.as_uuid())
             .bind(manifest)
-            .execute(&owner)
+            .execute(tx.conn_mut())
             .await
             .unwrap();
+            tx.commit().await.unwrap();
         }
         sqlx::query("DROP TABLE proj_file_scopes")
             .execute(&owner)
@@ -3421,64 +3450,70 @@ mod tests {
                 .unwrap();
         assert!(!present, "the rolled-back expansion left no table");
         for space in [v2, v3] {
-            let markers: i64 = crate::postgres::space_raw_query_scalar(
-                space,
-                "SELECT COUNT(*) FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-            )
-            .bind(*space.as_uuid())
-            .fetch_one(&owner)
-            .await
-            .unwrap();
+            let markers: i64 = {
+                let mut tx = crate::db::ScopedPgTx::begin_read(&owner, space)
+                    .await
+                    .unwrap();
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+                )
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap()
+            };
             assert_eq!(markers, 1, "the rollback kept every marker");
         }
 
         // A committed expansion keeps version 2 for a live old writer and
         // clears the version 3 marker that cannot certify the missing table.
         crate::postgres::initialize(&owner).await.unwrap();
-        let v2_markers: i64 = crate::postgres::space_raw_query_scalar(
-            v2,
-            "SELECT COUNT(*) FROM meta WHERE space_id = $1",
-        )
-        .bind(*v2.as_uuid())
-        .fetch_one(&owner)
-        .await
-        .unwrap();
-        assert_eq!(v2_markers, 3, "the version 2 triple must survive");
-        let manifest: String = crate::postgres::space_raw_query_scalar(
-            v2,
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*v2.as_uuid())
-        .fetch_one(&owner)
-        .await
-        .unwrap();
-        assert_eq!(manifest, "2");
-        // That is exactly the old writer's append gate: the cursor marker is
-        // still present and matches its last cursor.
-        let (cursor, last): (String, i64) = crate::postgres::space_raw_query_as::<(String, i64)>(
-            v2,
-            "SELECT m.value AS cursor, c.last_seq AS last FROM meta m \
-             JOIN space_cursors c ON c.space_id = m.space_id \
-             WHERE m.space_id = $1 AND m.key = 'projection_seq'",
-        )
-        .bind(*v2.as_uuid())
-        .fetch_one(&owner)
-        .await
-        .unwrap();
-        assert_eq!(cursor, last.to_string(), "the old writer gate would pass");
-        let expected = neha::seq::Seq::from_i64(last).unwrap();
-        assert!(crate::projection::validate_legacy_append_marker(Some(&cursor), expected).is_ok());
-        assert!(
-            crate::projection::validate_append_marker(Some(&cursor), Some("2"), expected).is_err()
-        );
-        let v3_markers: i64 = crate::postgres::space_raw_query_scalar(
-            v3,
-            "SELECT COUNT(*) FROM meta WHERE space_id = $1",
-        )
-        .bind(*v3.as_uuid())
-        .fetch_one(&owner)
-        .await
-        .unwrap();
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&owner, v2).await.unwrap();
+            let v2_markers: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE space_id = $1")
+                    .bind(*v2.as_uuid())
+                    .fetch_one(tx.conn_mut())
+                    .await
+                    .unwrap();
+            assert_eq!(v2_markers, 3, "the version 2 triple must survive");
+            let manifest: String = sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+            )
+            .bind(*v2.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(manifest, "2");
+            // That is exactly the old writer's append gate: the cursor marker is
+            // still present and matches its last cursor.
+            let (cursor, last): (String, i64) = sqlx::query_as(
+                "SELECT m.value AS cursor, c.last_seq AS last FROM meta m \
+                 JOIN space_cursors c ON c.space_id = m.space_id \
+                 WHERE m.space_id = $1 AND m.key = 'projection_seq'",
+            )
+            .bind(*v2.as_uuid())
+            .fetch_one(tx.conn_mut())
+            .await
+            .unwrap();
+            assert_eq!(cursor, last.to_string(), "the old writer gate would pass");
+            let expected = neha::seq::Seq::from_i64(last).unwrap();
+            assert!(
+                crate::projection::validate_legacy_append_marker(Some(&cursor), expected).is_ok()
+            );
+            assert!(
+                crate::projection::validate_append_marker(Some(&cursor), Some("2"), expected)
+                    .is_err()
+            );
+        }
+        let v3_markers: i64 = {
+            let mut tx = crate::db::ScopedPgTx::begin_read(&owner, v3).await.unwrap();
+            sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE space_id = $1")
+                .bind(*v3.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap()
+        };
         assert_eq!(v3_markers, 0, "the stale version 3 marker must be cleared");
         let residual_policy: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_policies \

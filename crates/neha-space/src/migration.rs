@@ -689,8 +689,9 @@ async fn projection_oracle(
         let plan = CommitPlan::build_replay(&state, applied_seq, events, &wakeup, Timestamp::now())
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         let mut transaction = oracle.begin().await?;
-        crate::entities::write_sqlite_entities(&mut transaction, plan.entity_mutations()).await?;
-        crate::projection::write_sqlite_projections(&mut transaction, plan.projection_mutations())
+        let mut exec = crate::db::DbExec::Sqlite(&mut transaction);
+        crate::entities::write_entities(&mut exec, plan.entity_mutations()).await?;
+        crate::projection::writer::write_projections(&mut exec, plan.projection_mutations())
             .await?;
         transaction.commit().await?;
         plan.apply(applied_seq, &mut state, &mut wakeup)
@@ -703,12 +704,13 @@ async fn projection_oracle(
         )));
     }
     let mut transaction = oracle.begin().await?;
+    let mut exec = crate::db::DbExec::Sqlite(&mut transaction);
     if last == Seq::ZERO {
         let settings = crate::entities::EntityMaterializer::initial_settings(&state)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        crate::entities::write_sqlite_entities(&mut transaction, &[settings]).await?;
+        crate::entities::write_entities(&mut exec, &[settings]).await?;
     }
-    crate::projection::write_sqlite_marker(&mut transaction, last).await?;
+    crate::projection::writer::write_marker(&mut exec, last).await?;
     transaction.commit().await?;
     let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_messages")
         .fetch_one(&mut oracle)

@@ -399,18 +399,26 @@ impl Hosting {
         let Some(pool) = &self.cp.cluster_pool else {
             return Ok(Owner::Unavailable);
         };
-        let row = neha_space::postgres::space_query(
-            space_id,
-            &format!(
-                "SELECT sl.owner_pod_id, sl.fencing_token, cn.pod_addr, \
-                 (cn.last_heartbeat >= now() - interval '{} seconds') AS live \
-                 FROM space_leases sl LEFT JOIN cluster_nodes cn ON cn.pod_id = sl.owner_pod_id",
-                neha::cluster::CLUSTER_LEASE_TTL_SECS,
-            ),
-        )
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| {
+        let mut tx = neha_space::db::ScopedPgTx::begin_read(pool, space_id)
+            .await
+            .map_err(|error| {
+                HostingError::Message(format!("the Space Owner lookup failed: {error}"))
+            })?;
+        let sql = format!(
+            "SELECT sl.owner_pod_id, sl.fencing_token, cn.pod_addr, \
+             (cn.last_heartbeat >= now() - interval '{} seconds') AS live \
+             FROM space_leases sl LEFT JOIN cluster_nodes cn ON cn.pod_id = sl.owner_pod_id \
+             WHERE sl.space_id = $1",
+            neha::cluster::CLUSTER_LEASE_TTL_SECS,
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(*space_id.as_uuid())
+            .fetch_optional(tx.conn_mut())
+            .await
+            .map_err(|error| {
+                HostingError::Message(format!("the Space Owner lookup failed: {error}"))
+            })?;
+        tx.commit().await.map_err(|error| {
             HostingError::Message(format!("the Space Owner lookup failed: {error}"))
         })?;
         let Some(row) = row else {

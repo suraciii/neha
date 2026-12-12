@@ -1,0 +1,1099 @@
+//! Unified SQLite + PostgreSQL auxiliary store operations.
+//!
+//! Keeps every cursor, secret, master key, Push subscription, command, Vault,
+//! continuation, reasoning, Run metadata, reader version, and restored
+//! credential cleanup query in one authoritative backend-neutral module.
+
+use std::collections::{HashMap, HashSet};
+
+use neha::id::Id;
+use neha::seq::Seq;
+use neha::time::Timestamp;
+
+use crate::db::{DbExec, DbVal, Sql, batch_chunks};
+
+use super::{
+    CommandRecord, ContinuationWrite, MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS,
+    ReasoningRow, ReasoningSummary, RunMetadataWrite, StoreError, StoredPushSubscription,
+    StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue, thinking_level_from_text,
+    thinking_level_to_text,
+};
+
+const _: () = assert!(MAX_REASONING_BYTES <= i32::MAX as usize);
+const _: () = assert!(MAX_REASONING_PREVIEW_CHARS * 4 <= i32::MAX as usize);
+
+const MAX_REASONING_BYTES_I32: i32 = MAX_REASONING_BYTES as i32;
+const MAX_REASONING_PREVIEW_CHARS_I32: i32 = MAX_REASONING_PREVIEW_CHARS as i32;
+const MAX_REASONING_PREVIEW_BYTES_I32: i32 = (MAX_REASONING_PREVIEW_CHARS * 4) as i32;
+
+/// Live credential tables cleared whenever a Space is restored offline.
+const LIVE_CREDENTIAL_TABLES: [(&str, &str); 3] = [
+    ("computer_tokens", "DELETE FROM computer_tokens"),
+    ("computer_codes", "DELETE FROM computer_codes"),
+    ("computer_tickets", "DELETE FROM computer_tickets"),
+];
+
+/// Retired pre-v39 credential tables still cleared when present on an older
+/// or `--expand`-phase database.
+const RETIRED_CREDENTIAL_TABLES: [(&str, &str); 5] = [
+    ("sessions", "DELETE FROM sessions"),
+    ("device_logins", "DELETE FROM device_logins"),
+    ("invitations", "DELETE FROM invitations"),
+    ("invitation_notices", "DELETE FROM invitation_notices"),
+    ("tokens", "DELETE FROM tokens"),
+];
+
+fn corrupt(reason: impl Into<String>) -> StoreError {
+    StoreError::Corrupt(reason.into())
+}
+
+fn step_to_i32(step: u32) -> Result<i32, StoreError> {
+    i32::try_from(step).map_err(|_| corrupt("reasoning step exceeds database range"))
+}
+
+/// Returns the subset of `names` that currently exist as tables in the active
+/// schema.
+async fn existing_tables(
+    exec: &mut DbExec<'_>,
+    names: &[&str],
+) -> Result<HashSet<String>, StoreError> {
+    if names.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut q = exec.sql();
+    if exec.dialect().is_postgres() {
+        q.push(
+            "SELECT c.relname::text \
+             FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND c.relname ",
+        )
+        .in_strings(names)
+        .push(
+            " AND c.relkind IN ('r', 'p', 'v', 'f') \
+              AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                   OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                   OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))",
+        );
+    } else {
+        q.push("SELECT name FROM sqlite_master WHERE type = 'table' AND name ")
+            .in_strings(names);
+    }
+    exec.fetch_all(q)
+        .await?
+        .into_iter()
+        .map(|row| row.col_str(0).map_err(StoreError::from))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Cursor (`last_seq`)
+// ---------------------------------------------------------------------------
+
+/// Reads the Space's committed event cursor (`meta.last_seq` on SQLite,
+/// `space_cursors.last_seq` on PostgreSQL).
+pub(crate) async fn read_last_seq(exec: &mut DbExec<'_>) -> Result<Seq, StoreError> {
+    if exec.dialect().is_postgres() {
+        let mut q = exec.sql();
+        q.push("SELECT last_seq FROM space_cursors")
+            .where_space_only();
+        let last = exec.fetch_i64(q).await?;
+        Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))
+    } else {
+        let mut q = exec.sql();
+        q.push("SELECT value FROM meta WHERE key = 'last_seq'");
+        let text = exec.fetch_str(q).await?;
+        text.parse::<i64>()
+            .ok()
+            .and_then(Seq::from_i64)
+            .ok_or_else(|| corrupt("last_seq is not a cursor"))
+    }
+}
+
+/// Reads and locks the Space's committed event cursor inside an active write
+/// transaction (`FOR UPDATE` on PostgreSQL; SQLite serializes via `BEGIN IMMEDIATE`).
+pub(crate) async fn read_last_seq_for_update(exec: &mut DbExec<'_>) -> Result<Seq, StoreError> {
+    if exec.dialect().is_postgres() {
+        let mut q = exec.sql();
+        q.push("SELECT last_seq FROM space_cursors")
+            .where_space_only()
+            .for_update();
+        let last = exec.fetch_i64(q).await?;
+        Seq::from_i64(last).ok_or_else(|| corrupt("last_seq is not a cursor"))
+    } else {
+        read_last_seq(exec).await
+    }
+}
+
+/// Updates the Space's event cursor inside an active write transaction.
+pub(crate) async fn write_last_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    if exec.dialect().is_postgres() {
+        q.push("UPDATE space_cursors SET last_seq = ")
+            .bind(seq.as_i64())
+            .where_space_only();
+    } else {
+        q.push("UPDATE meta SET value = ")
+            .bind(seq.as_i64().to_string())
+            .push(" WHERE key = 'last_seq'");
+    }
+    exec.execute(q).await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Auxiliary secrets & master key
+// ---------------------------------------------------------------------------
+
+/// Stores or replaces one sealed auxiliary secret with an explicit timestamp.
+pub(crate) async fn put_secret_at(
+    exec: &mut DbExec<'_>,
+    name: &str,
+    ciphertext: &[u8],
+    updated_at: i64,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.insert("space_secrets")
+        .col("name", name)
+        .col("ciphertext", ciphertext)
+        .col("updated_at", updated_at)
+        .finish()
+        .on_conflict(&["name"])
+        .push(" DO UPDATE SET ciphertext = excluded.ciphertext, updated_at = excluded.updated_at");
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Replaces one sealed secret only while it still holds `expected`.
+pub(crate) async fn replace_secret(
+    exec: &mut DbExec<'_>,
+    name: &str,
+    expected: &[u8],
+    ciphertext: &[u8],
+) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    q.push("UPDATE space_secrets SET ciphertext = ")
+        .bind(ciphertext)
+        .push(", updated_at = ")
+        .bind(Timestamp::now().as_microseconds())
+        .push(" WHERE ")
+        .where_space()
+        .push("name = ")
+        .bind(name)
+        .push(" AND ciphertext = ")
+        .bind(expected);
+    let affected = exec.execute(q).await?;
+    Ok(affected == 1)
+}
+
+/// Returns the stored ciphertext for one auxiliary secret.
+pub(crate) async fn secret(
+    exec: &mut DbExec<'_>,
+    name: &str,
+) -> Result<Option<Vec<u8>>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ciphertext FROM space_secrets WHERE ")
+        .where_space()
+        .push("name = ")
+        .bind(name);
+    Ok(exec.fetch_opt_bytes(q).await?)
+}
+
+/// Returns the stored ciphertexts for a batch of auxiliary secret names.
+pub(crate) async fn secrets_for(
+    exec: &mut DbExec<'_>,
+    names: &[String],
+) -> Result<HashMap<String, Vec<u8>>, StoreError> {
+    let mut secrets = HashMap::new();
+    for batch in batch_chunks(exec.dialect(), names) {
+        let mut q = exec.sql();
+        q.push("SELECT name, ciphertext FROM space_secrets WHERE ")
+            .where_space()
+            .push("name ")
+            .in_strings(batch);
+        for row in exec.fetch_all(q).await? {
+            let name = row.get_str("name")?;
+            let ciphertext = row.get_bytes("ciphertext")?;
+            secrets.insert(name, ciphertext);
+        }
+    }
+    Ok(secrets)
+}
+
+/// Inserts a sealed secret only when its name is absent, then returns the
+/// winning ciphertext.
+pub(crate) async fn get_or_create_secret(
+    exec: &mut DbExec<'_>,
+    name: &str,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, StoreError> {
+    let mut insert = exec.sql();
+    insert
+        .insert("space_secrets")
+        .col("name", name)
+        .col("ciphertext", ciphertext)
+        .col("updated_at", Timestamp::now().as_microseconds())
+        .finish()
+        .on_conflict(&["name"])
+        .push(" DO NOTHING");
+    exec.execute(insert).await?;
+
+    let mut select = exec.sql();
+    select
+        .push("SELECT ciphertext FROM space_secrets WHERE ")
+        .where_space()
+        .push("name = ")
+        .bind(name);
+    Ok(exec.fetch_bytes(select).await?)
+}
+
+/// Removes one auxiliary secret; an absent row is already clean.
+pub(crate) async fn delete_secret(exec: &mut DbExec<'_>, name: &str) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("DELETE FROM space_secrets WHERE ")
+        .where_space()
+        .push("name = ")
+        .bind(name);
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Removes every auxiliary secret whose name starts with `prefix`.
+pub(crate) async fn delete_secrets(exec: &mut DbExec<'_>, prefix: &str) -> Result<(), StoreError> {
+    // PostgreSQL `substr(text, int4, int4)` requires an INT4 length binding.
+    let prefix_chars = i32::try_from(prefix.chars().count())
+        .map_err(|_| corrupt("secret prefix exceeds database range"))?;
+    let mut q = exec.sql();
+    q.push("DELETE FROM space_secrets WHERE ")
+        .where_space()
+        .push("substr(name, 1, ")
+        .bind(DbVal::I32(Some(prefix_chars)))
+        .push(") = ")
+        .bind(prefix);
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Returns whether any master-key-encrypted table holds a row.
+pub(crate) async fn has_encrypted_rows(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+    const ENCRYPTED_TABLES: [(&str, &str); 2] = [
+        ("space_secrets", "SELECT EXISTS(SELECT 1 FROM space_secrets"),
+        ("vault_values", "SELECT EXISTS(SELECT 1 FROM vault_values"),
+    ];
+    let existing_sqlite = if !exec.dialect().is_postgres() {
+        let names = ENCRYPTED_TABLES.map(|(name, _)| name);
+        Some(existing_tables(exec, &names).await?)
+    } else {
+        None
+    };
+    for (table, prefix_sql) in ENCRYPTED_TABLES {
+        if let Some(tables) = &existing_sqlite
+            && !tables.contains(table)
+        {
+            continue;
+        }
+        let mut q = exec.sql();
+        q.push(prefix_sql).where_space_only().push(")");
+        if exec.fetch_bool(q).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Returns the stored KEK-sealed master-key ciphertext for this Space.
+///
+/// SQLite keys `space_master_keys` by explicit `space_id TEXT` bound to
+/// `space_scope`; PostgreSQL keys it by scoped `space_id UUID` via
+/// [`Sql::where_space_only`].
+pub(crate) async fn master_key(
+    exec: &mut DbExec<'_>,
+    space_scope: &str,
+) -> Result<Option<Vec<u8>>, StoreError> {
+    let mut q = exec.sql();
+    if exec.dialect().is_postgres() {
+        q.push("SELECT ciphertext FROM space_master_keys")
+            .where_space_only();
+    } else {
+        q.push("SELECT ciphertext FROM space_master_keys WHERE space_id = ")
+            .bind(space_scope);
+    }
+    Ok(exec.fetch_opt_bytes(q).await?)
+}
+
+/// Inserts a sealed master key only when this Space has none, then returns the
+/// winning ciphertext.
+pub(crate) async fn get_or_create_master_key(
+    exec: &mut DbExec<'_>,
+    space_scope: &str,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, StoreError> {
+    let now = Timestamp::now().as_microseconds();
+    let mut insert = exec.sql();
+    if exec.dialect().is_postgres() {
+        insert
+            .insert("space_master_keys")
+            .col("ciphertext", ciphertext)
+            .col("created_at", now)
+            .col("kek_version", 1_i64)
+            .finish()
+            .on_conflict(&[])
+            .push(" DO NOTHING");
+    } else {
+        insert
+            .insert("space_master_keys")
+            .col("space_id", space_scope)
+            .col("ciphertext", ciphertext)
+            .col("created_at", now)
+            .col("kek_version", 1_i64)
+            .finish()
+            .on_conflict(&["space_id"])
+            .push(" DO NOTHING");
+    }
+    exec.execute(insert).await?;
+
+    let mut select = exec.sql();
+    if exec.dialect().is_postgres() {
+        select
+            .push("SELECT ciphertext FROM space_master_keys")
+            .where_space_only();
+    } else {
+        select
+            .push("SELECT ciphertext FROM space_master_keys WHERE space_id = ")
+            .bind(space_scope);
+    }
+    Ok(exec.fetch_bytes(select).await?)
+}
+
+// ---------------------------------------------------------------------------
+// Legacy import & Web Push subscriptions
+// ---------------------------------------------------------------------------
+
+/// Returns whether the one-time legacy auxiliary import committed.
+pub(crate) async fn legacy_import_done(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT EXISTS(SELECT 1 FROM meta WHERE ")
+        .where_space()
+        .push("key = 'legacy_import_done')");
+    Ok(exec.fetch_bool(q).await?)
+}
+
+/// Imports legacy secret and Push subscription rows without replacing rows the
+/// database already owns, then marks `legacy_import_done`.
+pub(crate) async fn import_legacy_state(
+    exec: &mut DbExec<'_>,
+    secrets: &[StoredSecret],
+    subscriptions: &[StoredPushSubscription],
+) -> Result<(), StoreError> {
+    for secret in secrets {
+        let mut q = exec.sql();
+        q.insert("space_secrets")
+            .col("name", secret.name.as_str())
+            .col("ciphertext", secret.ciphertext.as_slice())
+            .col("updated_at", secret.updated_at)
+            .finish()
+            .on_conflict_do_nothing();
+        exec.execute(q).await?;
+    }
+    for subscription in subscriptions {
+        let mut q = exec.sql();
+        q.insert("push_subscriptions")
+            .col("endpoint", subscription.endpoint.as_str())
+            .col("account_id", subscription.account_id.as_str())
+            .col("session_id", subscription.session_id.as_deref())
+            .col("p256dh", subscription.p256dh.as_str())
+            .col("auth", subscription.auth.as_str())
+            .col("created_at", subscription.created_at)
+            .finish()
+            .on_conflict_do_nothing();
+        exec.execute(q).await?;
+    }
+    let mut meta = exec.sql();
+    meta.insert("meta")
+        .col("key", "legacy_import_done")
+        .col("value", Timestamp::now().as_microseconds().to_string())
+        .finish()
+        .on_conflict(&["key"])
+        .push(" DO UPDATE SET value = excluded.value");
+    exec.execute(meta).await?;
+    Ok(())
+}
+
+/// Returns every stored Web Push subscription ordered by `(created_at, endpoint)`.
+pub(crate) async fn push_subscriptions(
+    exec: &mut DbExec<'_>,
+) -> Result<Vec<StoredPushSubscription>, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT endpoint, account_id, session_id, p256dh, auth, created_at \
+         FROM push_subscriptions",
+    )
+    .where_space_only()
+    .push(" ORDER BY created_at, endpoint");
+    exec.fetch_all(q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(StoredPushSubscription {
+                endpoint: row.get_str("endpoint")?,
+                account_id: row.get_str("account_id")?,
+                session_id: row.get_opt_str("session_id")?,
+                p256dh: row.get_str("p256dh")?,
+                auth: row.get_str("auth")?,
+                created_at: row.get_i64("created_at")?,
+            })
+        })
+        .collect()
+}
+
+/// Replaces the complete Web Push subscription set inside the caller's active
+/// write transaction, preserving original `created_at` timestamps for retained
+/// endpoints.
+pub(crate) async fn save_push_subscriptions(
+    exec: &mut DbExec<'_>,
+    subscriptions: &[StoredPushSubscription],
+) -> Result<(), StoreError> {
+    let mut select = exec.sql();
+    select
+        .push("SELECT endpoint, created_at FROM push_subscriptions")
+        .where_space_only();
+    let existing = exec
+        .fetch_all(select)
+        .await?
+        .into_iter()
+        .map(|row| Ok((row.get_str("endpoint")?, row.get_i64("created_at")?)))
+        .collect::<Result<HashMap<_, _>, sqlx::Error>>()?;
+    let endpoints: HashSet<&str> = subscriptions
+        .iter()
+        .map(|row| row.endpoint.as_str())
+        .collect();
+    for endpoint in existing.keys() {
+        if !endpoints.contains(endpoint.as_str()) {
+            let mut del = exec.sql();
+            del.push("DELETE FROM push_subscriptions WHERE ")
+                .where_space()
+                .push("endpoint = ")
+                .bind(endpoint.as_str());
+            exec.execute(del).await?;
+        }
+    }
+    for subscription in subscriptions {
+        let created_at = existing
+            .get(&subscription.endpoint)
+            .copied()
+            .unwrap_or(subscription.created_at);
+        let mut upsert = exec.sql();
+        upsert
+            .insert("push_subscriptions")
+            .col("endpoint", subscription.endpoint.as_str())
+            .col("account_id", subscription.account_id.as_str())
+            .col("session_id", subscription.session_id.as_deref())
+            .col("p256dh", subscription.p256dh.as_str())
+            .col("auth", subscription.auth.as_str())
+            .col("created_at", created_at)
+            .finish()
+            .on_conflict(&["endpoint"])
+            .push(
+                " DO UPDATE SET account_id = excluded.account_id, \
+                 session_id = excluded.session_id, p256dh = excluded.p256dh, \
+                 auth = excluded.auth",
+            );
+        exec.execute(upsert).await?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Commands, Vault, & Continuations
+// ---------------------------------------------------------------------------
+
+/// Returns a recorded command, if the record holds it.
+pub(crate) async fn command(
+    exec: &mut DbExec<'_>,
+    command_id: Id,
+) -> Result<Option<CommandRecord>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT fingerprint, last_seq, result FROM commands WHERE ")
+        .where_space()
+        .push("command_id = ")
+        .bind(command_id);
+    let Some(row) = exec.fetch_optional(q).await? else {
+        return Ok(None);
+    };
+    let fingerprint = row.get_str("fingerprint")?;
+    let last = row.get_i64("last_seq")?;
+    let last_seq = Seq::from_i64(last).ok_or_else(|| corrupt("command cursor"))?;
+    let stored = row.get_opt_str("result")?;
+    let result = stored
+        .map(|text| serde_json::from_str(&text).map_err(|_| corrupt("command result is not JSON")))
+        .transpose()?;
+    Ok(Some(CommandRecord {
+        fingerprint,
+        last_seq,
+        result,
+    }))
+}
+
+/// Records a command's result without appending events.
+pub(crate) async fn record_command_result(
+    exec: &mut DbExec<'_>,
+    command_id: Id,
+    fingerprint: &str,
+    result: &serde_json::Value,
+) -> Result<(), StoreError> {
+    if let Some(existing) = command(exec, command_id).await? {
+        if existing.fingerprint != fingerprint {
+            return Err(StoreError::IdempotencyConflict(command_id));
+        }
+        return Ok(());
+    }
+    let stored = serde_json::to_string(result).map_err(|_| corrupt("command result"))?;
+    let mut q = exec.sql();
+    q.insert("commands")
+        .col("command_id", command_id)
+        .col("fingerprint", fingerprint)
+        .col("first_seq", 0_i64)
+        .col("last_seq", 0_i64)
+        .col("result", stored)
+        .finish();
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Claims a command identifier before an idempotent effect runs.
+///
+/// Returns `Ok(None)` when this call inserted the claim, or `Ok(Some(record))`
+/// when the command was already recorded with a matching fingerprint.
+pub(crate) async fn claim_command(
+    exec: &mut DbExec<'_>,
+    command_id: Id,
+    fingerprint: &str,
+) -> Result<Option<CommandRecord>, StoreError> {
+    if let Some(record) = command(exec, command_id).await? {
+        if record.fingerprint != fingerprint {
+            return Err(StoreError::IdempotencyConflict(command_id));
+        }
+        return Ok(Some(record));
+    }
+    let mut q = exec.sql();
+    q.insert("commands")
+        .col("command_id", command_id)
+        .col("fingerprint", fingerprint)
+        .col("first_seq", 0_i64)
+        .col("last_seq", 0_i64)
+        .col("result", None::<&str>)
+        .finish();
+    exec.execute(q).await?;
+    Ok(None)
+}
+
+/// Settles a command claimed before its effect ran.
+pub(crate) async fn settle_command(
+    exec: &mut DbExec<'_>,
+    command_id: Id,
+    result: &serde_json::Value,
+) -> Result<(), StoreError> {
+    let stored = serde_json::to_string(result).map_err(|_| corrupt("command result"))?;
+    let mut q = exec.sql();
+    q.push("UPDATE commands SET result = ")
+        .bind(stored)
+        .push(" WHERE ")
+        .where_space()
+        .push("command_id = ")
+        .bind(command_id)
+        .push(" AND result IS NULL");
+    let updated = exec.execute(q).await?;
+    if updated == 0 {
+        let mut check = exec.sql();
+        check
+            .push("SELECT 1 FROM commands WHERE ")
+            .where_space()
+            .push("command_id = ")
+            .bind(command_id);
+        if exec.fetch_optional(check).await?.is_none() {
+            return Err(StoreError::UnclaimedCommand(command_id));
+        }
+        // Already settled: a repeated settle is harmless.
+    }
+    Ok(())
+}
+
+/// Reads the current sealed values of the named Vault entries.
+pub(crate) async fn vault_values_for(
+    exec: &mut DbExec<'_>,
+    entries: &[Id],
+) -> Result<HashMap<Id, StoredVaultValue>, StoreError> {
+    let entry_ids: Vec<String> = entries.iter().map(Id::to_string).collect();
+    let mut values = HashMap::new();
+    for batch in batch_chunks(exec.dialect(), &entry_ids) {
+        let mut q = exec.sql();
+        q.push("SELECT entry, owner, sealed, ciphertext FROM vault_values WHERE ")
+            .where_space()
+            .push("entry ")
+            .in_strings(batch);
+        for row in exec.fetch_all(q).await? {
+            // One malformed row must not fail the whole batch: the entries
+            // that decode still reach the action, and the malformed one is
+            // left out as unreadable.
+            let parsed = (|| {
+                let entry = row.get_str("entry").ok()?.parse::<Id>().ok()?;
+                let owner = row.get_str("owner").ok()?.parse::<Id>().ok()?;
+                let sealed = row.get_str("sealed").ok()?.parse::<Id>().ok()?;
+                let ciphertext = row.get_bytes("ciphertext").ok()?;
+                Some((
+                    entry,
+                    StoredVaultValue {
+                        owner,
+                        sealed,
+                        ciphertext,
+                    },
+                ))
+            })();
+            match parsed {
+                Some((entry, value)) => {
+                    values.insert(entry, value);
+                }
+                None => tracing::warn!(
+                    target: "neha::vault",
+                    event = "vault.row.malformed",
+                    "skipping a malformed Vault row"
+                ),
+            }
+        }
+    }
+    Ok(values)
+}
+
+/// Returns the provider-native continuation state recorded for one Run step.
+pub(crate) async fn continuation(
+    exec: &mut DbExec<'_>,
+    run: Id,
+    step: u32,
+) -> Result<Option<neha_loop::Continuation>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT protocol, provider, model, state FROM run_continuations WHERE ")
+        .where_space()
+        .push("run = ")
+        .bind(run)
+        .push(" AND step = ")
+        .bind(i64::from(step));
+    let Some(row) = exec.fetch_optional(q).await? else {
+        return Ok(None);
+    };
+    let protocol = row.get_str("protocol")?;
+    let provider = row.get_str("provider")?;
+    let model = row.get_str("model")?;
+    let stored = row.get_str("state")?;
+    let state =
+        serde_json::from_str(&stored).map_err(|_| corrupt("continuation state is not JSON"))?;
+    Ok(Some(neha_loop::Continuation {
+        protocol,
+        provider,
+        model,
+        state,
+    }))
+}
+
+/// Upserts or deletes one Run step's continuation state.
+pub(crate) async fn write_continuation(
+    exec: &mut DbExec<'_>,
+    write: &ContinuationWrite,
+) -> Result<(), StoreError> {
+    match &write.continuation {
+        Some(state) => {
+            let stored =
+                serde_json::to_string(&state.state).map_err(|_| corrupt("continuation"))?;
+            let mut q = exec.sql();
+            q.insert("run_continuations")
+                .col("run", write.run)
+                .col("step", i64::from(write.step))
+                .col("protocol", state.protocol.as_str())
+                .col("provider", state.provider.as_str())
+                .col("model", state.model.as_str())
+                .col("state", stored)
+                .finish()
+                .on_conflict(&["run", "step"])
+                .push(
+                    " DO UPDATE SET protocol = excluded.protocol, \
+                     provider = excluded.provider, model = excluded.model, state = excluded.state",
+                );
+            exec.execute(q).await?;
+            Ok(())
+        }
+        None => delete_continuation(exec, write.run, write.step).await,
+    }
+}
+
+/// Deletes one Run step's continuation state.
+pub(crate) async fn delete_continuation(
+    exec: &mut DbExec<'_>,
+    run: Id,
+    step: u32,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("DELETE FROM run_continuations WHERE ")
+        .where_space()
+        .push("run = ")
+        .bind(run)
+        .push(" AND step = ")
+        .bind(i64::from(step));
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Deletes every continuation row belonging to a finished Run.
+pub(crate) async fn delete_continuations_for_run(
+    exec: &mut DbExec<'_>,
+    run: &str,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("DELETE FROM run_continuations WHERE ")
+        .where_space()
+        .push("run = ")
+        .bind(run);
+    exec.execute(q).await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Reasoning & Run metadata
+// ---------------------------------------------------------------------------
+
+fn push_bounded_text_expr(q: &mut Sql<'_>) {
+    if q.dialect().is_postgres() {
+        q.push("CASE WHEN octet_length(text) <= ")
+            .bind(DbVal::I32(Some(MAX_REASONING_BYTES_I32)))
+            .push(" THEN text END AS text");
+    } else {
+        q.push("CASE WHEN length(CAST(text AS BLOB)) <= ")
+            .bind(DbVal::I32(Some(MAX_REASONING_BYTES_I32)))
+            .push(" THEN text END AS text");
+    }
+}
+
+fn push_provided_expr(q: &mut Sql<'_>) {
+    if q.dialect().is_postgres() {
+        q.push("(text IS NOT NULL AND octet_length(text) <= ")
+            .bind(DbVal::I32(Some(MAX_REASONING_BYTES_I32)))
+            .push(") AS provided");
+    } else {
+        q.push("(text IS NOT NULL AND length(CAST(text AS BLOB)) <= ")
+            .bind(DbVal::I32(Some(MAX_REASONING_BYTES_I32)))
+            .push(") AS provided");
+    }
+}
+
+fn push_bounded_preview_expr(q: &mut Sql<'_>) {
+    if q.dialect().is_postgres() {
+        q.push("CASE WHEN char_length(preview) <= ")
+            .bind(DbVal::I32(Some(MAX_REASONING_PREVIEW_CHARS_I32)))
+            .push(" THEN preview ELSE '' END AS preview");
+    } else {
+        q.push("CASE WHEN length(CAST(preview AS BLOB)) <= ")
+            .bind(DbVal::I32(Some(MAX_REASONING_PREVIEW_BYTES_I32)))
+            .push(" AND instr(preview, char(0)) = 0 AND length(preview) <= ")
+            .bind(DbVal::I32(Some(MAX_REASONING_PREVIEW_CHARS_I32)))
+            .push(" THEN preview ELSE '' END AS preview");
+    }
+}
+
+fn push_bounded_text_bytes_expr(q: &mut Sql<'_>) {
+    q.push("CASE WHEN text_bytes <= ")
+        .bind(DbVal::I32(Some(MAX_REASONING_BYTES_I32)))
+        .push(" THEN text_bytes ELSE 0 END AS text_bytes");
+}
+
+/// Returns one Run step's stored reasoning text, enforcing byte and preview
+/// limits in SQL before decoding.
+pub(crate) async fn reasoning(
+    exec: &mut DbExec<'_>,
+    run: Id,
+    step: u32,
+) -> Result<Option<StoredReasoning>, StoreError> {
+    let Ok(step_db) = i32::try_from(step) else {
+        return Ok(None);
+    };
+    let mut q = exec.sql();
+    q.push("SELECT ");
+    push_bounded_text_expr(&mut q);
+    q.push(", ");
+    push_bounded_preview_expr(&mut q);
+    q.push(", ");
+    push_bounded_text_bytes_expr(&mut q);
+    q.push(", omitted_bytes, redacted FROM run_reasoning WHERE ")
+        .where_space()
+        .push("run = ")
+        .bind(run)
+        .push(" AND step = ")
+        .bind(DbVal::I32(Some(step_db)));
+    let Some(row) = exec.fetch_optional(q).await? else {
+        return Ok(None);
+    };
+    Ok(Some(StoredReasoning {
+        run,
+        step,
+        row: ReasoningRow::from_stored(
+            row.get_opt_str("text")?,
+            row.get_str("preview")?,
+            row.get_int("text_bytes")?,
+            row.get_i64("omitted_bytes")?,
+            i64::from(row.get_int_flag("redacted")?),
+        )?,
+    }))
+}
+
+/// Returns reasoning display metadata for the requested steps without selecting
+/// the full text column.
+pub(crate) async fn reasoning_summaries(
+    exec: &mut DbExec<'_>,
+    run: Id,
+    steps: &[u32],
+) -> Result<HashMap<u32, ReasoningSummary>, StoreError> {
+    let step_vals: Vec<i32> = steps
+        .iter()
+        .filter_map(|&s| i32::try_from(s).ok())
+        .collect();
+    let mut summaries = HashMap::new();
+    for batch in batch_chunks(exec.dialect(), &step_vals) {
+        let mut q = exec.sql();
+        q.push("SELECT step, ");
+        push_provided_expr(&mut q);
+        q.push(", redacted, ");
+        push_bounded_preview_expr(&mut q);
+        q.push(", ");
+        push_bounded_text_bytes_expr(&mut q);
+        q.push(", omitted_bytes FROM run_reasoning WHERE ")
+            .where_space()
+            .push("run = ")
+            .bind(run)
+            .push(" AND step ")
+            .in_i32s(batch);
+        for row in exec.fetch_all(q).await? {
+            let summary = ReasoningSummary::from_stored(
+                row.get_int("step")?,
+                row.get_bool("provided")?,
+                i64::from(row.get_int_flag("redacted")?),
+                row.get_str("preview")?,
+                row.get_int("text_bytes")?,
+                row.get_i64("omitted_bytes")?,
+            )?;
+            summaries.insert(summary.step, summary);
+        }
+    }
+    Ok(summaries)
+}
+
+/// Returns bounded reasoning text for the requested steps in batches.
+pub(crate) async fn reasoning_texts(
+    exec: &mut DbExec<'_>,
+    run: Id,
+    steps: &[u32],
+) -> Result<HashMap<u32, String>, StoreError> {
+    let step_vals: Vec<i32> = steps
+        .iter()
+        .filter_map(|&s| i32::try_from(s).ok())
+        .collect();
+    let mut texts = HashMap::new();
+    for batch in batch_chunks(exec.dialect(), &step_vals) {
+        let mut q = exec.sql();
+        q.push("SELECT step, ");
+        push_bounded_text_expr(&mut q);
+        q.push(" FROM run_reasoning WHERE ")
+            .where_space()
+            .push("run = ")
+            .bind(run)
+            .push(" AND step ")
+            .in_i32s(batch);
+        for row in exec.fetch_all(q).await? {
+            let step = u32::try_from(row.get_int("step")?)
+                .map_err(|_| corrupt("reasoning step is out of range"))?;
+            if let Some(text) = row.get_opt_str("text")? {
+                texts.insert(step, text);
+            }
+        }
+    }
+    Ok(texts)
+}
+
+/// Returns Model metadata and reasoning presence for the requested Runs.
+pub(crate) async fn run_metadata(
+    exec: &mut DbExec<'_>,
+    runs: &[Id],
+) -> Result<HashMap<Id, StoredRunMetadata>, StoreError> {
+    let run_ids: Vec<String> = runs.iter().map(Id::to_string).collect();
+    let mut metadata = HashMap::new();
+    for batch in batch_chunks(exec.dialect(), &run_ids) {
+        let mut q = exec.sql();
+        q.push(
+            "SELECT run, model_name, thinking_level, \
+             EXISTS(SELECT 1 FROM run_reasoning WHERE ",
+        )
+        .join_space("run_reasoning", "run_metadata")
+        .push(
+            "run_reasoning.run = run_metadata.run) AS has_reasoning \
+             FROM run_metadata WHERE ",
+        )
+        .where_space()
+        .push("run ")
+        .in_strings(batch);
+        for row in exec.fetch_all(q).await? {
+            let run = row
+                .get_str("run")?
+                .parse::<Id>()
+                .map_err(|_| corrupt("run metadata Run id"))?;
+            metadata.insert(
+                run,
+                StoredRunMetadata {
+                    run,
+                    model_name: row.get_str("model_name")?,
+                    thinking_level: thinking_level_from_text(row.get_opt_str("thinking_level")?)?,
+                    has_reasoning: row.get_bool("has_reasoning")?,
+                },
+            );
+        }
+    }
+    Ok(metadata)
+}
+
+/// Inserts or replaces one Run step's reasoning row.
+pub(crate) async fn upsert_reasoning(
+    exec: &mut DbExec<'_>,
+    run: Id,
+    step: u32,
+    row: &ReasoningRow,
+) -> Result<(), StoreError> {
+    let step_db = step_to_i32(step)?;
+    let (text_bytes, omitted_bytes) = row.database_counts()?;
+    let text_bytes_db = i32::try_from(text_bytes)
+        .map_err(|_| corrupt("reasoning text_bytes exceeds the database range"))?;
+    let mut q = exec.sql();
+    q.insert("run_reasoning")
+        .col("run", run)
+        .col("step", DbVal::I32(Some(step_db)))
+        .col("text", row.text.as_deref())
+        .col("preview", row.preview.as_str())
+        .col("text_bytes", DbVal::I32(Some(text_bytes_db)))
+        .col("omitted_bytes", omitted_bytes)
+        .col("redacted", DbVal::I32(Some(i32::from(row.redacted))))
+        .finish()
+        .on_conflict(&["run", "step"])
+        .push(
+            " DO UPDATE SET text = excluded.text, \
+             preview = excluded.preview, text_bytes = excluded.text_bytes, \
+             omitted_bytes = excluded.omitted_bytes, redacted = excluded.redacted",
+        );
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Deletes one Run step's reasoning row.
+pub(crate) async fn delete_reasoning(
+    exec: &mut DbExec<'_>,
+    run: Id,
+    step: u32,
+) -> Result<(), StoreError> {
+    let Ok(step_db) = i32::try_from(step) else {
+        return Ok(());
+    };
+    let mut q = exec.sql();
+    q.push("DELETE FROM run_reasoning WHERE ")
+        .where_space()
+        .push("run = ")
+        .bind(run)
+        .push(" AND step = ")
+        .bind(DbVal::I32(Some(step_db)));
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Inserts or replaces one Run's Model metadata row.
+pub(crate) async fn upsert_run_metadata(
+    exec: &mut DbExec<'_>,
+    metadata: &RunMetadataWrite,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.insert("run_metadata")
+        .col("run", metadata.run)
+        .col("model_name", metadata.model_name.as_str())
+        .col(
+            "thinking_level",
+            thinking_level_to_text(metadata.thinking_level)?,
+        )
+        .finish()
+        .on_conflict(&["run"])
+        .push(
+            " DO UPDATE SET model_name = excluded.model_name, \
+             thinking_level = excluded.thinking_level",
+        );
+    exec.execute(q).await?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Schema compatibility & restored credential cleanup
+// ---------------------------------------------------------------------------
+
+/// Records the oldest reader version the writer declares in `meta`.
+#[allow(dead_code)]
+pub(crate) async fn set_min_reader_version(
+    exec: &mut DbExec<'_>,
+    version: i64,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.insert("meta")
+        .col("key", "min_reader_version")
+        .col("value", version.to_string())
+        .finish()
+        .on_conflict(&["key"])
+        .push(" DO UPDATE SET value = excluded.value");
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Clears every credential that must not survive an offline restore inside the
+/// caller's active transaction.
+///
+/// Clears the 3 live Computer credential tables (`computer_tokens`,
+/// `computer_codes`, `computer_tickets`), any of the 5 retired pre-v39
+/// identity tables still present in the database, and every `worker:` secret
+/// in `space_secrets`.
+pub(crate) async fn invalidate_restored_credentials_in(
+    exec: &mut DbExec<'_>,
+) -> Result<(), StoreError> {
+    if exec.dialect().is_postgres() {
+        for (_, delete_sql) in LIVE_CREDENTIAL_TABLES {
+            let mut q = exec.sql();
+            q.push(delete_sql).where_space_only();
+            exec.execute(q).await?;
+        }
+        let retired_names = RETIRED_CREDENTIAL_TABLES.map(|(name, _)| name);
+        let existing_retired = existing_tables(exec, &retired_names).await?;
+        for (table, delete_sql) in RETIRED_CREDENTIAL_TABLES {
+            if existing_retired.contains(table) {
+                let mut q = exec.sql();
+                q.push(delete_sql).where_space_only();
+                exec.execute(q).await?;
+            }
+        }
+    } else {
+        let all_names: Vec<&str> = LIVE_CREDENTIAL_TABLES
+            .iter()
+            .chain(RETIRED_CREDENTIAL_TABLES.iter())
+            .map(|(name, _)| *name)
+            .collect();
+        let existing = existing_tables(exec, &all_names).await?;
+        for &(table, delete_sql) in LIVE_CREDENTIAL_TABLES
+            .iter()
+            .chain(RETIRED_CREDENTIAL_TABLES.iter())
+        {
+            if existing.contains(table) {
+                let mut q = exec.sql();
+                q.push(delete_sql);
+                exec.execute(q).await?;
+            }
+        }
+    }
+    delete_secrets(exec, "worker:").await?;
+    Ok(())
+}

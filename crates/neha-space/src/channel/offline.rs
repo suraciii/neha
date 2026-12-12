@@ -14,6 +14,8 @@ use neha::id::Id;
 
 use super::secret_name;
 
+#[cfg(feature = "postgres")]
+use crate::db::ScopedPgTx;
 use crate::home::Home;
 use crate::secrets::{self, SecretsError};
 use crate::store::{Store, StoredChannelConnection};
@@ -82,22 +84,14 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                let rows = crate::postgres::space_query(
-                    *space,
-                    &format!(
-                        "SELECT {} FROM channel_connections ORDER BY created_at, id",
-                        crate::store::postgres::CONNECTION_COLUMNS
-                    ),
-                )
-                .fetch_all(pool)
-                .await
-                .map_err(|error| error.to_string())?;
-                rows.iter()
-                    .map(|row| {
-                        crate::store::postgres::channel_connection_from_row(row)
-                            .map_err(|error| error.to_string())
-                    })
-                    .collect()
+                let mut tx = ScopedPgTx::begin_read(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let rows = crate::store::channel::channel_connections(&mut tx.exec())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                tx.commit().await.map_err(|error| error.to_string())?;
+                Ok(rows)
             }
         }
     }
@@ -111,24 +105,19 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                let result = crate::postgres::space_raw_query(
-                    *space,
-                    "UPDATE channel_connections \
-                        SET poller_pod_id = $2, \
-                            poller_lease_until = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT + $3, \
-                            updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
-                      WHERE id = $1 AND status = 'active' \
-                        AND (poller_pod_id IS NULL OR poller_pod_id = $2 \
-                             OR poller_lease_until IS NULL \
-                             OR poller_lease_until < (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT)",
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let claimed = crate::store::channel::claim_channel_connection(
+                    &mut tx.exec(),
+                    id,
+                    pod_id,
+                    lease_us,
                 )
-                .bind(id.to_string())
-                .bind(pod_id)
-                .bind(lease_us)
-                .execute(pool)
                 .await
                 .map_err(|error| error.to_string())?;
-                Ok(result.rows_affected() > 0)
+                tx.commit().await.map_err(|error| error.to_string())?;
+                Ok(claimed)
             }
         }
     }
@@ -148,20 +137,20 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                let result = crate::postgres::space_query(
-                    *space,
-                    "UPDATE channel_connections SET sync_cursor = ?, \
-                     updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
-                     WHERE id = ? AND token_generation = ? AND poller_pod_id = ?",
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let updated = crate::store::channel::update_channel_cursor(
+                    &mut tx.exec(),
+                    id,
+                    generation,
+                    pod_id,
+                    cursor,
                 )
-                .bind(cursor)
-                .bind(id.to_string())
-                .bind(generation)
-                .bind(pod_id)
-                .execute(pool)
                 .await
                 .map_err(|error| error.to_string())?;
-                Ok(result.rows_affected() > 0)
+                tx.commit().await.map_err(|error| error.to_string())?;
+                Ok(updated)
             }
         }
     }
@@ -175,21 +164,19 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                let result = crate::postgres::space_query(
-                    *space,
-                    "UPDATE channel_connections SET status = 'active', last_error = NULL, \
-                     paused_until = NULL, \
-                     updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
-                     WHERE id = ? AND token_generation = ? AND status = 'paused' \
-                       AND (paused_until IS NULL OR paused_until <= ?)",
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let resumed = crate::store::channel::resume_channel_inbound(
+                    &mut tx.exec(),
+                    id,
+                    generation,
+                    now,
                 )
-                .bind(id.to_string())
-                .bind(generation)
-                .bind(now)
-                .execute(pool)
                 .await
                 .map_err(|error| error.to_string())?;
-                Ok(result.rows_affected() > 0)
+                tx.commit().await.map_err(|error| error.to_string())?;
+                Ok(resumed)
             }
         }
     }
@@ -216,21 +203,21 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                let result = crate::postgres::space_query(
-                    *space,
-                    "UPDATE channel_connections SET status = ?, last_error = ?, \
-                     paused_until = ?, updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
-                     WHERE id = ? AND token_generation = ?",
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let updated = crate::store::channel::update_channel_status(
+                    &mut tx.exec(),
+                    id,
+                    generation,
+                    status,
+                    last_error,
+                    paused_until,
                 )
-                .bind(status)
-                .bind(last_error)
-                .bind(paused_until)
-                .bind(id.to_string())
-                .bind(generation)
-                .execute(pool)
                 .await
                 .map_err(|error| error.to_string())?;
-                Ok(result.rows_affected() > 0)
+                tx.commit().await.map_err(|error| error.to_string())?;
+                Ok(updated)
             }
         }
     }
@@ -244,24 +231,17 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                let rows = crate::postgres::space_raw_query(
-                    *space,
-                    "UPDATE channel_connections SET status = 'disabled', \
-                     updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
-                     WHERE user_id = $1 AND status <> 'disabled' RETURNING id",
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let ids = crate::store::channel::disable_channel_connections_for_user(
+                    &mut tx.exec(),
+                    user,
                 )
-                .bind(user.to_string())
-                .fetch_all(pool)
                 .await
                 .map_err(|error| error.to_string())?;
-                rows.iter()
-                    .map(|row| {
-                        use sqlx::Row as _;
-                        let id: String = row.try_get("id").map_err(|error| error.to_string())?;
-                        id.parse::<Id>()
-                            .map_err(|_| "a channel id is invalid".to_owned())
-                    })
-                    .collect()
+                tx.commit().await.map_err(|error| error.to_string())?;
+                Ok(ids)
             }
         }
     }
@@ -275,17 +255,18 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                let seen: i64 = crate::postgres::space_query_scalar(
-                    *space,
-                    "SELECT COUNT(*) FROM channel_inbound_messages \
-                     WHERE connection_id = ? AND message_id = ?",
+                let mut tx = ScopedPgTx::begin_read(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let seen = crate::store::channel::channel_inbound_seen(
+                    &mut tx.exec(),
+                    connection,
+                    message_id,
                 )
-                .bind(connection.to_string())
-                .bind(message_id)
-                .fetch_one(pool)
                 .await
                 .map_err(|error| error.to_string())?;
-                Ok(seen > 0)
+                tx.commit().await.map_err(|error| error.to_string())?;
+                Ok(seen)
             }
         }
     }
@@ -303,20 +284,19 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                let result = crate::postgres::space_query(
-                    *space,
-                    "INSERT INTO channel_inbound_messages \
-                     (connection_id, message_id, action, created_at) \
-                     VALUES (?, ?, 'inflight', ?) \
-                     ON CONFLICT(space_id, connection_id, message_id) DO NOTHING",
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let claimed = crate::store::channel::begin_channel_inbound(
+                    &mut tx.exec(),
+                    connection,
+                    message_id,
+                    neha::time::Timestamp::now().as_microseconds(),
                 )
-                .bind(connection.to_string())
-                .bind(message_id)
-                .bind(neha::time::Timestamp::now().as_microseconds())
-                .execute(pool)
                 .await
                 .map_err(|error| error.to_string())?;
-                Ok(result.rows_affected() > 0)
+                tx.commit().await.map_err(|error| error.to_string())?;
+                Ok(claimed)
             }
         }
     }
@@ -340,20 +320,19 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                crate::postgres::space_query(
-                    *space,
-                    "INSERT INTO channel_inbound_messages \
-                     (connection_id, message_id, action, created_at) VALUES (?, ?, ?, ?) \
-                     ON CONFLICT(space_id, connection_id, message_id) \
-                     DO UPDATE SET action = excluded.action",
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                crate::store::channel::mark_channel_inbound(
+                    &mut tx.exec(),
+                    connection,
+                    message_id,
+                    action,
+                    neha::time::Timestamp::now().as_microseconds(),
                 )
-                .bind(connection.to_string())
-                .bind(message_id)
-                .bind(action)
-                .bind(neha::time::Timestamp::now().as_microseconds())
-                .execute(pool)
                 .await
                 .map_err(|error| error.to_string())?;
+                tx.commit().await.map_err(|error| error.to_string())?;
                 Ok(())
             }
         }
@@ -368,16 +347,17 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                crate::postgres::space_query(
-                    *space,
-                    "DELETE FROM channel_inbound_messages \
-                     WHERE connection_id = ? AND message_id = ?",
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                crate::store::channel::unmark_channel_inbound(
+                    &mut tx.exec(),
+                    connection,
+                    message_id,
                 )
-                .bind(connection.to_string())
-                .bind(message_id)
-                .execute(pool)
                 .await
                 .map_err(|error| error.to_string())?;
+                tx.commit().await.map_err(|error| error.to_string())?;
                 Ok(())
             }
         }
@@ -392,14 +372,13 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                crate::postgres::space_query(
-                    *space,
-                    "DELETE FROM channel_inbound_messages WHERE connection_id = ?",
-                )
-                .bind(connection.to_string())
-                .execute(pool)
-                .await
-                .map_err(|error| error.to_string())?;
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                crate::store::channel::delete_channel_inbound(&mut tx.exec(), connection)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                tx.commit().await.map_err(|error| error.to_string())?;
                 Ok(())
             }
         }
@@ -414,15 +393,15 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                let result = crate::postgres::space_query(
-                    *space,
-                    "DELETE FROM channel_run_origins WHERE connection_id = ?",
-                )
-                .bind(connection.to_string())
-                .execute(pool)
-                .await
-                .map_err(|error| error.to_string())?;
-                Ok(result.rows_affected())
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let deleted =
+                    crate::store::channel::delete_channel_run_origins(&mut tx.exec(), connection)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                tx.commit().await.map_err(|error| error.to_string())?;
+                Ok(deleted)
             }
         }
     }
@@ -436,40 +415,18 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                let mut transaction = pool.begin().await.map_err(|error| error.to_string())?;
-                for (statement, bind) in [
-                    ("DELETE FROM space_secrets WHERE name = ?", secret_name(id)),
-                    (
-                        "UPDATE channel_connections SET status = 'disabled', \
-                         last_error = NULL, paused_until = NULL, \
-                         updated_at = (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
-                         WHERE id = ?",
-                        id.to_string(),
-                    ),
-                    (
-                        "DELETE FROM channel_run_origins WHERE connection_id = ?",
-                        id.to_string(),
-                    ),
-                    (
-                        "DELETE FROM channel_inbound_messages WHERE connection_id = ?",
-                        id.to_string(),
-                    ),
-                    (
-                        "DELETE FROM channel_approval_tags WHERE connection_id = ?",
-                        id.to_string(),
-                    ),
-                ] {
-                    crate::postgres::space_query(*space, statement)
-                        .bind(bind)
-                        .execute(&mut *transaction)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                }
-                transaction
-                    .commit()
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
                     .await
                     .map_err(|error| error.to_string())?;
-                Ok(true)
+                let disabled = crate::store::channel::disable_channel_connection_with_secret(
+                    &mut tx.exec(),
+                    id,
+                    &secret_name(id),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                tx.commit().await.map_err(|error| error.to_string())?;
+                Ok(disabled)
             }
         }
     }
@@ -483,36 +440,17 @@ impl OfflineSpace {
                 .map_err(|error| error.to_string()),
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                let mut transaction = pool.begin().await.map_err(|error| error.to_string())?;
-                for (statement, bind) in [
-                    (
-                        "DELETE FROM channel_run_origins WHERE connection_id = ?",
-                        id.to_string(),
-                    ),
-                    (
-                        "DELETE FROM channel_inbound_messages WHERE connection_id = ?",
-                        id.to_string(),
-                    ),
-                    (
-                        "DELETE FROM channel_approval_tags WHERE connection_id = ?",
-                        id.to_string(),
-                    ),
-                    (
-                        "DELETE FROM channel_connections WHERE id = ?",
-                        id.to_string(),
-                    ),
-                    ("DELETE FROM space_secrets WHERE name = ?", secret_name(id)),
-                ] {
-                    crate::postgres::space_query(*space, statement)
-                        .bind(bind)
-                        .execute(&mut *transaction)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                }
-                transaction
-                    .commit()
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
                     .await
                     .map_err(|error| error.to_string())?;
+                crate::store::channel::delete_channel_connection_with_secret(
+                    &mut tx.exec(),
+                    id,
+                    &secret_name(id),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                tx.commit().await.map_err(|error| error.to_string())?;
                 Ok(())
             }
         }
@@ -527,19 +465,18 @@ impl OfflineSpace {
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
                 let scope = space.to_string();
-                let sealed_master: Option<Vec<u8>> = crate::postgres::space_query(
-                    *space,
-                    "SELECT ciphertext FROM space_master_keys",
-                )
-                .fetch_optional(pool)
-                .await
-                .map_err(|error| SecretsError::Store(error.to_string()))?
-                .map(|row| {
-                    use sqlx::Row as _;
-                    row.try_get("ciphertext")
-                })
-                .transpose()
-                .map_err(|error| SecretsError::Store(error.to_string()))?;
+                let mut tx = ScopedPgTx::begin_read(pool, *space)
+                    .await
+                    .map_err(|error| SecretsError::Store(error.to_string()))?;
+                let sealed_master = crate::store::aux::master_key(&mut tx.exec(), &scope)
+                    .await
+                    .map_err(|error| SecretsError::Store(error.to_string()))?;
+                let sealed_secret = crate::store::aux::secret(&mut tx.exec(), name)
+                    .await
+                    .map_err(|error| SecretsError::Store(error.to_string()))?;
+                tx.commit()
+                    .await
+                    .map_err(|error| SecretsError::Store(error.to_string()))?;
                 let key = match sealed_master {
                     Some(sealed) => match secrets::open_enveloped_master_key(&scope, &sealed)? {
                         Some(key) => key,
@@ -549,20 +486,6 @@ impl OfflineSpace {
                     None => secrets::existing_master_key(&self.home)?
                         .ok_or(SecretsError::MissingMasterKey)?,
                 };
-                let sealed_secret: Option<Vec<u8>> = crate::postgres::space_query(
-                    *space,
-                    "SELECT ciphertext FROM space_secrets WHERE name = ?",
-                )
-                .bind(name)
-                .fetch_optional(pool)
-                .await
-                .map_err(|error| SecretsError::Store(error.to_string()))?
-                .map(|row| {
-                    use sqlx::Row as _;
-                    row.try_get("ciphertext")
-                })
-                .transpose()
-                .map_err(|error| SecretsError::Store(error.to_string()))?;
                 let Some(sealed) = sealed_secret else {
                     return Ok(None);
                 };
@@ -577,9 +500,13 @@ impl OfflineSpace {
             Inner::Sqlite(store) => store.delete_secret(name.to_owned()).await?,
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
-                crate::postgres::space_query(*space, "DELETE FROM space_secrets WHERE name = ?")
-                    .bind(name)
-                    .execute(pool)
+                let mut tx = ScopedPgTx::begin_space_tx(pool, *space)
+                    .await
+                    .map_err(|error| SecretsError::Store(error.to_string()))?;
+                crate::store::aux::delete_secret(&mut tx.exec(), name)
+                    .await
+                    .map_err(|error| SecretsError::Store(error.to_string()))?;
+                tx.commit()
                     .await
                     .map_err(|error| SecretsError::Store(error.to_string()))?;
             }
