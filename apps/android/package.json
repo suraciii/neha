@@ -14,7 +14,7 @@
     "@capacitor/core": "8.6.3"
   },
   "devDependencies": {
-    "@capacitor/cli": "8.6.3"
+    "@capacitor/cli": "9.0.0"
   },
   "engines": {
     "node": ">=22"
