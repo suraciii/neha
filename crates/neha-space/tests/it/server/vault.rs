@@ -4328,3 +4328,147 @@ async fn a_full_vault_still_creates_the_card_and_answers_it() {
     provider_task.abort();
     running.shutdown().await;
 }
+
+/// A session pins the Vault values it started with. Deleting the entry while
+/// the session lives must not stop its later output from being scrubbed: the
+/// process still holds the old value and can print it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_keeps_scrubbing_a_deleted_vault_value() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, recorded, gates) = local_bot_recording_gated(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "process_start",
+                json!({"command": "printf '%s' \"$SITE_API_KEY\"", "wait_ms": 0}),
+            ),
+            // The next Model request waits, so the entry can be deleted before
+            // the read that prints the old value is even planned.
+            hold_tool(
+                "process_read",
+                json!({"session_id": "process-1", "stdout_cursor": 0, "wait_ms": 0}),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    let value = "sk-live/abc+def-123";
+    let entry = save_secret(
+        &mut local.socket,
+        "site-api-key",
+        "Site API key",
+        "Call the site",
+        value,
+    )
+    .await;
+    let run = run_of(&submit(&mut local.socket, local.chat, "print the key", None).await);
+    let approval = id_of(&approval_for_run(&mut local.socket, run).await["approval"]);
+    decide_approval(&mut local.socket, approval, true, false).await;
+
+    // The start answers no output; the session is now registered with the
+    // value it was given.
+    let start_id = match next_host_frame(&mut local.device).await {
+        HostFrame::ProcessStart { id, .. } => id,
+        other => panic!("expected a process start, got {other:?}"),
+    };
+    let started = json!({
+        "session": "process-1",
+        "stdout": {"cursor": 0, "next_cursor": 0, "text": "", "lost_bytes": 0, "at_end": false},
+        "stderr": {"cursor": 0, "next_cursor": 0, "text": "", "lost_bytes": 0, "at_end": false},
+        "exited": false,
+        "exit_code": null,
+        "signal": null,
+        "pty": false,
+        "written": 0,
+        "note": null
+    });
+    send_device(
+        &mut local.device,
+        DeviceFrame::Result {
+            id: start_id,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full(serde_json::to_string(&started).unwrap()),
+            picture: None,
+        },
+    )
+    .await;
+
+    // Wait until the Model's next request is recorded and held, then delete the
+    // entry: the read is planned after this point and its selection no longer
+    // names the value, but the running command still holds it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while recorded.lock().unwrap().len() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Model asked for the next step"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::VaultRemove { entry },
+    )
+    .await;
+    gates[0].open();
+
+    let read_id = match next_host_frame(&mut local.device).await {
+        HostFrame::ProcessRead { id, session, .. } => {
+            assert_eq!(session, "process-1");
+            id
+        }
+        other => panic!("expected a process read, got {other:?}"),
+    };
+    let read = json!({
+        "session": "process-1",
+        "stdout": {
+            "cursor": 0,
+            "next_cursor": value.len(),
+            "text": value,
+            "lost_bytes": 0,
+            "at_end": true
+        },
+        "stderr": {"cursor": 0, "next_cursor": 0, "text": "", "lost_bytes": 0, "at_end": true},
+        "exited": true,
+        "exit_code": 0,
+        "signal": null,
+        "pty": false,
+        "written": 0,
+        "note": null
+    });
+    send_device(
+        &mut local.device,
+        DeviceFrame::Result {
+            id: read_id,
+            status: ActionStatus::Succeeded,
+            output: ToolOutput::full(serde_json::to_string(&read).unwrap()),
+            picture: None,
+        },
+    )
+    .await;
+    let shown = wait_run(&mut local.socket, run).await;
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+
+    let requests = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
+    assert!(
+        !requests.contains(value),
+        "the session's later output still loses the deleted value"
+    );
+    assert!(
+        requests.contains("[redacted]"),
+        "the Model reads the scrubbed output instead"
+    );
+    let actions = shown["actions"].as_array().expect("the Run lists actions");
+    for row in actions {
+        assert!(
+            !serde_json::to_string(row).unwrap().contains(value),
+            "no Record row carries the value: {row}"
+        );
+    }
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

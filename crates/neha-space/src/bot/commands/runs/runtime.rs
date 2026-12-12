@@ -20,6 +20,7 @@ use neha_loop::{LoopError, ScreenBatch, SpaceCall, Yield};
 use serde_json::json;
 
 use crate::blobs::Blobs;
+use crate::bot::process_sessions::LaunchSecrets;
 use crate::bot::run::{
     ActionScrubber, McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog, RunRuntime,
 };
@@ -270,6 +271,21 @@ impl RedactingRuntime<'_> {
             runtime.set_env(Vec::new());
             runtime.set_secret_files(Vec::new());
         }
+        // The startup redaction rules are resolved before the process exists:
+        // a session the Space cannot scrub is never started. A failure here
+        // still answers with the neutral withholding result, so the Model
+        // learns nothing about the values involved.
+        let launch = if starting {
+            let Some(values) = self.startup_redaction_values(target, &selection).await else {
+                return withheld_vault_result(ActionResult::failed(String::new()));
+            };
+            Some(std::sync::Arc::new(LaunchSecrets {
+                token: self.secret.clone(),
+                values,
+            }))
+        } else {
+            None
+        };
         // A read or a stop names the Computer cursors the Space stopped
         // reading at: the Model counts the bytes it was answered, and the
         // withheld tail moves that count. The window translates back.
@@ -291,7 +307,8 @@ impl RedactingRuntime<'_> {
         let result = runtime
             .process(self.bot, self.run, call.clone(), cursors)
             .await;
-        self.finish_process(target, &call, result, &selection).await
+        self.finish_process(target, &call, result, &selection, launch)
+            .await
     }
 
     /// Returns the Space's managed session registry.
@@ -304,38 +321,100 @@ impl RedactingRuntime<'_> {
     }
 
     /// Scrubs one process answer through its session's withheld tail.
+    ///
+    /// A session's answer is scrubbed with the rules it started under plus the
+    /// target Computer's current rules. When the startup rules cannot be
+    /// named, as after a Space restart, the answer is withheld: a value the
+    /// session still holds could otherwise be printed unscrubbed.
     async fn finish_process(
         &self,
         computer: Id,
         call: &neha_computer::ProcessCall,
         result: ActionResult,
         selection: &VaultSelection,
+        launch: Option<std::sync::Arc<LaunchSecrets>>,
     ) -> ActionResult {
-        let Some(values) = redaction_values(
-            self.state,
-            self.store,
-            self.secrets,
-            self.acting,
-            self.computer,
-            selection,
-        )
-        .await
-        else {
-            return withheld_vault_result(result);
-        };
-        let scrubber = self.scrubbed(&values);
         let windowed = matches!(
             call,
             neha_computer::ProcessCall::Start { .. }
                 | neha_computer::ProcessCall::Read { .. }
                 | neha_computer::ProcessCall::Stop { .. }
         );
+        let launch = if windowed {
+            match call {
+                neha_computer::ProcessCall::Start { .. } => launch,
+                neha_computer::ProcessCall::Read { session, .. }
+                | neha_computer::ProcessCall::Stop { session } => {
+                    match self.process_sessions().launch_secrets(computer, session) {
+                        Some(launch) => Some(launch),
+                        None => return withheld_vault_result(result),
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let Some(values) = redaction_values(
+            self.state,
+            self.store,
+            self.secrets,
+            self.acting,
+            computer,
+            selection,
+        )
+        .await
+        else {
+            return withheld_vault_result(result);
+        };
+        let scrubber = match &launch {
+            Some(launch) => self.process_scrubber(launch, &values),
+            None => self.scrubbed(&values),
+        };
         let result = if result.status == neha_computer::ActionStatus::Succeeded && windowed {
-            self.window_process_result(computer, call, result, &scrubber)
+            self.window_process_result(computer, call, result, &scrubber, launch)
         } else {
             result
         };
         redacted_result(result, &scrubber)
+    }
+
+    /// Builds the scrubber one session answer is read through.
+    ///
+    /// The rules the session started under join the target Computer's current
+    /// ones. The startup Bot token is added as a value too: a Run recovery may
+    /// issue a new token, and the old one is still a secret the session holds.
+    fn process_scrubber(&self, launch: &LaunchSecrets, current: &[String]) -> Scrubbed {
+        let mut values = launch.values.clone();
+        values.extend_from_slice(current);
+        if let Some(token) = &launch.token
+            && self.secret.as_deref() != Some(token.as_str())
+        {
+            values.push(token.clone());
+        }
+        self.scrubbed(&values)
+    }
+
+    /// Resolves the redaction rules a session's start pins.
+    ///
+    /// The set is the same one the start's answer is scrubbed with: the
+    /// selection this call delivers plus the historical values the target
+    /// Computer may already hold. `None` means the Space cannot name every
+    /// value, so the start must not happen.
+    async fn startup_redaction_values(
+        &self,
+        computer: Id,
+        selection: &VaultSelection,
+    ) -> Option<Vec<String>> {
+        redaction_values(
+            self.state,
+            self.store,
+            self.secrets,
+            self.acting,
+            computer,
+            selection,
+        )
+        .await
     }
 
     /// Applies the session's withheld tail to one successful answer.
@@ -345,6 +424,7 @@ impl RedactingRuntime<'_> {
         call: &neha_computer::ProcessCall,
         result: ActionResult,
         scrubber: &Scrubbed,
+        launch: Option<std::sync::Arc<LaunchSecrets>>,
     ) -> ActionResult {
         let Ok(reply) = serde_json::from_str::<neha_computer::ProcessReply>(&result.output.text)
         else {
@@ -353,7 +433,12 @@ impl RedactingRuntime<'_> {
         };
         let sessions = self.process_sessions();
         if matches!(call, neha_computer::ProcessCall::Start { .. }) {
-            sessions.opened(computer, self.run, &reply.session);
+            let Some(launch) = launch else {
+                return ActionResult::failed(
+                    "this session's startup rules are missing, so its answer was withheld",
+                );
+            };
+            sessions.opened(computer, self.run, &reply.session, launch);
         }
         if reply.exited {
             sessions.ended(computer, &reply.session);

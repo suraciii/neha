@@ -59,12 +59,28 @@ struct Window {
     model: u64,
 }
 
+/// The redaction rules one session started under.
+///
+/// The Set is resolved when the start is dispatched and kept for the whole
+/// session: a Vault entry the User deletes or replaces afterwards, or a Bot
+/// token reissued after a Run recovery, would otherwise stop being matched,
+/// and the session could print the old value it still holds.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LaunchSecrets {
+    /// The Bot token the start's command was given.
+    pub(crate) token: Option<String>,
+    /// The Vault values the start's command was given.
+    pub(crate) values: Vec<String>,
+}
+
 /// What one session belongs to.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Entry {
     computer: Id,
     run: Id,
     active: bool,
+    /// The redaction rules the session started under.
+    secrets: Arc<LaunchSecrets>,
 }
 
 /// The managed sessions one Space process knows about.
@@ -107,7 +123,7 @@ impl ProcessSessions {
     }
 
     /// Records that one Run started a session on one Computer.
-    pub(crate) fn opened(&self, computer: Id, run: Id, session: &str) {
+    pub(crate) fn opened(&self, computer: Id, run: Id, session: &str, secrets: Arc<LaunchSecrets>) {
         self.sessions
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -117,6 +133,7 @@ impl ProcessSessions {
                     computer,
                     run,
                     active: true,
+                    secrets,
                 },
             );
         self.runs
@@ -140,6 +157,20 @@ impl ProcessSessions {
             .entry(run)
             .or_default()
             .insert(computer);
+    }
+
+    /// Returns the redaction rules one session started under.
+    ///
+    /// `None` means this Space cannot name them, as after a restart or for a
+    /// session started by an older build; an answer that cannot be scrubbed
+    /// with them must be withheld rather than shown.
+    pub(crate) fn launch_secrets(&self, computer: Id, session: &str) -> Option<Arc<LaunchSecrets>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(session)
+            .filter(|entry| entry.computer == computer)
+            .map(|entry| Arc::clone(&entry.secrets))
     }
 
     /// Records that one session's process ended, keeping its read window.
@@ -422,7 +453,12 @@ fn end_run(plane: &CommandPlane, bot: Id, run: Id) {
 mod tests {
     use neha::id::Id;
 
-    use super::ProcessSessions;
+    use super::{LaunchSecrets, ProcessSessions};
+
+    /// The empty startup rule set one registry test names.
+    fn no_secrets() -> std::sync::Arc<LaunchSecrets> {
+        std::sync::Arc::new(LaunchSecrets::default())
+    }
 
     #[test]
     fn a_runs_end_names_every_computer_it_used_and_drops_its_sessions() {
@@ -431,10 +467,10 @@ mod tests {
         let other = Id::new();
         let first = Id::new();
         let second = Id::new();
-        sessions.opened(first, run, "process-1");
-        sessions.opened(first, run, "process-2");
-        sessions.opened(second, run, "process-3");
-        sessions.opened(first, other, "process-4");
+        sessions.opened(first, run, "process-1", no_secrets());
+        sessions.opened(first, run, "process-2", no_secrets());
+        sessions.opened(second, run, "process-3", no_secrets());
+        sessions.opened(first, other, "process-4", no_secrets());
         assert_eq!(sessions.active(first), 3);
         assert_eq!(sessions.active(second), 1);
 
@@ -460,7 +496,7 @@ mod tests {
         let sessions = ProcessSessions::default();
         let computer = Id::new();
         let run = Id::new();
-        sessions.opened(computer, run, "process-1");
+        sessions.opened(computer, run, "process-1", no_secrets());
         assert_eq!(sessions.active(computer), 1);
         sessions.ended(computer, "process-1");
         assert_eq!(
