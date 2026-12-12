@@ -292,15 +292,6 @@ pub(super) fn plan_approval_bound(
     // and a write gets its own SSH card.
     let unnamed_ask =
         ssh_path_unnamed && covering.iter().any(|rule| rule.effect == RuleEffect::Ask);
-    let unnamed_ask_rule = if unnamed_ask {
-        covering
-            .iter()
-            .filter(|rule| rule.effect == RuleEffect::Ask)
-            .max_by_key(|rule| rule_specificity(rule))
-            .map(|rule| rule.rule)
-    } else {
-        None
-    };
     // The User's global "minimal prompts" choice skips the routine first-use
     // cards only in an attended private Chat, where a person is watching the
     // Run. A Group or unattended Run keeps them: nobody there chose the next
@@ -427,10 +418,11 @@ pub(super) fn plan_approval_bound(
         // can never become a lasting rule.
         (ApprovalReason::CrossComputerPivot, None, false)
     } else if unnamed_ask {
-        // The card names the most specific Ask rule and marks the form the
-        // prefix could not judge. The judged call carries no path, so no
-        // lasting scope could be derived from it either.
-        (ApprovalReason::Rule, unnamed_ask_rule, true)
+        // The Space cannot judge which Ask rule the path meets, so the card
+        // names none and marks the form ambiguous; such a card never lasts.
+        // The judged call carries no path, so no lasting scope could be
+        // derived from it either.
+        (ApprovalReason::Rule, None, true)
     } else if ssh_guard && !explicit_ask && !ambiguous_form {
         // On an SSH Computer an execution or write asks every time by itself.
         // A lasting Allow rule bound to this (Bot, acting User, Computer) is
@@ -1447,35 +1439,21 @@ mod tests {
             "an Ask rule for another Computer leaves the write its own card"
         );
 
-        // A whole-tool and a prefix Ask rule both cover each tool on this
-        // Computer. The path defeats the prefix comparison, so the call must
-        // still ask, and the card names the prefix rule as the more specific
-        // one.
-        for (tool, expected, arguments) in [
+        // A prefix Ask rule covers each tool on this Computer. The path
+        // defeats the prefix comparison, so the call must still ask. The
+        // Space cannot judge which rule the path meets, so the card names
+        // none of them and marks the form ambiguous; it never lasts.
+        for (tool, arguments) in [
             (
                 "read_file",
-                write_path_rule_for(
-                    &panel,
-                    "read_file",
-                    granted,
-                    RuleEffect::Ask,
-                    "/srv/private",
-                ),
                 json!({"path": "../private/notes", "computer": "Web Box"}),
             ),
             (
                 "write_file",
-                write_path_rule_for(
-                    &panel,
-                    "write_file",
-                    granted,
-                    RuleEffect::Ask,
-                    "/srv/private",
-                ),
                 json!({"path": "../private/notes", "content": "x", "computer": "Web Box"}),
             ),
         ] {
-            write_tool_rule_for(&panel, tool, granted, RuleEffect::Ask);
+            write_path_rule_for(&panel, tool, granted, RuleEffect::Ask, "/srv/private");
             match panel.plan(tool, arguments) {
                 ApprovalPlan::Wait(card) => {
                     assert_eq!(
@@ -1484,9 +1462,8 @@ mod tests {
                         "{tool}: the User's Ask rule still asks"
                     );
                     assert_eq!(
-                        card.rule,
-                        Some(expected),
-                        "{tool}: the card names the most specific Ask rule"
+                        card.rule, None,
+                        "{tool}: the card names no rule the path could not be judged against"
                     );
                     assert!(
                         card.ambiguous,

@@ -1719,3 +1719,50 @@ async fn a_stale_ssh_card_cannot_become_a_lasting_rule_and_fails_once() {
 
     bot.teardown(running).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unnameable_ssh_path_asks_an_explicit_prefix_rule_through_a_card() {
+    let (_dir, running, invite) = running().await;
+    let mut bot = SshBot::open(
+        &running,
+        &invite,
+        false,
+        Workspace::ServerRoot,
+        vec![
+            tool("read_file", json!({"path": "../private/notes"})),
+            text("done"),
+        ],
+    )
+    .await;
+    // The owner asks to be asked before one folder is read on this Computer.
+    command(
+        &mut bot.socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot: bot.bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "read_file".to_owned(),
+            command_prefix: None,
+            path_prefix: Some(format!("{}/private", remote_root(&bot.server))),
+            skill: None,
+            script: None,
+            server: None,
+            computer: Some(bot.computer),
+        },
+    )
+    .await;
+
+    // The path leaves the base directory, so the Space cannot judge it
+    // against the prefix. The card still reaches the User, names no rule the
+    // path could not be judged against, and is marked ambiguous.
+    let run = run_of(&submit(&mut bot.socket, bot.chat, "read the notes", None).await);
+    let card = approval_for_run(&mut bot.socket, run).await;
+    assert_eq!(card["reason"], "rule", "{card}");
+    assert_eq!(card["ambiguous"], true, "{card}");
+    assert!(card["rule"].is_null(), "the card names no rule: {card}");
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut bot.socket, approval, true, false).await;
+    assert_eq!(wait_run(&mut bot.socket, run).await["status"], "succeeded");
+
+    bot.teardown(running).await;
+}
