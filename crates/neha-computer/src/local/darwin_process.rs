@@ -52,6 +52,20 @@ fn children(parent: i32) -> Vec<i32> {
     }
 }
 
+/// Returns one process's birth identity, when it is alive.
+///
+/// The birth time is what makes a recorded process id trustworthy after the
+/// kernel reuses it; a signal path compares the identity it captured at spawn
+/// with this answer before it signals.
+pub(super) fn birth(pid: u32) -> Option<Birth> {
+    identity(pid as i32).map(|(_, birth)| birth)
+}
+
+/// Whether `pid` is still the process whose birth identity was captured.
+pub(super) fn alive(pid: u32, birth: Birth) -> bool {
+    identity(pid as i32).is_some_and(|(_, now)| now == birth)
+}
+
 /// The processes observed below one root, with the birth time that makes a
 /// recorded process id trustworthy after the kernel reuses it.
 pub struct Tree {

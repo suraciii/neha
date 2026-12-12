@@ -300,6 +300,9 @@ struct Session {
     /// The leader's start time, so a reused process id is never signalled.
     #[cfg(target_os = "linux")]
     start_time: Option<u64>,
+    /// The leader's birth identity, for the platform with no `/proc`.
+    #[cfg(target_os = "macos")]
+    birth: Option<(u64, u64)>,
     /// Whether this session may still signal its tree.
     ///
     /// The exit clears it: once the leader is reaped its process id, and the
@@ -445,32 +448,47 @@ impl Session {
         }
     }
 
+    /// Whether this session's leader is still the process it started.
+    ///
+    /// Every signal path asks this first. A recorded exit clears the arming
+    /// flag, and the platform's identity check covers the window between the
+    /// leader being reaped and the exit task running: a process id, and the
+    /// process group named after it, can already belong to someone else.
+    fn leader_live(&self) -> bool {
+        if !self.kill_armed.load(Ordering::SeqCst) || self.exited() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.start_time.is_some()
+                && super::process::process_start_time(self.pid) == self.start_time
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.birth
+                .is_some_and(|birth| super::darwin_process::alive(self.pid, birth))
+        }
+        #[cfg(windows)]
+        {
+            // A Windows session signals through its Job handle, which names the
+            // tree itself; the exit path closes it.
+            true
+        }
+    }
+
+    /// Refuses a signal once the session's leader was reaped.
+    fn require_live(&self) -> Result<(), String> {
+        if self.leader_live() {
+            Ok(())
+        } else {
+            Err("this session has ended, so no signal was sent".to_owned())
+        }
+    }
+
     /// Delivers one signal to the session.
     async fn signal(&self, signal: ProcessSignal) -> Result<(), String> {
         match signal {
-            ProcessSignal::Interrupt => {
-                if self.pty {
-                    // A terminal delivers the interrupt through its own line
-                    // discipline, exactly as a person's Ctrl-C would.
-                    return self.write_text("\u{3}").await.map(|_| ());
-                }
-                #[cfg(unix)]
-                {
-                    // SAFETY: `pid` is this session's live process-group leader
-                    // (a pipe session always gets `process_group(0)`), so the
-                    // negative id names its group and nothing else.
-                    unsafe { libc::kill(-(self.pid as i32), libc::SIGINT) };
-                    Ok(())
-                }
-                #[cfg(windows)]
-                {
-                    // A Windows pipe session has no console to signal; ending
-                    // its tree is the only reliable interrupt. The tool result
-                    // says what happened.
-                    self.kill();
-                    Ok(())
-                }
-            }
+            ProcessSignal::Interrupt => self.interrupt().await,
             ProcessSignal::Eof => {
                 if self.pty {
                     return self.write_text("\u{4}").await.map(|_| ());
@@ -483,13 +501,43 @@ impl Session {
         }
     }
 
+    /// Sends one interrupt through the session's one signal entry.
+    ///
+    /// A terminal receives it through its line discipline, as a person's
+    /// Ctrl-C would; a pipe session's process group receives `SIGINT`; a
+    /// Windows pipe session has no console, so its whole tree ends. Every path
+    /// checks the leader's identity first and refuses an ended session.
+    async fn interrupt(&self) -> Result<(), String> {
+        self.require_live()?;
+        if self.pty {
+            return self.write_text("\u{3}").await.map(|_| ());
+        }
+        #[cfg(unix)]
+        {
+            // SAFETY: the leader was just checked against the start time it was
+            // spawned with, so `pid` names this session's live process-group
+            // leader; the negative id names its group and nothing else.
+            unsafe { libc::kill(-(self.pid as i32), libc::SIGINT) };
+            Ok(())
+        }
+        #[cfg(windows)]
+        {
+            // A Windows pipe session has no console to signal; ending its tree
+            // is the only reliable interrupt. The tool result says what
+            // happened.
+            self.kill();
+            Ok(())
+        }
+    }
+
     /// Ends the session's whole process tree, while its identity is trusted.
     ///
     /// A session whose exit was recorded has released its permission to
     /// signal: its leader was reaped, so the id may name a reused process and
     /// a process group named after it may belong to someone else.
     fn kill(&self) {
-        if !self.kill_armed.load(Ordering::SeqCst) {
+        if !self.leader_live() {
+            self.disarm();
             return;
         }
         #[cfg(windows)]
@@ -499,17 +547,7 @@ impl Session {
             job.terminate();
         }
         #[cfg(unix)]
-        {
-            #[cfg(target_os = "linux")]
-            if self.start_time.is_none()
-                || super::process::process_start_time(self.pid) != self.start_time
-            {
-                // The leader this session started is gone; the wrapper, the
-                // namespace, or the process group already ended its tree.
-                return;
-            }
-            super::process::kill_tree(Some(self.pid));
-        }
+        super::process::kill_tree(Some(self.pid));
     }
 
     /// Releases this session's permission to signal its tree.
@@ -653,6 +691,21 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
         #[cfg(windows)]
         super::shell::SessionWait::Boxed(wait) => wait.await,
     };
+    // A Windows session's Job owns the tree, and the wait above observes only
+    // the leader: close the Job now so kill-on-close ends every descendant
+    // before its output descriptors can keep the pumps (and this session)
+    // alive. The Unix paths end their tree in `kill` or in the subreaper.
+    #[cfg(windows)]
+    {
+        let job = session
+            .job
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(job) = job {
+            job.close();
+        }
+    }
     // The leader is reaped now, so its id can be reused from this point on.
     // The session releases its permission to signal before anything else
     // looks at an exit that a stop or a drop might race with, and the private
@@ -926,6 +979,8 @@ impl ProcessManager {
             pid: spawned.pid,
             #[cfg(target_os = "linux")]
             start_time: super::process::process_start_time(spawned.pid),
+            #[cfg(target_os = "macos")]
+            birth: super::darwin_process::birth(spawned.pid),
             kill_armed: AtomicBool::new(true),
             ended: self.ended.clone(),
             state: Mutex::new(SessionState::default()),
@@ -1944,6 +1999,107 @@ mod tests {
         assert!(
             !std::path::Path::new(&path).exists(),
             "the exit removes the private file: {path:?}"
+        );
+    }
+
+    /// An interrupt sent after the leader was reaped must not signal a reused
+    /// process id. It answers that the session ended, and a live probe process
+    /// proves no stray signal path ran.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_interrupt_after_the_session_ended_sends_no_signal() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "true",
+                    pty: false,
+                    wait: Duration::from_millis(0),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !manager.list(owner).await.sessions[0].exited {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the session's command exits"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut probe = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .expect("a probe process starts");
+        let probe_pid = probe.id();
+        let interrupted = manager
+            .write(owner, &reply.session, None, Some(ProcessSignal::Interrupt))
+            .await;
+        let alive = {
+            // SAFETY: the probe is this test's live child.
+            (unsafe { libc::kill(probe_pid as i32, 0) }) == 0
+        };
+        let _ = probe.kill();
+        let _ = probe.wait();
+        let error = interrupted.expect_err("an ended session refuses the interrupt");
+        assert!(error.contains("ended"), "{error}");
+        assert!(alive, "the probe process was not signalled");
+    }
+
+    /// A Windows session's Job is closed when the wait observes the leader's
+    /// exit, so kill-on-close ends the descendants the wait cannot see.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_ended_windows_session_closes_its_job() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "exit 0",
+                    pty: false,
+                    wait: Duration::from_millis(0),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let session = manager
+            .session(owner, &reply.session)
+            .expect("the session is registered");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !session.exited() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the session's command exits"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            session
+                .job
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .is_none(),
+            "the exit closed the session's job"
         );
     }
 
