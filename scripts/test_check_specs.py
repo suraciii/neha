@@ -103,6 +103,10 @@ def test_heading_structure() -> None:
         result = run(root)
         assert result.returncode == 1, result.stdout
         assert "expected one level-1 heading" in result.stdout
+        write(root, "specs/topic/spec.md", "# One\nText.\n## Two\n")
+        result = run(root)
+        assert result.returncode == 1, result.stdout
+        assert "missing blank line before heading" in result.stdout
 
 
 def test_presentation_warning() -> None:
@@ -134,8 +138,8 @@ def test_transient_warning_scans_context_and_skips_gaps() -> None:
             "- The record spans 12\n  lines of code.\n\n"
             "~~~text\n## Gaps\n~~~\n\nA second tab is TBD.\n\n"
             "````text\n```\n## Gaps\n```\n````\n\nA third tab is WIP.\n\n"
-            "## Gaps\n\n### Detail\n\nA fourth tab is not yet implemented.\n\n"
-            "## Gaps\n\nA fifth tab is not yet implemented.\n",
+            "## Gaps\n\n- A fourth tab is not yet implemented.\n"
+            "- A fifth tab is not yet implemented.\n",
         )
         write(
             root,
@@ -156,8 +160,125 @@ def test_transient_warning_scans_context_and_skips_gaps() -> None:
         assert "CONTEXT.md:5: transient release marker: first release" in result.stdout
         assert "CONTEXT.md:6" not in result.stdout
         assert "not yet implemented" not in result.stdout
-        assert "spec.md:40" not in result.stdout
-        assert "spec.md:44" not in result.stdout
+        assert "spec.md:38" not in result.stdout
+        assert "spec.md:39" not in result.stdout
+
+
+def test_gaps_hygiene() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_fixture(root)
+        write(root, "specs/topic/spec.md", "# Topic\n\n## Gaps\n\nBare paragraph.\n")
+        result = run(root)
+        assert result.returncode == 1, result.stdout
+        assert "single-line `- ` bullets" in result.stdout
+        write(root, "specs/topic/spec.md", "# Topic\n\n## Gaps\n\n### Sub\n\n- One gap.\n")
+        result = run(root)
+        assert result.returncode == 1, result.stdout
+        assert "must not contain subheadings" in result.stdout
+        write(root, "specs/topic/spec.md", "# Topic\n\n## Gaps\n")
+        result = run(root)
+        assert result.returncode == 1, result.stdout
+        assert "empty ## Gaps section" in result.stdout
+
+
+def test_laws_numbering() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_fixture(root)
+        write(root, "specs/topic/spec.md", "# Topic\n\n## Laws\n\n1. First.\n1. Duplicate.\n")
+        result = run(root)
+        assert result.returncode == 1, result.stdout
+        assert "Laws numbering expected 2, found 1" in result.stdout
+
+
+def test_non_english_and_code_cache_and_size_and_avoid() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_fixture(root)
+        write(root, "specs/topic/product.md", "# Topic\n\n## Contract\n\nPrints 你好.\n")
+        result = run(root)
+        assert result.returncode == 1, result.stdout
+        assert "write active prose in specs in English" in result.stdout
+        write(
+            root,
+            "specs/topic/product.md",
+            "# Topic\n\n## Contract\n\nSee `Card.tsx` with 16px corners for Standing Work.\n",
+        )
+        result = run(root)
+        assert result.returncode == 0, result.stdout
+        assert "source file path cached in spec" in result.stdout
+        assert "pixel literal outside design-system.md" in result.stdout
+        assert "avoided term 'standing work'" in result.stdout
+        strict = run(root, "--strict")
+        assert strict.returncode == 1, strict.stdout
+        write(
+            root,
+            "specs/topic/product.md",
+            "# Topic\n\n## Contract\n\n" + "".join(f"- Rule {i}.\n" for i in range(360)),
+        )
+        strict = run(root, "--strict")
+        assert strict.returncode == 1, strict.stdout
+        assert "file exceeds budget" in strict.stdout
+
+
+def test_prose_wall_and_table_cell_and_link_url_word_count() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_fixture(root)
+        write(
+            root,
+            "specs/topic/product.md",
+            "# Topic\n\n## Wall\n\n"
+            "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n\nFourth paragraph.\n\n"
+            "| Key | Rule |\n| --- | --- |\n"
+            "| long | " + " ".join(["word"] * 38) + " |\n",
+        )
+        result = run(root, "--strict")
+        assert result.returncode == 1, result.stdout
+        assert "consecutive prose paragraphs" in result.stdout
+        assert "table cell has 38 words" in result.stdout
+        # Link URLs do not inflate word count: 32 raw words (with URL), 30 stripped words.
+        write(
+            root,
+            "specs/topic/product.md",
+            "# Topic\n\n## Clean\n\n"
+            "- See [a long relative path](../topic/VISION.md#why) "
+            + " ".join(["word"] * 25) + ".\n",
+        )
+        # VISION.md allows 40-word narrative sentences and consecutive prose paragraphs.
+        write(
+            root,
+            "specs/topic/VISION.md",
+            "# Vision\n\n## Why\n\nOne.\n\nTwo.\n\nThree.\n\n"
+            + " ".join(["word"] * 35) + ".\n",
+        )
+        clean = run(root, "--strict")
+        assert clean.returncode == 0, clean.stdout + clean.stderr
+        # 31-word sentence fails in normative product.md.
+        write(
+            root,
+            "specs/topic/product.md",
+            "# Topic\n\n## TooLong\n\n- " + " ".join(["word"] * 31) + ".\n",
+        )
+        too_long = run(root, "--strict")
+        assert too_long.returncode == 1, too_long.stdout
+        assert "sentence has 31 words" in too_long.stdout
+        # 41-word sentence fails even in narrative VISION.md, and indented wrapped bullets combine.
+        write(
+            root,
+            "specs/topic/product.md",
+            "# Topic\n\n## Wrapped\n\n- First sentence.\n  Second sentence.\n  Third sentence.\n",
+        )
+        write(
+            root,
+            "specs/topic/VISION.md",
+            "# Vision\n\n## Why\n\n" + " ".join(["word"] * 41) + ".\n",
+        )
+        wrapped = run(root, "--strict")
+        assert wrapped.returncode == 1, wrapped.stdout
+        assert "bullet has 3 sentences" in wrapped.stdout
+        assert "sentence has 41 words" in wrapped.stdout
 
 
 def test_entry_files_are_governed() -> None:
@@ -240,8 +361,20 @@ def test_fenced_and_inline_code_is_not_prose() -> None:
         assert "uppercase" in result.stdout
         write(
             root,
+            "specs/topic/spec.md",
+            "# Topic\n\nUse ``the `must` token``. The command MUST fail.\n",
+        )
+        write(
+            root,
             "docs/page.md",
-            "# Page\n\nUse ``MUST``. The command must fail.\n",
+            "# Page\n\nUse ``MUST`` and `[missing](nope.md)`. The command must fail.\n",
+        )
+        result = run(root)
+        assert result.returncode == 0, result.stdout + result.stderr
+        write(
+            root,
+            "docs/page.md",
+            "# Page\n\nUse ``MUST``. The command MUST fail.\n",
         )
         result = run(root)
         assert result.returncode == 1, result.stdout
@@ -262,6 +395,9 @@ def test_tracked_corpus_excludes_untracked_files() -> None:
         result = run(root, "--strict")
         assert result.returncode == 1, result.stdout
         assert "presentation warning" in result.stdout
+        (root / "specs/scratch.md").unlink()
+        result = run(root, "--strict")
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 def main() -> int:
@@ -275,6 +411,10 @@ def main() -> int:
         test_heading_structure,
         test_presentation_warning,
         test_transient_warning_scans_context_and_skips_gaps,
+        test_gaps_hygiene,
+        test_laws_numbering,
+        test_non_english_and_code_cache_and_size_and_avoid,
+        test_prose_wall_and_table_cell_and_link_url_word_count,
         test_entry_files_are_governed,
         test_only_filter,
         test_only_normalizes_paths_and_rejects_empty_selection,

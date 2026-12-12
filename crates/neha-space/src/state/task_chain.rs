@@ -18,7 +18,7 @@
 //! for active Runs; a binding that ended before a restart lives only in the
 //! projection, so [`resolve`] completes the walk with point reads of the
 //! missing Runs. No start scans or replays events to repair a chain
-//! (`specs/space/design.md:320`).
+//! (`specs/space/cluster/design.md#activation-passivation-and-cold-wakeups`).
 
 use std::collections::HashSet;
 

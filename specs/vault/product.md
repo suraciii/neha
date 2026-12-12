@@ -1,73 +1,70 @@
 # Vault
 
-The Vault is where a User keeps the credentials a Bot uses without seeing their secret values: API keys, SSH access, logins, database accounts, and custom schemas. This page states what a User does with an entry; [design.md](design.md) states how a value is sealed, delivered, and scrubbed.
+The Vault stores credentials a Bot uses without seeing their secret values: API keys, SSH access, logins, database accounts, and custom schemas. This page states what a User does with an entry; [design.md](design.md) states how values are sealed, delivered, and scrubbed.
 
 ## Authority
 
-Owned by vault. The Vault depends on [Space](../space/product.md) for the record that holds its entries and the master key that seals them, and on [Identity](../identity/product.md) for the owner's Account. Each entry owns the Credential grants that name which Bots MAY use it and for how long.
-
-[Bot](../bot/product.md#credentials) states when a Bot asks for an entry, and [Plugin](../plugin/design.md#credentials) states the MCP server credentials the Vault also holds.
+Owned by vault. It depends on [Space](../space/product.md) for the Record and master key, and on [Identity](../identity/product.md) for the owner's Account. Each entry owns its Credential grants; [Bot](../bot/product.md#credentials) owns requests, and [Plugin](../plugin/design.md#credentials) owns MCP server credentials.
 
 ## Laws
 
 1. A secret value never enters a Bot's context: it is written once, read back only as metadata, and scrubbed from every result the Bot reads.
-2. A secret value is never read back, not to its owner; the owner can only replace it.
+2. A secret value is never read back, not even to its owner; the owner can only replace it.
 3. An entry's name, kind, and schema never change; its owner can change its label, hint, non-secret values, and Bots.
-4. Only an entry's owner changes it, through the Command surface; a Bot MAY remove an entry for the Acting User and changes nothing else.
-5. No Event carries a secret value: the record holds an entry's metadata and non-secret values alone.
-6. A one-off credential and its grant end when the Run that asked for them finishes, and no Vault listing shows the entry.
-7. An MCP server's credential lives in the Vault and reaches no Bot, record, or Computer.
+4. Only an entry's owner changes it through the Command surface; a Bot MAY remove an entry for the Acting User and changes nothing else.
+5. No Event carries a secret value: the Record holds an entry's metadata and non-secret values alone.
+6. A one-off credential and its grant end when the asking Run finishes, and no Vault listing shows the entry.
+7. An MCP server's credential lives in the Vault and reaches no Bot, Record, or Computer.
 
 ## Entries
 
-An entry has an owner, a name, a kind, a template or custom schema, a label, a hint, the non-secret values its schema declares, and the Bots that MAY use it. Every entry is of kind `secret`; its template or custom schema decides its fields.
+Every entry has kind `secret`; its template or custom schema decides its fields.
 
-A Bot MAY read an entry's non-secret values and never a secret value. A secret value reaches a Bot's action alone, and [design.md](design.md#delivery) states how.
-
-The owner lists entries as metadata alone: label, template, hint, non-secret summary, Bots, and last use. A secret value is never shown, and an entry whose stored value cannot be read says so while its other fields still show.
-
-An entry a Bot's request creates can be used only by the Bot that asked. An entry the owner creates MAY name every Bot, one or more chosen Bots, or no Bot; an entry that names no Bot is paused, not removed.
-
-The owner reuses one entry to answer another Bot's request. A persistent grant adds that Bot to the entry's Bots, and a one-Run grant admits it only while that Run works.
-
-Deleting a Bot removes it from every entry that named it, and an entry left with no Bot is paused.
+- **Entry fields**: Each entry records an owner, name, kind, template or custom schema, label, hint, declared non-secret values, and permitted Bots.
+- **Bot visibility**: A Bot MAY read an entry's non-secret values and never a secret value. Secret values reach a Bot's action alone, as [design.md](design.md#delivery) states.
+- **Metadata listing**: The owner lists label, template, hint, non-secret summary, Bots, and last use without any secret value. An unreadable stored value shows an attention marker while keeping other fields visible.
+- **Bot scope**: A Bot-requested entry admits only the asking Bot. An owner-created entry admits every Bot, chosen Bots, or no Bot; admitting no Bot pauses the entry without removing it.
+- **Reuse grants**: The owner MAY reuse an existing entry to answer another Bot's request. A persistent grant adds that Bot to the entry's Bots, while a one-Run grant admits it only during that Run.
+- **Bot deletion**: Deleting a Bot removes it from every entry that named it. An entry left with no Bot becomes paused.
 
 ## Creating an entry
 
-A User MAY save an entry from the Credential request Card, in the [Vault settings](../client/product.md#vault), or from the [CLI](../cli/product.md#vault). A new entry names a template: `secret`, `ssh`, `login`, `database`, or `custom`; a custom entry declares its own fields, which [design.md](design.md#schema) bounds.
+A User creates an entry from a Credential request Card, personal [Vault settings](../client/product.md#vault), or the [CLI](../cli/product.md#vault).
 
-The `secret` template holds one API key or token, `ssh` holds an SSH host and one secret, `login` holds a site's account, and `database` holds a database account.
+| Template | Purpose |
+| --- | --- |
+| `secret` | Single API key or token |
+| `ssh` | SSH host, account, and key, passphrase, or password |
+| `login` | Site URL, username, and password |
+| `database` | Database engine, endpoint, account, and password |
+| `custom` | User- or Bot-declared flat fields bounded by [design.md](design.md#schema) |
 
-A User creating an entry names the Bots that MAY use it: every Bot, one or more chosen Bots, or no Bot. [Client](../client/product.md#vault) states the creation form, [the Chat's Card](../client/product.md#a-chat) states its fields and save switch, and [CLI](../cli/product.md#vault) states the command's inputs.
-
-A request MAY start the Card with the non-secret values it names, such as a host or a username.
-
-A User MAY answer the request with an entry they already hold instead of filling a new one; that grant lasts for one Run or until revoked. The Card states that choice.
-
-A User MAY save the entry for that Run alone. The Vault lists no one-off credential, and its value and grant end with the Run.
-
-A decline creates no entry and changes none; the Bot receives a refusal and the Run continues. [Bot](../bot/product.md#credentials) states the request and the refusal.
-
-A Bot creates an entry only through a Credential request that the Acting User answers.
+- **Creation surfaces**: The owner chooses every Bot, specific Bots, or no Bot on creation. [Client](../client/product.md#vault), [Chat Cards](../client/product.md#a-chat), and [CLI](../cli/product.md#vault) specify each input surface.
+- **Pre-filled defaults**: A Credential request MAY pre-populate non-secret values such as a host or username on the Card.
+- **Answering with reuse**: A User MAY answer a Credential request with an existing entry for one Run or until revoked. The Card states that choice explicitly.
+- **One-off save**: A User MAY save an entry for the asking Run alone. No Vault listing shows it, and its value and grant end when that Run finishes.
+- **Decline**: Declining a request creates no entry and changes none; the Bot receives a refusal and continues. [Bot](../bot/product.md#credentials) states the request and refusal contract.
+- **Bot creation boundary**: A Bot creates an entry only through a Credential request answered by the Acting User.
 
 ## Changing and removing an entry
 
-The owner edits an entry's label, hint, non-secret values, and Bots, replaces its secret fields, or removes it; its name, kind, and schema stay. A replacement MAY cover one secret field and keep the stored values of the others, and an empty optional field clears it.
-
-After a replacement the next action carries only the new secret values; every replaced value is no longer delivered.
-
-A replacement keeps the entry's identifier, its last use, and its Bots, and adds the requesting Bot when absent. A reuse keeps the entry's identifier and last use.
-
-The last use updates itself whenever an action carries a secret value, and a removal drops it.
-
-Replacing a value repairs an entry marked `needs attention`; every other field still shows while a value cannot be read.
+- **Editable metadata**: The owner edits an entry's label, hint, non-secret values, and Bots, replaces its secret fields, or removes it. Its name, kind, and schema stay fixed.
+- **Partial secret replacement**: Replacing secrets MAY update one secret field while preserving other stored secret values. Submitting an empty optional field clears that field.
+- **Immediate cutover**: After replacement, the next action carries only the new secret values. Replaced values are no longer delivered.
+- **Preserved identity**: Replacement keeps the entry's identifier, last use, and Bots, and adds the requesting Bot when absent. Reuse keeps the entry's identifier and last use.
+- **Last use and removal**: Last use updates whenever an action carries a secret value, and removal drops the entry.
+- **Repair**: Replacing a secret value repairs an entry marked `needs attention`. Other fields remain visible while the value cannot be read.
 
 ## Using a value
 
-A secret is a convenience for a Bot, not a boundary against it: the Bot's shell can use the value, and redaction keeps it out of the Bot's context only. A User saves only values they would let that Bot use unattended.
-
-A non-secret value is not hidden from the Bot, so it holds no password, token, or private key. [design.md](design.md#scrub) states what the Space redacts from what the Bot reads.
+- **Trust boundary**: A secret is a convenience for a Bot, not isolation from its shell; redaction keeps it out of Bot context only. A User saves only values acceptable for that Bot's unattended use.
+- **Non-secret fields**: Non-secret values are visible to Bots and MUST NOT hold passwords, tokens, or private keys. [design.md](design.md#scrub) states what the Space redacts from Bot-readable output.
 
 ## Backup
 
-Entries are sealed under the Space's master key. [Space](../space/design.md#storage) states the backup and the key a restore on another machine needs.
+Entries are sealed under the Space's master key. [Space](../space/design.md#storage) states backup format and the key required to restore on another machine.
+
+## Gaps
+
+- Vault entries of kinds other than `secret`, browser fill or HTTP injection, password generation, and password-manager import are not available.
+- Saved Vault entries cannot yet require per-use Approval before delivery.

@@ -30,7 +30,7 @@ Each row reads from the downstream context to the one it depends on. Every cross
 | Downstream | Upstream | Relationship |
 | --- | --- | --- |
 | Every context | Space / Record | Depends on it for the Record |
-| Client, CLI, and a Bot's loop | Space / Record | Reach it through the Command surface; File bytes travel over HTTP and a Computer over its own channel |
+| Client and CLI | Space / Record | Reach it through the Command surface; File bytes travel over HTTP, a Bot's loop runs in-process inside the Space, and a Computer uses its own channel |
 | Bot | Computer | Depends: a Bot runs its Computer Actions and Watchers on its Home Computer or a granted Local or SSH Computer; Computer does not depend on Bot |
 | Bot | Messaging | Depends: a Run reads a Chat or Group stream and writes replies and Cards; Messaging owns Chats, Groups, and Messages without depending on Bot (User sends enter Bot Runs through Dispatch) |
 | Bot | Model access | Depends: a Bot chooses a Model |
@@ -132,7 +132,7 @@ An occurrence the Space keeps in the Record: a kind, which names what happened a
 _Avoid_: log line, record (as the unit)
 
 **Command surface**:
-The set of commands a Space accepts and the Events it sends. Every client, the CLI, and a Bot's loop talk to the Space through it.
+The set of commands a Space accepts and the Events it sends. Every client and the CLI talk to the Space through it; a Bot's built-in loop runs in-process inside the Space.
 _Avoid_: API, protocol (as the term), endpoint (as the term)
 
 **Space Owner**:

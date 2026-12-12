@@ -2,134 +2,86 @@
 
 ## Authority
 
-Owned by [messaging](../product.md). A Group depends on [Message](../message/product.md) for its stream, on [Chat](../chat/product.md) for the state it shares with a Chat, and on [Bot](../../bot/product.md) for who can add a Bot.
+Owned by [messaging](../product.md). A Group depends on [Messaging](../product.md#messages) for streams, Files, Cards, and roster states, and on [Bot](../../bot/product.md) for who MAY add a Bot.
 
 ## Laws
 
-1. Whatever a User or Bot writes in a Group is in the Group's record.
-2. A Bot in a Group acts for the User whose request it is working on.
-3. Group Grants are the only authority for reading, posting, and managing a Group.
+1. Whatever a User or Bot writes in a Group enters the Group's Record.
+2. A Bot in a Group acts under the authority of the Acting User whose request it is serving.
+3. Group Grants are the sole authority for reading, posting, and managing a Group.
 
 ## Creating a Group
 
-A User creates a Group with a name and any number of User and Bot members. The creator becomes its Group Owner. A Group holds at most ten Bots.
+A User creates a Group with a name and any number of User and Bot members up to ten Bots. The creator becomes the Group Owner.
 
-A Group uses one `GroupRole` enum: `Read`, `Post`, and `Manage`. The roles include one another: `Manage` includes `Post`, and `Post` includes `Read`.
-
-The Group Owner has implicit `Manage` that no command can revoke. A Bot Grant is always `Post` and cannot be `Manage`. `Everyone` applies only to Users and accepts only `Read` or `Post`.
-
-`Everyone` at `Read` or `Post` makes the Group public.
-
-A User's effective role is the greater of their User Grant and the `Everyone` Grant; a Group has no deny rule.
-
-The Group Owner and Users with `Manage` MAY change Grants and add or remove Users. A User with `Manage` or a Bot's owner MAY add a Bot; the record names who added it.
-
-The Group Owner, a User with `Manage`, the User who added a Bot, or the Bot's owner MAY remove that Bot. Adding or removing a member writes or revokes that principal's Grant in the same transaction.
-
-Group access does not require the acting User to hold the Bot's global Grant. Revoking a User's global Bot Access does not remove a Bot from a Group or end Group work.
+- **Roles**: A Group uses one `GroupRole` enum (`Read`, `Post`, `Manage`), where `Manage` includes `Post` and `Post` includes `Read`.
+- **Special principals**: Group Owner holds irrevocable implicit `Manage`, a Bot Grant is always `Post` (never `Manage`), and `Everyone` applies only to Users at `Read` or `Post`.
+- **Publicity and effective role**: Setting `Everyone` to `Read` or `Post` makes the Group public. A User's effective role is the greater of their User Grant and `Everyone`, with no deny rule.
+- **Managing Grants and Bots**: Group Owner and `Manage` Users change Grants and add or remove Users. `Manage` Users or a Bot's owner MAY add a Bot (recording the adder); Group Owner, `Manage`, the adder, or the Bot's owner MAY remove it.
+- **Atomic membership**: Adding or removing a member writes or revokes that principal's Grant in the same transaction.
+- **Bot Access independence**: Group access requires no global Bot Grant. Revoking a User's global Bot Access neither removes a Bot from a Group nor ends Group work.
 
 ## The stream
 
-A Group shows its Messages oldest first. Every User with `Read` or higher reads the same complete record, including Messages from before they received access.
+A Group orders Messages oldest first, and every User with `Read` or higher sees the complete Record, including Messages written before access was granted.
 
-A User with `Post` or `Manage` sends a File with a Message. The Group's Files form one list in record order, and Search finds them by name for Group readers.
-
-A private Group member MAY leave; leaving revokes that User's Grant. A public Group offers no Leave; a User MAY mute it instead.
-
-Losing the last `Read` Grant removes access at once. Regaining access reads the same complete record and receives no old Notifications.
+- **Files**: Users with `Post` or `Manage` send Files with Messages. Group Files list in record order and are searchable by name for Group readers.
+- **Leaving and access changes**: Private Group members MAY leave (revoking their Grant); public Groups offer Mute instead of Leave. Losing the last `Read` Grant ends access immediately; regaining access shows full history with no old Notifications.
 
 ## Group context
 
-A Bot in a Group MAY read the Group's other Threads and search its history through read-only tools bound to that Group.
+A Bot in a Group MAY read other Threads and search that Group's history through Group-bound read-only tools. Tools read the latest Record, never another Group, enter context as data, and stop immediately if the Bot loses `Read`.
 
-A Group tool reads the latest record when it runs and never another Group. An answer enters the Bot's context as data, and losing `Read` ends access on the next call.
-
-A Group works without a Board by default. A User or Bot MAY open a standalone [Board](../../board/product.md) or promote a Group Thread Root onto an active Board they can post to. Promotion seeds a new Board Task and Board Thread with a read-only back-reference while leaving the Group under Group Grants.
+A Group works without a Board by default. A User or Bot MAY open a standalone [Board](../../board/product.md) or promote a Group Thread Root onto an active Board they MAY post to. Promotion seeds a Board Task with a read-only back-reference while leaving the Group under Group Grants.
 
 ## Canvas
 
-A Group has one Canvas: a Markdown document of at most 64 KiB for shared goals, specifications, links, and live notes. Every Group reader reads it, and the Group's Bots and Users with `Post` or `Manage` write it.
+A Group owns one Canvas: a Markdown document of at most 64 KiB for shared goals, specifications, links, and live notes. Every reader reads it, Group Bots and `Post` or `Manage` Users edit it, Subagents read only, and Search indexes its text.
 
-Every write names the revision it read. A write whose revision is stale is refused with the current revision and last writer, and nothing is overwritten silently.
-
-A Subagent reads the Canvas and never edits it. Search covers its text.
+Every write supplies the revision it read. A stale revision is refused with the current revision and last writer so no edit overwrites newer text silently.
 
 ## Addressing
 
-A Message names its recipients by principal id. The client's picker sends resolved ids.
+Messages address recipients by principal id, resolved by the client picker.
 
-In a public Group, handwritten `@User` resolves against all Users of the Space. In a private Group, it resolves only against current members. A handwritten name MUST be unique within the applicable set.
-
-`@all` names only Bots explicitly added to the Group. It never names Users, and a member named `@all` does not capture the structured address.
-
-An explicit address takes precedence over a Reply. Without an explicit address, a Reply to a Bot's Message addresses that Bot. A Reply to a User's Message or an unaddressed Message supplies no explicit Bot address.
-
-`@User` notifies that User and starts no Run. It also prevents `new_threads` and natural continuation from selecting a Bot.
+- **Handwritten names**: `@User` resolves against all Space Users in public Groups and current members in private Groups. The name MUST be unique within that set.
+- **All Bots**: `@all` targets only Bots explicitly added to the Group and never Users. A member named `@all` never captures the structured address.
+- **Reply fallback and User mentions**: Explicit addresses take precedence over Replies; otherwise a Reply to a Bot addresses that Bot. `@User` notifies that User, starts no Run, and blocks `new_threads` and natural continuation from selecting a Bot.
 
 ## Who answers
 
-An addressed Bot answers, and every explicitly added Bot answers `@all`. A **Group subscription** is a Bot's setting for one Group: `mentions`, the default, or `new_threads`.
+An addressed Bot answers, and every explicitly added Bot answers `@all`. A **Group subscription** is a Bot's per-Group setting (`mentions` by default, or `new_threads`), set by any `Manage` User without affecting Chat routing.
 
-`mentions` answers an address, a Reply to that Bot, or a Handoff. `new_threads` also answers an unaddressed new top-level Message.
+- **Subscription modes**: `mentions` answers explicit addresses, Replies to that Bot, or Handoffs. `new_threads` also answers unaddressed new top-level Messages.
 
-A User with `Manage` sets each Bot's Group subscription for that Group. Chat routing is unchanged.
-
-Within a Thread, routing follows this order:
-
-| Condition | Target |
+| Intra-Thread condition | Target |
 | --- | --- |
-| An explicit Bot address | The named Bots |
-| Otherwise, a Reply to a Bot | That Bot |
-| Otherwise, no User is addressed and exactly one Bot has participated in the Thread | That Bot |
+| Explicit Bot address | The named Bots |
+| Otherwise, Reply to a Bot | That Bot |
+| Otherwise, no User addressed and exactly one Bot participated in the Thread | That Bot |
 | Otherwise | No Bot |
 
-In a Group, a Bot's normal final reply posts as an ordinary Message in the current Thread. Writing `@User` in that reply notifies that User; naming another Bot in normal reply text is narrative only and MUST NOT start a Bot Run.
-
-A Bot uses `handoff_to_bot` for a sequential single-owner Handoff to another Bot in the same Group, naming the target by Bot id or exact Group Bot name. For parallel work or multi-stage pipelines with dependencies, a Bot SHOULD create Board Tasks instead of chaining Group Handoffs.
-
-After a successful `handoff_to_bot`, the source Run ends without posting a duplicate trailing Message unless a newer User steer arrives. On an unaddressed Group Message where silence is allowed, a Bot with nothing to contribute ends silently and posts no Message.
-
-The Handoffs under one root request form a chain.
-
-A Thread allows at most `[limits].max_thread_handoffs` consecutive automatic Handoffs, defaulting to 8, since the latest human Message. Reaching the budget refuses the next automatic Handoff, and a human Message resets it.
-
-A Bot works on one request at a time. Each Thread has its own context and work state, and different Bots work in parallel. A Message follows the Bot's steer or queue rule without stopping active Runs.
-
-Only the Acting User MAY stop an ordinary Group Run. Group membership gives no other User that authority; Board Runs follow [Board](../../board/product.md#blocked-work).
+- **Normal Bot replies**: A Bot's final reply posts as a normal Thread Message; `@User` notifies that User, while naming another Bot in prose MUST NOT start a Bot Run.
+- **Handoffs**: A Bot uses `handoff_to_bot` for sequential single-owner Handoffs within the same Group by Bot id or exact Group Bot name. Parallel work or dependency pipelines SHOULD use Board Tasks instead.
+- **Post-handoff and optional silence**: After a successful `handoff_to_bot`, the source Run ends without a duplicate trailing Message unless a newer User steer arrives. On an unaddressed Message permitting silence, a Bot with nothing to contribute ends silently.
+- **Automatic relay budget**: A Thread allows at most `[limits].max_thread_handoffs` (default 8) consecutive automatic Handoffs since the latest human Message. Reaching the budget refuses the next automatic Handoff until a human Message resets it.
+- **Concurrency and stopping**: Each Bot runs one request at a time, Threads isolate context and state, different Bots run in parallel, and Messages steer or queue without stopping active Runs. Only the Acting User MAY stop an ordinary Group Run; Board Runs follow [Board](../../board/product.md#blocked-work).
 
 ## State and approvals
 
-A Group's row in the roster shows the Group's name, its members, the latest Message, and the same states a Chat shows, as [Messaging](../product.md#state) states.
+A Group's roster row shows its name, members, latest Message, and the states defined in [Messaging](../product.md#state), with Waiting over Working over Unread over idle.
 
-Waiting takes precedence over Working, Working over Unread, and Unread over idle.
-
-Waiting is a Group state, but only the User whose request waits sees "Waiting for you". Other readers see whom the Group waits for and can answer when they have `Post` or `Manage`. A User's own wait takes precedence over another member's earlier wait.
-
-Working means a Bot works in this Group. Unread is counted for the User reading the roster.
-
-An Approval or Question appears where the request was made. Every Group reader sees it; any User with `Post` or `Manage` can answer, and a Read-only User cannot.
-
-An Approval shows the action, its summary, and the cautions the Space records. A sensitive value never appears.
-
-An Allow given in a Group covers one action. A lasting Approval rule is given in a Chat, never in a Group.
-
-A Deny given in a Group rejects that one action. The Run continues without it, and the Acting User's Bot stays in the Group.
+- **Personalized waiting**: Only the User whose request waits sees `Waiting for you`, and a User's own wait takes precedence over another member's earlier wait. Other readers see whom the Group waits for and MAY answer with `Post` or `Manage`.
+- **Working and Unread**: Working means a Bot works in the Group; Unread is tracked per reading User.
+- **Approvals and Questions**: Cards appear where requested and are visible to all readers without sensitive values. Any `Post` or `Manage` User MAY answer, while `Read` Users cannot.
+- **Group Approval outcomes**: Group Allow covers one Action only (lasting Approval rules are created only in Chat). Deny rejects that Action and continues the Run without removing the Bot.
 
 ## Leaving and end
 
-A private Group member MAY leave at any time. The Group Owner does not leave and MAY delete the Group.
-
-Leaving stops only the leaving User's Runs and waiting requests in that Group. The Group and every other member's work continue.
-
-Removing a User's last Grant stops that User's queued and working Runs and ends their waiting requests. Other members' Runs continue.
-
-A Group ends when its Group Owner deletes it. Its Runs and waiting requests end, and current readers lose access to its record.
-
-Deleting a public Group removes it from every Space User's Roster, including Users who never joined.
-
-Deletion keeps the append-only record and File bytes for audit, but no client can read the deleted Group or its Files.
+- **Leaving and Grant removal**: Private Group members MAY leave at any time, stopping only their own Runs and waiting requests; Group Owner cannot leave. Removing a User's last Grant likewise stops only that User's queued and working Runs and waits.
+- **Deletion**: Only the Group Owner MAY delete a Group, ending all Runs and waits and revoking reader access. Deleting a public Group removes it from every Space User's roster, while preserving the append-only Record and File bytes unreachably for audit.
 
 ## Gaps
 
-- Group memory and Group compaction are available; Group Page sharing controls are not implemented yet.
+- Group Page sharing controls are not yet implemented.
 - Promoting a Group Thread Root onto a standalone Board is not yet implemented; Boards currently attach directly to Groups.

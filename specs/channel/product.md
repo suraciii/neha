@@ -2,165 +2,132 @@
 
 ## Authority
 
-Owned by channel. A Chat channel depends on [Space](../space/product.md) for the Record, on [Bot](../bot/product.md) for the Runs it reports, on [Chat](../messaging/chat/product.md) and [Message](../messaging/message/product.md) for what it carries, and on [Vault](../vault/product.md) for Credential requests.
+Owned by channel. A Chat channel depends on [Space](../space/product.md) for the Record, on [Bot](../bot/product.md) for Runs, on [Messaging](../messaging/product.md#chat) for Chats and Messages, and on [Vault](../vault/product.md) for Credential requests.
 
 ## Laws
 
-1. A Chat channel is a delivery layer beside the Client, the CLI, and Web Push, and it holds no conversation of its own.
+1. A Chat channel is a delivery layer beside the Client, the CLI, and Web Push, and holds no conversation of its own.
 2. One `(Space, User, ChannelKind)` holds at most one connection, and one connection posts to one target Bot.
 3. Every inbound message MUST come from the connected external account.
 4. A proactive message outside the 24-hour window is skipped, never queued.
 
 ## What a Chat channel is for
 
-A User who leaves the desk keeps the Chat within reach: a result arrives on a phone, an Approval waits in WeChat, and a photo sent there joins the Chat. The WeChat account is the User's own security trust zone.
+A Chat channel keeps one User's Chat within reach away from the desk: results arrive on a phone, Approvals wait in WeChat, and photos sent there join the Chat. The WeChat account is the User's own security trust zone.
 
-WeChat is the only channel kind a Space offers. It uses the iLink Bot API (ClawBot) over outbound HTTPS long polling, so the channel needs no Webhook and runs in a Local Space behind a home NAT.
-
-A Chat channel is a delivery layer, not a Plugin or an MCP server: it adds no tool and no Model access.
+WeChat is the sole channel kind a Space offers. It uses the iLink Bot API (ClawBot) over outbound HTTPS long polling, requiring no Webhook and working in a Local Space behind home NAT. It is a delivery layer, not a Plugin or MCP server, adding no tool or Model access.
 
 ## Channels and capabilities
 
 | Capability | In WeChat | In Neha |
 | --- | --- | --- |
-| Text | A typed message | A User Message in the target Bot's Chat |
-| Voice | A voice recording | The transcript when WeChat supplies one; otherwise the audio as a File |
-| Image | A photo | A File in the Chat |
-| File | A document | A File in the Chat |
-| Video | A video clip | A File in the Chat |
-| Result | The Run's reply or failure | The Chat's Message |
-| Waiting work | A card with a short `#A<n>` number | An Approval, Question, Control, or Credential request |
-| Typing | A typing indicator | The target Bot works on the request |
-| Commands | `/stop`, `/status`, `/help` | Run control, a state summary, and the command list |
+| Text | Typed message | User Message in the target Bot's Chat |
+| Voice | Voice recording | Transcript when WeChat supplies one; otherwise audio File |
+| Image | Photo | File in the Chat |
+| File | Document | File in the Chat |
+| Video | Video clip | File in the Chat |
+| Result | Run reply or failure | Chat Message |
+| Waiting work | Card with a short `#A<n>` tag | Approval, Question, Control, or Credential request |
+| Typing | Typing indicator | Target Bot working on the request |
+| Commands | `/stop`, `/status`, `/help` | Run control, state summary, and command list |
 
-An inbound attachment larger than 32 MiB is refused and records no File. A voice message with a transcript becomes text; one without a transcript is stored as an audio File.
+An inbound file larger than 32 MiB is refused and records no File. A voice message with a transcript becomes text; one without a transcript is stored as an audio File.
 
 ## Binding WeChat
 
-A User connects one WeChat account in Settings or with [the CLI](../cli/product.md#chat-channels). WeChat 8.0.70 or later is required, with ClawBot enabled under Me → Settings → Plugins, and the QR code stays valid for five minutes.
-
-The connection is one `(Space, User, wechat)` triple. A later scan replaces the connection's token and keeps its target Bot and sync mode.
-
-A connection posts to one target Bot: the User's [Primary Bot](../bot/product.md#primary-bot) unless the User chooses another Bot the User MAY use. The User MAY change the target in Settings or with `neha channel target`, and the change never needs a new scan.
-
-A Run learns the connection that sent its request, so a long task still answers to WeChat after a Space restart.
+- **Pairing**: A User connects one WeChat account in Settings or with [the CLI](../cli/product.md). Pairing requires WeChat 8.0.70 or later with ClawBot enabled (`Me -> Settings -> Plugins`), and each QR code expires after five minutes.
+- **Identity and rescan**: Each connection is one `(Space, User, wechat)` triple. Rescanning replaces the token while keeping the target Bot and sync mode.
+- **Target Bot**: A connection defaults to the User's [Primary Bot](../bot/product.md#primary-bot) unless the User picks another usable Bot. Retargeting in Settings or via `neha channel target` needs no rescan.
+- **Origin persistence**: A Run records the originating connection, so a long task still answers to WeChat after a Space restart.
 
 ## Connection states
 
-| State | What it means | What ends it |
+| State | Meaning | Ended by |
 | --- | --- | --- |
-| `active` | The connection polls and delivers | A failure, a disconnect, or a lifecycle end |
-| `paused` | A temporary failure holds delivery; the token stays valid | A successful poll, a new WeChat message, or a disconnect |
-| `reauth_required` | WeChat rejected the token with `-14` or HTTP 401, so polling stops | The User scans the QR code again |
-| `disabled` | The User disconnected or a lifecycle event revoked the connection | The User connects WeChat again |
+| `active` | Polls and delivers | Failure, disconnect, or lifecycle end |
+| `paused` | Temporary failure holds delivery; token stays valid | Successful poll, new WeChat message, or disconnect |
+| `reauth_required` | WeChat rejected the token with `-14` or HTTP 401; polling stops | User scans the QR code again |
+| `disabled` | User disconnected or lifecycle event revoked the connection | User connects WeChat again |
 
-A connection whose token WeChat rejects is not retried with that token. A rate limit skips the proactive message it hit, and the Run's result stays in the Chat.
-
-The Space revokes the connection and its sealed token when the Account is disabled, the Member leaves or is removed, the Space is disabled or deleted, or the target Bot is deleted. A deleted target Bot is never replaced by another Bot.
-
-The User MAY disconnect WeChat at any time. A disconnect removes the connection, its token, and its record of which Runs came from WeChat.
+- **Rejected tokens and rate limits**: A rejected token is never retried, and outbound sends refuse `reauth_required` and `disabled` connections. Rate limits skip the hit proactive message while keeping the Run result in Chat.
+- **Revocation**: The Space revokes the connection and token on Account disable, Member leave or removal, Space disable or deletion, or target Bot deletion. A deleted target Bot is never replaced automatically.
+- **Disconnect**: The User MAY disconnect WeChat at any time, removing the connection, its token, and its Run-origin records.
 
 ## Commands and replies
 
-| Command | What it does |
+| Command | Effect |
 | --- | --- |
-| `/help` | Lists the commands and the reply forms |
-| `/status` | Reports the connection and the work that waits, and repeats the waiting cards' tags |
+| `/help` | Lists commands and reply forms |
+| `/status` | Reports connection state, waiting work, and waiting card tags |
 | `/stop` | Stops the Run working for the Chat |
 
-An Approval card names the Bot, carries a short `#A<n>` number that belongs to the Chat, and shows the tool, a summary, the working directory, and the action's cautions.
-
-| Card part | What it shows |
+| Approval card part | Shows |
 | --- | --- |
-| Title | The Bot's name and the card's tag, such as `[Ada] 审批请求 (#A2)` |
-| Content | The tool, a summary of at most 500 characters, and the working directory when one exists |
-| Cautions | An action that cannot be undone, changes security, or shares data outside the Chat |
-| Option `2` | The lasting scope it would cover, only when the Approval supports a lasting rule |
+| Title | Bot name and tag, such as `[Ada] 审批请求 (#A2)` |
+| Content | Tool, summary up to 500 characters, and working directory when present |
+| Cautions | Actions that cannot be undone, change security, or share data outside the Chat |
+| Option `2` | Lasting scope covered, only when the Approval supports a lasting rule |
 
-A reply of `1 #A<n>`, `2 #A<n>`, or `0 #A<n>` answers that card with Allow once, Always allow, or Deny.
+- **Approval tags**: Each `#A<n>` tag is stored with its Approval in the Space, surviving restarts. Replies `1 #A<n>`, `2 #A<n>`, and `0 #A<n>` answer Allow once, Always allow, or Deny; unknown or expired tags are refused.
+- **Questions**: A Question accepts a numbered option, `/skip` (answering `skipped` with no Message), or free text (recording an answer Message).
 
-The tag is stored with its Approval in the Space. A restart keeps the tag bound to its own request, and an unknown or expired tag is refused.
-
-A Question takes a numbered option, `/skip`, or free text. `/skip` answers `skipped` and writes no Message; free text becomes the answer Message.
-
-The Space reads a WeChat message in a fixed order:
-
-| Order | Message | What happens |
+| Order | Inbound message | Action |
 | --- | --- | --- |
-| 1 | The connection has no usable target Bot | The message starts no Run |
-| 2 | `/stop`, `/status`, or `/help` | The command runs |
-| 3 | A reply that names `#A<n>`, or `全部允许` | That Approval, or every waiting Approval, is answered |
-| 4 | A pending Question | Its option, `/skip`, or free text answers it |
-| 5 | The exact words below, when one item waits | That item is answered |
-| 6 | Any other text or media | A Run starts for the target Bot |
+| 1 | Connection has no usable target Bot | Starts no Run |
+| 2 | `/stop`, `/status`, or `/help` | Executes the command |
+| 3 | Reply naming `#A<n>`, or `全部允许` | Answers that Approval, or every waiting Approval |
+| 4 | Pending Question | Option, `/skip`, or free text answers it |
+| 5 | Exact keywords below, when one item waits | Answers that item |
+| 6 | Any other text or media | Starts a Run for the target Bot |
 
-When exactly one item waits, these words answer it:
-
-| Waiting item | Words |
+| Single waiting item | Accepted replies |
 | --- | --- |
-| Approval | `1`, `允许`, or `allow` allows once; `2`, `总是允许`, or `always` always allows; `全部允许` allows every waiting Approval once; `0`, `拒绝`, or `deny` denies |
+| Approval (single) | `1`, `允许`, `allow` (once); `2`, `总是允许`, `always` (lasting rule); `0`, `拒绝`, `deny` (deny) |
+| Approvals (all) | `全部允许` allows every waiting Approval once with no lasting rule |
 | Question | `/skip` skips; free text answers |
 | Control request | `0`, `暂不`, or `skip` declines |
-| Credential request | `0`, `拒绝`, or `decline` declines; the value is entered in a Neha client |
+| Credential request | `0`, `拒绝`, or `decline` declines; values enter only in a Neha client |
 
-When one Approval waits, `1`, `2`, or `0` answers it directly. When several wait, a reply names the tag, such as `1 #A2`, or says `全部允许` to answer every waiting Approval of the Chat with Allow once.
-
-`全部允许` creates no lasting rule. A reply of `2`, `总是允许`, or `always` creates the lasting rule its scope names.
+When one Approval waits, `1`, `2`, or `0` answers it directly. When several wait, reply with a tag (such as `1 #A2`) or `全部允许`. Sending `2`, `总是允许`, or `always` creates the named lasting rule.
 
 ## Media and formatting
 
-A reply is Markdown in the Chat and plain text in WeChat. Headings, bold text, code blocks, tables, and links become readable plain text, and a code block keeps its body and indentation.
-
-One WeChat message carries at most 3500 Unicode characters. A longer reply is split first at a blank line, then at a code-block boundary, then at a newline, and each piece ends with ` [i/N]`.
-
-A link to a Hosted or external origin MAY appear as an HTTPS deep link. A loopback `.localhost` address MUST NOT reach WeChat.
+- **Plain text conversion**: Bot Markdown converts to readable plain text in WeChat (headings, bold, tables, links), preserving code-block bodies and indentation.
+- **Pagination**: Each WeChat message carries at most 3500 Unicode characters. Longer replies split first at blank lines, then code-block boundaries, then newlines, ending each piece with ` [i/N]`.
+- **Deep links**: Hosted or external origins MAY appear as HTTPS deep links. `.localhost` and IPv4 or IPv6 loopback addresses MUST NOT reach WeChat.
 
 ## Delivery and the proactive window
 
-The connection has two sync modes. `smart` is the default, and `wechat_only` delivers only work WeChat started.
+Two sync modes exist: `smart` (default) and `wechat_only` (delivers only work WeChat started).
 
 | Work | `smart` | `wechat_only` |
 | --- | --- | --- |
-| A WeChat Run completes or fails | Sent | Sent |
-| A WeChat Run waits on a card | Sent | Sent |
-| An Automation or Standing Work result, at any duration | Sent when the window is open and no fresh [Active lease](../messaging/notification/product.md#desktop-activity) or Mute covers it | Not sent |
-| A non-WeChat Run waits on a card | Sent when the window is open and no fresh [Active lease](../messaging/notification/product.md#desktop-activity) or Mute covers it | Not sent |
-| A non-WeChat User Run runs 120 seconds or less | Not sent | Not sent |
-| A non-WeChat User Run runs longer than 120 seconds | Sent when the window is open and no fresh [Active lease](../messaging/notification/product.md#desktop-activity) names the Chat and no Mute covers it | Not sent |
-| Progress, a tool call, or reasoning | Never sent | Never sent |
+| WeChat Run completes or fails | Sent | Sent |
+| WeChat Run waits on a card | Sent | Sent |
+| Automation result (any duration) | Sent if window open and no fresh [Active lease](../messaging/notification/product.md#desktop-activity) or Mute applies | Not sent |
+| Non-WeChat Run waits on a card | Sent if window open and no fresh [Active lease](../messaging/notification/product.md#desktop-activity) or Mute applies | Not sent |
+| Non-WeChat User Run <= 120 seconds | Not sent | Not sent |
+| Non-WeChat User Run > 120 seconds | Sent if window open, no fresh [Active lease](../messaging/notification/product.md#desktop-activity) on Chat, and no Mute | Not sent |
+| Progress, tool calls, or reasoning | Never sent | Never sent |
 
-The 120-second boundary is exact: a non-WeChat User Run of 120 seconds or less is not sent, and a longer one follows the long-task rule. An Automation or Standing Work result is pushed however short it ran, because the User was not at the desk.
-
-A WeChat-started result or Waiting card is sent even when an Active lease or a Mute would suppress another notification. The matrix decides notifications; the Chat records every Message whether or not WeChat receives a notice.
-
-A proactive message is one the WeChat account did not just ask for. It MUST have a `last_inbound_at` within 24 hours and a non-empty token. A message outside that window is skipped, not queued, and Web Push or the desktop app remains the fallback.
-
-A healthy connection stays `已连接` while the window is closed, and Settings only adds a quiet line under it.
-
-- The line reads `主动推送已暂时休眠` and asks the User to send any message in WeChat to reopen the window.
-- Before the first message, Settings asks the User to send `你好`; a connection that needs a new scan or is paused shows no window line.
-
-Any WeChat message opens a new 24-hour window.
+- **Timing and overrides**: The 120-second boundary is exact, while Automation results push at any duration. WeChat-started results and waiting cards bypass Active leases and Mutes; the Chat records every Message regardless.
+- **Proactive window**: Any message not directly replying to WeChat requires `last_inbound_at` within 24 hours and a non-empty token. Out-of-window messages are skipped (never queued), leaving Web Push or desktop notifications as fallback; any inbound WeChat message opens a new 24-hour window.
+- **Window indicator**: A closed-window connection stays `已连接` with `主动推送已暂时休眠`, prompting any message. Before first contact Settings asks for `你好`; paused or `reauth_required` connections omit it.
 
 ## Privacy and trust boundaries
 
-The WeChat account belongs to the User, so it is the User's security trust zone. An Approval answered there MAY allow one action, always allow, or deny, as [Bot](../bot/product.md#asking-before-an-action) states.
-
-The Space answers a WeChat message only when its sender identity equals the connection's external user identity. Any other sender is dropped without a Run.
-
-A Credential request sends only a reminder to WeChat. The User enters the value in a Neha client, and a value typed in WeChat never reaches the Vault.
-
-The bot token stays sealed in the Space's secrets and never appears in the Record, a Message, or an API response.
-
-A media address WeChat supplies is fetched only over HTTPS from a WeChat host. A different host is refused and records no File.
+- **Trust zone**: The WeChat account is the User's security trust zone, so Approvals answered there MAY allow once, always allow, or deny per [Approvals](../bot/approvals/product.md).
+- **Sender binding**: The Space processes a WeChat message only when its sender identity equals the connection's bound external user identity; all others drop without a Run.
+- **Secrets and tokens**: Credential requests send a reminder only, and values typed in WeChat never reach the Vault. The bot token stays sealed in Space secrets and never enters the Record, a Message, or an API response.
+- **Media host policy**: Inbound media URLs fetch only over HTTPS from a WeChat host; any other host is refused with no File recorded.
 
 ## Not offered
 
-| Not offered | What the channel does instead |
+| Not offered | Channel behavior instead |
 | --- | --- |
-| Group-chat mapping | Each connection is one User's Chat with one Bot |
-| Several Bots in WeChat | One target Bot per connection, changed in Settings or the CLI |
-| Vault values in WeChat | A reminder reaches WeChat, and the value is entered in a Neha client |
-| A separate service | The channel runs inside the Space's process |
-| A Webhook | The channel long-polls outbound over HTTPS |
-| Mid-run progress | The channel sends results and waiting cards only |
+| Group-chat mapping | One connection maps to one User's Chat with one Bot |
+| Several Bots in WeChat | One target Bot per connection, changed in Settings or CLI |
+| Vault values in WeChat | Reminder sent to WeChat; value entered in a Neha client |
+| Separate service | Runs inside the Space process |
+| Webhook | Outbound HTTPS long polling |
+| Mid-run progress | Results and waiting cards only |

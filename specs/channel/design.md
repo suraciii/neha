@@ -1,30 +1,30 @@
 # Chat channel
 
-[product.md](product.md) states what a Chat channel offers. This page states where its code runs, what it stores, and the invariants that keep it outside the Record.
+[product.md](product.md) states observable Chat channel behavior. This page states runtime placement, auxiliary storage, poller fencing, egress policy, and Record-isolation invariants.
 
 ## Authority
 
-Owned by channel. A Chat channel depends on [Space](../space/design.md) for storage and its HTTP surface, on [Bot](../bot/design.md) for Run and Approval state, and on [Notification](../messaging/notification/product.md#delivery) for the delivery a skipped message leaves to other clients.
+Owned by channel. A Chat channel depends on [Space](../space/design.md) for storage, secrets, and HTTP boundaries, on [Cluster](../space/cluster/design.md) for pod ownership, on [Bot](../bot/design.md) for Run and Approval state, and on [Notification](../messaging/notification/product.md#delivery) for fallback delivery.
 
 ## Laws
 
-1. A Chat channel is a delivery layer: it adds no Event kind, projection, command, or protocol version.
+1. A Chat channel adds no Event kind, projection, command, or protocol version; `HOT_STATE_MANIFEST_VERSION` and `PROTOCOL_VERSION` remain unchanged.
 2. The Record holds no channel protocol state, and replay rebuilds none of the four auxiliary tables.
-3. The bot token exists only in `space_secrets`, sealed under the Space's master key.
-4. One poller holds one connection at a time; its lease and Pod id guard every write.
-5. A delivery failure never fails a Run.
-6. Every outbound request uses HTTPS on a WeChat host, with redirects disabled.
+3. The bot token exists only in `space_secrets`, sealed under the Space's master key with `space_scope` and secret name as associated data.
+4. At most one eligible poller holds a connection lease at a time; fenced or draining Pods never claim or renew leases, and lease plus Pod identity guard every write.
+5. Delivery failures and `reauth_required` or `disabled` states never fail a Run.
+6. Every outbound channel request uses HTTPS on an allowed WeChat host with redirects disabled and honors the Deployment egress policy.
 
 ## Components
 
 | Component | Owns |
 | --- | --- |
-| `neha-channel` | The iLink Bot protocol, the AES-128-ECB+PKCS7 media codec, CDN download, Markdown downgrade and pagination, and the Session Guard |
-| `neha-space::channel` | Connection and QR state, inbound routing, the outbound delivery matrix, `/api/channels/*`, and offline cleanup. An Approval's final tag is stored in its Space, so a restart cannot name a newer Approval. |
-| The Hosting channel manager (`neha-host`) | Process-level long polling, poller leases, cold-Space wakeups, and token unsealing without a Space runtime |
+| `neha-channel` | iLink Bot protocol, AES-128-ECB+PKCS7 media codec, CDN download, Markdown downgrade and pagination, Session Guard |
+| `neha-space::channel` | Connection and QR state, inbound routing, outbound delivery matrix, `/api/channels/*`, offline cleanup, persisted Approval tags |
+| Hosting channel manager (`neha-host`) | Process-level long polling, poller leases, cold-Space wakeups, offline token unsealing |
 | `neha-app::cli::channel` | The six `neha channel` commands |
 
-`neha-channel` depends on no Neha runtime, Space, or Record type. `ChannelKind` is a closed enum with one value, `Weixin`; a new kind adds a variant and its own protocol module.
+`neha-channel` depends on no Neha runtime, Space, or Record type. `ChannelKind` is a closed enum holding `Weixin`; adding a kind adds a variant and protocol module.
 
 ```mermaid
 flowchart LR
@@ -36,108 +36,71 @@ flowchart LR
     Space -->|"bot token"| Secrets[("space_secrets")]
 ```
 
-A Local or Standalone process polls every active connection. A Cluster process polls the connections its Pod owns, and the lease row proves ownership.
-
-The poller reads connection rows and unseals the token through the offline backend. It MUST NOT activate a cold Space to poll; the Space starts only when a message arrives.
-
-Before delivering one message, the poller claims its id; only the first claim routes. A replayed id is skipped instead of re-reading a changed waiting state. A crash between the claim and delivery drops that message rather than acting twice.
+- **Offline polling**: Local and Standalone processes poll all active connections; Cluster Pods poll only leased connections. The poller reads connection rows and unseals tokens offline without activating cold Spaces, waking a Space only when a message arrives.
+- **At-most-once claim**: Before routing a message, the poller claims its id so only the first claim delivers. Replayed ids skip silently, and a crash between claim and delivery drops the message rather than acting twice.
 
 ## Storage
 
-Schema 42 adds `channel_connections`, `channel_inbound_messages`, `channel_approval_tags`, and `channel_run_origins`. None is a projection: replay never rebuilds them, and no projection manifest certifies them.
+Chat channels store state in four auxiliary tables that are never projections and never certified by the projection manifest. [Space](../space/design.md#schema-version) owns column lists and migrations.
 
 | Table | Holds | Key |
 | --- | --- | --- |
-| `channel_connections` | One connection: the target Bot, external identities, cursor, context token, window, status, and poller lease | `(space_id, id)`, unique `(space_id, user_id, channel_kind)` |
-| `channel_inbound_messages` | One routed external message id and its delivery state | `(space_id, connection_id, message_id)` |
+| `channel_connections` | Target Bot, external identities, cursor, context token, window, status, poller lease | `(space_id, id)`, unique `(space_id, user_id, channel_kind)` |
+| `channel_inbound_messages` | Routed external message id and delivery state | `(space_id, connection_id, message_id)` |
 | `channel_approval_tags` | One Approval's final short tag | `(space_id, connection_id, approval_id)`, unique `(space_id, connection_id, tag)` |
-| `channel_run_origins` | The connection that started a Run | `(space_id, run_id)` |
+| `channel_run_origins` | Connection that started a Run | `(space_id, run_id)` |
 
-[Space](../space/design.md#schema-version) owns the column list and the migration rules. PostgreSQL prefixes all four tables with `space_id` and indexes `idx_channel_connections_poll(space_id, status, poller_lease_until)`.
-
-The bot token is a `space_secrets` row named from the connection id. Its associated data binds `space_scope` and the secret name, as [Space](../space/design.md#secrets) states.
-
-Deleting a connection deletes its row, origin rows, routed-message receipts, Approval tags, and sealed token in one transaction. An orphan token is safer than an active row without one.
-
-A Run origin row survives a process restart, so a long task that WeChat started still answers to WeChat. The origin row holds no Message text and no token.
+- **Indexing and secrets**: PostgreSQL prefixes all four tables with `space_id` and indexes `idx_channel_connections_poll(space_id, status, poller_lease_until)`. The bot token lives in `space_secrets` named from the connection id, bound per [Space secrets](../space/design.md#secrets).
+- **Cleanup and persistence**: Connection deletion removes the row, origins, receipts, Approval tags, and sealed token atomically (preferring an orphan token over a tokenless row). Run origins survive restarts without text or tokens; `allow_all` command ids key by Approval id.
 
 ## HTTP surface
 
-The browser Session cookie or a CLI bearer token authenticates every `/api/channels/*` route. Host and Origin checks match `/api/push`, and no response carries `bot_token` or `last_context_token`.
+Browser Session cookies or CLI bearer tokens authenticate every `/api/channels/*` route, with Host and Origin checks matching `/api/push`. No response carries `bot_token` or `last_context_token`.
 
 | Route | Request | Response |
 | --- | --- | --- |
 | `GET /api/channels` | None | `ChannelsResponse { enabled, channels }` |
-| `POST /api/channels/weixin/auth/start` | `{ target_bot_id? }` | `ChannelAuthStarted { auth_id, qrcode_content, expires_in }`, with `expires_in` in seconds |
+| `POST /api/channels/weixin/auth/start` | `{ target_bot_id? }` | `ChannelAuthStarted { auth_id, qrcode_content, expires_in }` |
 | `GET /api/channels/weixin/auth/{auth}` | None | `ChannelAuthPoll { status, connection? }` |
 | `PATCH /api/channels/{kind}` | `{ target_bot_id?, sync_mode? }` | `ChannelSummary` |
 | `DELETE /api/channels/{kind}` | None | `204` |
 
-`ChannelsResponse` carries `enabled` and the signed-in User's `ChannelSummary` list. `ChannelSummary` carries `kind`, `connected`, `status`, `sync_mode`, `target_bot_id`, `target_bot_name`, `proactive_window_active`, `last_inbound_at`, and `last_error`.
-
-`GET /api/channels/weixin/auth/{auth}` answers `wait`, `scanned`, `confirmed`, or `expired`. A `confirmed` answer writes the sealed token and upserts the connection in one transaction, then increments `token_generation`.
-
-A QR login lives in process memory for five minutes, and `expires_in` reports that lifetime in seconds. A missing or expired `auth_id` answers `expired`.
-
-A `PATCH` that names no field is refused, and one that names both fields applies them in one update. `enabled` is false when the Operator turns the channel off; the routes then report the channel as unavailable.
+- **Summaries**: `ChannelSummary` carries `kind`, `connected`, `status`, `sync_mode`, `target_bot_id`, `target_bot_name`, `proactive_window_active`, `last_inbound_at`, and `last_error`.
+- **QR lifecycle**: `auth/{auth}` answers `wait`, `scanned`, `confirmed`, or `expired`; QR state lives in process memory for five minutes (`expires_in` seconds), and missing ids answer `expired`. `confirmed` seals the token, upserts the connection atomically, and increments `token_generation`.
+- **Updates and availability**: Empty `PATCH` payloads are refused, and two-field updates apply atomically. When the Operator disables WeChat, `enabled` is false and routes report the channel unavailable.
 
 ## Inbound transport
 
-Only a Cluster deployment serves `POST /internal/spaces/{id}/channel-inbound`. A Local or Standalone deployment answers `404` for the whole internal tree.
-
-The route reuses the `NEHA_GATEWAY_SECRET` HMAC and `NEHA_TRUSTED_PROXIES` of [Space](../space/design.md#the-listener). A request without both is refused before it reaches channel code.
-
-The poller sends one inbound message with its connection id and a `command_id`. A repeated `command_id` records one Message and returns the first result.
-
-A cold Space is woken before the message is forwarded. An owner Pod that does not hold the Space answers `421`, and the poller refreshes the owner once and retries once.
+- **Cluster-only route**: Only Cluster deployments serve `POST /internal/spaces/{id}/channel-inbound`; Local and Standalone answer `404` for the internal tree.
+- **Authentication**: Reuses `NEHA_GATEWAY_SECRET` HMAC and `NEHA_TRUSTED_PROXIES` from [Space](../space/design.md#the-listener), refusing requests lacking either before channel code runs.
+- **Idempotency and routing**: Each forward carries connection id and `command_id`, so replays record one Message and return the first result. Cold Spaces wake before forwarding, and `421` from a non-owner Pod triggers one owner refresh and one retry.
 
 ## Poller leases
 
-A lease lasts 20 seconds and renews every 6 seconds. PostgreSQL decides expiry with `EXTRACT(EPOCH FROM now())`; a Pod's clock never decides it.
-
-A Cluster deployment elects one Pod per connection with HRW over the active Pods. The elected Pod writes `poller_pod_id` and `poller_lease_until`, and only that Pod polls the connection.
-
-A connection whose lease lapsed is claimed by the next elected Pod, which resumes from `sync_cursor`. A Local SQLite process polls every active connection without a lease; a PostgreSQL Standalone uses the same lease as a Cluster.
+- **Lease timing**: Leases last 20 seconds and renew every 6 seconds. PostgreSQL `EXTRACT(EPOCH FROM now())` decides expiry, never a Pod's local clock.
+- **Election and fencing**: Cluster elects one Pod per connection by HRW over active Pods with non-empty `pod_addr`, writing `poller_pod_id` and `poller_lease_until`. `poll_allowed` guards every `claim_generation` path so fenced or draining Pods never claim or renew leases and release leases immediately on mid-page or mid-route drain.
+- **Failover and modes**: Lapsed leases transfer to the next elected Pod resuming from `sync_cursor`. Local SQLite polls without leases, while PostgreSQL Standalone uses the same lease mechanism as Cluster.
 
 ## Session Guard
 
-The Session Guard owns one connection's token generation and serializes its requests. A request that loaded an older `token_generation` MUST NOT overwrite a newer token.
+- **Generation guard**: Serializes per-connection requests and tracks `token_generation`; a request loaded with a stale generation MUST NOT overwrite a newer token.
+- **Error transitions**: `-14` or HTTP 401 sets `reauth_required` and stops polling, and outbound sends (`send_text`, `deliver_file`) refuse `ReauthRequired` and `Disabled` connections. HTTP 429 skips the proactive message and pauses until `paused_until`.
+- **Backoff and isolation**: Network errors back off at 2, 5, 15, 30, and 60 seconds and clear on success. Delivery failures never alter Run state or leave partial Messages.
 
-A `-14` answer or HTTP 401 sets `reauth_required` and stops the poll. HTTP 429 skips the proactive message and pauses the connection until `paused_until`.
+## Media, egress, and SSRF
 
-A network error backs off at 2, 5, 15, 30, and 60 seconds. A successful request clears the backoff.
+- **Media fetch and codec**: The Space fetches inbound attachments directly (pollers hold no File store), decrypting AES-128-ECB+PKCS7 bytes up to 32 MiB after decryption without recording the media key.
+- **Host allowlist**: Every channel URL MUST use HTTPS on `*.weixin.qq.com` or `*.qq.com` with redirects disabled; credentials, fragments, or other hosts are refused before sending.
+- **Egress precedence**: Outbound requests follow `NEHA_CHANNEL_WEIXIN_PROXY`, then `NEHA_OUTBOUND_PROXY`, then `allow_private_endpoints` and `NEHA_OUTBOUND_ALLOWLIST`. Invalid or non-UTF-8 proxy URLs fail closed; with `allow_private_endpoints = false` and no proxy, non-public DNS answers are refused.
+- **Loopback boundaries**: Test builds MAY permit HTTP loopback targets, while production builds never reach one. Phone deep-link origins reject `.localhost` and IPv4 or IPv6 loopback addresses.
 
-A failure changes no Run state. The Run keeps working or waiting in the Record, and a skipped delivery leaves no partial Message.
+## Lifecycle and configuration
 
-## Media and SSRF
-
-The Space fetches every inbound attachment itself; the poller holds no File store. The download goes through the same URL policy as every channel request.
-
-Every URL is HTTPS on a host below `*.weixin.qq.com` or `*.qq.com`. A URL that carries credentials, a fragment, or another host is refused before a request is sent.
-
-The client disables redirects and follows the deployment's outbound egress policy (`NEHA_CHANNEL_WEIXIN_PROXY`, then `NEHA_OUTBOUND_PROXY`, then `allow_private_endpoints` and `NEHA_OUTBOUND_ALLOWLIST`). A deployment with `allow_private_endpoints = false` and no proxy refuses a host whose DNS answers a non-public address. A test build MAY allow an HTTP loopback target; no production build reaches one.
-
-The inbound limit is 32 MiB after decryption. An attachment over the limit is refused and records no File.
-
-Media bytes use the AES-128-ECB codec with PKCS7 padding before the CDN carries them. The media key travels with the channel message and never enters the Record.
-
-## Lifecycle coupling
-
-A lifecycle end removes the connection row, its sealed token, and its origin rows. The cleanup is idempotent, so a repeated fan-out finds nothing to remove.
-
-Deleting the target Bot never points a connection at another Bot; the connection is revoked, as [product](product.md#connection-states) states.
-
-## Record invariants
-
-Channel state adds no Event kind, projection table, or command. `HOT_STATE_MANIFEST_VERSION` and the surface `PROTOCOL_VERSION` do not change.
-
-A reader that does not know the channel sees the same Record and the same projections. A channel reply is an ordinary Message written by the target Bot.
-
-## Configuration
+Lifecycle cleanup removes connection rows, sealed tokens, and origin rows idempotently; deleting the target Bot revokes the connection ([product](product.md#connection-states)). Unaware readers see an unchanged Record and projections because channel replies are ordinary Bot Messages.
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `NEHA_CHANNEL_WEIXIN_ENABLED` | Whether the Deployment offers WeChat | `true`; `0`, `false`, `off`, or `no` turns it off |
-| `NEHA_CHANNEL_WEIXIN_PROXY` | The egress proxy for channel requests | Falls back to `NEHA_OUTBOUND_PROXY` or direct egress; a configured proxy resolves the destination itself |
+| `NEHA_CHANNEL_WEIXIN_ENABLED` | Enables WeChat on the Deployment | `true`; `0`, `false`, `off`, or `no` disables it |
+| `NEHA_CHANNEL_WEIXIN_PROXY` | Egress proxy for channel requests | Falls back to `NEHA_OUTBOUND_PROXY` or direct egress; proxy resolves destination |
 
-A Hosted Operator turns the channel off for the whole Deployment. The API then reports the channel as unavailable, and the client keeps the Settings entry and states that the channel is unavailable with no connect action.
+When a Hosted Operator turns WeChat off, the API reports it unavailable and Settings keeps the entry stating unavailability without a connect action.
