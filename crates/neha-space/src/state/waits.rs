@@ -462,19 +462,19 @@ pub(crate) enum ResumeKind {
     Denied,
 }
 
-/// Returns the settled request wait a `Running` Run can resume from, if any.
+/// Returns the latest settled request wait a `Running` Run can resume from, if any.
 #[must_use]
 fn resumable_wait(state: &State, run: &RunView) -> Option<ResumableWait> {
     if run.status != RunStatus::Running {
         return None;
     }
-    if let Some(request) = state.resumable_vault_request(run.id) {
-        return Some(ResumableWait::VaultRequest(request.request));
-    }
-    if let Some(question) = state.resumable_question(run.id) {
-        return Some(ResumableWait::Question(question.question));
-    }
-    state.latest_approval(run.id).and_then(|approval| {
+    let vault = state
+        .resumable_vault_request(run.id)
+        .map(|request| (request.seq, ResumableWait::VaultRequest(request.request)));
+    let question = state
+        .resumable_question(run.id)
+        .map(|question| (question.seq, ResumableWait::Question(question.question)));
+    let approval = state.latest_approval(run.id).and_then(|approval| {
         // A denial resumes the Run like an expired card: its call reads the
         // denied result from the wait skips and the Model continues.
         let answered =
@@ -492,8 +492,13 @@ fn resumable_wait(state: &State, run: &RunView) -> Option<ResumableWait> {
                         .iter()
                         .any(|skip| skip.answers(approval.index, &approval.call))
                 }));
-        ready.then_some(ResumableWait::Approval(approval.approval))
-    })
+        ready.then_some((approval.seq, ResumableWait::Approval(approval.approval)))
+    });
+    [vault, question, approval]
+        .into_iter()
+        .flatten()
+        .max_by_key(|(seq, _)| *seq)
+        .map(|(_, wait)| wait)
 }
 
 /// Returns whether this Space start (or a screen resume) marked `run` as
@@ -1016,8 +1021,8 @@ impl State {
 #[cfg(test)]
 mod tests {
     use neha::record::{
-        ApprovalReason, EventData, QuestionInput, RunOrigin, RunStatus, RunWaitReason,
-        TakeoverAnswer,
+        ApprovalReason, EventData, QuestionDecision, QuestionInput, RunOrigin, RunStatus,
+        RunWaitReason, TakeoverAnswer,
     };
     use neha::seq::Seq;
     use neha::vault::VaultKind;
@@ -1737,5 +1742,183 @@ mod tests {
         );
         assert!(ready_to_resume(&state, &state.runs[&run_id]));
         assert!(!needs_startup_recovery(&state, &state.runs[&run_id]));
+    }
+
+    #[test]
+    fn classify_resume_picks_the_latest_settled_wait_in_an_unfinished_step() {
+        let make_question =
+            |run: &RunView, question: Id, index: u32, call: &str, seq: i64| QuestionView {
+                question,
+                message: Id::new(),
+                run: run.id,
+                chat: run.chat,
+                bot: run.bot,
+                acting: run.acting,
+                step: 1,
+                index,
+                call: call.to_owned(),
+                input: QuestionInput {
+                    text: "Continue?".to_owned(),
+                    options: None,
+                    detail: None,
+                },
+                decision: Some(QuestionDecision::Answered {
+                    text: "Yes".to_owned(),
+                    option: None,
+                }),
+                answer: None,
+                expired: false,
+                closed: false,
+                expires_at: None,
+                seq: Seq::from_i64(seq).unwrap(),
+            };
+        let make_approval =
+            |run: &RunView, approval: Id, index: u32, call: &str, decided, expired, seq: i64| {
+                ApprovalView {
+                    approval,
+                    run: run.id,
+                    bot: run.bot,
+                    computer: Id::new(),
+                    transfer_from: None,
+                    chat: run.chat,
+                    thread: None,
+                    subagent_title: None,
+                    acting: run.acting,
+                    action: Id::new(),
+                    index,
+                    step: 1,
+                    call: call.to_owned(),
+                    tool: "shell".to_owned(),
+                    arguments: serde_json::json!({}),
+                    summary: "run".to_owned(),
+                    reason: ApprovalReason::Rule,
+                    ambiguous: false,
+                    rule: None,
+                    lasting_scope: None,
+                    lasting_scope_display: None,
+                    server: None,
+                    skill: None,
+                    script: None,
+                    script_sha256: None,
+                    grant_folder: None,
+                    read_grant_folder: None,
+                    cwd: None,
+                    path_style: None,
+                    ssh_settings: None,
+                    transfer_from_settings: None,
+                    cautions: Vec::new(),
+                    decided,
+                    expires_at: None,
+                    review_reason: None,
+                    expired,
+                    handoff: false,
+                    seq: Seq::from_i64(seq).unwrap(),
+                }
+            };
+        let make_vault =
+            |run: &RunView, request: Id, index: u32, call: &str, seq: i64| VaultRequestView {
+                request,
+                run: run.id,
+                chat: run.chat,
+                bot: run.bot,
+                acting: run.acting,
+                step: 1,
+                index,
+                call: call.to_owned(),
+                kind: VaultKind::Secret,
+                name: "k".to_owned(),
+                label: "K".to_owned(),
+                purpose: "p".to_owned(),
+                replace: None,
+                template: None,
+                schema: None,
+                defaults: None,
+                granted_entry: None,
+                granted_persistent: false,
+                saved: true,
+                declined: false,
+                expired: false,
+                answered: false,
+                expires_at: None,
+                seq: Seq::from_i64(seq).unwrap(),
+            };
+
+        // Answered Question (seq 2) followed by allowed Approval (seq 3).
+        let mut state = State::default();
+        let run = blank_run(RunStatus::Running);
+        let run_id = run.id;
+        state.runs.insert(run_id, run.clone());
+        let question_id = Id::new();
+        let approval_id = Id::new();
+        state
+            .questions
+            .insert(question_id, make_question(&run, question_id, 0, "c0", 2));
+        state.approvals.push(make_approval(
+            &run,
+            approval_id,
+            1,
+            "c1",
+            Some(true),
+            false,
+            3,
+        ));
+        assert_eq!(
+            classify_resume(&state, &state.runs[&run_id]),
+            Some(ResumeKind::Resumable(ResumableWait::Approval(approval_id)))
+        );
+
+        // Saved VaultRequest (seq 4) after the Approval beats both.
+        let vault_id = Id::new();
+        state
+            .vault_requests
+            .insert(vault_id, make_vault(&run, vault_id, 2, "c2", 4));
+        assert_eq!(
+            classify_resume(&state, &state.runs[&run_id]),
+            Some(ResumeKind::Resumable(ResumableWait::VaultRequest(vault_id)))
+        );
+
+        // Later allowed Approval (seq 5) after a saved VaultRequest wins.
+        let later_approval_id = Id::new();
+        state.approvals.push(make_approval(
+            &run,
+            later_approval_id,
+            3,
+            "c3",
+            Some(true),
+            false,
+            5,
+        ));
+        assert_eq!(
+            classify_resume(&state, &state.runs[&run_id]),
+            Some(ResumeKind::Resumable(ResumableWait::Approval(
+                later_approval_id
+            )))
+        );
+
+        // Expired or denied Approval (seq 2) followed by answered Question (seq 3).
+        for (decided, expired) in [(None, true), (Some(false), false)] {
+            let mut state = State::default();
+            let run = blank_run(RunStatus::Running);
+            let run_id = run.id;
+            state.runs.insert(run_id, run.clone());
+            let approval_id = Id::new();
+            let question_id = Id::new();
+            state.approvals.push(make_approval(
+                &run,
+                approval_id,
+                0,
+                "c0",
+                decided,
+                expired,
+                2,
+            ));
+            state
+                .questions
+                .insert(question_id, make_question(&run, question_id, 1, "c1", 3));
+            assert_eq!(
+                classify_resume(&state, &state.runs[&run_id]),
+                Some(ResumeKind::Resumable(ResumableWait::Question(question_id)))
+            );
+        }
     }
 }

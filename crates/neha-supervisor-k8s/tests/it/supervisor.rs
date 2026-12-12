@@ -1277,12 +1277,12 @@ async fn reconciliation_skips_a_foreign_worker_labeled_pvc_and_keeps_serving() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn intent_preparation_renews_after_a_delayed_patch() {
     let clock = Arc::new(AtomicI64::new(1_000));
     let app = Arc::new(TestApp::with_clock_and_preparation(
         Arc::clone(&clock),
-        Duration::from_millis(20),
+        Duration::from_secs(1),
     ));
     app.call(
         "POST",
@@ -1304,7 +1304,7 @@ async fn intent_preparation_renews_after_a_delayed_patch() {
             .await
     });
     await_reached(&reached).await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    tokio::time::advance(Duration::from_secs(2)).await;
     clock.store(1_001, Ordering::SeqCst);
     release.notify_one();
     assert_eq!(start.await.unwrap().0, StatusCode::NO_CONTENT);

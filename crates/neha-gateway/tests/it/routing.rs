@@ -439,7 +439,10 @@ async fn upstream_100_continue_then_421_is_not_replayed() {
     })
     .await
     .expect("the Gateway answers the original 421");
-    assert!(response.starts_with("HTTP/1.1 421"), "{response}");
+    let final_response = response
+        .strip_prefix("HTTP/1.1 100 Continue\r\n\r\n")
+        .unwrap_or(&response);
+    assert!(final_response.starts_with("HTTP/1.1 421"), "{response}");
     assert_eq!(old_requests.load(Ordering::SeqCst), 1);
     assert_eq!(
         new_requests.load(Ordering::SeqCst),

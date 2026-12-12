@@ -3311,6 +3311,126 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_mixed_question_then_approval_waits_for_an_offline_local_computer() {
+        let computer = neha::id::Id::new();
+        let owner = neha::id::Id::new();
+        let bot_id = neha::id::Id::new();
+        let mut state = crate::state::State::default();
+        state.computers.insert(
+            computer,
+            serde_json::from_value(serde_json::json!({
+                "id": computer, "owner": owner, "kind": "local", "online": false,
+                "workspace": "workspaces/local", "name": "Laptop",
+                "sharing": "exclusive", "space": false,
+            }))
+            .unwrap(),
+        );
+        state.bots.insert(
+            bot_id,
+            serde_json::from_value(serde_json::json!({
+                "id": bot_id, "owner": owner, "name": "Scout",
+                "computer": computer, "chat": neha::id::Id::new(),
+            }))
+            .unwrap(),
+        );
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.bot = bot_id;
+        run.acting = owner;
+        run.computer = Some(computer);
+        run.status = RunStatus::Running;
+        state.runs.insert(run.id, run.clone());
+
+        let question = neha::id::Id::new();
+        state.questions.insert(
+            question,
+            crate::state::QuestionView {
+                question,
+                message: neha::id::Id::new(),
+                run: run.id,
+                chat: run.chat,
+                bot: bot_id,
+                acting: owner,
+                step: 1,
+                index: 0,
+                call: "c0".to_owned(),
+                input: neha::record::QuestionInput {
+                    text: "Continue?".to_owned(),
+                    options: None,
+                    detail: None,
+                },
+                decision: Some(neha::record::QuestionDecision::Answered {
+                    text: "Yes".to_owned(),
+                    option: None,
+                }),
+                answer: None,
+                expired: false,
+                closed: false,
+                expires_at: None,
+                seq: neha::seq::Seq::from_i64(2).unwrap(),
+            },
+        );
+        state.approvals.push(crate::state::ApprovalView {
+            approval: neha::id::Id::new(),
+            run: run.id,
+            bot: bot_id,
+            computer,
+            transfer_from: None,
+            chat: run.chat,
+            thread: None,
+            subagent_title: None,
+            acting: owner,
+            action: neha::id::Id::new(),
+            index: 1,
+            step: 1,
+            call: "c1".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: serde_json::json!({"command": "run-once"}),
+            summary: "run".to_owned(),
+            reason: neha::record::ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: None,
+            path_style: None,
+            ssh_settings: None,
+            transfer_from_settings: None,
+            cautions: Vec::new(),
+            decided: Some(true),
+            expires_at: None,
+            review_reason: None,
+            expired: false,
+            handoff: false,
+            seq: neha::seq::Seq::from_i64(3).unwrap(),
+        });
+
+        let links = crate::computer_link::ComputerLinks::default();
+        let runtime = crate::state::SharedRuntime::default();
+        let runtime = runtime.lock().unwrap();
+        assert!(
+            !resumable_can_start(&state, &links, &runtime, &run),
+            "an approved shell call after an answered Question still waits for its offline Local Computer"
+        );
+
+        let (frames, _rx) = tokio::sync::mpsc::channel(1);
+        let _link = links.connect(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::UNSUPPORTED,
+        );
+        assert!(
+            resumable_can_start(&state, &links, &runtime, &run),
+            "once the Local Computer is online the mixed step may resume"
+        );
+    }
+
     /// Builds a Space holding the named Computers, one Bot on `home`, and the
     /// Grants given, for the resumable-transfer readiness tests.
     fn transfer_gate_state(

@@ -1833,7 +1833,7 @@ async fn a_stdio_row_reports_its_launch_without_starting_it() {
 
 /// A stdio action gets one budget: the tool call and the app read that may
 /// follow it share a deadline, so the read cannot add a second one.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn one_stdio_deadline_covers_the_call_and_the_app_read() {
     // A short budget keeps the test fast; the real constant is 30 seconds.
     let budget = super::super::StdioDeadline::after(std::time::Duration::from_millis(400));

@@ -86,11 +86,16 @@ async fn an_old_docker_api_refuses_startup_with_exit_two() {
 
 #[tokio::test]
 async fn an_unreachable_docker_endpoint_refuses_startup_with_exit_two() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let endpoint = format!("http://127.0.0.1:{port}");
+    // Keep a bound-but-unlistening socket alive so the ephemeral port stays
+    // reserved and refuses connections without a bind-and-drop TOCTOU race.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let address = socket.local_addr().unwrap();
+    let endpoint = format!("http://{address}");
     let output = run_supervisor(&["--token", "secret", "--docker-host", &endpoint]).await;
+    drop(socket);
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("could not be reached"), "{stderr}");

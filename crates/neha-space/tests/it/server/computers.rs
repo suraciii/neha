@@ -1948,14 +1948,47 @@ async fn a_run_drives_a_managed_process_session_and_ends_it_with_the_run() {
     .await;
 
     // The read continues from the Computer cursor the start answered at.
-    let (id, session, stdout_cursor) = match next_host_frame(&mut local.device).await {
-        HostFrame::ProcessRead {
-            id,
-            session,
-            stdout_cursor,
-            ..
-        } => (id, session, stdout_cursor),
-        other => panic!("expected a process read, got {other:?}"),
+    // The calibration sweep ticks meanwhile and can ask about the active
+    // session before the read arrives; answer as a daemon would and keep
+    // waiting for the read.
+    let (id, session, stdout_cursor) = loop {
+        match next_host_frame(&mut local.device).await {
+            HostFrame::ProcessList {
+                id,
+                bot,
+                run: listed_run,
+            } => {
+                assert_eq!(bot, local.bot.to_string());
+                assert_eq!(listed_run, run.to_string());
+                let listed = neha_computer::ProcessListReply {
+                    sessions: vec![neha_computer::local::ProcessInfo {
+                        session: "process-1".to_owned(),
+                        command: "npm run dev".to_owned(),
+                        pty: false,
+                        exited: false,
+                        stdout_cursor: 19,
+                        stderr_cursor: 0,
+                    }],
+                };
+                send_device(
+                    &mut local.device,
+                    DeviceFrame::Result {
+                        id,
+                        status: ActionStatus::Succeeded,
+                        output: ToolOutput::full(serde_json::to_string(&listed).unwrap()),
+                        picture: None,
+                    },
+                )
+                .await;
+            }
+            HostFrame::ProcessRead {
+                id,
+                session,
+                stdout_cursor,
+                ..
+            } => break (id, session, stdout_cursor),
+            other => panic!("expected a process read, got {other:?}"),
+        }
     };
     assert_eq!(session, "process-1");
     assert_eq!(stdout_cursor, 19);
@@ -2022,9 +2055,13 @@ async fn a_run_drives_a_managed_process_session_and_ends_it_with_the_run() {
         .await
         .expect("the Run's end told the Computer");
         match frame {
-            HostFrame::ProcessList { id, bot, run } => {
+            HostFrame::ProcessList {
+                id,
+                bot,
+                run: listed_run,
+            } => {
                 assert_eq!(bot, local.bot.to_string());
-                assert_eq!(run, run.to_string());
+                assert_eq!(listed_run, run.to_string());
                 let listed = json!({
                     "sessions": [{
                         "session": "process-1",

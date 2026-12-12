@@ -538,12 +538,21 @@ describe("calibration", () => {
 
     // An authority change queues a debounced read, and the User signs out
     // before it fires: the reset clears the timer, so no command follows.
-    handlers().onEvent?.(
-      event("neha.group.grant_revoked", { group: "g1", principal: { kind: "bot", id: "b2" } }, "3"),
-    );
-    value.resetSession();
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(calls).toBe(1);
+    vi.useFakeTimers();
+    try {
+      handlers().onEvent?.(
+        event(
+          "neha.group.grant_revoked",
+          { group: "g1", principal: { kind: "bot", id: "b2" } },
+          "3",
+        ),
+      );
+      value.resetSession();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(calls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("zeroes the waiting count when a Bot's access is revoked", async () => {
@@ -680,12 +689,14 @@ describe("calibration", () => {
 
   it("counts the acting User's Question after its two live frames", async () => {
     let answerable = false;
+    let attentionCalls = 0;
     const command = vi.fn(async (name: string) => {
       const base = baseCommands(name);
       if (base !== undefined) return base;
       if (name === "chat_list") return [chat];
       if (name === "group_list") return [];
       if (name === "attention_list") {
+        attentionCalls += 1;
         return { items: answerable ? [chatQuestionItem()] : [] } satisfies AttentionListResult;
       }
       throw new Error(`unexpected command ${name}`);
@@ -693,7 +704,7 @@ describe("calibration", () => {
     const { value, handlers } = runtimeWith(command);
     await value.startFollowing();
     handlers().onSnapshot?.([], "1", false);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(attentionCalls).toBe(1));
     expect(value.waitingBots()).toBe(0);
 
     // The journal writes the Message before the request. The placeholder row
@@ -735,8 +746,7 @@ describe("calibration", () => {
         "3",
       ),
     );
-    await new Promise((resolve) => setTimeout(resolve, 350));
-    expect(value.waitingBots()).toBe(1);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(1));
 
     // A role downgrade makes the Space stop naming it: the next authoritative
     // read takes the identity away.
@@ -748,8 +758,7 @@ describe("calibration", () => {
         "4",
       ),
     );
-    await new Promise((resolve) => setTimeout(resolve, 350));
-    expect(value.waitingBots()).toBe(0);
+    await vi.waitFor(() => expect(value.waitingBots()).toBe(0));
   });
 
   it("keeps another Group's bounded Approval while an unrelated Chat opens", async () => {

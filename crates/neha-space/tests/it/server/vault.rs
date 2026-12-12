@@ -2978,12 +2978,36 @@ async fn a_session_keeps_scrubbing_a_deleted_vault_value() {
     .await;
     gates[0].open();
 
-    let read_id = match next_host_frame(&mut local.device).await {
-        HostFrame::ProcessRead { id, session, .. } => {
-            assert_eq!(session, "process-1");
-            id
+    let read_id = loop {
+        match next_host_frame(&mut local.device).await {
+            HostFrame::ProcessList { id, .. } => {
+                let listed = neha_computer::ProcessListReply {
+                    sessions: vec![neha_computer::local::ProcessInfo {
+                        session: "process-1".to_owned(),
+                        command: "printf '%s' \"$SITE_API_KEY\"".to_owned(),
+                        pty: false,
+                        exited: false,
+                        stdout_cursor: 0,
+                        stderr_cursor: 0,
+                    }],
+                };
+                send_device(
+                    &mut local.device,
+                    DeviceFrame::Result {
+                        id,
+                        status: ActionStatus::Succeeded,
+                        output: ToolOutput::full(serde_json::to_string(&listed).unwrap()),
+                        picture: None,
+                    },
+                )
+                .await;
+            }
+            HostFrame::ProcessRead { id, session, .. } => {
+                assert_eq!(session, "process-1");
+                break id;
+            }
+            other => panic!("expected a process read, got {other:?}"),
         }
-        other => panic!("expected a process read, got {other:?}"),
     };
     let read = json!({
         "session": "process-1",
