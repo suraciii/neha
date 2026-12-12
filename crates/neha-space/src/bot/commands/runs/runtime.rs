@@ -44,6 +44,49 @@ use super::redaction::{
 const DIRECT_SSH_DECISION_CHANGED: &str =
     "the SSH Computer changed before the action ran; ask again";
 
+/// A pause between a process frame's last awaited preparation and its send.
+///
+/// A test uses it to revoke a Grant, stop the Run, or start a drain while the
+/// frame is ready to leave but not yet sent.
+#[cfg(feature = "test-support")]
+type DispatchPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(feature = "test-support")]
+static PROCESS_DISPATCH_PAUSES: Mutex<Option<HashMap<Id, DispatchPause>>> = Mutex::new(None);
+
+/// Installs a pause before the next process frame leaves; returns (reached, release).
+#[cfg(feature = "test-support")]
+pub(crate) fn pause_process_dispatch_for_test(run: Id) -> DispatchPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    PROCESS_DISPATCH_PAUSES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(run, pause.clone());
+    pause
+}
+
+/// Waits before one process frame leaves, when a test installed a pause.
+#[cfg(feature = "test-support")]
+async fn pause_process_dispatch(run: Id) {
+    let pause = PROCESS_DISPATCH_PAUSES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&run));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// No pause outside a test build.
+#[cfg(not(feature = "test-support"))]
+async fn pause_process_dispatch(_run: Id) {}
+
 /// Wraps a run's runtime so the run token never reaches the Model or the
 /// record, even when a shell command prints its environment.
 ///
@@ -237,9 +280,6 @@ impl RedactingRuntime<'_> {
         if let Err(error) = runtime.bind().await {
             return ActionResult::failed(error);
         }
-        if let Some(reason) = self.process_refusal(target) {
-            return ActionResult::failed(reason);
-        }
         // A Computer whose channel predates the process frames would drop the
         // whole channel on an unknown frame, so the call is refused here.
         if let Some(version) = runtime_channel_version(&runtime)
@@ -303,6 +343,14 @@ impl RedactingRuntime<'_> {
         // still end it by (bot, run) when the Computer was named this early.
         if starting {
             self.process_sessions().opening(target, self.run);
+        }
+        // The last word before the frame: the Vault selection, the audit, and
+        // the startup rules are all awaited work, and a stop, a revocation, a
+        // drain, or the Run's end can land during any of them. The check runs
+        // after that work, next to the dispatch, so none of them executes.
+        pause_process_dispatch(self.run).await;
+        if let Some(reason) = self.process_refusal(target) {
+            return ActionResult::failed(reason);
         }
         let result = runtime
             .process(self.bot, self.run, call.clone(), cursors)
@@ -438,10 +486,10 @@ impl RedactingRuntime<'_> {
                     "this session's startup rules are missing, so its answer was withheld",
                 );
             };
-            sessions.opened(computer, self.run, &reply.session, launch);
+            sessions.opened(computer, self.bot, self.run, &reply.session, launch);
         }
         if reply.exited {
-            sessions.ended(computer, &reply.session);
+            sessions.ended(computer, self.run, &reply.session);
         }
         // A read names the cursors the Model was last answered at; a start
         // reads from the beginning and a stop carries none.

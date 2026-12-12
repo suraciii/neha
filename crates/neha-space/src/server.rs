@@ -2185,6 +2185,37 @@ pub mod test_support {
         crate::computer_link::pause_after_bind_for_test(computer)
     }
 
+    /// Installs a pause after a process frame's last awaited preparation and
+    /// before its final check; returns (reached, release).
+    pub fn pause_process_dispatch_for_test(run: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        crate::bot::commands::runs::pause_process_dispatch_for_test(run)
+    }
+
+    /// Registers one managed session without a Computer behind it.
+    ///
+    /// A calibration test uses it to show a count the Computer does not really
+    /// run; production registers sessions only from a Computer's answer.
+    pub fn register_managed_session(
+        running: &Running,
+        computer: neha::id::Id,
+        bot: neha::id::Id,
+        run: neha::id::Id,
+        session: &str,
+    ) {
+        running.server.process_sessions().opened(
+            computer,
+            bot,
+            run,
+            session,
+            std::sync::Arc::new(crate::bot::process_sessions::LaunchSecrets::default()),
+        );
+    }
+
+    /// Returns how many managed sessions count as active work on one Computer.
+    pub fn active_managed_sessions(running: &Running, computer: neha::id::Id) -> usize {
+        running.server.process_sessions().active(computer)
+    }
+
     /// Installs a pause after the sink buffers an Action but before its flush.
     pub fn pause_writer_after_feed_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
         crate::computer_link::pause_writer_after_feed_for_test(computer)

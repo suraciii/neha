@@ -37,6 +37,8 @@ pub(crate) use self::redaction::reasoning_row;
 pub(crate) use self::redaction::redacted_result;
 #[cfg(test)]
 pub(crate) use self::redaction::{content_carries_vault, scrubbed_app_card, serialized_redacted};
+#[cfg(feature = "test-support")]
+pub(crate) use self::runtime::pause_process_dispatch_for_test;
 #[cfg(test)]
 pub(crate) use self::runtime::{RedactingRuntime, VaultReasoningRedactor};
 #[cfg(test)]

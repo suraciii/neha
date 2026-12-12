@@ -2215,6 +2215,89 @@ async fn a_grant_revoked_while_a_process_start_binds_its_computer_stops_the_fram
     socket.close(None).await.unwrap();
 }
 
+/// The final check runs after the Vault selection, the audit, and the startup
+/// rules: a revocation that lands during those waits still stops the frame.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_revoked_after_the_last_preparation_stops_the_frame() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, recorded, script) = gated_provider_with_script(vec![
+        tool(
+            "process_start",
+            json!({"command": "npm run dev", "wait_ms": 0}),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (home, home_machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(61)).await;
+    let mut home_device = connect_computer(&running, &home_machine, home).await;
+    wait_online(&mut socket, home).await;
+    let (granted, granted_machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(62)).await;
+    let mut granted_device = connect_computer(&running, &granted_machine, granted).await;
+    wait_online(&mut socket, granted).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(home))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: granted,
+            bot,
+        },
+    )
+    .await;
+    script.lock().unwrap()[0] = tool(
+        "process_start",
+        json!({"computer": granted.to_string(), "command": "npm run dev", "wait_ms": 0}),
+    );
+    let run = run_of(&submit(&mut socket, chat, "start the dev server", None).await);
+    let approval = approval_for_run(&mut socket, run).await;
+    // The call is approved; the pause lands after the loop's last awaited
+    // preparation and before the frame.
+    let (reached, release) = neha_space::test_support::server::pause_process_dispatch_for_test(run);
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    reached.notified().await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerGrantRemove {
+            computer: granted,
+            bot,
+        },
+    )
+    .await;
+    release.notify_one();
+    let shown = wait_run(&mut socket, run).await;
+
+    let requests = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
+    assert!(
+        requests.contains("no grant for that Computer"),
+        "the Model reads why the call did not run: {requests}"
+    );
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        next_host_frame(&mut granted_device),
+    )
+    .await;
+    if let Ok(frame) = refused {
+        assert!(
+            !matches!(frame, HostFrame::ProcessStart { .. }),
+            "the revoked Computer receives no process start: {frame:?}"
+        );
+    }
+
+    home_device.close(None).await.unwrap();
+    granted_device.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+}
+
 /// A start whose answer fails, times out, or is cancelled leaves a session
 /// the Space has no id for. The Run is registered on the target before the
 /// frame leaves, so the Run's end still tells that Computer to end every
@@ -2270,5 +2353,84 @@ async fn a_failed_start_still_ends_its_run_sessions_on_the_computer() {
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// A session whose exit notice never arrived must not keep counting as work:
+/// the sweep asks the Computer what it really runs and corrects the count.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_calibrates_a_session_the_computer_no_longer_runs() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(71)).await;
+    let mut device = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let bot = Id::new();
+    let run = Id::new();
+    // A record the Computer never started: its exit notice would have been the
+    // only way this Space could learn the session is not running.
+    neha_space::test_support::server::register_managed_session(
+        &running,
+        computer,
+        bot,
+        run,
+        "phantom-session",
+    );
+    assert_eq!(
+        neha_space::test_support::server::active_managed_sessions(&running, computer),
+        1
+    );
+    // The periodic sweep asks this Computer what it runs.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            next_host_frame(&mut device),
+        )
+        .await;
+        let Ok(frame) = frame else {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the sweep asks the Computer about its sessions"
+            );
+            continue;
+        };
+        if let HostFrame::ProcessList {
+            id,
+            bot: listed_bot,
+            run: listed_run,
+            ..
+        } = frame
+        {
+            assert_eq!(listed_bot, bot.to_string());
+            assert_eq!(listed_run, run.to_string());
+            let listed = neha_computer::ProcessListReply {
+                sessions: Vec::new(),
+            };
+            send_device(
+                &mut device,
+                DeviceFrame::Result {
+                    id,
+                    status: ActionStatus::Succeeded,
+                    output: ToolOutput::full(serde_json::to_string(&listed).unwrap()),
+                    picture: None,
+                },
+            )
+            .await;
+            break;
+        }
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while neha_space::test_support::server::active_managed_sessions(&running, computer) > 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the calibration corrected the count"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    device.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }
