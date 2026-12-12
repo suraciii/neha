@@ -2451,6 +2451,28 @@ async fn expect_process_reply(socket: &mut SpaceSocket, id: u64) -> neha_compute
     }
 }
 
+/// Reads one session list answer.
+async fn expect_process_list(socket: &mut SpaceSocket, id: u64) -> neha_computer::ProcessListReply {
+    loop {
+        match next_space_answer(socket).await {
+            DeviceFrame::Result {
+                id: answered,
+                status,
+                output,
+                ..
+            } => {
+                assert_eq!(answered, id, "the answer names the request that asked");
+                assert_eq!(status, ActionStatus::Succeeded, "{}", output.text);
+                return serde_json::from_str(&output.text).expect("a session list is JSON");
+            }
+            // A natural exit is an unsolicited notice, not this request's
+            // answer: read past it.
+            DeviceFrame::ProcessEnded { .. } => continue,
+            other => panic!("expected a session list, got {other:?}"),
+        }
+    }
+}
+
 /// Reads one session until it ends, returning everything it printed.
 async fn read_until_exit(
     socket: &mut SpaceSocket,
@@ -2854,7 +2876,31 @@ async fn process_stop_run_ends_every_session_of_a_run() {
                 },
             )
             .await;
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            // The notice, not the channel close, must end the session: keep
+            // the channel open and list the Run's sessions. A cancelled Run
+            // has no record left.
+            send_space_frame(
+                &mut socket,
+                HostFrame::ProcessList {
+                    id: 2,
+                    bot: bot.clone(),
+                    run: "run-1".to_owned(),
+                },
+            )
+            .await;
+            let listed = expect_process_list(&mut socket, 2).await;
+            assert!(
+                listed.sessions.is_empty(),
+                "the stop-run notice removed the session record: {listed:?}"
+            );
+            // The descendant would create the marker 0.6 s after it started;
+            // the channel is still open, so only the stop-run notice can have
+            // ended its tree.
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            assert!(
+                !alive.exists(),
+                "the stop-run notice ended the whole tree while the channel stayed open"
+            );
             let _ = socket.close(None).await;
         }
     });
