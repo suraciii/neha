@@ -3185,3 +3185,102 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// The delivery Runs the record holds, in queue order.
+async fn delivery_runs(running: &Running) -> Vec<Id> {
+    live_record(running)
+        .await
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::RunQueued && event.data["origin"] == json!("subagent_delivery")
+        })
+        .filter_map(|event| serde_json::from_value(event.data["run"].clone()).ok())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_message_resets_a_board_tasks_delivery_budget() {
+    let (_dir, running, _invite) =
+        running_with_config("[limits]\nmax_subagent_deliveries = 1\n").await;
+    let (mut socket, _owner) = admin(&running, "").await;
+    // The Task's parent spawns the first child and ends; the one delivery
+    // spawns the second child; a second delivery reads that child's result.
+    // Every later turn is a silent success.
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "First", "prompt": "Find first"}),
+        ),
+        text("the parent finished its turn"),
+        text("the first child finished"),
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Second", "prompt": "Find second"}),
+        ),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    // The parent's first reply is held, so the Task is still bound to the
+    // parent when the claim is read.
+    let (task, root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    gates[0].open();
+
+    // The first delivery spent the only wake-up and holds its next request.
+    wait_for_requests(&recorded, 4).await;
+    wait_status(&mut socket, run, "succeeded").await;
+    let first_delivery = delivery_runs(&running).await[0];
+    let claimed = task_show(&mut socket, task).await;
+    assert_eq!(claimed["state"], "claimed");
+    assert_eq!(claimed["active_run"], json!(first_delivery));
+
+    // A User Message in the Task's Thread starts the count over, before the
+    // second child exists.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "any progress?".to_owned(),
+            file: None,
+            reply_to: Some(root),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    gates[1].open();
+    let children = wait_for_subagents(&running, group, 2).await;
+    wait_status(&mut socket, children[1], "succeeded").await;
+
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    assert_eq!(
+        delivery_runs(&running).await.len(),
+        2,
+        "the Task delivered once before and once after the User Message"
+    );
+    assert!(
+        running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(children[1])
+            .await
+            .unwrap()
+            .is_some_and(|child| child.delivered),
+        "the second child's result reached the Task"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

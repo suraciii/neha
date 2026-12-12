@@ -2,6 +2,8 @@
 
 use super::*;
 
+use neha::surface::{CommandCall, GroupCreate};
+
 /// Waits for the first child Run in the projection and returns it.
 async fn wait_for_child(running: &Running, chat: Id) -> Id {
     for _ in 0..500 {
@@ -876,4 +878,186 @@ async fn a_waiting_continuation_reads_a_cold_prior_turn_from_the_record() {
         running.shutdown().await;
         drop(directory);
     }
+}
+
+/// Waits for every Subagent Run of one Conversation and returns them in start
+/// order.
+async fn wait_for_children(running: &Running, chat: Id, count: usize) -> Vec<Id> {
+    for _ in 0..500 {
+        {
+            let state = running.test_fields().state.read().unwrap();
+            let mut runs = state
+                .runs
+                .values()
+                .filter(|run| run.chat == chat && run.subagent.is_some())
+                .collect::<Vec<_>>();
+            runs.sort_by_key(|run| run.seq);
+            if runs.len() >= count {
+                return runs.into_iter().map(|run| run.id).collect();
+            }
+        }
+        let mut replayed = neha_space::State::default();
+        running
+            .test_fields()
+            .store
+            .replay(&mut replayed)
+            .await
+            .unwrap();
+        let mut runs = replayed
+            .runs
+            .values()
+            .filter(|run| run.chat == chat && run.subagent.is_some())
+            .collect::<Vec<_>>();
+        runs.sort_by_key(|run| run.seq);
+        if runs.len() >= count {
+            return runs.into_iter().map(|run| run.id).collect();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("fewer than {count} Subagent Runs appeared");
+}
+
+/// Waits until every Subagent lane retired. A lane asks the queue about its
+/// finished child before it retires, so nothing is left to wake the parent.
+async fn wait_for_lanes_to_retire(running: &Running) {
+    for _ in 0..500 {
+        if running.subagent_lanes_for_test() == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("a Subagent lane never retired");
+}
+
+/// Wakes the Bot's main pump and waits until it reconciled the finished
+/// Subagents once more, so a test can assert that none woke a delivery.
+async fn reconcile_after_wake(running: &Running, bot: Id) {
+    let (started, _) = running.reconcile_passes_for_test();
+    neha_space::test_support::server::wake_for_test(running, bot);
+    for _ in 0..500 {
+        let (passes, finished) = running.reconcile_passes_for_test();
+        if passes > started && finished >= passes {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the main pump never reconciled deliveries");
+}
+
+/// How many delivery Runs the record holds.
+async fn delivery_runs(running: &Running) -> Vec<Id> {
+    live_record(running)
+        .await
+        .iter()
+        .filter(|event| {
+            event.kind == neha::record::EventKind::RunQueued
+                && event.data["origin"] == json!("subagent_delivery")
+        })
+        .filter_map(|event| serde_json::from_value(event.data["run"].clone()).ok())
+        .collect()
+}
+
+/// Whether a Subagent's result was read.
+async fn delivered(running: &Running, child: Id) -> bool {
+    running
+        .test_fields()
+        .store
+        .reader()
+        .run_by_id(child)
+        .await
+        .unwrap()
+        .is_some_and(|run| run.delivered)
+}
+
+/// Two children of one Conversation: the parent spawns the first, the one
+/// delivery Run spawns the second. With one automatic wake-up allowed, the
+/// first result is delivered and the second is not.
+async fn one_wake_up_per_user_message(group: bool) {
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_subagent_deliveries = 1\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "First", "prompt": "Find first"}),
+        ),
+        text("spawned the first"),
+        text("the first found 1"),
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Second", "prompt": "Find second"}),
+        ),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let conversation = if group {
+        let created = command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(GroupCreate {
+                name: "Research".to_owned(),
+                users: Vec::new(),
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await;
+        id_of(&created["group"])
+    } else {
+        chat
+    };
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: conversation,
+            text: "Research in the background.".to_owned(),
+            file: None,
+            reply_to: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: if group { vec![bot] } else { Vec::new() },
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let parent = run_of(&sent);
+    let children = wait_for_children(&running, conversation, 2).await;
+    wait_status(&mut socket, children[1], "succeeded").await;
+    wait_status(&mut socket, parent, "succeeded").await;
+    wait_for_lanes_to_retire(&running).await;
+    reconcile_after_wake(&running, bot).await;
+
+    assert!(
+        delivered(&running, children[0]).await,
+        "the first wake-up delivers the first child"
+    );
+    assert!(
+        !delivered(&running, children[1]).await,
+        "the second child waits for a User Message: the one wake-up is spent"
+    );
+    assert_eq!(
+        delivery_runs(&running).await.len(),
+        1,
+        "a Thread delivers automatically once between two User Messages"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_delivers_automatically_up_to_the_budget_between_user_messages() {
+    one_wake_up_per_user_message(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_thread_delivers_automatically_up_to_the_budget_between_user_messages() {
+    one_wake_up_per_user_message(true).await;
 }
