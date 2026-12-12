@@ -1,5 +1,11 @@
 import { createEffect, createSignal, Show } from "solid-js";
-import { type Account, api, type DeploymentConfig, type RegistrationMode } from "@/shared/api";
+import {
+  type Account,
+  api,
+  type DeploymentConfig,
+  isLocalDeployment,
+  type RegistrationMode,
+} from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import CheckRow from "@/shared/ui/CheckRow";
 import DetailRow from "@/shared/ui/DetailRow";
@@ -13,6 +19,7 @@ export default function GeneralSection(props: {
   account?: Account;
   isOperator?: boolean;
   deployment?: DeploymentConfig | null;
+  multiMember?: boolean;
   welcomeBot: boolean;
   standingWorkPaused: boolean;
   allowPersonalProviders?: boolean;
@@ -33,8 +40,11 @@ export default function GeneralSection(props: {
   const [admissionLoaded, setAdmissionLoaded] = createSignal(false);
   const [admissionBusy, setAdmissionBusy] = createSignal(false);
   const [admissionError, setAdmissionError] = createSignal<string | null>(null);
+  const localDeployment = () => isLocalDeployment(props.deployment);
+  const showMultiMemberPolicies = () => !localDeployment() || props.multiMember === true;
   const canManageAdmission = () =>
     props.deployment?.address_mode === "single_origin" &&
+    !localDeployment() &&
     (props.isOperator ?? props.account?.role === "owner");
 
   createEffect(
@@ -94,27 +104,29 @@ export default function GeneralSection(props: {
         </Show>
 
         <div class="rows">
-          <CheckRow
-            label={t("settings.people.firstBot")}
-            note={t("settings.people.firstBot.hint")}
-            name="welcome_bot"
-            checked={welcomeOn()}
-            status={
-              props.loaded
-                ? welcomeOn()
-                  ? t("settings.general.state.on")
-                  : t("settings.general.state.off")
-                : props.status === "error"
-                  ? ""
-                  : t("common.loading")
-            }
-            disabled={props.busy}
-            onChange={
-              props.loaded && props.status === "ready" && props.canManage
-                ? chooseWelcomeBot
-                : undefined
-            }
-          />
+          <Show when={showMultiMemberPolicies()}>
+            <CheckRow
+              label={t("settings.people.firstBot")}
+              note={t("settings.people.firstBot.hint")}
+              name="welcome_bot"
+              checked={welcomeOn()}
+              status={
+                props.loaded
+                  ? welcomeOn()
+                    ? t("settings.general.state.on")
+                    : t("settings.general.state.off")
+                  : props.status === "error"
+                    ? ""
+                    : t("common.loading")
+              }
+              disabled={props.busy}
+              onChange={
+                props.loaded && props.status === "ready" && props.canManage
+                  ? chooseWelcomeBot
+                  : undefined
+              }
+            />
+          </Show>
           <CheckRow
             // The record stores a pause flag, but the row reads the positive
             // choice: on means Automations run, off means an Admin paused them.
@@ -138,30 +150,32 @@ export default function GeneralSection(props: {
                 : undefined
             }
           />
-          <CheckRow
-            label={t("settings.people.allowPersonalProviders")}
-            note={t("settings.people.allowPersonalProviders.hint")}
-            name="allow_personal_providers"
-            checked={personalAllowed()}
-            status={
-              props.loaded
-                ? personalAllowed()
-                  ? t("settings.general.state.on")
-                  : t("settings.general.state.off")
-                : props.status === "error"
-                  ? ""
-                  : t("common.loading")
-            }
-            disabled={props.busy}
-            onChange={
-              props.loaded &&
-              props.status === "ready" &&
-              props.canManage &&
-              props.onAllowPersonalProviders
-                ? (value) => void props.onAllowPersonalProviders?.(value)
-                : undefined
-            }
-          />
+          <Show when={showMultiMemberPolicies()}>
+            <CheckRow
+              label={t("settings.people.allowPersonalProviders")}
+              note={t("settings.people.allowPersonalProviders.hint")}
+              name="allow_personal_providers"
+              checked={personalAllowed()}
+              status={
+                props.loaded
+                  ? personalAllowed()
+                    ? t("settings.general.state.on")
+                    : t("settings.general.state.off")
+                  : props.status === "error"
+                    ? ""
+                    : t("common.loading")
+              }
+              disabled={props.busy}
+              onChange={
+                props.loaded &&
+                props.status === "ready" &&
+                props.canManage &&
+                props.onAllowPersonalProviders
+                  ? (value) => void props.onAllowPersonalProviders?.(value)
+                  : undefined
+              }
+            />
+          </Show>
           <Show when={canManageAdmission() && admissionLoaded()}>
             <DetailRow
               label={t("host.admin.admission.title")}

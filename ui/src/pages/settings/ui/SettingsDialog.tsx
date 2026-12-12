@@ -36,7 +36,7 @@ import type {
   UsageSummaryResult,
   User,
 } from "@/shared/api";
-import { computerComputeSupported } from "@/shared/api";
+import { computerComputeSupported, isLocalDeployment, isLocalLoopbackOnly } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import type { UsageKind } from "@/shared/lib/usage";
@@ -399,9 +399,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // A Local Deployment runs no Control Plane billing, so the priced Hosted
   // Compute surfaces stay hidden there. Newer Hosts name the mode; an older
   // answer leaves the surfaces in their default state.
-  const localDeployment = () => {
-    return props.state.deployment?.deployment_mode === "local";
-  };
+  const localDeployment = () => isLocalDeployment(props.state.deployment);
+  const localLoopbackOnly = () => isLocalLoopbackOnly(props.state.deployment);
   // The SSH form warns only when the Space's effective egress policy refuses
   // private endpoints; a Local Space, or a Hosted one with the override on,
   // keeps the neutral wording.
@@ -449,12 +448,15 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         )
       : props.state.account.role === "owner";
 
+  const showMembers = () => !(localLoopbackOnly() && !multiMember());
+
   const reads = (section: SettingsSection) => {
     // Legacy Personal Models and Invitations anchors resolve to Models and
     // Members respectively so bookmarks and phone history never strand a User.
     if (section === "personal-models") return true;
-    if (section === "invitations") return true;
+    if (section === "invitations") return showMembers();
     if (!SETTINGS_GROUPS.some(({ sections }) => sections.includes(section))) return false;
+    if (section === "members") return showMembers();
     if (section === "space-computers") return administers() && hasSpaceComputers();
     if (section === "space-usage") return administers() && multiMember();
     return true;
@@ -475,7 +477,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // rather than leaving the pane empty.
   const shown = (): SettingsSection => {
     const chosen = props.section;
-    if (chosen === "invitations") return "members";
+    if (chosen === "invitations") return showMembers() ? "members" : "preferences";
     return chosen !== null && reads(chosen) ? chosen : "preferences";
   };
   // A role change can replace the visible pane without going through a row's
@@ -818,6 +820,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   account={props.state.account}
                   isOperator={isOperator()}
                   deployment={props.state.deployment}
+                  multiMember={multiMember()}
                   welcomeBot={props.state.welcomeBot}
                   standingWorkPaused={standingPaused()}
                   allowPersonalProviders={allowPersonal()}
@@ -893,6 +896,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   shown={shown() === "members"}
                   account={props.state.account}
                   members={props.state.members}
+                  isLocalDeployment={localDeployment()}
                   status={props.state.usersStatus}
                   canManage={administers() && props.state.deployment !== null}
                   busy={props.state.busy}

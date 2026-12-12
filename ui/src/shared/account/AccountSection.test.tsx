@@ -762,3 +762,43 @@ describe("AccountSection host-root surface", () => {
     expect(view.queryByText(/Remote access is off/)).toBeNull();
   });
 });
+
+describe("AccountSection Local loopback mode", () => {
+  it("hides public-auth controls in a loopback-only Local Space and restores them with Remote Access", async () => {
+    const passkeys = vi.spyOn(api, "passkeys").mockResolvedValue([]);
+    const identities = vi.spyOn(api, "identities").mockResolvedValue({ identities: [] });
+    hostMe.mockResolvedValue({ ...identity, has_password: true });
+
+    const loopback = renderSection(
+      {
+        deployment_mode: "local",
+        address_mode: "single_origin",
+        connect_enabled: false,
+      },
+      { operator: true },
+    );
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+    expect(passkeys).not.toHaveBeenCalled();
+    expect(identities).not.toHaveBeenCalled();
+    expect(loopback.queryByText("Operator")).toBeNull();
+    expect(loopback.queryByRole("button", { name: "Add a passkey" })).toBeNull();
+    expect(loopback.queryByRole("heading", { name: "Authenticator" })).toBeNull();
+    expect(loopback.queryByRole("heading", { name: "Change password" })).toBeNull();
+    expect(loopback.getByText("Sessions")).toBeTruthy();
+    expect(loopback.getByText(/Remote access is off/)).toBeTruthy();
+    cleanup();
+
+    const remote = renderSection(
+      {
+        deployment_mode: "local",
+        address_mode: "single_origin",
+        connect_enabled: true,
+      },
+      { operator: true },
+    );
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    expect(remote.queryByText("Operator")).toBeNull();
+    expect(remote.getByRole("button", { name: "Add a passkey" })).toBeTruthy();
+    expect(remote.getByRole("heading", { name: "Change password" })).toBeTruthy();
+  });
+});

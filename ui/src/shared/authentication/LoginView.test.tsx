@@ -149,6 +149,20 @@ describe("LoginView admission and Email OTP", () => {
     await waitFor(() => expect(onAuthed).toHaveBeenCalledOnce());
   });
 
+  it("never offers open registration on a Local Deployment", () => {
+    const localConfig: DeploymentConfig = {
+      ...baseConfig,
+      ux_mode: "single",
+      address_mode: "single_origin",
+      deployment_mode: "local",
+      require_email: false,
+      registration_mode: "open",
+    };
+
+    const view = render(() => <LoginView config={localConfig} onAuthed={() => {}} />);
+    expect(view.queryByRole("button", { name: "Create an account" })).toBeNull();
+  });
+
   it("explains duplicate email or username during open registration and avoids Username fallback when config is null", async () => {
     const nullView = render(() => <LoginView config={null} onAuthed={() => {}} />);
     expect(nullView.getByLabelText("Email or username")).toBeTruthy();

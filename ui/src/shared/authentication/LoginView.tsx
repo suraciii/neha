@@ -1,5 +1,11 @@
 import { createMemo, createSignal, Show } from "solid-js";
-import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared/api";
+import {
+  ApiError,
+  api,
+  type DeploymentConfig,
+  type HostAccount,
+  isLocalDeployment,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { getPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
@@ -40,7 +46,10 @@ export default function LoginView(props: LoginViewProps) {
   // emailed code.
   const passwordLogin = () => props.config?.password_login !== false;
   const openRegistration = () =>
-    passwordLogin() && props.config?.registration_mode === "open" && !props.invitationToken;
+    passwordLogin() &&
+    !isLocalDeployment(props.config) &&
+    props.config?.registration_mode === "open" &&
+    !props.invitationToken;
   const emailOtpEnabled = () => props.config?.email_otp_enabled === true && !props.invitationToken;
   // An email code leads whenever there is no password form to lead with (a
   // Deployment with password sign-in off), and open registration leads with it

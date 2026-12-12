@@ -1130,13 +1130,15 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | Personal | [Vault](#vault) | The signed-in User's Vault entries, with **Add credential**, search, filters, and row actions | The signed-in User |
 | Personal | [Personal Computers](#personal-computers) | The Computers the User added or created, and the Default Computer on a worker-backed Space | Each Computer's owner |
 | Personal | [Account](#account) | Identity and Account security, inline in SingleOrigin and linked to the root Account view in Subdomain | The signed-in User |
-| Space | [General](#general) | First Bot, Automation pause, Personal Providers policy, and SingleOrigin registration mode | The Space Owner or an Admin; registration mode is Operator-only |
+| Space | [General](#general) | First Bot, Automation pause, Personal Providers policy, and hosted SingleOrigin registration mode | The Space Owner or an Admin; registration mode is Operator-only |
 | Space | [Models](#models) | Deployment hosted Models, Space Providers, the signed-in User's Personal Providers, pricing overrides, default Model, and Catalog | An Admin; a User changes their own Personal Providers |
 | Space | [Usage & Limits](#space-usage-and-limits) | Space spend split by Models and Computers, Deployment credit balance, monthly Member quotas, and Space Computers detail | Space Owner (all); Admin (Members) |
 | Space | [Space Computers](#space-computers) | Hosted Computer quotas, Space Hosted Computers, and the effective Hosted Compute rate (shown when Hosted Computers are enabled or present) | The Space Owner or an Admin changes the quotas; the rate is read-only |
 | Space | [Members](#members) | Users, roles, removal, Operator Authenticator reset, and Space invitations (for Owner and Admins) | The Space Owner; an Admin removes only a Member and manages invitations |
 
-Every User reads Preferences, Usage, Notifications, Channels, Vault, Account, General, Models, and Members. Only the Space Owner and Admins read Usage & Limits, Space Computers, and the Invitations block inside Members. Space Computers appears in the navigation only when the Space runs managed Hosted Computers or already holds an Admin Hosted Computer.
+Every User reads Preferences, Usage, Notifications, Channels, Vault, Account, General, Models, and Members. A loopback-only single-Member Local Space hides Members. Only the Space Owner and Admins read Usage & Limits, Space Computers, and the Invitations block inside Members.
+
+Space Computers appears in the navigation only when the Space runs managed Hosted Computers or already holds an Admin Hosted Computer.
 
 Single-Member Spaces hide multi-Member quota controls. The Models scope switch appears only when Personal Providers can exist or the Space already holds one.
 
@@ -1329,7 +1331,7 @@ An MCP row shows the server's name, who connected it, whether the server serves 
 
 The Account section shows the signed-in Account's display name and current role. Every Deployment uses the same Account security component for passkeys, Authenticator, Sessions, password changes, and device-code approval.
 
-In a SingleOrigin Deployment, that component appears inline in Settings → Account. In a Subdomain Deployment, it appears on the root `/account` view, and Settings → Account shows the Account and a link to that view.
+In a SingleOrigin Deployment, that component appears inline in Settings → Account. A loopback-only Local Space hides Passkeys, Authenticator, external sign-in, and password change until Remote Access is enabled, and a Local Deployment omits the Operator badge. In a Subdomain Deployment, it appears on the root `/account` view, and Settings → Account shows the Account and a link to that view.
 
 A Space subdomain renders no passkey, Authenticator, Session, password, or device-approval form. The link opens the authentication origin reported by `/api/host/config`, and an unavailable root offers no navigation.
 
@@ -1424,7 +1426,9 @@ While the combined remaining balance is low or spent, the Chat header area displ
 
 The General section holds Space-wide policies and emergency controls. Every User reads it; only the Space Owner or an Admin changes it.
 
-The Space Owner or an Admin sets First Bot, toggles Personal Providers for Members, and pauses or resumes all Automations there. In a SingleOrigin Deployment, an Operator also sets the registration mode (`invite_only` or `open`) there. [Space settings](../space/product.md#settings) covers the Space policies.
+The Space Owner or an Admin sets First Bot, toggles Personal Providers for Members, and pauses or resumes all Automations there. A single-Member Local Space hides First Bot and Personal Providers.
+
+In a hosted SingleOrigin Deployment, an Operator also sets the registration mode (`invite_only` or `open`) there; a Local Deployment never shows it. [Space settings](../space/product.md#settings) covers the Space policies.
 
 ### Space Usage and Limits
 
@@ -1548,7 +1552,7 @@ Closing the picker returns focus to the Default Model control. Escape closes the
 
 ### Members
 
-The Members section lists the Space's Users and each User's role for every signed-in User. [Identity](../identity/product.md#roles) covers the roles.
+The Members section lists the Space's Users and each User's role for every signed-in User. A loopback-only single-Member Local Space hides the Members section, and a Local Deployment omits the Operator badge. [Identity](../identity/product.md#roles) covers the roles.
 
 On every Space, the Space Owner changes a User's role there and transfers the Space at the foot of the section. A User who is neither the Space Owner nor an Admin reads the list and changes nothing.
 
@@ -1560,7 +1564,7 @@ The Invitations block lives inside [Members](#members) in every Space for the Sp
 
 The Space invitation link and its QR code appear only in the answer that creates them; a client hides that one-time panel as soon as that Space invitation leaves the pending list. Another Admin's create or revoke reaches an open Members section as a secret-free event, so no client keeps copying a link the Space no longer offers.
 
-A User who is neither the Space Owner nor an Admin sees no Invitations block. Your Spaces holds no Space invitation controls. Legacy routes naming `invitations` open Members.
+A User who is neither the Space Owner nor an Admin sees no Invitations block. Your Spaces holds no Space invitation controls. Legacy routes naming `invitations` open Members when shown, or fall back to Preferences.
 
 ## Personal Computers
 
