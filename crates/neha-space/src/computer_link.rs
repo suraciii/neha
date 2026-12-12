@@ -581,6 +581,13 @@ impl ComputerLink {
 
     /// Forgets a request whose caller stopped waiting and tells the Computer
     /// to stop it if the channel is still open.
+    ///
+    /// The notice must arrive. The caller has stopped waiting, so the
+    /// Computer's answer would be dropped, and a request that keeps running
+    /// after that is work nobody is waiting for: an action of a stopped Run,
+    /// or a session whose id the Space never learns. A queue that cannot take
+    /// the notice closes the channel, and the Computer ends everything it
+    /// runs for it when its channel ends.
     pub fn cancel(&self, id: u64) {
         let removed = self
             .pending
@@ -589,7 +596,7 @@ impl ComputerLink {
             .remove(&id)
             .is_some();
         if removed {
-            let _ = self.notify(HostFrame::Cancel { id });
+            self.notify_reliably(HostFrame::Cancel { id });
         }
     }
 
@@ -1626,6 +1633,33 @@ mod tests {
             link.is_closed(),
             "the channel closes so the Computer ends the sessions it started"
         );
+    }
+
+    /// A Cancel is not dropped when the queue is full: the caller of that
+    /// request has stopped waiting, so the channel closes and the Computer
+    /// ends the request with everything else it runs for this channel.
+    #[tokio::test]
+    async fn a_cancel_a_full_queue_cannot_take_closes_the_channel() {
+        let (_links, _computer, link, _outgoing) = connected();
+        let waiting = tokio::spawn({
+            let link = Arc::clone(&link);
+            async move {
+                link.read(4, Id::new(), "/etc/hostname", None, &Default::default())
+                    .await
+            }
+        });
+        tokio::task::yield_now().await;
+        // The request's frame holds one place and nobody drains the queue, so
+        // it is full once the pings fill the rest.
+        for _ in 0..FRAME_QUEUE - 1 {
+            assert!(link.notify(super::HostFrame::Ping), "the queue has room");
+        }
+        link.cancel(4);
+        assert!(
+            link.is_closed(),
+            "a Cancel the queue cannot take is not reported as sent"
+        );
+        assert!(matches!(waiting.await.unwrap(), Answer::Gone(_)));
     }
 
     #[tokio::test]
