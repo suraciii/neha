@@ -2042,6 +2042,16 @@ pub mod test_support {
             crate::bot::run::child_iterations_for_test()
         }
 
+        /// Resets the delivery reconciliation counter of the main-lane pumps.
+        pub fn reset_reconcile_passes_for_test(&self) {
+            crate::bot::run::reset_reconcile_passes_for_test();
+        }
+
+        /// Returns the delivery reconciliations the main-lane pumps finished.
+        pub fn reconcile_passes_for_test(&self) -> (u64, u64) {
+            crate::bot::run::reconcile_passes_for_test()
+        }
+
         /// Returns how many Subagent lanes the queue holds.
         pub fn subagent_lanes_for_test(&self) -> usize {
             self.server.runs.subagent_lanes_for_test()

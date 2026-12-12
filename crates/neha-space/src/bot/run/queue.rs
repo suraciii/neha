@@ -112,6 +112,32 @@ pub fn child_iterations_for_test() -> u64 {
     CHILD_ITERATIONS.load(Ordering::SeqCst)
 }
 
+/// The delivery reconciliations the main-lane pumps started and finished,
+/// which a test waits for before it asserts that a finished Subagent woke no
+/// delivery.
+#[cfg(any(test, feature = "test-support"))]
+static RECONCILE_PASSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(any(test, feature = "test-support"))]
+static RECONCILE_FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Resets the delivery reconciliation counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_reconcile_passes_for_test() {
+    RECONCILE_PASSES.store(0, Ordering::SeqCst);
+    RECONCILE_FINISHED.store(0, Ordering::SeqCst);
+}
+
+/// Returns how many delivery reconciliations the main-lane pumps started and
+/// finished.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reconcile_passes_for_test() -> (u64, u64) {
+    (
+        RECONCILE_PASSES.load(Ordering::SeqCst),
+        RECONCILE_FINISHED.load(Ordering::SeqCst),
+    )
+}
+
 /// The pumps that work the runs of each Bot.
 pub struct RunQueue {
     bots: Mutex<HashMap<Id, Pump>>,
@@ -1435,16 +1461,20 @@ async fn work_inner(
             if lane != Lane::Main {
                 CHILD_ITERATIONS.fetch_add(1, Ordering::SeqCst);
             }
-            if lane == Lane::Main
-                && let Err(error) = reconcile_deliveries(&deps, bot).await
-            {
-                tracing::warn!(
-                    target: "neha::runs",
-                    event = "subagent.deliveries.reconcile",
-                    bot_id = %bot,
-                    error = %error,
-                    "a finished Subagent could not be reconciled"
-                );
+            if lane == Lane::Main {
+                #[cfg(any(test, feature = "test-support"))]
+                RECONCILE_PASSES.fetch_add(1, Ordering::SeqCst);
+                if let Err(error) = reconcile_deliveries(&deps, bot).await {
+                    tracing::warn!(
+                        target: "neha::runs",
+                        event = "subagent.deliveries.reconcile",
+                        bot_id = %bot,
+                        error = %error,
+                        "a finished Subagent could not be reconciled"
+                    );
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                RECONCILE_FINISHED.fetch_add(1, Ordering::SeqCst);
             }
             // The Bot's admit lock covers choosing the work, snapshotting the
             // Computer it starts on, and recording `RunStarted`. A `bot_moved`
@@ -2730,7 +2760,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         }
         crate::commands::DeliveryDecision::Continue { parent } => Some(parent),
         crate::commands::DeliveryDecision::Ordinary => {
-            let context = delivery_context(deps, bot, &current, false).await?;
+            let context = delivery_context(deps, bot, &current, true).await?;
             let needs = {
                 let state = deps
                     .plane
@@ -2742,6 +2772,11 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
             if !needs {
                 // A Run that already reads the Thread consumes it; a stopped
                 // child carries no result.
+                return Ok(());
+            }
+            // A Chat or Group Thread delivers automatically only so many
+            // times between two User Messages.
+            if delivery_budget_exhausted(&context, deps) {
                 return Ok(());
             }
             None
@@ -2793,11 +2828,13 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     Ok(())
 }
 
-/// Reads the Runs and cursors one delivery decision needs from the projection.
+/// Reads the Runs and cursors one ordinary delivery decides with from the
+/// projection.
 ///
-/// The caller re-reads the child from Hot before it asks, and the anchor
-/// Message's current row decides the Thread, so a Run queued before its
-/// Message existed still follows the Thread that Message joined later.
+/// The caller holds the Bot's gate and re-reads the child from Hot before it
+/// asks, and the anchor Message's current row decides the Thread, so a Run
+/// queued before its Message existed still follows the Thread that Message
+/// joined later.
 async fn delivery_context(
     deps: &RunDeps,
     bot: Id,
@@ -2825,6 +2862,16 @@ async fn delivery_context(
         })
         .await
         .map_err(crate::commit::store_error)
+}
+
+/// Whether this Conversation has used its automatic wake-ups since the last
+/// User Message.
+///
+/// The budget counts the delivery Runs recorded after the Thread's latest
+/// human cursor. The cursor log keeps a repeated Message ID's earlier writes,
+/// so a later rewrite cannot hide the User Message the budget resets on.
+fn delivery_budget_exhausted(context: &DeliveryContext, deps: &RunDeps) -> bool {
+    context.deliveries_since_user >= u64::from(deps.plane.standing.limits.max_subagent_deliveries)
 }
 
 /// Claims the ready Tasks one settlement unlocks, once its gate is released.

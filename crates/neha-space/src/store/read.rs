@@ -919,14 +919,14 @@ pub(crate) struct DeliveryContextQuery {
     pub(crate) thread: Option<Id>,
     /// The cursor one claim started at.
     ///
-    /// A Board Task counts the automatic wake-ups of its current claim only, so
-    /// a reopened or re-claimed Task never inherits the budget of a claim that
-    /// settled before it. A Chat or Group delivery counts since the Thread's
-    /// latest human cursor instead, and leaves this absent.
+    /// A Board Task counts the automatic wake-ups of its current claim only,
+    /// so a reopened or re-claimed Task never inherits the budget of a claim
+    /// that settled before it. The count still starts over at the Thread's
+    /// latest human cursor, whichever of the two is later. A Chat or Group
+    /// delivery counts since that human cursor alone, and leaves this absent.
     pub(crate) since: Option<neha::seq::Seq>,
-    /// Whether to count automatic deliveries since the Thread's latest human
-    /// cursor. Skipped on the pre-lock check that only tests whether a delivery
-    /// Run is needed.
+    /// Whether to count automatic deliveries since the Thread's budget cursor.
+    /// A caller that only needs the active Runs skips the count.
     pub(crate) include_budget: bool,
 }
 
