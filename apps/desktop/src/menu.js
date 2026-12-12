@@ -1,11 +1,14 @@
 // Electron-free native menu templates. The shell supplies state and actions;
 // this module owns only their shape and platform differences.
 
+const { formatComputerStatus, messages, normalizeLocale } = require("./i18n");
+
 function buildMenuTemplate({
   platform,
+  locale = "en-US",
   quitOnClose = false,
   driverState,
-  driverLabels = {},
+  driverLabels = null,
   rootItem = null,
   spaceItems = [],
   updateItems = [],
@@ -33,13 +36,16 @@ function buildMenuTemplate({
   onRetryDriver,
   onQuitOnClose,
 }) {
+  const activeLocale = normalizeLocale(locale);
+  const copy = messages(activeLocale);
+  const resolvedDriverLabels = driverLabels ?? copy.driverLabels;
   const settings = driverState
     ? [{
-      label: "Settings",
+      label: copy.menuSettings,
       submenu: [
-        { label: driverLabels[driverState], enabled: false },
+        { label: resolvedDriverLabels[driverState] ?? copy.driverLabels[driverState], enabled: false },
         ...(driverState === "unavailable"
-          ? [{ label: "Retry driver installation", click: onRetryDriver }]
+          ? [{ label: copy.retryDriver, click: onRetryDriver }]
           : []),
       ],
     }]
@@ -50,25 +56,27 @@ function buildMenuTemplate({
   const otherStops = computerStops.filter(
     (stop) => !active || stop.key !== active.key,
   );
+  const formattedStatus = formatComputerStatus(computerStatus, activeLocale);
+  const formattedActiveStatus = active ? formatComputerStatus(active.status, activeLocale) : null;
   /** @type {Array<Record<string, any>>} */
   const computerItems = [
-    { label: active ? active.status : computerStatus, enabled: false },
+    { label: formattedActiveStatus ?? formattedStatus, enabled: false },
   ];
   if (showComputerSummary && active && computerStatus !== active.status) {
-    computerItems.push({ label: `All Spaces: ${computerStatus}`, enabled: false });
+    computerItems.push({ label: copy.menuAllSpacesStatus(formattedStatus), enabled: false });
   }
   if (active?.canConnect) {
-    computerItems.push({ label: "Connect this computer…", enabled: true, click: onConnectLocalComputer });
+    computerItems.push({ label: copy.menuConnectThisComputer, enabled: true, click: onConnectLocalComputer });
   } else if (active?.canStart) {
-    computerItems.push({ label: `Start for ${active.label}`, enabled: true, click: onStartLocalComputer });
+    computerItems.push({ label: copy.menuStartForSpace(active.label), enabled: true, click: onStartLocalComputer });
   } else if (active?.canStop || active?.inUse) {
-    computerItems.push({ label: `Stop for ${active.label}`, enabled: true, click: onStopLocalComputer });
+    computerItems.push({ label: copy.stopForSpace(active.label), enabled: true, click: onStopLocalComputer });
   }
   if (otherStops.length > 0) {
     computerItems.push(
       { type: "separator" },
       ...otherStops.map((stop) => ({
-        label: `Stop for ${stop.label}`,
+        label: copy.stopForSpace(stop.label),
         enabled: stop.enabled !== false,
         click: stop.click,
       })),
@@ -76,7 +84,7 @@ function buildMenuTemplate({
   }
   if (canStopAllComputers) {
     computerItems.push({
-      label: "Stop All Local Computers",
+      label: copy.stopAllLocalComputers,
       enabled: true,
       click: onStopAllLocalComputers,
     });
@@ -84,86 +92,80 @@ function buildMenuTemplate({
   if (computerStops.length === 1 && !active?.canStop) {
     const stop = computerStops[0];
     computerItems.push({
-      label: stop.inUse === true ? `Stop for ${stop.label}` : "Stop Local Computer",
+      label: stop.inUse === true ? copy.stopForSpace(stop.label) : copy.stopLocalComputer,
       enabled: true,
       click: stop.click,
     });
   } else if (computerStops.length === 0 && canStopComputer === true) {
     computerItems.push({
-      label: "Stop Local Computer",
+      label: copy.stopLocalComputer,
       enabled: true,
       click: onStopLocalComputer,
     });
   }
-  if (computerItems.length === 1 && canStopComputer !== true) {
-    computerItems.push({ label: "Stop Local Computer", enabled: false });
-  }
   const localComputer = {
-    label: "Local Computer",
+    label: copy.menuLocalComputer,
     submenu: computerItems,
   };
   // One reusable Remote Access menu for both platforms. The status is read
-  // only; the actions that change it live in the trusted launcher.
+  // only; actionable items appear only when they apply to the current state.
   const remoteAccessOn = remoteAccess?.enabled === true;
   // Connect phone is a Local Space action; without a saved Local Space there
   // is no Space it may open or start.
   const hasLocalSpace = remoteAccess?.hasLocalSpace !== false;
-  const remoteAccessItems = [
-    {
-      label: remoteAccessOn
-        ? `Remote access: On (127.0.0.1:${remoteAccess.port})`
-        : "Remote access: Off",
-      enabled: false,
-    },
-    { label: "Remote access settings…", click: onRemoteAccessSettings },
-    {
-      label: "Connect phone…",
-      enabled: remoteAccessOn && hasLocalSpace,
-      click: onConnectPhone,
-    },
-    { label: "Turn off Remote Access", enabled: remoteAccessOn, click: onTurnOffRemoteAccess },
-  ];
-  const remoteAccessMenu = { label: "Remote Access", submenu: remoteAccessItems };
+  const remoteAccessItems = remoteAccessOn
+    ? [
+      { label: copy.remoteAccessOn(remoteAccess.port), enabled: false },
+      ...(hasLocalSpace ? [{ label: copy.connectPhone, click: onConnectPhone }] : []),
+      { label: copy.remoteAccessSettings, click: onRemoteAccessSettings },
+      { type: "separator" },
+      { label: copy.turnOffRemoteAccess, click: onTurnOffRemoteAccess },
+    ]
+    : [
+      { label: copy.remoteAccessOff, enabled: false },
+      { label: copy.remoteAccessSettings, click: onRemoteAccessSettings },
+    ];
+  const remoteAccessMenu = { label: copy.menuRemoteAccess, submenu: remoteAccessItems };
 
   if (platform === "darwin") {
     return [
       {
         label: "Neha",
         submenu: [
-          { label: "About Neha", role: "about" },
+          { label: copy.menuAbout, role: "about" },
           ...settings,
           {
-            label: "Quit when window closes",
+            label: copy.menuQuitOnClose,
             type: "checkbox",
             checked: quitOnClose === true,
             click: (item) => onQuitOnClose(item.checked),
           },
-          { label: "Open Logs Folder", click: onOpenLogsFolder },
+          { label: copy.menuOpenLogsFolder, click: onOpenLogsFolder },
           ...updateItems,
           { type: "separator" },
-          { label: "Services", role: "services" },
-          { label: "Hide Neha", role: "hide" },
-          { label: "Hide Others", role: "hideOthers" },
-          { label: "Show All", role: "unhide" },
+          { label: copy.menuServices, role: "services" },
+          { label: copy.menuHide, role: "hide" },
+          { label: copy.menuHideOthers, role: "hideOthers" },
+          { label: copy.menuShowAll, role: "unhide" },
           { type: "separator" },
-          { label: "Quit Neha", role: "quit" },
+          { label: copy.quitNeha, role: "quit" },
         ],
       },
       {
-        label: "Spaces",
+        label: copy.menuSpaces,
         submenu: [
-          { label: "Spaces…", accelerator: "CommandOrControl+Shift+K", click: onOpenSpaces },
+          { label: copy.menuSpacesEllipsis, accelerator: "CommandOrControl+Shift+K", click: onOpenSpaces },
           ...rootItems,
           ...savedSpaces,
           { type: "separator" },
-          { label: "Add a Space…", click: onAddSpace },
+          { label: copy.menuAddSpace, click: onAddSpace },
         ],
       },
       localComputer,
       remoteAccessMenu,
       { role: "editMenu" },
       {
-        label: "Window",
+        label: copy.menuWindow,
         role: "window",
         submenu: [
           { role: "minimize" },
@@ -181,18 +183,18 @@ function buildMenuTemplate({
     {
       label: "Neha",
       submenu: [
-        { label: "Spaces…", accelerator: "CommandOrControl+Shift+K", click: onOpenSpaces },
+        { label: copy.menuSpacesEllipsis, accelerator: "CommandOrControl+Shift+K", click: onOpenSpaces },
         ...rootItems,
         ...settings,
         ...savedSpaces,
         { type: "separator" },
-        { label: "Add a Space…", click: onAddSpace },
+        { label: copy.menuAddSpace, click: onAddSpace },
         { type: "separator" },
         remoteAccessMenu,
-        { label: "Open Logs Folder", click: onOpenLogsFolder },
+        { label: copy.menuOpenLogsFolder, click: onOpenLogsFolder },
         ...updateItems,
         { type: "separator" },
-        { role: "quit" },
+        { label: copy.quitNeha, role: "quit" },
       ],
     },
     localComputer,

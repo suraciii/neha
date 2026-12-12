@@ -43,6 +43,7 @@ export interface ShellContext {
   discoverOrigin?: (loopback: any) => Promise<any>;
   downloadUpdateFromMenu?: () => Promise<any>;
   dropCatalogSpace?: (key: any) => Promise<any>;
+  effectiveLocale?: () => "en-US" | "zh-CN";
   emitComputerState?: (controller: any, phase: any, message?: any) => any;
   ensureLocalSpace?: (useLocalComputer: boolean) => Promise<string>;
   evictBeyondCap?: () => any;
@@ -117,6 +118,7 @@ export interface ShellContext {
   selectionFile?: () => any;
   sessionCookieName?: (origin: any) => any;
   sessionIsLive?: (session: any) => any;
+  setLocale?: (locale: any) => any;
   setRemoteAccess?: (config: any) => Promise<any>;
   setControllerStatus?: (controller: any, status: any) => any;
   setOnline?: (entry: any, online: any) => any;
@@ -165,7 +167,6 @@ export interface ShellContext {
   writeTicketFile?: (origin: string, ticket: string) => Promise<string>;
 
   // Live state and configuration the composition root fills in.
-  DRIVER_LABEL?: any;
   LAUNCHER_KEY?: any;
   LAUNCHER_URL?: any;
   MAX_RESIDENT?: any;

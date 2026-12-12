@@ -249,17 +249,19 @@ Closing the window MUST hide it and keep the Local Space and Local Computer runn
 
 **Quit when window closes** MUST quit the app when the User closes the window. The choice is off by default and persists across launches.
 
-The menu bar status item MUST show the Local Computer state and offer **Show Neha**, **Stop Local Computer**, and **Quit Neha**; **Quit Neha** and `Cmd+Q` MUST stop the Local Space and Local Computer before the app exits.
+The menu bar status item MUST show the Local Computer state, offer **Open Neha** and **Quit Neha**, and show Local Computer stop actions whenever a Local Computer is active. **Quit Neha** and `Cmd+Q` MUST stop the Local Space and Local Computer before the app exits.
 
 While a paired Space runs an Action on this Local Computer, the status item MUST say that the computer is in use and name that Space. Its Stop action MUST stay available.
 
-The menu bar also holds one **Remote Access** menu. It MUST show `Remote access: Off` or `Remote access: On (127.0.0.1:<port>)` and offer **Remote access settings…**, **Connect phone…**, and **Turn off Remote Access**; the last two are enabled only while Remote Access is on.
+The menu bar also holds one **Remote Access** menu. It MUST show `Remote Access: Off` with **Remote Access Settings…** while off, and `Remote Access: On (127.0.0.1:<port>)` with **Connect Phone…** (when a Local Space is saved), **Remote Access Settings…**, and **Turn Off Remote Access** while on.
 
 ### Windows tray
 
 The Windows app keeps a tray icon while it runs. Closing the window MUST hide it and keep the Local Space and Local Computer running; the tray icon MUST show the window again.
 
-The tray menu MUST show the Local Computer state with its stop actions, the same Remote Access state and actions as the macOS menu, and **Quit Neha**. **Quit Neha** MUST stop the Local Space and Local Computer before the app exits.
+The tray menu MUST offer **Open Neha**, the Local Computer state with stop actions while active, a **Remote Access** submenu when a Local Space exists or Remote Access is on, and **Quit Neha**. **Quit Neha** MUST stop the Local Space and Local Computer before the app exits.
+
+The native menus, tray menu, and tray tooltip MUST follow the User's chosen interface language, falling back to the operating system language when none has been saved.
 
 The shell archives data from an older desktop alpha whose Admin was created
 automatically with an unknown generated password; it never silently signs that
@@ -287,7 +289,7 @@ The settings window tests the external origin and reports the round-trip time. A
 
 A start that cannot bind the chosen port says the port is in use and asks for another. The app MUST NOT fall back to a random port.
 
-While Remote access is on, the menu shows the state and offers **Remote access settings…**, **Connect phone…**, and **Turn off Remote Access**. Connect phone opens the Local Space's Account settings and its QR dialog. The app keeps the computer from suspending while the User leaves that choice on.
+While Remote access is on, the menu shows the state and offers **Connect Phone…** (when a Local Space is saved), **Remote Access Settings…**, and **Turn Off Remote Access**. Connect Phone opens the Local Space's Account settings and its QR dialog. The app keeps the computer from suspending while the User leaves that choice on.
 
 ## The Android entry
 

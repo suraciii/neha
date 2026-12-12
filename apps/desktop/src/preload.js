@@ -44,6 +44,7 @@ const CHANNELS = Object.freeze({
   spaceNotify: "desktop:space-notify",
   notificationOpen: "desktop:notification-open",
   spaceOpenPhoneConnect: "desktop:space-open-phone-connect",
+  setLocale: "desktop:set-locale",
   updaterState: "updater:state",
   updaterCheck: "updater:check",
   updaterDownload: "updater:download",
@@ -96,6 +97,14 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       ipcRenderer.on(CHANNELS.remoteAccessChanged, listener);
       return () => ipcRenderer.removeListener(CHANNELS.remoteAccessChanged, listener);
     },
+    // Syncs the user's chosen interface language with the desktop shell's
+    // native menus and tray.
+    setLocale: (locale, options) =>
+      ipcRenderer.invoke(
+        CHANNELS.setLocale,
+        typeof locale === "string" ? locale : undefined,
+        options?.initial === true ? { initial: true } : undefined,
+      ),
     // Exposes the shell's operating system without guessing from the user agent.
     platform: process.platform,
   });
@@ -197,5 +206,13 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       ipcRenderer.on(CHANNELS.spaceAttention, listener);
       return () => ipcRenderer.removeListener(CHANNELS.spaceAttention, listener);
     },
+    // Syncs the user's chosen interface language with the desktop shell's
+    // native menus and tray.
+    setLocale: (locale, options) =>
+      ipcRenderer.invoke(
+        CHANNELS.setLocale,
+        typeof locale === "string" ? locale : undefined,
+        options?.initial === true ? { initial: true } : undefined,
+      ),
   });
 }

@@ -1,12 +1,15 @@
 // A small dependency-injected menu-bar item. Electron stays at the main-process
 // boundary so the tray's state transitions can be tested without a GUI.
 
+const { formatComputerStatus, messages, normalizeLocale } = require("./i18n");
+
 function createTray({
   Tray,
   Menu,
   platform,
   capture,
   iconPath,
+  locale = "en-US",
   status = "Offline",
   canStopComputer = false,
   spaces = [],
@@ -30,6 +33,7 @@ function createTray({
 
   let tray = new Tray(iconPath);
   let destroyed = false;
+  let currentLocale = normalizeLocale(locale);
   let currentStatus = status;
   let currentCanStop = canStopComputer === true;
   let currentSpaces = spaces;
@@ -42,57 +46,74 @@ function createTray({
 
   function update(next = {}) {
     if (destroyed) return;
+    if (next.locale !== undefined) currentLocale = normalizeLocale(next.locale);
     if (next.status !== undefined) currentStatus = next.status;
     if (next.canStopComputer !== undefined) currentCanStop = next.canStopComputer === true;
     if (next.spaces !== undefined) currentSpaces = next.spaces;
     if (next.remoteAccess !== undefined) currentRemoteAccess = next.remoteAccess;
-    tray.setToolTip(`Neha — Local Computer: ${currentStatus}`);
-    // One daemon keeps the familiar single Stop action; several Spaces name
-    // each one and offer the one action that ends them all.
+
+    const copy = messages(currentLocale);
+    const displayStatus = formatComputerStatus(currentStatus, currentLocale);
+    tray.setToolTip(copy.trayTooltip(displayStatus));
+
+    // Stop actions stay at top level as an immediate kill-switch while a Local
+    // Computer is active, and disappear when offline so the menu never shows
+    // disabled dead buttons.
     const stops = currentSpaces.length > 1
       ? [
         ...currentSpaces.map((entry) => ({
-          label: `Stop for ${entry.label}`,
+          label: copy.stopForSpace(entry.label),
           enabled: entry.enabled !== false,
           click: entry.click,
         })),
-        { label: "Stop All Local Computers", enabled: currentCanStop, click: stopAll },
+        { label: copy.stopAllLocalComputers, enabled: currentCanStop, click: stopAll },
       ]
-      : [{
-        label: currentSpaces.length === 1 && currentSpaces[0].inUse === true
-          ? `Stop for ${currentSpaces[0].label}`
-          : "Stop Local Computer",
-        enabled: currentCanStop || currentSpaces.length === 1,
-        click: currentSpaces.length === 1 ? currentSpaces[0].click : stop,
-      }];
+      : currentSpaces.length === 1
+        ? [{
+          label: currentSpaces[0].inUse === true
+            ? copy.stopForSpace(currentSpaces[0].label)
+            : copy.stopLocalComputer,
+          enabled: currentSpaces[0].enabled !== false,
+          click: currentSpaces[0].click,
+        }]
+        : currentCanStop
+          ? [{ label: copy.stopLocalComputer, enabled: true, click: stop }]
+          : [];
+
+    // Remote Access is a Local Space feature; fold it into a status-titled
+    // submenu with only actionable items, and omit it when a remote-only shell
+    // has neither a Local Space nor Remote Access enabled.
+    const remoteAccessOn = currentRemoteAccess?.enabled === true;
+    const hasLocalSpace = currentRemoteAccess?.hasLocalSpace !== false;
+    const showRemoteAccess = remoteAccessOn || hasLocalSpace;
+    const remoteAccessSubmenu = remoteAccessOn
+      ? [
+        ...(hasLocalSpace ? [{ label: copy.connectPhone, click: connectPhone }] : []),
+        { label: copy.remoteAccessSettings, click: openRemoteAccessSettings },
+        { type: "separator" },
+        { label: copy.turnOffRemoteAccess, click: turnOffRemoteAccess },
+      ]
+      : [{ label: copy.remoteAccessSettings, click: openRemoteAccessSettings }];
+    const remoteAccessItems = showRemoteAccess
+      ? [
+        ...(stops.length > 0 ? [{ type: "separator" }] : []),
+        {
+          label: remoteAccessOn
+            ? copy.remoteAccessOn(currentRemoteAccess.port)
+            : copy.remoteAccessOff,
+          submenu: remoteAccessSubmenu,
+        },
+      ]
+      : [];
+
     tray.setContextMenu(Menu.buildFromTemplate([
-      { label: "Show Neha", click: show },
-      { label: `Local Computer: ${currentStatus}`, enabled: false },
+      { label: copy.openNeha, click: show },
+      { type: "separator" },
+      { label: copy.localComputerStatus(displayStatus), enabled: false },
       ...stops,
+      ...remoteAccessItems,
       { type: "separator" },
-      {
-        label: currentRemoteAccess?.enabled === true
-          ? `Remote access: On (127.0.0.1:${currentRemoteAccess.port})`
-          : "Remote access: Off",
-        enabled: false,
-      },
-      { label: "Remote access settings…", click: openRemoteAccessSettings },
-      {
-        label: "Connect phone…",
-        // Connect phone opens the Local Space, so a shell with no saved Local
-        // Space entry keeps it disabled.
-        enabled:
-          currentRemoteAccess?.enabled === true &&
-          currentRemoteAccess?.hasLocalSpace !== false,
-        click: connectPhone,
-      },
-      {
-        label: "Turn off Remote Access",
-        enabled: currentRemoteAccess?.enabled === true,
-        click: turnOffRemoteAccess,
-      },
-      { type: "separator" },
-      { label: "Quit Neha", click: quit },
+      { label: copy.quitNeha, click: quit },
     ]));
   }
 

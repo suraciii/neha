@@ -64,6 +64,7 @@ const updater = require("./updater");
 const { hidesOnClose, keepsRunningOnClose, quitsWhenAllWindowsClosed } = require("./lifecycle");
 const { buildMenuTemplate } = require("./menu");
 const { createTray } = require("./tray");
+const { messages: desktopMessages, resolveLocale, validLocale } = require("./i18n");
 const { cliInvocation } = require("./cli-process");
 const { createSleepBlocker } = require("./power");
 const { probeRemoteAccess } = require("./remote-access");
@@ -80,11 +81,6 @@ const { CHANNELS } = require("./ipc-channels");
  */
 const ctx = /** @type {any} */ ({});
 ctx.REPO_ROOT = path.resolve(__dirname, "../../..");
-ctx.DRIVER_LABEL = {
-  installing: "Installing app control driver…",
-  installed: "App control driver installed",
-  unavailable: "App control driver unavailable",
-};
 ctx.START_TIMEOUT_MS = 20_000;
 ctx.SPACE_STOP_TIMEOUT_MS = 5_000;
 ctx.READY_GRACE_MS = 300;
@@ -367,8 +363,25 @@ function rememberRoot(value) {
   ctx.writeModel({ ...ctx.model, roots: [...(ctx.model.roots ?? []), root] });
 }
 
+function effectiveLocale() {
+  return resolveLocale(ctx.model?.locale, app.getLocale?.());
+}
+
+function setLocale(value) {
+  const safe = validLocale(value);
+  if (safe === null) return;
+  if (ctx.model?.locale === safe && ctx.pickerLocale === safe) return;
+  ctx.pickerLocale = safe;
+  if (ctx.model?.locale !== safe) {
+    ctx.writeModel(selection.setLocale(ctx.model, safe));
+  }
+  ctx.applyWindowTitle?.();
+  ctx.pushAttention?.();
+  ctx.installMenu();
+}
+
 function labelFor(key) {
-  if (key === selection.LOCAL_KEY) return "This computer";
+  if (key === selection.LOCAL_KEY) return desktopMessages(ctx.effectiveLocale()).menuThisComputer;
   const url = selection.addressOf(ctx.model, key);
   if (url === null) return "";
   const entry = ctx.model.remotes.find((remote) => selection.originKey(remote.url) === key);
@@ -837,60 +850,63 @@ async function openSavedSpace() {
 // --------------------------------------------------------------------- picker ---
 
 function desktopUpdateMenuItems() {
+  const copy = desktopMessages(ctx.effectiveLocale());
   const state = ctx.desktopUpdater?.getState();
   const version = state?.currentVersion ?? app.getVersion?.() ?? "0.0.0";
   const current = { label: `Neha v${version}`, enabled: false };
-  if (!state) return [current, { label: "Check for Updates…", enabled: false }];
+  if (!state) return [current, { label: copy.updateCheck, enabled: false }];
 
-  let label = "Check for Updates…";
+  /** @type {string} */
+  let label = copy.updateCheck;
   let enabled = true;
   let click = () => void ctx.checkForUpdateFromMenu();
   if (state.status === "checking") {
-    label = "Checking for Updates…";
+    label = copy.updateChecking;
     enabled = false;
   } else if (state.status === "downloading") {
-    label = `Downloading v${state.availableVersion} (${Math.round(state.progress)}%)…`;
+    label = copy.updateDownloading(state.availableVersion, Math.round(state.progress));
     enabled = false;
   } else if (state.status === "available") {
-    label = `Download Update to v${state.availableVersion}…`;
+    label = copy.updateDownloadEllipsis(state.availableVersion);
     click = () => void ctx.downloadUpdateFromMenu();
   } else if (state.status === "ready") {
-    label = `Restart to Update to v${state.availableVersion}…`;
+    label = copy.updateRestartEllipsis(state.availableVersion);
     click = () => void ctx.installUpdateFromMenu();
   } else if (state.status === "installing") {
-    label = "Installing Update…";
+    label = copy.updateInstalling;
     enabled = false;
   }
   return [current, { label, enabled, click }];
 }
 
 function desktopUpdateAvailableMenu() {
+  const copy = desktopMessages(ctx.effectiveLocale());
   const state = ctx.desktopUpdater?.getState();
   if (!state) return [];
   if (state.availableVersion === state.dismissedVersion) return [];
   if (state?.status === "available") {
     return [{
-      label: "Update Available",
+      label: copy.updateAvailable,
       submenu: [
         {
-          label: `Download Update to v${state.availableVersion}`,
+          label: copy.updateDownload(state.availableVersion),
           click: () => void ctx.downloadUpdateFromMenu(),
         },
-        { label: "Release Notes", click: () => void ctx.openReleaseNotesFromMenu() },
-        { label: "Not now", click: () => ctx.desktopUpdater.dismiss() },
+        { label: copy.updateReleaseNotes, click: () => void ctx.openReleaseNotesFromMenu() },
+        { label: copy.updateNotNow, click: () => ctx.desktopUpdater.dismiss() },
       ],
     }];
   }
   if (state?.status !== "ready") return [];
   return [{
-    label: "Update Available",
+    label: copy.updateAvailable,
     submenu: [
       {
-        label: `Restart to Update to v${state.availableVersion}`,
+        label: copy.updateRestart(state.availableVersion),
         click: () => void ctx.installUpdateFromMenu(),
       },
-      { label: "Release Notes", click: () => void ctx.openReleaseNotesFromMenu() },
-      { label: "Not now", click: () => ctx.desktopUpdater.dismiss() },
+      { label: copy.updateReleaseNotes, click: () => void ctx.openReleaseNotesFromMenu() },
+      { label: copy.updateNotNow, click: () => ctx.desktopUpdater.dismiss() },
     ],
   }];
 }
@@ -989,6 +1005,8 @@ async function downloadUpdateFromMenu() {
 }
 
 function installMenu() {
+  const locale = ctx.effectiveLocale();
+  const copy = desktopMessages(locale);
   const spaceItems = ctx.model.remotes.map((entry) => {
     const key = selection.originKey(entry.url);
     const known = ctx.spaces.get(key);
@@ -1004,7 +1022,7 @@ function installMenu() {
   });
   if (ctx.model.local) {
     spaceItems.unshift({
-      label: "This computer",
+      label: copy.menuThisComputer,
       type: "radio",
       checked: ctx.activeKey === selection.LOCAL_KEY,
       click: () => {
@@ -1019,7 +1037,7 @@ function installMenu() {
   let rootItem = null;
   if (ctx.rootActive && ctx.rootReturnKey !== null) {
     rootItem = {
-      label: `Back to ${ctx.labelFor(ctx.rootReturnKey)}`,
+      label: copy.menuBackTo(ctx.labelFor(ctx.rootReturnKey)),
       click: () => {
         ctx.showMainWindow();
         void ctx.returnToRootSpace().catch((error) =>
@@ -1031,7 +1049,7 @@ function installMenu() {
     const root = selection.savedRootFor(ctx.model, ctx.activeKey);
     if (root !== null) {
       rootItem = {
-        label: "Your Spaces",
+        label: copy.menuYourSpaces,
         click: () => {
           ctx.showMainWindow();
           void ctx.openRoot(root, `${root}/`, ctx.activeKey).catch((error) =>
@@ -1054,9 +1072,10 @@ function installMenu() {
   const computerStatus = ctx.aggregateComputerStatus();
   const template = buildMenuTemplate({
     platform: process.platform,
+    locale,
     quitOnClose: ctx.model.quitOnClose,
     driverState: ctx.aggregateDriverState(),
-    driverLabels: ctx.DRIVER_LABEL,
+    driverLabels: copy.driverLabels,
     rootItem,
     spaceItems,
     computerStatus,
@@ -1073,7 +1092,7 @@ function installMenu() {
         ctx.closePicker();
         return;
       }
-      void ctx.openPicker(null, ctx.pickerLocale);
+      void ctx.openPicker(null, validLocale(ctx.model?.locale) ?? ctx.pickerLocale);
     },
     onAddSpace: () => {
       ctx.showMainWindow();
@@ -1105,6 +1124,7 @@ function installMenu() {
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   ctx.tray?.update({
+    locale,
     status: computerStatus,
     canStopComputer: stops.length > 0,
     spaces: stops,
@@ -1132,6 +1152,7 @@ function installTray() {
     platform: process.platform,
     capture: process.env.NEHA_DESKTOP_CAPTURE,
     iconPath: trayIconPath(),
+    locale: ctx.effectiveLocale(),
     status: ctx.aggregateComputerStatus(),
     canStopComputer: [...ctx.computerControllers.values()].some(ctx.controllerBusy),
     remoteAccess: ctx.remoteAccessStatus(),
@@ -1518,6 +1539,7 @@ const shellFunctions = {
   desktopUpdateMenuItems,
   downloadUpdateFromMenu,
   dropCatalogSpace,
+  effectiveLocale,
   fail,
   fetchSpaceBootstrap,
   hasLocalServices,
@@ -1547,6 +1569,7 @@ const shellFunctions = {
   renameSpace,
   retryDriverInstallation,
   selectionFile,
+  setLocale,
   setRemoteAccess,
   showAfterDrop,
   showMessageDialog,

@@ -6,6 +6,7 @@
 // It reaches the local-Space and Computer domains through the shared ctx.
 
 const { CHANNELS } = require("./ipc-channels");
+const { validLocale } = require("./i18n");
 
 /**
  * The shared shell every domain module reads and writes: configuration, live
@@ -296,12 +297,6 @@ function pickerBounds(width, height) {
   return { x, y, width: panelWidth, height: maxHeight };
 }
 
-const SUPPORTED_PICKER_LOCALES = new Set(["en-US", "zh-CN"]);
-
-function validPickerLocale(value) {
-  return typeof value === "string" && SUPPORTED_PICKER_LOCALES.has(value) ? value : null;
-}
-
 function pickerPageUrl(bounds, locale) {
   const url = new URL(ctx.SPACES_URL);
   if (bounds) {
@@ -310,10 +305,18 @@ function pickerPageUrl(bounds, locale) {
     url.searchParams.set("w", String(bounds.width));
     url.searchParams.set("h", String(bounds.height));
   }
-  const safeLocale = validPickerLocale(locale);
+  const safeLocale = validLocale(locale);
   if (safeLocale !== null) {
     url.searchParams.set("locale", safeLocale);
   }
+  return url.toString();
+}
+
+function launcherPageUrl(remoteAccess = false) {
+  const url = new URL(ctx.LAUNCHER_URL);
+  if (remoteAccess) url.searchParams.set("remote-access", "1");
+  const savedLocale = validLocale(ctx.model?.locale) ?? validLocale(ctx.pickerLocale);
+  if (savedLocale !== null) url.searchParams.set("locale", savedLocale);
   return url.toString();
 }
 
@@ -363,7 +366,7 @@ function showLauncher() {
   ctx.activeKey = ctx.LAUNCHER_KEY;
   ctx.log("loading the Space chooser");
   ctx.attach(ctx.launcherView);
-  void ctx.launcherView.webContents.loadURL(ctx.LAUNCHER_URL);
+  void ctx.launcherView.webContents.loadURL(launcherPageUrl(false));
   ctx.mainWindow.setTitle("Neha");
   ctx.installMenu();
   ctx.maybeCapture();
@@ -386,7 +389,7 @@ function showRemoteAccessSettings() {
   ctx.activeKey = ctx.LAUNCHER_KEY;
   ctx.log("loading the Space chooser at Remote Access settings");
   ctx.attach(ctx.launcherView);
-  void ctx.launcherView.webContents.loadURL(`${ctx.LAUNCHER_URL}?remote-access=1`);
+  void ctx.launcherView.webContents.loadURL(launcherPageUrl(true));
   ctx.mainWindow.setTitle("Neha");
   ctx.installMenu();
   ctx.maybeCapture();
@@ -735,10 +738,12 @@ function spaceEntries() {
 /** The controller for one Space key, created when the shell first needs it. */
 async function openPicker(anchor, locale = null) {
   if (!ctx.mainWindow) return;
-  const safeLocale = validPickerLocale(locale);
-  if (safeLocale !== null) {
+  const savedLocale = validLocale(ctx.model?.locale);
+  const safeLocale = validLocale(locale);
+  if (savedLocale === null && safeLocale !== null) {
     ctx.pickerLocale = safeLocale;
   }
+  const effectivePickerLocale = savedLocale ?? safeLocale ?? ctx.pickerLocale;
   if (!ctx.pickerView) {
     ctx.pickerView = ctx.createView(ctx.SPACES_URL);
     // The panel floats over the Space's page; everything around it is transparent.
@@ -758,7 +763,7 @@ async function openPicker(anchor, locale = null) {
   const base = ctx.activeView() ?? ctx.launcherView;
   if (base) ctx.attach(base);
   else if (ctx.mainWindow) ctx.mainWindow.contentView.addChildView(ctx.pickerView);
-  await ctx.pickerView.webContents.loadURL(pickerPageUrl(bounds, ctx.pickerLocale));
+  await ctx.pickerView.webContents.loadURL(pickerPageUrl(bounds, effectivePickerLocale));
   if (!ctx.pickerOpen || !ctx.liveView(ctx.pickerView)) return;
   ctx.layout();
   ctx.pickerView.webContents.focus();

@@ -486,7 +486,7 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
   assert.deepEqual(await Promise.all(releases), ["released", "released"]);
   assert.deepEqual(await closed, [0, null]);
   assert.equal(menu[0].label, "Offline");
-  assert.equal(menu.find(item => item.label === "Stop Local Computer").enabled, false);
+  assert.equal(menu.find(item => item.label === "Stop Local Computer"), undefined);
 });
 
 test("a stalled daemon is terminated on timeout or on a second Stop", { timeout: 5000 }, async t => {

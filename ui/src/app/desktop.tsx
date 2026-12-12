@@ -3,10 +3,18 @@ import "@/shared/styles/base.css";
 import { render } from "@solidjs/web";
 
 import DesktopLauncher from "@/pages/desktop-launcher";
-import { useCatalogs } from "@/shared/i18n";
+import { applyRequestedLocale, useCatalogs } from "@/shared/i18n";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("The root element is missing.");
+
+// The Space page lives on its own origin and cannot share localStorage with
+// `neha://ui`. The shell forwards the saved UI locale in the query string so
+// the launcher renders in the same language as the active Space.
+const requestedLocale = new URLSearchParams(window.location.search).get("locale");
+if (requestedLocale === "en-US" || requestedLocale === "zh-CN") {
+  applyRequestedLocale(requestedLocale);
+}
 
 // The launcher renders only the shared shell surfaces, so it never downloads
 // the main client's copy or the other language.

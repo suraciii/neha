@@ -41,25 +41,23 @@ function remoteAccessMenu(main) {
 test("the menu labels Remote Access from the saved settings", (t) => {
   const main = loadMain(t);
   assert.deepEqual(
-    remoteAccessMenu(main).submenu.map((item) => [item.label, item.enabled]),
+    remoteAccessMenu(main).submenu.map((item) => [item.label ?? item.type, item.enabled]),
     [
-      ["Remote access: Off", false],
-      ["Remote access settings…", undefined],
-      ["Connect phone…", false],
-      ["Turn off Remote Access", false],
+      ["Remote Access: Off", false],
+      ["Remote Access Settings…", undefined],
     ],
   );
 
-  // Remote Access may be saved before a Local Space exists; Connect phone has
-  // no Space to open yet and stays disabled.
+  // Remote Access may be saved before a Local Space exists; Connect Phone has
+  // no Space to open yet and is omitted.
   setModel(main, withRemoteAccess(emptyModel(), ENABLED));
   assert.deepEqual(
-    remoteAccessMenu(main).submenu.map((item) => [item.label, item.enabled]),
+    remoteAccessMenu(main).submenu.map((item) => [item.label ?? item.type, item.enabled]),
     [
-      ["Remote access: On (127.0.0.1:7443)", false],
-      ["Remote access settings…", undefined],
-      ["Connect phone…", false],
-      ["Turn off Remote Access", true],
+      ["Remote Access: On (127.0.0.1:7443)", false],
+      ["Remote Access Settings…", undefined],
+      ["separator", undefined],
+      ["Turn Off Remote Access", undefined],
     ],
   );
 
@@ -68,12 +66,13 @@ test("the menu labels Remote Access from the saved settings", (t) => {
     withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), ENABLED),
   );
   assert.deepEqual(
-    remoteAccessMenu(main).submenu.map((item) => [item.label, item.enabled]),
+    remoteAccessMenu(main).submenu.map((item) => [item.label ?? item.type, item.enabled]),
     [
-      ["Remote access: On (127.0.0.1:7443)", false],
-      ["Remote access settings…", undefined],
-      ["Connect phone…", true],
-      ["Turn off Remote Access", true],
+      ["Remote Access: On (127.0.0.1:7443)", false],
+      ["Connect Phone…", undefined],
+      ["Remote Access Settings…", undefined],
+      ["separator", undefined],
+      ["Turn Off Remote Access", undefined],
     ],
   );
 });
@@ -95,7 +94,7 @@ test("the menu's Turn off Remote Access persists, restarts, and updates the menu
   );
   assert.equal(body.remoteAccess.enabled, false);
   assert.equal(body.remoteAccess.externalOrigin, ENABLED.externalOrigin);
-  assert.equal(remoteAccessMenu(main).submenu[0].label, "Remote access: Off");
+  assert.equal(remoteAccessMenu(main).submenu[0].label, "Remote Access: Off");
 
   // Turning off again changes nothing and does not restart the Space.
   await vm.runInContext("turnOffRemoteAccess()", main.context);
@@ -387,7 +386,7 @@ test("a menu disable queued behind a save leaves one owned child and a consisten
   const view = JSON.parse(JSON.stringify(vm.runInContext("remoteAccessView()", main.context)));
   assert.equal(view.enabled, false);
   assert.equal(view.running, true);
-  assert.equal(remoteAccessMenu(main).submenu[0].label, "Remote access: Off");
+  assert.equal(remoteAccessMenu(main).submenu[0].label, "Remote Access: Off");
 });
 
 test("a structurally invalid proxy list is refused before any restart", async (t) => {
@@ -458,13 +457,155 @@ test("the Windows status item uses the development .ico and mirrors Remote Acces
     trays[0].icon.endsWith(path.join("apps", "desktop", "build", "icon.ico")),
     trays[0].icon,
   );
-  const labels = trays[0].menu.map((item) => item.label ?? item.type);
-  assert.ok(labels.includes("Remote access: On (127.0.0.1:7443)"));
-  const start = labels.findIndex((label) => label.startsWith("Remote access:"));
-  assert.equal(trays[0].menu[start + 2].enabled, true);
+  const remote = trays[0].menu.find((item) => item.label === "Remote Access: On (127.0.0.1:7443)");
+  assert.ok(remote);
+  assert.deepEqual(
+    remote.submenu.map((item) => item.label ?? item.type),
+    ["Connect Phone…", "Remote Access Settings…", "separator", "Turn Off Remote Access"],
+  );
   assert.equal(typeof trays[0].handlers.click, "function");
   trays[0].handlers.click();
   assert.equal(shown, 1);
+});
+
+test("setLocale IPC persists the user locale, refreshes the tray and menu, and forwards it to the launcher", async (t) => {
+  const trays = [];
+  class RecordingTray {
+    constructor(icon) {
+      this.icon = icon;
+      this.handlers = {};
+      trays.push(this);
+    }
+    setToolTip(value) {
+      this.tooltip = value;
+    }
+    setContextMenu(value) {
+      this.menu = value;
+    }
+    on(name, listener) {
+      this.handlers[name] = listener;
+    }
+    destroy() {}
+  }
+  const main = loadMain(t, { Tray: RecordingTray });
+  const loads = [];
+  const spaceSender = { isDestroyed: () => false };
+  const rootSender = { isDestroyed: () => false };
+  const unknownSender = { isDestroyed: () => false };
+  main.context.__loads = loads;
+  main.context.__spaceSender = spaceSender;
+  main.context.__rootSender = rootSender;
+  const platform = main.context.process.platform;
+  main.context.process.platform = "win32";
+  try {
+    setModel(main, withLocal(emptyModel(), { localComputer: false }));
+    vm.runInContext(
+      `
+        registerIpc();
+        spaces.set("local", { key: "local", view: { webContents: __spaceSender }, waiting: 0, online: true });
+        rootView = { webContents: __rootSender };
+        mainWindow = {
+          isDestroyed: () => false,
+          isMinimized: () => false,
+          show: () => {},
+          focus: () => {},
+          setTitle: () => {},
+          contentView: { addChildView: () => {}, removeChildView: () => {} },
+          getContentSize: () => [1200, 800],
+        };
+        launcherView = {
+          setBounds: () => {},
+          webContents: {
+            isDestroyed: () => false,
+            loadURL: async (url) => __loads.push(url),
+          },
+        };
+        installTray();
+        installMenu();
+      `,
+      main.context,
+    );
+
+    const handler = main.ipc.get(CHANNELS.setLocale);
+    assert.ok(handler);
+
+    // Reject root views, unknown senders, and non-allowlisted locales.
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(handler({ sender: rootSender }, "zh-CN"))),
+      { ok: false },
+    );
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(handler({ sender: unknownSender }, "zh-CN"))),
+      { ok: false },
+    );
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(handler({ sender: spaceSender }, "fr-FR"))),
+      { ok: false },
+    );
+
+    // Explicit switch to zh-CN persists and refreshes tray + menu immediately.
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(handler({ sender: spaceSender }, "zh-CN"))),
+      { ok: true, locale: "zh-CN" },
+    );
+    const saved = JSON.parse(
+      fs.readFileSync(path.join(main.home, "desktop-space.json"), "utf8"),
+    );
+    assert.equal(saved.locale, "zh-CN");
+    assert.equal(trays[0].tooltip, "Neha — 本地计算机：离线");
+    assert.deepEqual(
+      trays[0].menu.map((item) => item.label ?? item.type),
+      ["打开 Neha", "separator", "本地计算机：离线", "远程访问：未开启", "separator", "退出 Neha"],
+    );
+
+    // Initial bootstrap sync from another origin must not overwrite an explicit saved choice.
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(handler({ sender: spaceSender }, "en-US", { initial: true }))),
+      { ok: true, locale: "zh-CN" },
+    );
+    assert.equal(trays[0].menu[0].label, "打开 Neha");
+
+    // Opening Remote Access settings forwards the saved locale to the launcher.
+    vm.runInContext("showRemoteAccessSettings();", main.context);
+    assert.deepEqual(loads, ["neha://ui/desktop.html?remote-access=1&locale=zh-CN"]);
+  } finally {
+    main.context.process.platform = platform;
+  }
+});
+
+test("cold start without a saved locale falls back to app.getLocale()", (t) => {
+  const trays = [];
+  class RecordingTray {
+    constructor() {
+      trays.push(this);
+    }
+    setToolTip(value) {
+      this.tooltip = value;
+    }
+    setContextMenu(value) {
+      this.menu = value;
+    }
+    on() {}
+    destroy() {}
+  }
+  const main = loadMain(t, { Tray: RecordingTray });
+  const platform = main.context.process.platform;
+  main.context.process.platform = "win32";
+  try {
+    setModel(main, withLocal(emptyModel(), { localComputer: false }));
+    vm.runInContext(
+      `
+        app.getLocale = () => "zh-Hans-CN";
+        installTray();
+        installMenu();
+      `,
+      main.context,
+    );
+    assert.equal(trays[0].tooltip, "Neha — 本地计算机：离线");
+    assert.equal(trays[0].menu[0].label, "打开 Neha");
+  } finally {
+    main.context.process.platform = platform;
+  }
 });
 
 test("Connect phone works after first-run setup finishes in the same process", async (t) => {
