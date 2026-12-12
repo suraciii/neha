@@ -263,6 +263,11 @@ impl ProcessSessions {
     /// stream must continue from the cursor the Model was last told: a Model
     /// that names another cursor, as one from before a Space restart does, is
     /// refused instead of answered with unrelated bytes.
+    ///
+    /// Both streams are validated before either window changes, so a stale
+    /// stderr cursor cannot leave stdout already advanced. The answer as a
+    /// whole is bounded like the Computer's own: one read never returns more
+    /// than its increment, and the rest waits for the next read.
     pub(crate) fn windowed(
         &self,
         computer: Id,
@@ -275,33 +280,53 @@ impl ProcessSessions {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let mut reply = reply;
-        for (stream, chunk) in [
-            (Stream::Stdout, &mut reply.stdout),
-            (Stream::Stderr, &mut reply.stderr),
-        ] {
-            let key = (computer, reply.session.clone(), stream);
-            let window = windows.entry(key).or_default();
-            // The Computer answered from where this Space stopped reading.
-            if chunk.cursor != window.computer {
+        let keys = [
+            (
+                Stream::Stdout,
+                (computer, reply.session.clone(), Stream::Stdout),
+            ),
+            (
+                Stream::Stderr,
+                (computer, reply.session.clone(), Stream::Stderr),
+            ),
+        ];
+        // Validate every stream against the window it continues before any
+        // window is changed. A rejected answer must leave both as they were.
+        for (stream, key) in &keys {
+            let (chunk, window) = match stream {
+                Stream::Stdout => (&reply.stdout, windows.get(key)),
+                Stream::Stderr => (&reply.stderr, windows.get(key)),
+            };
+            let computer_cursor = window.map_or(0, |window| window.computer);
+            if chunk.cursor != computer_cursor {
                 return Err(format!(
-                    "this session's Computer cursor is out of date: the Computer answered from byte {} but the Space stopped at byte {}",
-                    chunk.cursor, window.computer
+                    "this session's Computer cursor is out of date: the Computer answered from byte {} but the Space stopped at byte {computer_cursor}",
+                    chunk.cursor
                 ));
             }
-            // And the Model asked from where the Space last left it.
             if let Some((stdout, stderr)) = expected {
-                let asked = if stream == Stream::Stdout {
+                let model_cursor = window.map_or(0, |window| window.model);
+                let asked = if *stream == Stream::Stdout {
                     stdout
                 } else {
                     stderr
                 };
-                if asked != window.model {
+                if asked != model_cursor {
                     return Err(format!(
-                        "this session's read cursor is out of date: the Model asked for byte {asked} but the Space is at byte {}. Read the session again from its start",
-                        window.model
+                        "this session's read cursor is out of date: the Model asked for byte {asked} but the Space is at byte {model_cursor}. Read the session again from its start"
                     ));
                 }
             }
+        }
+        // Commit both streams. The answer's byte budget is shared: stdout is
+        // read first, exactly as the Computer orders its own increments.
+        let mut budget = neha_computer::local::MAX_PROCESS_READ_BYTES;
+        for (stream, key) in &keys {
+            let chunk = match stream {
+                Stream::Stdout => &mut reply.stdout,
+                Stream::Stderr => &mut reply.stderr,
+            };
+            let window = windows.entry(key.clone()).or_default();
             if chunk.lost_bytes > 0 {
                 // The Computer dropped bytes nobody read. A match could have
                 // crossed the gap, so the withheld tail can never be answered:
@@ -317,10 +342,7 @@ impl ProcessSessions {
                 // A session whose reader stops asking must not grow the
                 // Space's memory without bound: keep the newest tail.
                 let cut = window.raw.len() - MAX_WITHHELD_BYTES;
-                let mut cut = cut.min(window.raw.len());
-                while cut > 0 && !window.raw.is_char_boundary(cut) {
-                    cut -= 1;
-                }
+                let cut = floor_char_boundary(&window.raw, cut);
                 window.raw.drain(..cut);
                 window.model += cut as u64;
             }
@@ -334,15 +356,14 @@ impl ProcessSessions {
             } else {
                 scrubber.partial_suffix_len(&window.raw)
             };
-            let limit = window.raw.len().saturating_sub(withheld);
-            let mut limit = limit.min(window.raw.len());
-            while limit > 0 && !window.raw.is_char_boundary(limit) {
-                limit -= 1;
-            }
+            let available = window.raw.len().saturating_sub(withheld);
+            let limit = available.min(budget);
+            let limit = floor_char_boundary(&window.raw, limit);
             let (text, covered) = scrubber.scrub_prefix(&window.raw, limit);
             window.raw.drain(..covered);
             let start = window.model;
             window.model += covered as u64;
+            budget = budget.saturating_sub(text.len());
             chunk.cursor = start;
             chunk.next_cursor = window.model;
             chunk.text = text;
@@ -383,6 +404,19 @@ impl ProcessSessions {
         drop(sessions);
         computers.into_iter().collect()
     }
+}
+
+/// Cuts `limit` down to the nearest character boundary of `text`.
+///
+/// A window holds text, not bytes, so a limit that lands inside a character
+/// must not split it: the answer stops before that character and the rest
+/// waits for the next read.
+fn floor_char_boundary(text: &str, limit: usize) -> usize {
+    let mut limit = limit.min(text.len());
+    while limit > 0 && !text.is_char_boundary(limit) {
+        limit -= 1;
+    }
+    limit
 }
 
 /// Ends the sessions of every Run that has finished.
