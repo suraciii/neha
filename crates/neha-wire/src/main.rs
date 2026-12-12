@@ -544,7 +544,8 @@ fn main() {
 
 /// Rewrites every generated file without line-ending whitespace.
 fn trim_trailing_whitespace(dir: &str) {
-    let entries = std::fs::read_dir(dir).unwrap_or_else(|error| panic!("cannot read {dir}: {error}"));
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|error| panic!("cannot read {dir}: {error}"));
     for entry in entries {
         let path = entry
             .unwrap_or_else(|error| panic!("cannot read {dir}: {error}"))
