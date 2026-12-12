@@ -575,7 +575,12 @@ impl Session {
         {
             // The owner of the `Child` sends every signal that names the leader
             // or its group: it holds the leader unreaped, so the group it names
-            // cannot belong to a reused process id. This path only asks.
+            // cannot belong to a reused process id. A leader the platform
+            // cannot name right now is refused here rather than queued: a
+            // request that is never delivered must not answer success.
+            if !matches!(self.leader(), Identity::Live(())) {
+                return Err("the session's leader cannot be identified just now".to_owned());
+            }
             *self
                 .signal_pending
                 .lock()
@@ -1120,34 +1125,24 @@ fn pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
     (fd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
 }
 
-/// Reports one leader's exit without reaping it, on a blocking thread.
+/// Polls for one leader's exit, without reaping it and without a blocking
+/// thread.
+///
+/// A kernel without `pidfd_open` has no readiness to wait on, so the exit is
+/// polled at the kill retry cadence. The owner still services stop requests
+/// between polls, and the group is swept while the leader is a zombie, before
+/// the caller reaps it.
 #[cfg(target_os = "linux")]
 async fn watch_without_pidfd(pid: u32, session: &Arc<Session>) -> std::io::Result<()> {
-    let watched = tokio::task::spawn_blocking(move || {
-        loop {
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            // SAFETY: the child is not reaped yet, so its pid names it; the buffer
-            // is a live local and WNOWAIT leaves the zombie in place.
-            let outcome = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    pid as _,
-                    &raw mut info,
-                    libc::WEXITED | libc::WNOWAIT,
-                )
-            };
-            if outcome == 0 {
-                return Ok(());
-            }
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::EINTR) {
-                return Err(error);
-            }
-        }
-    });
-    tokio::pin!(watched);
     let mut retry_at: Option<tokio::time::Instant> = None;
     loop {
+        match waitid_nowait(pid) {
+            Ok(()) => return Ok(()),
+            // The leader was already reaped, so its id proves nothing about the
+            // group: the caller must not sweep it.
+            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return Err(error),
+            Err(_) => {}
+        }
         let retry = async {
             match retry_at {
                 Some(at) => tokio::time::sleep_until(at).await,
@@ -1156,16 +1151,12 @@ async fn watch_without_pidfd(pid: u32, session: &Arc<Session>) -> std::io::Resul
         };
         tokio::select! {
             biased;
-            outcome = watched.as_mut() => {
-                return outcome.unwrap_or_else(|_| {
-                    Err(std::io::Error::other("the exit watch ended"))
-                });
-            }
             _ = session.retry_kill.notified() => session.service_requests(),
             _ = retry => {
                 session.service_requests();
                 retry_at = None;
             }
+            _ = tokio::time::sleep(KILL_RETRY) => {}
         }
         if session.kill_pending.load(Ordering::SeqCst) && retry_at.is_none() {
             retry_at = Some(tokio::time::Instant::now() + KILL_RETRY);
@@ -1888,7 +1879,13 @@ impl ProcessManager {
     /// The daemon uses this at the end of its channel: a kill is a request to
     /// the task that owns the `Child`, and the runtime stops running tasks once
     /// this returns, so the request must be answered before then.
-    pub async fn shutdown_and_wait(&self) {
+    /// Ends every session, waits for each tree, and reports what it could not
+    /// confirm.
+    ///
+    /// The count is the number of trees whose supervisor did not finish within
+    /// the grace, or panicked: a caller must treat a non-zero answer as "a tree
+    /// may still run on this machine", not as a tree that ended.
+    pub async fn shutdown_and_wait(&self) -> usize {
         self.shutdown();
         let supervisors: Vec<tokio::task::JoinHandle<()>> = std::mem::take(
             &mut *self
@@ -1899,9 +1896,14 @@ impl ProcessManager {
         // One deadline for all of them: the wait is bounded by the stop grace,
         // not by how many sessions the Computer happened to run.
         let deadline = tokio::time::Instant::now() + STOP_GRACE;
+        let mut unconfirmed = 0;
         for supervisor in supervisors {
-            let _ = tokio::time::timeout_at(deadline, supervisor).await;
+            match tokio::time::timeout_at(deadline, supervisor).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) | Err(_) => unconfirmed += 1,
+            }
         }
+        unconfirmed
     }
 
     /// Returns one session after checking the caller owns it.
