@@ -209,6 +209,14 @@ export interface SettingsDialogState {
   error: string | null;
 }
 
+/** What a section names for the phone's head while it owns the pane. */
+export interface SettingsSectionHead {
+  title?: string;
+  action?: JSX.Element;
+  /** Replaces the head's Back; the Settings list is the default. */
+  onBack?: () => void;
+}
+
 export interface SettingsDialogActions {
   /** From createSettings().refreshComputers. */
   onRefreshComputers: () => Promise<void>;
@@ -372,6 +380,11 @@ export interface SettingsDialogActions {
 
 export interface SettingsDialogProps {
   vaultPanel: () => JSX.Element;
+  /**
+   * A section may name the phone's head while it owns the pane: the page that
+   * is open, one action for it, and what Back does. A wide pane ignores this.
+   */
+  sectionHead?: () => SettingsSectionHead | null;
   /** Property getters preserve Solid's original per-read reactivity. */
   state: SettingsDialogState;
   /** Callbacks keep their original identities and invocation timing. */
@@ -431,6 +444,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   function titleOf(section: SettingsSection): string {
     return t(`settings.section.${section}`);
   }
+
+  // A section that opens pages of its own names the open one in the head; the
+  // sections that stay on one page leave the head as it is.
+  const sectionHead = (): SettingsSectionHead | null =>
+    props.mobile && props.section !== null ? (props.sectionHead?.() ?? null) : null;
 
   // Whether this User may read one section. A section this build does not know
   // is never readable, so a step an older client wrote falls back to the first
@@ -626,14 +644,20 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               icon="chevron-left"
               label={t("settings.back")}
               class="page__back settings__back"
-              onClick={backToSections}
+              onClick={() => {
+                const back = sectionHead()?.onBack;
+                if (back) back();
+                else backToSections();
+              }}
             />
           </Show>
           <h2 class="dialog__title" id="settings-title">
-            {props.mobile && props.section !== null
-              ? titleOf(active() ?? shown())
-              : t("settings.title")}
+            {sectionHead()?.title ??
+              (props.mobile && props.section !== null
+                ? titleOf(active() ?? shown())
+                : t("settings.title"))}
           </h2>
+          <Show when={sectionHead()?.action}>{(action) => action()}</Show>
           <IconButton
             ref={(element) => {
               closeButton = element;

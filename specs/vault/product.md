@@ -1,6 +1,6 @@
 # Vault
 
-The Vault stores credentials a Bot uses without seeing their secret values: API keys, SSH access, logins, database accounts, and custom schemas. This page states what a User does with an entry; [design.md](design.md) states how values are sealed, delivered, and scrubbed.
+The Vault stores what a Bot needs to act: API keys, SSH access, logins, database accounts, contact details, and custom schemas. This page states what a User does with an entry; [design.md](design.md) states how secret values are sealed, delivered, and scrubbed.
 
 ## Authority
 
@@ -20,6 +20,7 @@ Owned by vault. It depends on [Space](../space/product.md) for the Record and ma
 
 Every entry has kind `secret`; its template or custom schema decides its fields.
 
+- **Schema**: A schema names 1–12 fields and MAY declare no secret field; an entry without one holds public values alone.
 - **Entry fields**: Each entry records an owner, name, kind, template or custom schema, label, hint, declared non-secret values, and permitted Bots.
 - **Bot visibility**: A Bot MAY read an entry's non-secret values and never a secret value. Secret values reach a Bot's action alone, as [design.md](design.md#delivery) states.
 - **Metadata listing**: The owner lists label, template, hint, non-secret summary, Bots, and last use without any secret value. An unreadable stored value shows an attention marker while keeping other fields visible.
@@ -37,8 +38,10 @@ A User creates an entry from a Credential request Card, personal [Vault settings
 | `ssh` | SSH host, account, and key, passphrase, or password |
 | `login` | Site URL, username, and password |
 | `database` | Database engine, endpoint, account, and password |
+| `contact` | Contact name, phone, email, and address; every field is public |
 | `custom` | User- or Bot-declared flat fields bounded by [design.md](design.md#schema) |
 
+- **Contact entries**: A contact entry holds a person or place and how to reach them; it has no secret value.
 - **Creation surfaces**: The owner chooses every Bot, specific Bots, or no Bot on creation. [Client](../client/product.md#vault), [Chat Cards](../client/product.md#a-chat), and [CLI](../cli/product.md#vault) specify each input surface.
 - **Pre-filled defaults**: A Credential request MAY pre-populate non-secret values such as a host or username on the Card.
 - **Answering with reuse**: A User MAY answer a Credential request with an existing entry for one Run or until revoked. The Card states that choice explicitly.

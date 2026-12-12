@@ -131,7 +131,7 @@ Modal (`role="dialog"`, `aria-modal`, focus trap, opens on Close, restores focus
 | Personal | Usage | Spend, cache savings, tokens, Runs, Hosted Compute ([Billing](../billing/product.md)) | Read-only |
 | Personal | Notifications | Space-wide Mute, device Web Push (explains unsupported shells) | Signed-in User |
 | Personal | [Channels](#channels) | WeChat (ClawBot) connection, target Bot, sync mode, proactive window | Signed-in User |
-| Personal | [Vault](#vault) | Vault entries, templates, search, filters, drawers, read-only MCP rows | Entry owner |
+| Personal | [Vault](#vault) | Grouped entries, add menu, search and Bot scope, read-only MCP rows | Entry owner |
 | Personal | [Computers](#personal-and-space-computers) | Default Computer (Wake/Stop only), owned Hosted, Local, and SSH Computers | Computer owner |
 | Personal | [Account](#account) | Identity, security (inline SingleOrigin, root link Subdomain), Connect phone, `/device` | Signed-in User |
 | Space | General | Space name, First Bot, Automation pause, Personal Providers | Space Owner (name); Admin (policies) |
@@ -157,9 +157,9 @@ Modal (`role="dialog"`, `aria-modal`, focus trap, opens on Close, restores focus
 
 ### Vault
 
-- **Creation & templates**: **Add credential** opens a right-side drawer for API key, SSH key, Website login, Database, or Custom schemas ([Vault](../vault/product.md)). Bots default to all, chosen, or none, and the empty state offers clickable template rows.
-- **Search & filters**: Search matches label, name, hint, and readable values (never secrets). **Filters** expands Type, Bot, and Needs attention (badge count excludes search; narrowed lists show match count and **Clear filters**).
-- **Rows & MCP**: Hairline rows expand in place; `…` opens Edit, Replace value (blank optional keeps stored value unless clear is checked), and inline-confirmed Remove by unique name. Read-only **MCP credentials** link to Plugins.
+- **Creation**: **Add credential** opens a menu: website login and contact, then API key, SSH key, database, custom; a type opens a full-page form; new entries grant no Bot. The custom builder needs a secret.
+- **Groups & search**: **All**, **Logins**, **Contact** and **Other** count what search and Bot scope leave; **Other** needs a technical credential. Search matches labels, names, hints, readable values (never secrets), scoped to all, none, or one Bot.
+- **Rows & entry**: Rows show the label, a value summary, Bots on wide screens, and a chevron; unreadable entries show **Needs attention**. Entry shows fields, hint, Bots, last use, and name, with Edit, Replace (or repair), and inline-confirmed Remove; **MCP credentials** stay read-only.
 
 ### Account
 

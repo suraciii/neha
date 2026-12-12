@@ -4125,7 +4125,7 @@ required: Array<string>, };
  * the caller supplies. `secret` keeps the single-value entry every record
  * written before schemas existed holds.
  */
-export type VaultTemplate = "secret" | "ssh" | "login" | "database" | "custom";
+export type VaultTemplate = "secret" | "ssh" | "login" | "database" | "contact" | "custom";
 
 /**
  * The data of `neha.vault.updated`.

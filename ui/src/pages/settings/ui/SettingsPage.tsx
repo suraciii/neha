@@ -18,7 +18,10 @@ import type {
 import { messageFor } from "@/shared/lib/errors";
 import { createSettings, type SettingsSection } from "../model/settings";
 import type { SettingsState } from "../model/store";
-import SettingsDialog, { type SettingsDialogActions } from "./SettingsDialog";
+import SettingsDialog, {
+  type SettingsDialogActions,
+  type SettingsSectionHead,
+} from "./SettingsDialog";
 import { createDevicePushSetting } from "./settings/DevicePushSetting";
 
 export interface SettingsPageProps {
@@ -47,6 +50,8 @@ export interface SettingsPageProps {
   onClose: () => void;
   // The app composes the Vault slice here only while its section is visible.
   vaultPanel: () => JSX.Element;
+  // A section that opens pages of its own names the open one in a phone's head.
+  sectionHead?: () => SettingsSectionHead | null;
   // A shell request that the Account pane open the Connect phone dialog when it
   // shows, from the desktop menu's "Connect phone…" entry.
   autoOpenPhoneConnect?: Accessor<boolean>;
@@ -347,6 +352,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         }}
         actions={actions}
         vaultPanel={props.vaultPanel}
+        sectionHead={props.sectionHead}
         section={section()}
         onSection={props.onSection}
         mobile={mobile()}

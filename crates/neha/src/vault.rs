@@ -11,7 +11,8 @@
 //! One typed schema serves every kind of credential. An entry declares ordered
 //! fields with a type and a title; a field marked `x-secret` never leaves the
 //! Space as plain text, while the other fields are the metadata a Bot may read.
-//! A schema names 1 to 12 fields and at least one of them is secret.
+//! A schema names 1 to 12 fields and no secret field is required: a schema
+//! without one holds only public values, such as a contact's details.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -147,17 +148,20 @@ pub enum VaultTemplate {
     Login,
     /// A database engine, host, port, database, username, and password.
     Database,
+    /// A contact's name, phone, email, and address; every field is public.
+    Contact,
     /// Fields the caller declares in a schema.
     Custom,
 }
 
 impl VaultTemplate {
     /// Every template, in the order the Vault presents them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Secret,
         Self::Ssh,
         Self::Login,
         Self::Database,
+        Self::Contact,
         Self::Custom,
     ];
 
@@ -169,6 +173,7 @@ impl VaultTemplate {
             Self::Ssh => "ssh",
             Self::Login => "login",
             Self::Database => "database",
+            Self::Contact => "contact",
             Self::Custom => "custom",
         }
     }
@@ -181,6 +186,7 @@ impl VaultTemplate {
             Self::Ssh => Some(VaultSchema::ssh()),
             Self::Login => Some(VaultSchema::login()),
             Self::Database => Some(VaultSchema::database()),
+            Self::Contact => Some(VaultSchema::contact()),
             Self::Custom => None,
         }
     }
@@ -195,6 +201,7 @@ impl FromStr for VaultTemplate {
             "ssh" => Ok(Self::Ssh),
             "login" => Ok(Self::Login),
             "database" => Ok(Self::Database),
+            "contact" => Ok(Self::Contact),
             "custom" => Ok(Self::Custom),
             _ => Err(UnknownVaultTemplate(text.to_owned())),
         }
@@ -527,6 +534,22 @@ impl VaultSchema {
         )
     }
 
+    /// Returns the built-in `contact` schema: a person or a place and the ways
+    /// to reach them. Every field is public, so the entry carries no secret.
+    #[must_use]
+    pub fn contact() -> Self {
+        Self::new(
+            vec![
+                VaultFieldSpec::text("contact", "Contact")
+                    .described("The person or place this entry names."),
+                VaultFieldSpec::text("phone", "Phone"),
+                VaultFieldSpec::text("email", "Email"),
+                VaultFieldSpec::text("address", "Address"),
+            ],
+            vec!["contact".to_owned()],
+        )
+    }
+
     /// Returns one field by key.
     #[must_use]
     pub fn field(&self, key: &str) -> Option<&VaultFieldSpec> {
@@ -585,12 +608,6 @@ impl VaultSchema {
                 )));
             }
         }
-        if self.secret_fields().next().is_none() {
-            return Err(VaultError::Schema(
-                "a Vault schema declares at least one secret field".to_owned(),
-            ));
-        }
-
         Ok(())
     }
 
@@ -666,9 +683,9 @@ impl VaultSchema {
     /// Checks one save's public and secret values against the schema.
     ///
     /// Every required field is present, every value has its field's type, a
-    /// required public string is not empty, and at least one secret field
-    /// carries a value. Empty secret values are treated as absent: an optional
-    /// secret a User left blank is not stored.
+    /// required public string is not empty, and a schema that declares secret
+    /// fields carries at least one non-empty one. Empty secret values are
+    /// treated as absent: an optional secret a User left blank is not stored.
     pub fn check_values(
         &self,
         public: &BTreeMap<String, serde_json::Value>,
@@ -734,9 +751,13 @@ impl VaultSchema {
                 )));
             }
         }
-        if !secret_present {
+        // A schema without a secret field holds only public values; it has
+        // nothing to seal, so it needs no secret value.
+        if self.secret_fields().next().is_some() && !secret_present {
             return Err(VaultError::Field(
-                "a Vault entry carries at least one secret value".to_owned(),
+                "a Vault entry whose schema declares secret fields carries at least one secret \
+                 value"
+                    .to_owned(),
             ));
         }
 

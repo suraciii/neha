@@ -273,6 +273,13 @@ fn check_secret_patch(
     schema: &VaultSchema,
     patch: &BTreeMap<String, String>,
 ) -> Result<(), ApiError> {
+    // A schema of public fields only has no secret value to rotate; its fields
+    // change through an update instead of a replacement.
+    if schema.secret_fields().next().is_none() {
+        return Err(ApiError::invalid_argument(
+            "the Vault entry declares no secret field; change its public fields with an update",
+        ));
+    }
     if patch.is_empty() {
         return Err(ApiError::invalid_argument(
             "a Vault replacement changes at least one secret field",

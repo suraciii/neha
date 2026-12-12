@@ -173,6 +173,8 @@ export function vaultTemplateLabel(template: string | null | undefined): string 
       return t("vault.template.ssh");
     case "login":
       return t("vault.template.login");
+    case "contact":
+      return t("vault.template.contact");
     case "database":
       return t("vault.template.database");
     case "custom":
@@ -246,6 +248,19 @@ export function vaultTemplateSchema(
           secretField("password", t("vault.field.password")),
         ],
         required: ["url", "username", "password"],
+      };
+    case "contact":
+      // Contact details are readable fields alone: a Bot fills a form from
+      // them, and the entry holds no secret to deliver.
+      return {
+        type: "object",
+        fields: [
+          textField("contact", t("vault.contact.name")),
+          textField("phone", t("vault.contact.phone")),
+          textField("email", t("vault.contact.email")),
+          textField("address", t("vault.contact.address")),
+        ],
+        required: ["contact"],
       };
     case "database":
       return {

@@ -1,35 +1,75 @@
 @layer pages {
-  /* The Vault form drawer: Add, Edit, and Replace share one right-side surface,
-     one two-column field row, and the custom schema builder. The workspace list
-     keeps VaultPage.css; this file owns the drawer and every form inside it. */
+  /* The Vault's pages and their forms. A page fills the Settings pane: a wide
+     pane draws its own title row and sticky action bar, and the pane around the
+     Vault drops its padding so the page pads its own content. A phone names the
+     open page in the Settings head instead, so the page's title row is hidden
+     there. The field, builder, conflict, and drawer rules below stay shared
+     with the legacy Dialog forms until nothing renders them. */
 
-  /* On a wide viewport the form is a right-side drawer: full height, one
-     scroll inside, and the roster and list stay visible under the scrim.
-     Narrow viewports keep the standard sheet DialogShell gives them. */
-  @media (min-width: 901px) {
-    .dialog.vault-drawer {
-      position: fixed;
-      inset-block: 0;
-      inset-inline-end: 0;
-      width: min(100%, 520px);
-      height: 100%;
-      max-height: 100%;
-      border-radius: 0;
-      box-shadow: var(--dialog-shadow);
-      animation: vault-drawer-in 180ms var(--ease-soft);
-    }
+  /* ------------------------------------------------------------ the page --- */
+
+  /* List, details, and form all pad from the same gutter, so their content
+     lines up whichever page is open. */
+  .vault-page__head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-5) var(--sp-6) 0;
   }
 
-  @keyframes vault-drawer-in {
-    from {
-      opacity: 0;
-      transform: translateX(28px);
-    }
+  .vault-page__title {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--text-title);
+    line-height: 1.35;
+    font-weight: 600;
+  }
 
-    to {
-      opacity: 1;
-      transform: none;
-    }
+  .vault-page__back,
+  .vault-page__action {
+    flex: none;
+  }
+
+  .vault-page__action {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  /* The page is a flex column with the pane's height, so the form grows into
+     what its head leaves: a short one still holds its action bar at the bottom
+     and a long one scrolls under it. */
+  .vault-page__form {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  /* One padding for every page body: the details page and each form use it, so
+     their first field starts on the same line. No surface is painted here; the
+     page around it owns the background. */
+  .vault-page__body {
+    flex: 1;
+    min-width: 0;
+    padding: var(--sp-4) var(--sp-6) var(--sp-6);
+  }
+
+  /* The actions stay in reach while the page scrolls. `margin-top: auto` drops
+     them to the pane's bottom when the fields are short. */
+  .vault-page__foot {
+    position: sticky;
+    bottom: 0;
+    z-index: var(--z-sticky);
+    display: flex;
+    flex: none;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    margin-top: auto;
+    padding: var(--sp-3) var(--sp-6);
+    border-top: 1px solid var(--line);
+    background: var(--raised);
   }
 
   .vault-form {
@@ -163,20 +203,6 @@
     flex: none;
   }
 
-  .vault-form__replace {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .vault-form__replace .field__hint {
-    flex: 1 1 180px;
-  }
-
   /* ------------------------------------------------------ the builder --- */
 
   .vault-form .vault-builder {
@@ -236,9 +262,31 @@
 
   /* -------------------------------------------------------- responsive --- */
 
+  @media (max-width: 900px) {
+    /* The Settings head names the open page and carries Back, so the page's
+       own row would repeat both. */
+    .vault-page__head {
+      display: none;
+    }
+
+    /* The page keeps the phone gutter of the pane it filled, and two actions
+       share the bar so either one lands under the thumb. */
+    .vault-page__body {
+      padding: var(--sp-3) var(--sp-4) var(--sp-6);
+    }
+
+    .vault-page__foot {
+      padding: var(--sp-3) var(--sp-4);
+    }
+
+    .vault-page__foot .btn {
+      flex: 1 1 0;
+    }
+  }
+
   @media (max-width: 560px) {
-    /* The standard bottom sheet stacks its fields; the shared label, control,
-       and message tracks are no longer needed in one column. */
+    /* A page sheets its fields on a phone; the shared label, control, and
+       message tracks are no longer needed in one column. */
     .vault-form .field-row {
       grid-template-columns: 1fr;
       grid-template-rows: none;
@@ -252,10 +300,6 @@
 
     .vault-builder__fields {
       grid-template-columns: 1fr;
-    }
-
-    .vault-form__replace {
-      align-items: flex-start;
     }
 
     .vault-builder__remove {
