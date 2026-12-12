@@ -603,12 +603,15 @@ impl Session {
             // cannot belong to a reused process id. This path waits for that
             // answer, so success means the signal left.
             let (answer, confirmation) = tokio::sync::oneshot::channel();
+            let state = Arc::new(std::sync::atomic::AtomicU8::new(SIGNAL_PENDING));
+            let _cancel = CancelOnDrop(Arc::clone(&state));
             *self
                 .signal_pending
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = Some(SignalRequest {
                 signal: libc::SIGINT,
                 deadline: tokio::time::Instant::now() + STOP_GRACE,
+                state,
                 answer,
             });
             self.retry_kill.notify_one();
@@ -672,34 +675,43 @@ impl Session {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take();
+        let mut skipped = None;
         if let Some(request) = signal {
-            // A caller that stopped waiting must not have its signal delivered
-            // after it was told the request failed: the channel tells us when
-            // the frame's local deadline already dropped the receiver.
-            if request.answer.is_closed() {
-                return;
-            }
-            if tokio::time::Instant::now() >= request.deadline {
+            // Cancelled while it waited: the caller was told the request failed,
+            // so nothing is delivered now or later.
+            if request.state.load(Ordering::SeqCst) == SIGNAL_CANCELLED
+                || request.answer.is_closed()
+            {
+                skipped = Some(request);
+            } else if tokio::time::Instant::now() >= request.deadline {
                 let _ = request
                     .answer
                     .send(Err("the interrupt was not delivered in time".to_owned()));
             } else {
                 match self.leader() {
-                    // The leader is not reaped while its owner runs this, so the
-                    // group is this session's on every Unix.
-                    Identity::Live(()) if tokio::time::Instant::now() < request.deadline => {
-                        // The caller hears the kernel's answer, not just that the
-                        // request reached the owner.
-                        let outcome = super::process::signal_group(self.pid, request.signal)
-                            .map_err(|error| error.to_string());
-                        let _ = request.answer.send(outcome);
-                    }
                     Identity::Live(()) => {
-                        // The identity query itself crossed the deadline: the
-                        // caller has stopped waiting, so nothing is delivered.
-                        let _ = request
-                            .answer
-                            .send(Err("the interrupt was not delivered in time".to_owned()));
+                        // Claim it after the identity check: a caller that stops
+                        // waiting from here on loses the race and is told the
+                        // signal was committed.
+                        if request
+                            .state
+                            .compare_exchange(
+                                SIGNAL_PENDING,
+                                SIGNAL_CLAIMED,
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            )
+                            .is_ok()
+                            && tokio::time::Instant::now() < request.deadline
+                        {
+                            let outcome = super::process::signal_group(self.pid, request.signal)
+                                .map_err(|error| error.to_string());
+                            let _ = request.answer.send(outcome);
+                        } else {
+                            let _ = request
+                                .answer
+                                .send(Err("the interrupt was not delivered in time".to_owned()));
+                        }
                     }
                     // The platform could not name the leader just now: the request
                     // goes back with its answer, so the caller hears the truth.
@@ -717,6 +729,7 @@ impl Session {
                 }
             }
         }
+        drop(skipped);
         if self.kill_pending.load(Ordering::SeqCst) {
             self.signal_owned();
             // A platform that will not name the leader cannot be waited on
@@ -1323,7 +1336,36 @@ async fn watch_without_pidfd(pid: u32, session: &Arc<Session>) -> std::io::Resul
 struct SignalRequest {
     signal: i32,
     deadline: tokio::time::Instant,
+    /// Who decides: `PENDING` until the caller cancels or the owner claims it.
+    ///
+    /// A caller that stops waiting and an owner that is about to signal race on
+    /// this one value; neither can act after the other wins.
+    state: Arc<std::sync::atomic::AtomicU8>,
     answer: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
+
+/// The request states: waiting, claimed by the owner, or cancelled.
+#[cfg(unix)]
+const SIGNAL_PENDING: u8 = 0;
+#[cfg(unix)]
+const SIGNAL_CLAIMED: u8 = 1;
+#[cfg(unix)]
+const SIGNAL_CANCELLED: u8 = 2;
+
+/// Cancels its request when the caller stops waiting.
+#[cfg(unix)]
+struct CancelOnDrop(Arc<std::sync::atomic::AtomicU8>);
+
+#[cfg(unix)]
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.compare_exchange(
+            SIGNAL_PENDING,
+            SIGNAL_CANCELLED,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+    }
 }
 
 /// One start that has not been answered yet.
