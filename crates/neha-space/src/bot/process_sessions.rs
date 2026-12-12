@@ -39,7 +39,9 @@ pub(crate) trait PrefixScrubber {
     /// Returns the scrubbed prefix and how many raw bytes it covers.
     ///
     /// `limit` is the last raw byte that may be answered this time; `budget`
-    /// is the bytes of scrubbed text the answer may contain.
+    /// is the bytes of scrubbed text the answer may contain. A match that
+    /// crosses `limit` is answered in no part, and nothing is answered beyond
+    /// what the budget holds.
     fn scrub_prefix(&self, raw: &str, limit: usize, budget: usize) -> (String, usize);
 
     /// Returns how many trailing raw bytes could still become a match.
@@ -49,10 +51,17 @@ pub(crate) trait PrefixScrubber {
     /// no suffix of the raw output is a prefix of any value this scrubber
     /// matches.
     fn partial_suffix_len(&self, raw: &str) -> usize;
+
+    /// Returns the first position at or after `from` that starts outside
+    /// every match and on a character boundary.
+    ///
+    /// A window trimmed from its front must not cut a match in two: the part
+    /// left behind would be answered as plain text.
+    fn trim_point(&self, raw: &str, from: usize) -> usize;
 }
 
 /// How much raw output one session keeps before its withheld tail is answered.
-const MAX_WITHHELD_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_WITHHELD_BYTES: usize = 512 * 1024;
 
 /// One session's un-answered output and the cursors on both sides.
 #[derive(Default)]
@@ -545,11 +554,13 @@ impl ProcessSessions {
             window.raw.push_str(&chunk.text);
             if window.raw.len() > MAX_WITHHELD_BYTES {
                 // A session whose reader stops asking must not grow the
-                // Space's memory without bound: keep the newest tail.
-                let cut = window.raw.len() - MAX_WITHHELD_BYTES;
-                let cut = floor_char_boundary(&window.raw, cut);
+                // Space's memory without bound: keep the newest tail. The cut
+                // is lost output the Model hears about, and it lands before a
+                // whole match, never inside one.
+                let cut = scrubber.trim_point(&window.raw, window.raw.len() - MAX_WITHHELD_BYTES);
                 window.raw.drain(..cut);
                 window.model += cut as u64;
+                chunk.lost_bytes += cut as u64;
             }
             // A stream withholds only the suffix that could still grow into a
             // match; a short prompt is answered at once. Only the Computer's
@@ -565,8 +576,12 @@ impl ProcessSessions {
             let safe = floor_char_boundary(&window.raw, safe);
             let (text, covered) = scrubber.scrub_prefix(&window.raw, safe, budget);
             debug_assert!(
-                covered > 0 || window.raw.is_empty() || safe == 0 || budget == 0,
-                "a read with a budget must answer something or wait for a secret's rest"
+                covered > 0
+                    || window.raw.is_empty()
+                    || safe == 0
+                    || safe < window.raw.len()
+                    || budget < crate::vault::REDACTED.len(),
+                "a read with room for a marker must answer something or wait for a secret's rest"
             );
             window.raw.drain(..covered);
             let start = window.model;
