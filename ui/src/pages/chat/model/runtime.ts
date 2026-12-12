@@ -2678,6 +2678,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       } else {
         finishStoppedAction(run, stepOf(event.data), actionOf(event.data), status, error, image);
       }
+      // An SSH Computer's connection state changes in the pool, not on the
+      // link channel this page follows, so the panel could keep saying Ready
+      // after a connection succeeded or failed. A Chat that shows one reads the
+      // list again when its action settles.
+      if (showsSshComputer()) void refreshOpenComputers();
     }
     if (event.kind === "neha.run.finished") {
       // RunFinished carries no Chat, so the page looks up the Chat it remembered
@@ -5213,6 +5218,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // come from ComputerList; a Computer another User owns is absent from that
   // list, so its open Chat uses the authorized BotShow path. An open Bot page
   // always reloads through BotShow, which also retires any older page read.
+  // Whether the Chat on screen shows an SSH Computer, whose status only the
+  // Computer list carries.
+  function showsSshComputer(): boolean {
+    const shown = [chatState.activeComputer, chatState.pageComputer];
+    return shown.some((computer) => computer?.kind === "ssh");
+  }
+
   async function refreshOpenComputers() {
     const refreshes = [refreshComputers()];
     if (chatState.activeBot && chatState.activeComputer?.owner !== account()?.id) {

@@ -6,6 +6,7 @@
 import { type Bot, type Computer, type ComputerSharing, computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { escapeControls } from "@/shared/lib/format";
+import { sshStatusText } from "@/shared/lib/sshStatus";
 
 // Its kind: a Local Computer the User controls, a Hosted Computer the Space
 // provides, or an SSH Computer the Space reaches at an account on a host.
@@ -29,26 +30,14 @@ function sshEndpoint(computer: Computer): string | null {
 // online word.
 export function sshState(computer: Computer | null | undefined): string | null {
   if (computer?.kind !== "ssh") return null;
-  const status = computer.ssh_status;
-  if (status === "ready") return t("computer.state.sshReady");
-  if (status === "connected") return t("computer.state.sshConnected");
-  if (status !== undefined && status !== null) return t("computer.state.sshUnreachable");
-  return computer.online ? t("chat.online") : t("chat.offline");
+  return sshStatusText(computer.ssh_status, computer.online);
 }
 
 // The same state word with the Space's reason, so a failed attempt says why.
 // Only the Computer's owner reads the real reason; every other reader is told
 // that the host could not be reached.
 export function sshStateWithReason(computer: Computer | null | undefined): string | null {
-  if (computer?.kind !== "ssh") return null;
-  const status = computer.ssh_status;
-  if (status === undefined || status === null || typeof status === "string") {
-    return sshState(computer);
-  }
-  const reason = escapeControls(status.unreachable.trim());
-  return reason === ""
-    ? t("computer.state.sshUnreachable")
-    : t("computer.state.sshUnreachableWithReason", { reason });
+  return sshState(computer);
 }
 
 // Who may use it: any of its owner's Bots, or one Bot alone.

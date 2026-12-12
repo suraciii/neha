@@ -697,6 +697,7 @@ const app = {
   "computer.state.awake": "Awake",
   "computer.state.sshConnected": "Connected",
   "computer.state.sshReady": "Ready",
+  "computer.state.sshUnknown": "State unknown",
   "computer.state.sshUnreachable": "Unreachable",
   "computer.state.sshUnreachableWithReason": "Unreachable · {reason}",
   "computer.state.starting": "Setting up",
@@ -1641,7 +1642,10 @@ const app = {
   "settings.computers.ssh.delete": "Delete",
   "settings.computers.ssh.delete.armed": "Delete {name}?",
   "settings.computers.ssh.delete.done": "SSH Computer deleted",
-  "settings.computers.ssh.delete.hint": "This removes the SSH Computer and its sealed key.",
+  "settings.computers.ssh.delete.hint":
+    "This removes the SSH Computer and the credential it stored.",
+  "settings.computers.ssh.error.name": "Enter a name for this Computer.",
+  "settings.computers.ssh.error.test": "Test the sign-in before you add this Computer.",
   "settings.computers.ssh.error.host": "Enter the machine's host name or address.",
   "settings.computers.ssh.error.key": "Paste the key, or sign in with a password.",
   "settings.computers.ssh.error.password": "Enter the password, or use a private key.",
@@ -1654,7 +1658,7 @@ const app = {
   "settings.computers.ssh.fingerprint.hint":
     "Compare it with the host's own key before you trust it.",
   "settings.computers.ssh.hint":
-    "The Space signs in to the host itself and installs nothing there. Every command and every write asks you first.",
+    "The Space signs in to the host itself and installs nothing there. Every command and every write asks the acting user first.",
   "settings.computers.ssh.host": "Host",
   "settings.computers.ssh.key": "Private key",
   "settings.computers.ssh.key.hint": "Paste the key once; the Space keeps only its sealed copy.",

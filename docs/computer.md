@@ -205,7 +205,7 @@ An SSH Computer is a host you hold an account on. The Space signs in to it over 
 
 An SSH Computer has no Screen, no folder grants, and no full access. It can be a Bot's Home Computer or a Computer Grant's target, and a writable one asks before every action that executes or writes there. A read-only one refuses every action that runs or writes, and still reads and lists files.
 
-An SSH Computer is not a Vault entry. A Vault `ssh` entry stores a credential for a Bot to read, while an SSH Computer is a machine the Space reaches on its own. [Vault](vault.md#templates) covers the entry.
+An SSH Computer is not a Vault entry. A Vault `ssh` entry stores a credential a Bot's shell or skill script uses, while an SSH Computer is a machine the Space reaches on its own. [Vault](vault.md#templates) covers the entry.
 
 The host must be reachable from the Space. Where the Deployment refuses private endpoints, name a public address or one the Operator allowlisted; a private host needs a Local Computer on its network instead.
 
@@ -213,7 +213,7 @@ A Deployment that delegates tenant egress to an HTTP proxy refuses SSH Computers
 
 Connect one in Settings → Personal → Computers, in the advanced SSH form:
 
-1. Enter the host, port, and sign-in user, then choose **Check host**. The form shows the host key's SHA-256 fingerprint and the sign-in methods the host offers.
+1. Enter a name for the Computer, then the host, port, and sign-in user, and choose **Check host**. The form shows the host key's SHA-256 fingerprint and the sign-in methods the host offers. The browser form starts the new Computer exclusive to one Bot; `neha computer ssh add` starts it shared.
 2. Compare the fingerprint with the host's own key, then confirm it. No credential is sent before this step.
 3. Enter a private key and its passphrase, or a password, then choose **Test sign-in**. **Add SSH Computer** becomes available once the sign-in and the SFTP connection both work.
 
@@ -535,7 +535,7 @@ An exclusive target accepts one Bot, so a move to it is refused when it already 
 
 The command prints the Computer the Bot now works on. The Bot's memory, its Chats, and the Files it delivered stay with it.
 
-Files do not move. The old Computer keeps its Workspace, so work the Bot did not deliver stays there. The new Computer gives the Bot a directory of its own inside its Workspace; the first action there creates the directory when it does not exist, and a directory that already exists keeps its files. A Bot moved to a Local Computer asks for approval on its first action there, and one moved to an SSH Computer asks on every action that runs or writes; a Hosted Computer asks nothing.
+Files do not move. The old Computer keeps its Workspace, so work the Bot did not deliver stays there. A Local or Hosted Computer gives the Bot a directory of its own inside its Workspace; the first action there creates the directory when it does not exist, and a directory that already exists keeps its files. An SSH Computer creates nothing: every Bot on it works in the login directory or the default remote directory the owner set, so Bots there share the remote tree. A Bot moved to a Local Computer asks for approval on its first action there, and one moved to an SSH Computer asks on every action that runs or writes; a Hosted Computer asks nothing.
 
 A run already under way finishes on the old Computer. A run that starts after the move uses the new Computer, including a request that was still waiting in the queue for a reset or for Local Standing Work.
 

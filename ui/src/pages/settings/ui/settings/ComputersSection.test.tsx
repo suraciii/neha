@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { type ComponentProps, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Computer, ComputerSshProbe } from "@/shared/api";
+import type { Bot, Computer, ComputerSshProbe, SshProbeResult } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
@@ -1025,7 +1025,9 @@ describe("ComputersSection SSH Computers", () => {
     expect(within(menu).queryByRole("menuitem", { name: "Reset Workspace Build" })).toBeNull();
 
     press(menuItem(view, "Delete Build"));
-    expect(view.getByText("This removes the SSH Computer and its sealed key.")).toBeTruthy();
+    expect(
+      view.getByText("This removes the SSH Computer and the credential it stored."),
+    ).toBeTruthy();
     expect(onDelete).not.toHaveBeenCalled();
 
     press(view.getByRole("button", { name: "Delete Build?" }));
@@ -1143,5 +1145,82 @@ describe("ComputersSection SSH Computers", () => {
       }),
     );
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.ssh.created"));
+  });
+
+  it("renames and shares an SSH Computer through the command the Space accepts", async () => {
+    // `computer_rename` and `computer_update` refuse an SSH Computer, so the row
+    // must route both actions through `computer_ssh_update`.
+    const onRename = vi.fn(async () => true);
+    const onUpdateSsh = vi.fn(async () => true);
+    const view = renderSection({
+      computers: [sshComputer({ id: "s1", name: "Build" })],
+      onRename,
+      onUpdateSsh,
+    });
+    press(view.getByRole("button", { name: "Rename Build" }));
+    const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
+    if (!input) throw new Error("no Rename field");
+    flush(() => fireEvent.input(input, { target: { value: "Builder" } }));
+    press(view.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(onUpdateSsh).toHaveBeenCalledWith({ computer: "s1", name: "Builder" }),
+    );
+    expect(onRename).not.toHaveBeenCalled();
+
+    const shared = renderSection({
+      computers: [sshComputer({ id: "s1", name: "Build", sharing: "exclusive" })],
+      onUpdateSsh,
+    });
+    rowMenu(shared, "Build");
+    press(menuItem(shared, "Make shared Build"));
+    await waitFor(() =>
+      expect(onUpdateSsh).toHaveBeenCalledWith({ computer: "s1", sharing: "shared" }),
+    );
+  });
+
+  it("drops a probe answer that belongs to a form the User has since changed", async () => {
+    // The connection check is in flight while the User edits the endpoint: the
+    // host-key answer describes the old host, so it must not mark the new one
+    // trusted, and a sign-in test must not enable Add for inputs it never saw.
+    let settle: ((result: SshProbeResult) => void) | null = null;
+    const onProbeSsh = vi.fn(
+      () =>
+        new Promise<SshProbeResult | null>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    const onCreateSsh = vi.fn(async () => true);
+    const view = renderSection({ onProbeSsh, onCreateSsh });
+    press(view.getByRole("button", { name: "Connect a machine over SSH" }));
+    const field = (name: string) => {
+      const input = view.container.querySelector<HTMLInputElement>(`[name="${name}"]`);
+      if (!input) throw new Error(`no ${name} field`);
+      return input;
+    };
+    flush(() => fireEvent.input(field("ssh_name"), { target: { value: "Build" } }));
+    flush(() => fireEvent.input(field("ssh_host"), { target: { value: "old.example.com" } }));
+    flush(() => fireEvent.input(field("ssh_username"), { target: { value: "deploy" } }));
+    press(view.getByRole("button", { name: "Check host" }));
+    await waitFor(() => expect(onProbeSsh).toHaveBeenCalledTimes(1));
+    // The endpoint is frozen while the check runs, so the stale answer can only
+    // arrive for a form the User left: collapsing the form starts a new one.
+    const host = field("ssh_host");
+    expect(host.disabled).toBe(true);
+    press(view.getByRole("button", { name: "Connect a machine over SSH" }));
+    press(view.getByRole("button", { name: "Connect a machine over SSH" }));
+    const answer = settle as unknown as ((result: SshProbeResult) => void) | null;
+    answer?.({
+      reachable: true,
+      host_key_fingerprint: "SHA256:old",
+      key_type: "ssh-ed25519",
+      methods: ["publickey"],
+      auth_ok: false,
+      sftp_ok: false,
+    });
+    await Promise.resolve();
+    // The reopened form shows no fingerprint and nothing is trusted.
+    expect(view.queryByText("SHA256:old")).toBeNull();
+    expect(view.queryByRole("checkbox", { name: "I compared this fingerprint" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Add SSH Computer" })).toBeNull();
   });
 });

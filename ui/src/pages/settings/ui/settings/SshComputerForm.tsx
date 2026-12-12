@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type {
   Computer,
   ComputerSshCreate,
@@ -178,6 +178,20 @@ export default function SshComputerForm(props: SshComputerFormProps) {
   const sshUsed = () => props.computers.filter((computer) => computer.kind === "ssh").length;
   const atLimit = () => sshUsed() >= SSH_COMPUTER_LIMIT;
   const pending = () => checking() || testing() || saving();
+  // Bumped whenever an input the probe depends on changes, and once per probe.
+  // An answer that arrives for an older generation describes a form that no
+  // longer exists, so it is dropped instead of marking the current one tested.
+  let probeGeneration = 0;
+  // A reset, an edit switch, or a typed endpoint belongs to a new form, so any
+  // probe still in flight belongs to the old one.
+  createEffect(
+    () => [sshEditing(), sshHost(), sshPort(), sshUsername()] as const,
+    (current, previous) => {
+      if (previous === undefined) return;
+      if (current.every((value, index) => value === previous[index])) return;
+      probeGeneration += 1;
+    },
+  );
   const canSubmit = () =>
     !props.busy &&
     !pending() &&
@@ -191,9 +205,38 @@ export default function SshComputerForm(props: SshComputerFormProps) {
     !(credentialProvided() && !sshTested()) &&
     !(sshEditing() === null && atLimit());
 
+  // Why the primary button is unavailable, in the order the form asks. A
+  // disabled button with no reason is the one thing a first-time User cannot
+  // solve on their own.
+  const blockedReason = () => {
+    if (sshEditing() === null && atLimit()) {
+      return t("settings.computers.ssh.limit", {
+        used: sshUsed(),
+        limit: SSH_COMPUTER_LIMIT,
+      });
+    }
+    if (nameMissing()) return t("settings.computers.ssh.error.name");
+    if (hostMissing()) return t("settings.computers.ssh.error.host");
+    if (!portValid()) return t("settings.computers.ssh.error.port");
+    if (usernameMissing()) return t("settings.computers.ssh.error.username");
+    if (workspaceInvalid()) return t("settings.computers.ssh.error.workspace");
+    if (credentialMissing()) {
+      return t(
+        sshAuthKind() === "private_key"
+          ? "settings.computers.ssh.error.key"
+          : "settings.computers.ssh.error.password",
+      );
+    }
+    if (credentialProvided() && !sshTested()) {
+      return t("settings.computers.ssh.error.test");
+    }
+    return null;
+  };
+
   // A changed host or port invalidates the key and the credential the User
   // already checked, so the next step starts over.
   function forgetEndpoint() {
+    probeGeneration += 1;
     setSshProbe(null);
     setSshFingerprintConfirmed(false);
     setSshTested(false);
@@ -205,6 +248,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
   }
 
   function forgetTest() {
+    probeGeneration += 1;
     setSshTested(false);
     setSshError(null);
   }
@@ -232,6 +276,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
   async function checkHost() {
     if (props.busy || pending()) return;
     if (!validate("host")) return;
+    const generation = ++probeGeneration;
     setSshError(null);
     setChecking(true);
     try {
@@ -240,7 +285,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
         port: port(),
         username: sshUsername().trim(),
       });
-      if (result === null) return;
+      if (result === null || generation !== probeGeneration) return;
       setSshProbe(result);
       setSshFingerprintConfirmed(false);
       setSshTested(false);
@@ -265,6 +310,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
     if (!credentialProvided()) return;
     const confirmed = fingerprint();
     if (confirmed === "") return;
+    const generation = ++probeGeneration;
     setSshError(null);
     setTesting(true);
     try {
@@ -275,7 +321,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
         auth: authInput(),
         host_key_fingerprint: confirmed,
       });
-      if (result === null) return;
+      if (result === null || generation !== probeGeneration) return;
       const reached = result.reachable && result.auth_ok && result.sftp_ok;
       setSshTested(reached);
       setSshError(reached ? null : (result.error ?? null));
@@ -380,6 +426,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             <span class="field__label">{t("settings.computers.create.name")}</span>
             <input
               class="input"
+              disabled={pending()}
               name="ssh_name"
               maxlength={64}
               value={sshName()}
@@ -405,6 +452,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             <span class="field__label">{t("settings.computers.ssh.host")}</span>
             <input
               class="input mono"
+              disabled={pending()}
               name="ssh_host"
               autocomplete="off"
               spellcheck={false}
@@ -426,6 +474,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             <span class="field__label">{t("settings.computers.ssh.port")}</span>
             <input
               class="input mono"
+              disabled={pending()}
               name="ssh_port"
               inputmode="numeric"
               maxlength={5}
@@ -448,6 +497,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
           <span class="field__label">{t("settings.computers.ssh.username")}</span>
           <input
             class="input mono"
+            disabled={pending()}
             name="ssh_username"
             autocomplete="off"
             spellcheck={false}
@@ -535,6 +585,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
                 <span class="field__label">{t("settings.computers.ssh.password")}</span>
                 <input
                   class="input"
+                  disabled={pending()}
                   name="ssh_password"
                   type="password"
                   autocomplete="off"
@@ -589,6 +640,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
               <span class="field__label">{t("settings.computers.ssh.passphrase")}</span>
               <input
                 class="input"
+                disabled={pending()}
                 name="ssh_passphrase"
                 type="password"
                 autocomplete="off"
@@ -614,6 +666,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             <span class="field__label">{t("settings.computers.ssh.workspace")}</span>
             <input
               class="input mono"
+              disabled={pending()}
               name="ssh_workspace"
               autocomplete="off"
               spellcheck={false}
@@ -645,16 +698,6 @@ export default function SshComputerForm(props: SshComputerFormProps) {
           <span class="field__hint">{t("settings.computers.ssh.readOnly.hint")}</span>
 
           <div class="panel__foot panel__foot--end">
-            <Show when={sshEditing() !== null}>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={saving()}
-                onClick={() => resetSshForm(props.state)}
-              >
-                {t("common.cancel")}
-              </button>
-            </Show>
             <button
               class="btn btn--quiet"
               type="button"
@@ -681,6 +724,23 @@ export default function SshComputerForm(props: SshComputerFormProps) {
               })}
             </span>
           </Show>
+        </Show>
+
+        <Show when={blockedReason()}>
+          {(reason) => <span class="field__hint">{reason()}</span>}
+        </Show>
+
+        <Show when={sshEditing() !== null}>
+          <div class="panel__foot panel__foot--end">
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={saving()}
+              onClick={() => resetSshForm(props.state)}
+            >
+              {t("common.cancel")}
+            </button>
+          </div>
         </Show>
 
         <Show when={sshError()}>

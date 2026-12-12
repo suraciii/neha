@@ -280,6 +280,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     return (
       <ApprovalCard
         approval={approval}
+        computer={props.computer}
         computers={props.computers}
         homeComputer={props.bot?.computer ?? null}
         botName={bot()?.name ?? status.botName()}
@@ -337,6 +338,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         fallback={
           <ApprovalCard
             approval={approval() as Approval}
+            computer={props.computer}
             computers={props.computers}
             homeComputer={props.bot?.computer ?? null}
             botName={bot()?.name ?? status.botName()}
