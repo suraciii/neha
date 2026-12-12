@@ -117,6 +117,9 @@ function boardFixture(overrides: Partial<BoardView> = {}): BoardView {
     claimants: ["b1", "b2"],
     tags: [],
     created: "2026-01-01T00:00:00.000Z",
+    standalone: false,
+    members: [],
+    archived: false,
     ...overrides,
   };
 }

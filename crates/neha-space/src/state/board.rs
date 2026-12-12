@@ -271,6 +271,10 @@ where
             claimants: data.claimants,
             tags: data.tags,
             created: event.at,
+            standalone: data.standalone,
+            members: Vec::new(),
+            everyone: None,
+            archived: false,
         },
     );
     Ok(())

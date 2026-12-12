@@ -1050,6 +1050,7 @@ pub(super) async fn board_create(
                 name,
                 claimants,
                 tags,
+                standalone: false,
             })
             .map_err(json_error)?,
         )],

@@ -347,7 +347,23 @@ tags: Array<string>,
 /**
  * When it was created.
  */
-created: string, };
+created: string, 
+/**
+ * Whether this Board is a container. Legacy attached Boards are not.
+ */
+standalone: boolean, 
+/**
+ * User and Bot Grants, without subscriptions. Legacy Boards have none.
+ */
+members: Array<GroupMemberView>, 
+/**
+ * The role every User holds, absent on private and legacy Boards.
+ */
+everyone?: GroupRole, 
+/**
+ * Whether the Board is archived. Legacy Boards are never archived.
+ */
+archived: boolean, };
 
 /**
  * A deleted Bot whose Group Messages remain readable.

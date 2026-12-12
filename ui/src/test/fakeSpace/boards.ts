@@ -121,6 +121,9 @@ export function boardTaskCommand(
         claimants: [...asked.claimants],
         tags: [...asked.tags],
         created: "2026-01-01T00:00:00.000Z",
+        standalone: false,
+        members: [],
+        archived: false,
       };
       state.boards = [...state.boards, board];
       emit("neha.board.created", {
@@ -129,6 +132,7 @@ export function boardTaskCommand(
         name: board.name,
         claimants: board.claimants,
         tags: board.tags,
+        standalone: board.standalone,
       });
       return { board: board.board } satisfies CommandResultMap["board_create"];
     }

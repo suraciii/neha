@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use access::{
     Lookup, ReadSet, StateAccess, StateCollections, optional, present, required,
 };
+pub(crate) use container::{ContainerKind, HasGrants};
 pub(crate) use history::HistoryChange;
 pub(crate) use history::HistoryKey;
 pub use history::{HistoryCollection, HistoryIntoIter, HistoryIter};
@@ -116,6 +117,7 @@ mod bots;
 mod chats;
 pub(crate) use chats::format_message_text;
 mod computers;
+mod container;
 mod groups;
 mod history;
 mod mcp;
@@ -1182,11 +1184,15 @@ impl State {
                 .unwrap_or(false)
     }
 
-    /// Returns whether an Account may read a Chat or Group.
+    /// Returns whether an Account may read a Conversation.
     #[must_use]
     pub fn reads_conversation(&self, conversation: Id, account: Id) -> bool {
-        self.reads_chat(conversation, account).is_some()
-            || self.reads_group(conversation, account).is_some()
+        match self.container_kind(conversation) {
+            Some(ContainerKind::Chat) => self.reads_chat(conversation, account).is_some(),
+            Some(ContainerKind::Group) => self.reads_group(conversation, account).is_some(),
+            Some(ContainerKind::Board) => self.reads_container(conversation, account),
+            None => false,
+        }
     }
 
     /// Returns whether a User may start work for a Bot in a Conversation.
@@ -1225,9 +1231,12 @@ impl State {
 
     /// Returns whether `account` may read `board`.
     ///
-    /// A Board is readable by its owner, an Admin, or a reader of a Group it is
-    /// attached to: the Group's Board view names it and its Tasks.
+    /// Only legacy attached Boards allow an Admin or a Group reader to read
+    /// without a Grant on the Board itself.
     pub(crate) fn board_readable(&self, board: &BoardView, account: Id, administers: bool) -> bool {
+        if board.standalone {
+            return board.grants().can_read(account);
+        }
         board.owner == account
             || administers
             || self.groups.values().any(|group| {

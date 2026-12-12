@@ -466,6 +466,61 @@ fn an_ssh_computer_keeps_its_settings_through_materialization_and_hydration() {
 }
 
 #[test]
+fn board_grants_and_archive_survive_hydration_while_legacy_boards_stay_attached() {
+    let (owner, board, legacy) = (Id::new(), Id::new(), Id::new());
+    let data = json!({
+        "entity": "board",
+        "board": board, "owner": owner, "name": "Launch", "claimants": [], "tags": [],
+        "created": Timestamp::UNIX_EPOCH, "standalone": true, "archived": true,
+        "members": [{"member": {"kind": "user", "id": Id::new()}, "role": "post"}],
+        "everyone": "read",
+    });
+    let row = |kind: EntityKindName, entity_id: String, payload: &Value| StoredEntityRow {
+        kind: kind.as_str().to_owned(),
+        entity_id,
+        dto_version: 1,
+        data_json: payload.to_string(),
+        updated_seq: 1,
+    };
+    let state = super::hydrate_hot_state(
+        &[
+            row(
+                EntityKindName::SpaceSettings,
+                "singleton".to_owned(),
+                &json!({}),
+            ),
+            row(EntityKindName::Board, board.to_string(), &data),
+            row(
+                EntityKindName::Board,
+                legacy.to_string(),
+                &json!({
+                    "entity": "board",
+                    "board": legacy, "owner": owner, "name": "Old", "claimants": [], "tags": [],
+                    "created": Timestamp::UNIX_EPOCH,
+                }),
+            ),
+        ],
+        &HotProjectionRows::default(),
+    )
+    .unwrap();
+    let old = &state.boards[&legacy];
+    assert!(!old.standalone && !old.archived);
+    assert!(old.members.is_empty() && old.everyone.is_none());
+
+    let base = State::default();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    overlay.begin_event(seq(2));
+    overlay.insert_board(board, state.boards[&board].clone());
+    overlay.commit_event();
+    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap();
+    let saved = find(&mutations, EntityKindName::Board, &board.to_string());
+    let EntityChange::Upsert { data_json, .. } = &saved.change else {
+        panic!("the Board must be persisted");
+    };
+    assert_eq!(serde_json::from_str::<Value>(data_json).unwrap(), data);
+}
+
+#[test]
 fn subagent_run_and_consumed_delivery_state_round_trip_through_materialization() {
     let mut run = run(Id::new());
     run.origin = RunOrigin::Subagent;

@@ -503,7 +503,11 @@ claimants: Array<string>,
 /**
  * The labels its Tasks match.
  */
-tags: Array<string>, };
+tags: Array<string>, 
+/**
+ * Whether this Board is a container. Older records describe attached Boards.
+ */
+standalone: boolean, };
 
 /**
  * The data of `neha.board.deleted`.

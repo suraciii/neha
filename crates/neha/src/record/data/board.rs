@@ -135,6 +135,9 @@ pub struct BoardCreated {
     pub claimants: Vec<Id>,
     /// The labels its Tasks match.
     pub tags: Vec<String>,
+    /// Whether this Board is a container. Older records describe attached Boards.
+    #[serde(default)]
+    pub standalone: bool,
 }
 
 /// The data of `neha.board.updated`.

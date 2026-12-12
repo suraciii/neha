@@ -11,7 +11,7 @@ use neha::record::{
     GroupMemberRemoved, GroupPrincipal, GroupRole,
 };
 
-use super::{CanvasView, ChatStatus, GroupMemberView, GroupView, State, StateAccess};
+use super::{CanvasView, ChatStatus, GroupMemberView, GroupView, HasGrants, State, StateAccess};
 
 impl State {
     /// Returns the role a User holds in a Group.
@@ -304,10 +304,7 @@ where
         .group(&data.group)
         .cloned()
         .ok_or("a Group role belongs to an existing Group")?;
-    if !state
-        .group_role(data.group, actor)
-        .is_some_and(|role| role.includes(GroupRole::Manage))
-    {
+    if !group.grants().can_manage(actor) {
         return Err("only a Group manager sets a role".to_owned());
     }
     match data.principal {
@@ -395,10 +392,7 @@ where
         .ok_or("a Group role belongs to an existing Group")?;
     match data.principal {
         GroupPrincipal::Everyone => {
-            if !state
-                .group_role(data.group, actor)
-                .is_some_and(|role| role.includes(GroupRole::Manage))
-            {
+            if !group.grants().can_manage(actor) {
                 return Err("only a Group manager revokes a role".to_owned());
             }
             if group.everyone.is_none() {
@@ -416,11 +410,7 @@ where
             if actor == id && group.public() {
                 return Err("a public Group has no leave".to_owned());
             }
-            if actor != id
-                && !state
-                    .group_role(data.group, actor)
-                    .is_some_and(|role| role.includes(GroupRole::Manage))
-            {
+            if actor != id && !group.grants().can_manage(actor) {
                 return Err("only the User or a Group manager revokes a role".to_owned());
             }
             if !group.members.iter().any(
@@ -452,9 +442,7 @@ where
             let bot = state.bot(&id).ok_or("a Group Bot must exist")?;
             if actor != bot.owner
                 && removed.added_by != Some(actor)
-                && !state
-                    .group_role(data.group, actor)
-                    .is_some_and(|role| role.includes(GroupRole::Manage))
+                && !group.grants().can_manage(actor)
             {
                 return Err("this User cannot revoke the Group Bot".to_owned());
             }

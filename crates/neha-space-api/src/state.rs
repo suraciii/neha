@@ -715,6 +715,19 @@ pub struct BoardView {
     pub tags: Vec<String>,
     /// When it was created.
     pub created: Timestamp,
+    /// Whether this Board is a container. Legacy attached Boards are not.
+    #[serde(default)]
+    pub standalone: bool,
+    /// User and Bot Grants, without subscriptions. Legacy Boards have none.
+    #[serde(default)]
+    pub members: Vec<GroupMemberView>,
+    /// The role every User holds, absent on private and legacy Boards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub everyone: Option<GroupRole>,
+    /// Whether the Board is archived. Legacy Boards are never archived.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// The latest reply a Thread shows in its list row.

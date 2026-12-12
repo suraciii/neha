@@ -522,6 +522,10 @@ copy_dto!(BoardDto, BoardView {
     claimants: Vec<Id> = "Default::default",
     tags: Vec<String> = "Default::default",
     created: Timestamp = "unix_epoch",
+    standalone: bool = "Default::default",
+    members: Vec<crate::state::GroupMemberView> = "Default::default",
+    everyone: Option<GroupRole> = "Default::default",
+    archived: bool = "Default::default",
 });
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
