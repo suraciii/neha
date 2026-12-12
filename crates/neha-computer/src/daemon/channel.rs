@@ -149,6 +149,37 @@ impl std::fmt::Display for ChannelPanic {
 
 impl std::error::Error for ChannelPanic {}
 
+/// The daemon asked this channel to stop and its writer noticed first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ChannelStopped;
+
+impl std::fmt::Display for ChannelStopped {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the channel writer stopped")
+    }
+}
+
+impl std::error::Error for ChannelStopped {}
+
+/// One or more managed session trees did not confirm their exit.
+///
+/// This is not a lost connection: the channel stopped, and a process this
+/// Computer started may still run. A caller must not reconnect and forget it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct UnconfirmedTrees(pub(super) usize);
+
+impl std::fmt::Display for UnconfirmedTrees {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} managed session trees did not confirm their exit",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnconfirmedTrees {}
+
 /// How many cancelled request ids one channel remembers at once.
 ///
 /// Late cancels for requests that already finished stay bounded so a long-lived
@@ -626,9 +657,7 @@ pub(super) async fn serve_channel(
             let result = loop {
                 let message = tokio::select! {
                     biased;
-                    _ = stopped.changed() => break Err(anyhow::anyhow!(
-                        "the channel writer stopped"
-                    )),
+                    _ = stopped.changed() => break Err(ChannelStopped.into()),
                     permissions = async { probe.as_mut().expect("pending probe").await }, if probe.is_some() => {
                         probe = None;
                         if let Err(error) = observe(DeviceFrame::Permissions { permissions }) { break Err(error); }
@@ -1006,10 +1035,7 @@ pub(super) async fn serve_channel(
     if unconfirmed > 0 {
         // The runtime is about to stop scheduling, so a tree this Computer
         // could not confirm ended is reported instead of silently forgotten.
-        return Err(std::io::Error::other(format!(
-            "{unconfirmed} managed session trees did not confirm their exit"
-        ))
-        .into());
+        return Err(UnconfirmedTrees(unconfirmed).into());
     }
 
     if panic {

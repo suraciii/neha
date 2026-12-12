@@ -529,8 +529,12 @@ async fn supervise(
             reason = shutdown.wait() => {
                 stop(reason);
                 stop_tx.send_replace(true);
-                while tasks.join_next().await.is_some() {}
-                return Ok(());
+                // Every Space task's answer is kept: a channel that stopped
+                // with a managed tree still running must fail the stop.
+                while let Some(joined) = tasks.join_next().await {
+                    space_outcome(joined, &mut first_error);
+                }
+                return first_error.map_or(Ok(()), Err);
             }
             () = &mut eof => {
                 tracing::info!(
@@ -540,8 +544,12 @@ async fn supervise(
                     "the Local Computer is stopping"
                 );
                 stop_tx.send_replace(true);
-                while tasks.join_next().await.is_some() {}
-                return Ok(());
+                // Every Space task's answer is kept: a channel that stopped
+                // with a managed tree still running must fail the stop.
+                while let Some(joined) = tasks.join_next().await {
+                    space_outcome(joined, &mut first_error);
+                }
+                return first_error.map_or(Ok(()), Err);
             }
             Some(joined) = tasks.join_next() => {
                 let outcome = space_outcome(joined, &mut first_error);

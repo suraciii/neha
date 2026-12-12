@@ -104,8 +104,20 @@ pub async fn worker() -> Result<()> {
         reason = shutdown.wait() => {
             stop(reason);
             stop_tx.send_replace(true);
-            let _ = serving.await;
-            Ok(())
+            // A channel that ends because this daemon asked it to reports the
+            // stopped writer; that is the expected end, not a failure. Every
+            // other answer - a tree that did not confirm its exit included -
+            // is the channel's own.
+            match serving.await {
+                Err(error)
+                    if error
+                        .downcast_ref::<channel::ChannelStopped>()
+                        .is_some() =>
+                {
+                    Ok(())
+                }
+                other => other,
+            }
         }
     }
 }
@@ -170,6 +182,21 @@ pub async fn serve_space(
         let served = match served {
             Ok(()) => None,
             Err(error) => {
+                // A tree that could not confirm its exit is not a lost
+                // connection: reconnecting would hide a process still running.
+                if error.downcast_ref::<channel::UnconfirmedTrees>().is_some() {
+                    tracing::error!(
+                        target: "neha::computer",
+                        event = "computer.connect.failed",
+                        space_key = %config.space_key,
+                        space_url = %config.space_url,
+                        computer_id = %config.computer,
+                        reason = "unconfirmed_trees",
+                        error_kind = "unconfirmed_trees",
+                        "managed sessions did not confirm their exit; not reconnecting"
+                    );
+                    return Err(error);
+                }
                 if worker && error.downcast_ref::<channel::ChannelPanic>().is_some() {
                     tracing::error!(
                         target: "neha::computer",
