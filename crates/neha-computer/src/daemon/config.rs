@@ -5,6 +5,7 @@
 //! here so the channel, the worker runtime, and the pairing table all judge an
 //! origin the same way.
 
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -176,6 +177,45 @@ pub fn is_loopback_space_url(origin: &str) -> bool {
         .is_some_and(|host| is_loopback_host(&host))
 }
 
+/// Returns the hostname and port when `url` addresses a `*.localhost` host.
+///
+/// RFC 6761 reserves `*.localhost` for this machine, but OS DNS resolvers on
+/// Windows (especially with VPNs or custom DNS) do not always resolve
+/// subdomains of `localhost`. Pinning the host to loopback preserves the
+/// canonical `Host` header (and TLS SNI) without relying on system DNS.
+pub fn localhost_subdomain_target(url: &str) -> Option<(String, u16)> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let trimmed = host.strip_suffix('.').unwrap_or(host);
+    let lower = trimmed.to_ascii_lowercase();
+    let prefix = lower.strip_suffix(".localhost")?;
+    if prefix.is_empty() || prefix.split('.').any(str::is_empty) {
+        return None;
+    }
+    let port = parsed.port_or_known_default()?;
+    Some((host.to_owned(), port))
+}
+
+/// Pins a `*.localhost` target URL to loopback and bypasses system proxies.
+///
+/// Non-`*.localhost` URLs keep the builder's existing DNS and proxy behavior.
+pub fn resolve_localhost_subdomain(
+    builder: reqwest::ClientBuilder,
+    url: &str,
+) -> reqwest::ClientBuilder {
+    let Some((host, port)) = localhost_subdomain_target(url) else {
+        return builder;
+    };
+    let addrs = [
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+    ];
+    builder.no_proxy().resolve_to_addrs(&host, &addrs)
+}
+
 /// Returns whether a host names this machine's loopback.
 pub fn is_loopback_host(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
@@ -324,7 +364,8 @@ pub fn standard_config_directory(
 #[cfg(test)]
 mod tests {
     use super::{
-        normalized_any_space_url, normalized_space_url, normalized_worker_url, space_key_of,
+        localhost_subdomain_target, normalized_any_space_url, normalized_space_url,
+        normalized_worker_url, resolve_localhost_subdomain, space_key_of,
     };
 
     #[test]
@@ -374,6 +415,80 @@ mod tests {
         assert_eq!(
             space_key_of("https://space.example.com:8443"),
             "https://space.example.com:8443"
+        );
+    }
+
+    #[test]
+    fn localhost_subdomains_resolve_to_their_host_and_port() {
+        assert_eq!(
+            localhost_subdomain_target(
+                "http://neha-0123456789abcdef.localhost:7337/api/computer/pair"
+            ),
+            Some(("neha-0123456789abcdef.localhost".to_owned(), 7337))
+        );
+        assert_eq!(
+            localhost_subdomain_target(
+                "ws://neha-0123456789abcdef.localhost:8123/api/computer/socket"
+            ),
+            Some(("neha-0123456789abcdef.localhost".to_owned(), 8123))
+        );
+        assert_eq!(
+            localhost_subdomain_target("wss://Neha-Dev.Localhost./api/socket"),
+            Some(("neha-dev.localhost.".to_owned(), 443))
+        );
+        assert_eq!(
+            localhost_subdomain_target("http://work.localhost/api/me"),
+            Some(("work.localhost".to_owned(), 80))
+        );
+        assert_eq!(localhost_subdomain_target("http://localhost:7337"), None);
+        assert_eq!(localhost_subdomain_target("http://127.0.0.1:7337"), None);
+        assert_eq!(
+            localhost_subdomain_target("https://space.example.com"),
+            None
+        );
+        assert_eq!(localhost_subdomain_target("http://notlocalhost:7337"), None);
+        assert_eq!(localhost_subdomain_target("http://..localhost:7337"), None);
+        assert_eq!(localhost_subdomain_target("http://.a.localhost:7337"), None);
+        assert_eq!(localhost_subdomain_target("http://a..localhost:7337"), None);
+        assert_eq!(
+            localhost_subdomain_target("http://a.localhost..:7337"),
+            None
+        );
+        assert_eq!(localhost_subdomain_target("ftp://a.localhost/file"), None);
+    }
+
+    #[tokio::test]
+    async fn resolve_localhost_subdomain_reaches_loopback_and_preserves_host() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0_u8; 2048];
+            let read = stream.read(&mut buffer).await.unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+            request
+        });
+
+        let url = format!("http://neha-0123456789abcdef.localhost:{port}/ping");
+        let response = resolve_localhost_subdomain(reqwest::Client::builder(), &url)
+            .build()
+            .unwrap()
+            .get(&url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let raw_request = server.await.unwrap();
+        let expected_host = format!("host: neha-0123456789abcdef.localhost:{port}");
+        assert!(
+            raw_request.to_ascii_lowercase().contains(&expected_host),
+            "expected `{expected_host}` in request:\n{raw_request}"
         );
     }
 }

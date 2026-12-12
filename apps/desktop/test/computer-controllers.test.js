@@ -2,6 +2,7 @@
 // aggregation the menu, tray, and updater read.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const http = require("node:http");
 const path = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
@@ -594,6 +595,177 @@ test("a pairing for another Space is not treated as this Local Space's", async (
     origin,
     "the ticket request uses the canonical origin so sendSpaceRequest preserves its Host header",
   );
+});
+
+test("startLocalComputer requests a ticket with the canonical .localhost Host against SingleOrigin", async (t) => {
+  const seen = [];
+  const server = http.createServer((request, response) => {
+    seen.push({
+      method: request.method,
+      url: request.url,
+      host: request.headers.host,
+      authorization: request.headers.authorization,
+    });
+    const expectedHost = `neha-0123456789abcdef.localhost:${server.address().port}`;
+    if (request.headers.host !== expectedHost) {
+      response.writeHead(307, { location: `http://${expectedHost}${request.url}` });
+      response.end();
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ ticket: "local-ticket-ok" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections?.();
+    return new Promise((resolve) => server.close(resolve));
+  });
+
+  const port = server.address().port;
+  const origin = `http://neha-0123456789abcdef.localhost:${port}`;
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const config = path.join(main.home, "config");
+  vm.runInContext(
+    `
+      process.env.XDG_CONFIG_HOME = ${JSON.stringify(config)};
+      process.env.LOCALAPPDATA = ${JSON.stringify(config)};
+      process.env.APPDATA = ${JSON.stringify(config)};
+      localOrigin = ${JSON.stringify(origin)};
+      localListening = ${JSON.stringify(`http://127.0.0.1:${port}`)};
+      model.local = { localComputer: true };
+      runPairing = async (_controller, spaceUrl, file) => {
+        __pairedSpace = spaceUrl;
+        __pairedTicketFile = file;
+        return true;
+      };
+    `,
+    main.context,
+  );
+  main.context.__signal = new AbortController().signal;
+  await vm.runInContext(
+    `startLocalComputer(computerController("local"), ${JSON.stringify(origin)}, { value: "session-token" }, __signal)`,
+    main.context,
+  );
+  assert.deepEqual(seen, [
+    {
+      method: "POST",
+      url: "/api/computer/ticket",
+      host: `neha-0123456789abcdef.localhost:${port}`,
+      authorization: "Bearer session-token",
+    },
+  ]);
+  assert.equal(vm.runInContext("__pairedSpace", main.context), origin);
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(vm.runInContext("__pairedTicketFile", main.context), "utf8")),
+    {
+      ticket: "local-ticket-ok",
+      url: origin,
+    },
+  );
+});
+
+test("watchForLocalLogin skips a 401 stale cookie across polls until a fresh login cookie lands", async (t) => {
+  let cookies = [{ name: "neha_host", value: "expired-cookie" }];
+  let waitCalls = 0;
+  let done;
+  const finished = new Promise((resolve) => {
+    done = resolve;
+  });
+  const attempts = [];
+  const main = loadControllerMain(t);
+  main.electron.session.defaultSession.cookies.get = async () => cookies;
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  main.context.__onAttempt = (value) => {
+    attempts.push(value);
+    if (value === "expired-cookie") {
+      const error = new Error("the Space did not issue a Local Computer ticket (401)");
+      error.status = 401;
+      throw error;
+    }
+    done();
+  };
+  main.context.__onWait = () => {
+    waitCalls += 1;
+    // Keep the stale cookie alone across polls 1 and 2 so a regression that
+    // retries rejected cookies fails here, then include both cookies with the
+    // stale one first to prove it cannot shadow the fresh login cookie.
+    if (waitCalls === 3) {
+      cookies = [
+        { name: "neha_host", value: "expired-cookie" },
+        { name: "neha_host", value: "fresh-cookie" },
+      ];
+    }
+  };
+  vm.runInContext(
+    `
+      localOrigin = ${JSON.stringify(origin)};
+      localListening = "http://127.0.0.1:7444";
+      model.local = { localComputer: true };
+      installDriver = () => {};
+      wait = async () => { __onWait(); };
+      startLocalComputer = async (_controller, _origin, cookie) => {
+        __onAttempt(cookie.value);
+      };
+    `,
+    main.context,
+  );
+  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  await finished;
+  assert.equal(waitCalls, 3);
+  assert.deepEqual(attempts, ["expired-cookie", "fresh-cookie"]);
+});
+
+test("watchForLocalLogin survives pre-setup 503 retries on a stale cookie and pairs after setup", async (t) => {
+  let activeCookie = "pre-setup-stale-cookie";
+  let waitCalls = 0;
+  let done;
+  const finished = new Promise((resolve) => {
+    done = resolve;
+  });
+  const attempts = [];
+  const main = loadControllerMain(t);
+  main.electron.session.defaultSession.cookies.get = async () => [
+    { name: "neha_host", value: activeCookie },
+  ];
+  const origin = "http://neha-0123456789abcdef.localhost:7444";
+  main.context.__onAttempt = (value) => {
+    attempts.push(value);
+    if (value === "pre-setup-stale-cookie") {
+      const error = new Error("the Space did not issue a Local Computer ticket (503)");
+      error.status = 503;
+      throw error;
+    }
+    done();
+  };
+  main.context.__onWait = () => {
+    waitCalls += 1;
+    // Exhaust all 10 503 retries plus two idle polls before setup lands a fresh cookie.
+    if (waitCalls === 13) activeCookie = "post-setup-cookie";
+  };
+  vm.runInContext(
+    `
+      localOrigin = ${JSON.stringify(origin)};
+      localListening = "http://127.0.0.1:7444";
+      model.local = { localComputer: true };
+      installDriver = () => {};
+      wait = async () => { __onWait(); };
+      startLocalComputer = async (_controller, _origin, cookie) => {
+        __onAttempt(cookie.value);
+      };
+    `,
+    main.context,
+  );
+  vm.runInContext(`watchForLocalLogin(${JSON.stringify(origin)})`, main.context);
+  await finished;
+  assert.equal(waitCalls, 13);
+  assert.equal(
+    attempts.filter((value) => value === "pre-setup-stale-cookie").length,
+    11,
+    "initial attempt plus 10 retries, then retired without ending the watcher",
+  );
+  assert.equal(attempts.at(-1), "post-setup-cookie");
 });
 
 test("the pairing ticket file holds the issued ticket and the Space origin", async (t) => {

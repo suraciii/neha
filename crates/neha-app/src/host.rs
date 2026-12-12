@@ -2512,11 +2512,45 @@ pub async fn space_from_handoff(
     })
 }
 
-fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+/// HTTP client for Control Plane requests.
+///
+/// Every request refuses redirects and pins `*.localhost` targets directly to
+/// loopback so local SingleOrigin commands never depend on OS DNS.
+struct HostClient;
+
+impl HostClient {
+    fn build(url: &str) -> reqwest::Client {
+        neha_computer::daemon::resolve_localhost_subdomain(
+            reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
+            url,
+        )
         .build()
         .expect("a deployment HTTP client")
+    }
+
+    fn get(self, url: impl AsRef<str>) -> reqwest::RequestBuilder {
+        let url = url.as_ref();
+        Self::build(url).get(url)
+    }
+
+    fn post(self, url: impl AsRef<str>) -> reqwest::RequestBuilder {
+        let url = url.as_ref();
+        Self::build(url).post(url)
+    }
+
+    fn patch(self, url: impl AsRef<str>) -> reqwest::RequestBuilder {
+        let url = url.as_ref();
+        Self::build(url).patch(url)
+    }
+
+    fn delete(self, url: impl AsRef<str>) -> reqwest::RequestBuilder {
+        let url = url.as_ref();
+        Self::build(url).delete(url)
+    }
+}
+
+fn client() -> HostClient {
+    HostClient
 }
 
 fn origin(url: &str) -> Result<String> {

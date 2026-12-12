@@ -39,6 +39,53 @@ use super::screen::{
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// Connects a WebSocket request, pinning `*.localhost` targets directly to loopback.
+///
+/// Preserves the request URI and `Host` header (and TLS SNI for `wss://`) without
+/// querying OS DNS for `*.localhost` subdomains, which fail to resolve on some
+/// Windows and container configurations.
+pub async fn connect_websocket(
+    request: tokio_tungstenite::tungstenite::handshake::client::Request,
+    config: Option<WebSocketConfig>,
+    disable_nagle: bool,
+) -> std::result::Result<
+    (
+        WebSocketStream<MaybeTlsStream<TcpStream>>,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
+    let scheme = request.uri().scheme_str().map(str::to_ascii_lowercase);
+    if matches!(scheme.as_deref(), Some("ws" | "wss"))
+        && let Some((_, port)) =
+            super::config::localhost_subdomain_target(&request.uri().to_string())
+    {
+        let addrs = [
+            std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)),
+            std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+        ];
+        let tcp = TcpStream::connect(&addrs[..]).await?;
+        if disable_nagle {
+            let _ = tcp.set_nodelay(true);
+        }
+        return match scheme.as_deref() {
+            Some("ws") => {
+                tokio_tungstenite::client_async_with_config(
+                    request,
+                    MaybeTlsStream::Plain(tcp),
+                    config,
+                )
+                .await
+            }
+            Some("wss") => {
+                tokio_tungstenite::client_async_tls_with_config(request, tcp, config, None).await
+            }
+            _ => unreachable!("checked above"),
+        };
+    }
+    tokio_tungstenite::connect_async_with_config(request, config, disable_nagle).await
+}
+
 /// Applies the access-control entries a Local Windows Computer keeps for one
 /// frame's grants.
 ///
@@ -392,7 +439,7 @@ pub(super) async fn connect_and_serve(
         local_screen_available().await
     };
     let connecting = async move {
-        tokio_tungstenite::connect_async_with_config(request, Some(frame_limit), true)
+        connect_websocket(request, Some(frame_limit), true)
             .await
             .context(SPACE_UNREACHABLE)
     };
@@ -1886,5 +1933,42 @@ mod tests {
             "{answer:?}"
         );
         assert_eq!(outbound.load(Ordering::SeqCst), text.len());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::result_large_err)]
+    async fn connect_websocket_dials_loopback_for_localhost_subdomains_and_preserves_host() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let expected_host = format!("neha-test.localhost:{port}");
+        let expected_for_server = expected_host.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut seen_host = None;
+            let _ws = tokio_tungstenite::accept_hdr_async(
+                stream,
+                |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                 response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    seen_host = request
+                        .headers()
+                        .get(tokio_tungstenite::tungstenite::http::header::HOST)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned);
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(seen_host.as_deref(), Some(expected_for_server.as_str()));
+        });
+
+        let request = format!("ws://{expected_host}/api/computer/socket")
+            .into_client_request()
+            .unwrap();
+        let (mut socket, _) = super::connect_websocket(request, None, true).await.unwrap();
+        let _ = socket.close(None).await;
+        server.await.unwrap();
     }
 }

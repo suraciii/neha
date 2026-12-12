@@ -129,11 +129,13 @@ pub enum PairingPoll {
 /// The start and poll bodies carry secrets; a redirect would hand them to
 /// whatever origin the answer names. The system's certificate store is the
 /// only trust anchor, so a self-signed Space is refused.
-fn remote_pairing_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .context("cannot build the pairing HTTP client")
+fn remote_pairing_client(space_url: &str) -> Result<reqwest::Client> {
+    neha_computer::daemon::resolve_localhost_subdomain(
+        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
+        space_url,
+    )
+    .build()
+    .context("cannot build the pairing HTTP client")
 }
 
 /// Whether a pairing-code exchange may use the environment's proxy.
@@ -154,7 +156,7 @@ fn pairing_code_client(space_url: &str) -> Result<reqwest::Client> {
         builder.no_proxy()
     };
 
-    builder
+    neha_computer::daemon::resolve_localhost_subdomain(builder, space_url)
         .build()
         .context("cannot build the pairing HTTP client")
 }
@@ -235,7 +237,7 @@ pub async fn start_device_login(
     token: &str,
     poll_secret: &str,
 ) -> Result<StartedDeviceLogin> {
-    let response = remote_pairing_client()?
+    let response = remote_pairing_client(space_url)?
         .post(format!(
             "{}/api/host/devices/login",
             space_url.trim_end_matches('/')
@@ -271,7 +273,7 @@ pub async fn poll_device_login(
     device: &str,
     poll_secret: &str,
 ) -> Result<DeviceLoginPoll> {
-    let response = remote_pairing_client()?
+    let response = remote_pairing_client(space_url)?
         .post(format!(
             "{}/api/host/devices/login/{device}",
             space_url.trim_end_matches('/')

@@ -456,13 +456,45 @@ function watchForLocalLogin(origin) {
   ctx.installDriver(controller);
   void (async () => {
     try {
+      const rejectedCookies = new Set();
+      let lastCookieValue = null;
+      let unavailableRetries = 0;
       while (!watcher.signal.aborted) {
         const cookies = await session.defaultSession.cookies.get({ url: origin });
-        const cookie = cookies.find((item) => item.name === cookieName && item.value);
+        const cookie = cookies.find(
+          (item) => item.name === cookieName && item.value && !rejectedCookies.has(item.value),
+        );
         if (cookie) {
           if (watcher.signal.aborted) return;
-          await ctx.startLocalComputer(controller, origin, cookie, watcher.signal);
-          return;
+          if (cookie.value !== lastCookieValue) {
+            lastCookieValue = cookie.value;
+            unavailableRetries = 0;
+          }
+          try {
+            await ctx.startLocalComputer(controller, origin, cookie, watcher.signal);
+            return;
+          } catch (error) {
+            if (watcher.signal.aborted) return;
+            if (error?.status === 401) {
+              // Chromium can still hold an expired cookie before sign-in; wait
+              // for a fresh session cookie instead of giving up on this start.
+              rejectedCookies.add(cookie.value);
+              unavailableRetries = 0;
+            } else if (error?.status === 503) {
+              if (unavailableRetries < 10) {
+                unavailableRetries += 1;
+              } else {
+                // Before one-step setup creates the default Space, an old cookie
+                // left in Chromium receives 503. Retire that cookie value instead
+                // of ending the watcher so the post-setup cookie still pairs.
+                ctx.log("the Local Space is not ready for the saved session; waiting for sign-in");
+                rejectedCookies.add(cookie.value);
+                unavailableRetries = 0;
+              }
+            } else {
+              throw error;
+            }
+          }
         }
         await ctx.wait(500, watcher.signal);
       }
@@ -489,7 +521,11 @@ async function requestTicket(origin, cookie, signal) {
     signal,
   });
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(`the Space did not issue a Local Computer ticket (${response.status})`);
+    const error = /** @type {Error & { status?: number }} */ (
+      new Error(`the Space did not issue a Local Computer ticket (${response.status})`)
+    );
+    error.status = response.status;
+    throw error;
   }
   const body = JSON.parse(response.body);
   if (typeof body?.ticket !== "string" || body.ticket.length === 0) {

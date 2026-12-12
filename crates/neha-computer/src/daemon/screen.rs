@@ -1750,8 +1750,7 @@ async fn serve_screen(
     let config_socket = WebSocketConfig::default()
         .max_message_size(Some(MAX_SCREEN_FRAME_BYTES))
         .max_frame_size(Some(MAX_SCREEN_FRAME_BYTES));
-    let connecting =
-        tokio_tungstenite::connect_async_with_config(request, Some(config_socket), true);
+    let connecting = super::channel::connect_websocket(request, Some(config_socket), true);
     let (socket, _) = tokio::select! {
         result = connecting => result.map_err(|error| format!("the Space refused the screen connection: {error}"))?,
         _ = cancelled.changed() => return Ok(()),

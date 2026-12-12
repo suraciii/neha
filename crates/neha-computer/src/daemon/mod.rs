@@ -35,11 +35,12 @@ pub mod screen;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
-pub use channel::{http_status, refused_by_proxy, refused_credential};
+pub use channel::{connect_websocket, http_status, refused_by_proxy, refused_credential};
 pub use config::{
     Config, config_directory, config_directory_from, is_loopback_host, is_loopback_space_url,
-    normalized_any_space_url, normalized_space_url, normalized_worker_url, space_key_for,
-    space_key_of, standard_config_directory, usable_workspace,
+    localhost_subdomain_target, normalized_any_space_url, normalized_space_url,
+    normalized_worker_url, resolve_localhost_subdomain, space_key_for, space_key_of,
+    standard_config_directory, usable_workspace,
 };
 pub use screen::{MachineControl, MachineControls};
 
