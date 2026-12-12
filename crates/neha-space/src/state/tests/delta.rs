@@ -387,6 +387,231 @@ fn btree_vec_replacement_and_nested_threads_keep_their_last_touch_seq() {
 }
 
 #[test]
+fn board_grants_and_archival_replay_identically_through_the_overlay() {
+    use serde_json::json;
+
+    let mut base = State::default();
+    let (owner, manager, board) = (Id::new(), Id::new(), Id::new());
+    a_user(&mut base, owner, 1);
+    a_user(&mut base, manager, 2);
+    let bot = a_bot(&mut base, owner, 3);
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    let user = json!({"kind": "user", "id": manager});
+    let robot = json!({"kind": "bot", "id": bot});
+    let everyone = json!({"kind": "everyone"});
+    let mut seq = 4;
+    let mut apply = |state: &mut State, kind, actor, data| {
+        seq += 1;
+        apply_both_ok(
+            state,
+            &mut overlay,
+            &event(kind, Author::User(actor), data, seq),
+        );
+    };
+    apply(
+        &mut direct,
+        EventKind::BoardCreated,
+        owner,
+        json!({
+            "board": board, "owner": owner, "name": "Team", "standalone": true,
+            "claimants": [], "tags": [],
+        }),
+    );
+    for (principal, role) in [
+        (&user, "read"),
+        (&user, "manage"),
+        (&robot, "post"),
+        (&everyone, "read"),
+    ] {
+        apply(
+            &mut direct,
+            EventKind::BoardGrantSet,
+            owner,
+            json!({"board": board, "principal": principal, "role": role}),
+        );
+    }
+    assert_eq!(
+        direct.container_role(board, manager),
+        Some(GroupRole::Manage)
+    );
+    assert_eq!(
+        direct.container_role(board, Id::new()),
+        Some(GroupRole::Read)
+    );
+    assert_eq!(direct.bot_container_role(board, bot), Some(GroupRole::Post));
+    assert!(
+        direct.boards[&board]
+            .members
+            .iter()
+            .all(|grant| grant.subscription.is_none())
+    );
+    assert!(direct.can_act_in_conversation(board, bot, manager));
+    for archived in [true, false] {
+        apply(
+            &mut direct,
+            EventKind::BoardArchived,
+            manager,
+            json!({"board": board, "archived": archived}),
+        );
+        assert_eq!(
+            direct.can_act_in_conversation(board, bot, manager),
+            !archived
+        );
+        assert!(direct.reads_container(board, manager));
+    }
+    for principal in [robot, everyone, user] {
+        apply(
+            &mut direct,
+            EventKind::BoardGrantRevoked,
+            manager,
+            json!({"board": board, "principal": principal}),
+        );
+    }
+    assert_eq!(direct.bot_container_role(board, bot), None);
+    assert_eq!(direct.container_role(board, manager), None);
+    assert_eq!(direct.container_role(board, owner), Some(GroupRole::Manage));
+}
+
+#[test]
+fn board_deletion_checks_the_user_snapshot_and_removes_only_the_boards_history() {
+    use neha::record::NotificationScope;
+    use serde_json::json;
+
+    let mut base = State::default();
+    let (board, group, root) = (Id::new(), Id::new(), Id::new());
+    let mut readers = [Id::new(), Id::new()];
+    readers.sort_unstable();
+    let [reader, owner] = readers;
+    a_user(&mut base, owner, 1);
+    a_user(&mut base, reader, 2);
+    let bot = a_bot(&mut base, owner, 3);
+    let author = Author::User(owner);
+    for change in [
+        event(
+            EventKind::BoardCreated,
+            author,
+            json!({
+                "board": board, "owner": owner, "name": "Launch", "standalone": true,
+                "claimants": [], "tags": [],
+            }),
+            5,
+        ),
+        event(
+            EventKind::BoardGrantSet,
+            author,
+            json!({
+                "board": board, "principal": {"kind": "user", "id": reader}, "role": "manage",
+            }),
+            6,
+        ),
+        event(
+            EventKind::BoardGrantSet,
+            author,
+            json!({
+                "board": board, "principal": {"kind": "bot", "id": bot}, "role": "post",
+            }),
+            7,
+        ),
+        event(
+            EventKind::GroupCreated,
+            author,
+            json!({"group": group, "owner": owner, "name": "Team"}),
+            8,
+        ),
+    ] {
+        base.apply(&change).unwrap();
+    }
+    base.groups.get_mut(&group).unwrap().board_id = Some(board);
+    let scope = NotificationScope::Board { board };
+    base.insert_notification_mute((owner, scope), true);
+    base.insert_notification_mute((owner, NotificationScope::Space), true);
+    base.messages.push(
+        serde_json::from_value(json!({
+            "id": root, "chat": board, "author": author, "text": "Launch", "thread_id": root,
+            "seq": seq(9), "at": Timestamp::UNIX_EPOCH,
+        }))
+        .unwrap(),
+    );
+    base.files.push(history_file(Id::new(), board, 10));
+    base.files.push(history_file(Id::new(), group, 11));
+    assert!(base.group_threads.contains_key(&board));
+    let delete = |actor, members: Vec<Id>, public| {
+        event(
+            EventKind::BoardDeleted,
+            Author::User(actor),
+            json!({"board": board, "owner": owner, "members": members, "was_public": public}),
+            12,
+        )
+    };
+    for invalid in [
+        delete(reader, readers.to_vec(), false),
+        delete(owner, vec![reader], false),
+        delete(owner, vec![owner, reader], false),
+        delete(owner, vec![reader, owner, bot], false),
+        delete(owner, readers.to_vec(), true),
+    ] {
+        assert!(base.apply(&invalid).is_err());
+    }
+    let deleted = delete(owner, readers.to_vec(), false);
+    let run = Id::new();
+    for status in [RunStatus::Running, RunStatus::Waiting] {
+        base.chat_runs_entry(board).follow(run, seq(11), status);
+        assert!(base.apply(&deleted).is_err());
+    }
+    base.chat_runs_entry(board)
+        .follow(run, seq(11), RunStatus::Succeeded);
+    assert!(base.boards.contains_key(&board));
+    assert!(!base.messages.is_empty());
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(&mut direct, &mut overlay, &deleted);
+    assert!(!direct.boards.contains_key(&board));
+    assert!(!direct.group_threads.contains_key(&board));
+    assert!(direct.chat_runs_index(&board).is_none());
+    assert!(direct.messages.is_empty());
+    assert_eq!(
+        direct
+            .files
+            .iter()
+            .map(|file| file.chat)
+            .collect::<Vec<_>>(),
+        [group]
+    );
+    assert_eq!(direct.groups[&group].board_id, None);
+    assert!(!direct.notification_mutes.contains_key(&(owner, scope)));
+    assert!(direct.muted(owner, NotificationScope::Space));
+}
+
+#[test]
+fn replaying_an_unknown_board_deletion_still_detaches_stale_groups() {
+    let (board, owner, group) = (Id::new(), Id::new(), Id::new());
+    let mut base = State::default();
+    a_user(&mut base, owner, 1);
+    base.apply(&event(
+        EventKind::GroupCreated,
+        Author::User(owner),
+        serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+        2,
+    ))
+    .unwrap();
+    base.groups.get_mut(&group).unwrap().board_id = Some(board);
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::BoardDeleted,
+            Author::User(owner),
+            serde_json::json!({"board": board}),
+            3,
+        ),
+    );
+    assert_eq!(direct.groups[&group].board_id, None);
+}
+
+#[test]
 fn nested_group_threads_expire_with_the_group_and_create_delete_has_no_delta() {
     let owner = Id::new();
     let group = Id::new();

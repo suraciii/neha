@@ -1631,6 +1631,11 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::TaskStateChanged(data) => board::apply_state_changed(state, event, data)?,
             EventData::BoardCreated(data) => board::apply_board_created(state, event, data)?,
             EventData::BoardUpdated(data) => board::apply_board_updated(state, event, data)?,
+            EventData::BoardGrantSet(data) => board::apply_board_grant_set(state, event, data)?,
+            EventData::BoardGrantRevoked(data) => {
+                board::apply_board_grant_revoked(state, event, data)?
+            }
+            EventData::BoardArchived(data) => board::apply_board_archived(state, event, data)?,
             EventData::BoardDeleted(data) => board::apply_board_deleted(state, event, data)?,
             EventData::NotificationMuted(data) => {
                 let Author::User(author) = event.author else {

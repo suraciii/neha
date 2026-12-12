@@ -149,6 +149,51 @@ fn a_notification_mute_is_written_only_by_the_user_it_names() {
 }
 
 #[test]
+fn a_board_mute_accepts_only_its_tagged_scope() {
+    use super::NotificationScope;
+    use serde_json::json;
+
+    let board = Id::new();
+    let scope = NotificationScope::Board { board };
+    let wire = json!({"kind": "board", "board": board});
+    assert_eq!(serde_json::to_value(scope).unwrap(), wire);
+    assert_eq!(
+        serde_json::from_value::<NotificationScope>(wire).unwrap(),
+        scope
+    );
+    for malformed in [
+        json!({"kind": "board"}),
+        json!({"scope": "board", "board": board}),
+        json!({"kind": "board", "group": board}),
+        json!({"kind": "board", "board": board, "extra": 1}),
+    ] {
+        assert!(serde_json::from_value::<NotificationScope>(malformed).is_err());
+    }
+}
+
+#[test]
+fn task_promotion_references_round_trip_and_old_tasks_keep_their_shape() {
+    use super::TaskCreated;
+    use serde_json::json;
+
+    let mut data = json!({
+        "task": Id::new(), "group": Id::new(), "root_message": Id::new(),
+        "owner": Id::new(), "tags": [], "needs": [], "state": "ready",
+    });
+    let old: TaskCreated = serde_json::from_value(data.clone()).unwrap();
+    assert_eq!((old.source_group, old.source_message), (None, None));
+    assert_eq!(serde_json::to_value(old).unwrap(), data);
+
+    let (group, message) = (Id::new(), Id::new());
+    data["source_group"] = json!(group);
+    data["source_message"] = json!(message);
+    let promoted: TaskCreated = serde_json::from_value(data.clone()).unwrap();
+    assert_eq!(promoted.source_group, Some(group));
+    assert_eq!(promoted.source_message, Some(message));
+    assert_eq!(serde_json::to_value(promoted).unwrap(), data);
+}
+
+#[test]
 fn wire_names_round_trip() {
     // The wire name is the only spelling a record carries, so every kind this
     // version knows must parse back and serialize to that same name.

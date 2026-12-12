@@ -109,7 +109,7 @@ fn chat_created(chat: Id, owner: Id, bot: Id) -> serde_json::Value {
     serde_json::json!({"chat": chat, "owner": owner, "bot": bot})
 }
 
-fn a_user(state: &mut State, id: Id, seq: i64) {
+pub(super) fn a_user(state: &mut State, id: Id, seq: i64) {
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -121,7 +121,7 @@ fn a_user(state: &mut State, id: Id, seq: i64) {
 }
 
 /// Adds a Computer and a Bot its owner may use, and returns the Bot.
-fn a_bot(state: &mut State, owner: Id, seq: i64) -> Id {
+pub(super) fn a_bot(state: &mut State, owner: Id, seq: i64) -> Id {
     let computer = Id::new();
     let bot = Id::new();
     state

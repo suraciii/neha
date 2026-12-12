@@ -465,6 +465,10 @@ impl PreloadRequest {
                         StandingOutcome::Skipped { .. } => {}
                     }
                 }
+                EventData::BoardDeleted(deleted) => {
+                    request.message_scopes.insert(deleted.board);
+                    file_scopes.insert(deleted.board);
+                }
                 EventData::UserRemoved(removed) => {
                     let chats = take_chats(&mut chats, |(owner, _)| *owner == removed.user);
                     file_scopes.extend(chats.iter().copied());
@@ -990,6 +994,19 @@ mod tests {
         assert!(request.read_set.allows_file(carried, owned));
         assert!(request.read_set.allows_file(card, shared));
         assert!(!request.read_set.allows_file(carried, shared));
+    }
+
+    #[test]
+    fn deleting_a_board_preloads_its_complete_message_and_file_scopes() {
+        let board = Id::new();
+        let deletion = draft(
+            EventKind::BoardDeleted,
+            json!({"board": board, "members": [Id::new()]}),
+        );
+        let request = PreloadRequest::for_batch(&State::default(), seq(9), &[deletion]);
+        assert_eq!(request.message_scopes, BTreeSet::from([board]));
+        assert_eq!(request.file_scopes, BTreeSet::from([board]));
+        assert!(request.run_scopes.is_empty());
     }
 
     #[test]

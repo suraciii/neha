@@ -159,6 +159,12 @@ event_kinds! {
         BoardCreated(super::BoardCreated) => "neha.board.created",
         /// A Board's name, claimants, or labels changed.
         BoardUpdated(super::BoardUpdated) => "neha.board.updated",
+        /// A Board granted a role to a User, Bot, or everyone.
+        BoardGrantSet(super::BoardGrantSet) => "neha.board.grant_set",
+        /// A Board revoked a Grant.
+        BoardGrantRevoked(super::BoardGrantRevoked) => "neha.board.grant_revoked",
+        /// A Board was archived or restored.
+        BoardArchived(super::BoardArchived) => "neha.board.archived",
         /// A Board was deleted.
         BoardDeleted(super::BoardDeleted) => "neha.board.deleted",
         /// A Message was added to a Chat or Group.

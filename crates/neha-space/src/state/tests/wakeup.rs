@@ -1894,6 +1894,9 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::TaskStateChanged
             | EventKind::BoardCreated
             | EventKind::BoardUpdated
+            | EventKind::BoardGrantSet
+            | EventKind::BoardGrantRevoked
+            | EventKind::BoardArchived
             | EventKind::BoardDeleted
             | EventKind::MessageAdded
             | EventKind::FileAdded

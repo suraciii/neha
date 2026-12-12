@@ -311,6 +311,8 @@ pub(super) async fn task_create(
                 tags,
                 needs,
                 state,
+                source_group: None,
+                source_message: None,
             })
             .map_err(json_error)?,
         ),
@@ -467,6 +469,8 @@ pub(super) async fn task_promote(
             tags,
             needs,
             state,
+            source_group: None,
+            source_message: None,
         };
         (task_id, state, data)
     };
@@ -1194,6 +1198,8 @@ pub(super) async fn board_delete(
             board,
             owner: Some(owner),
             groups,
+            members: Vec::new(),
+            was_public: false,
         })
         .map_err(json_error)?,
     ));
@@ -1594,6 +1600,8 @@ pub(crate) async fn create_from_bot(
                     tags,
                     needs,
                     state: initial,
+                    source_group: None,
+                    source_message: None,
                 })
                 .map_err(json_error)?,
             )

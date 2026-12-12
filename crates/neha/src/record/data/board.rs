@@ -5,6 +5,7 @@ use ts_rs::TS;
 use serde::{Deserialize, Serialize};
 
 use crate::id::Id;
+use crate::record::{EventDataError, GroupPrincipal, GroupRole};
 
 /// One Task's lifecycle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -68,6 +69,14 @@ pub struct TaskCreated {
     pub needs: Vec<Id>,
     /// The state the Task starts in.
     pub state: TaskState,
+    /// The source Group when this Task was promoted from a Message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_group: Option<Id>,
+    /// The original Root Message when this Task was promoted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_message: Option<Id>,
 }
 
 /// The data of `neha.task.updated`.
@@ -161,6 +170,48 @@ pub struct BoardUpdated {
     pub tags: Option<Vec<String>>,
 }
 
+/// The data of `neha.board.grant_set`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BoardGrantSet {
+    /// The standalone Board.
+    pub board: Id,
+    /// The recipient of the Grant.
+    pub principal: GroupPrincipal,
+    /// The role granted.
+    pub role: GroupRole,
+}
+
+impl BoardGrantSet {
+    /// Checks the role the principal may hold.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        self.principal.validate_role(self.role)
+    }
+}
+
+/// The data of `neha.board.grant_revoked`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BoardGrantRevoked {
+    /// The standalone Board.
+    pub board: Id,
+    /// The principal whose Grant was revoked.
+    pub principal: GroupPrincipal,
+}
+
+/// The data of `neha.board.archived`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BoardArchived {
+    /// The standalone Board.
+    pub board: Id,
+    /// True for archival and false for restoration.
+    pub archived: bool,
+}
+
 /// The data of `neha.board.deleted`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -175,4 +226,10 @@ pub struct BoardDeleted {
     /// The Groups the Board was attached to, for the deletion's audience.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Id>,
+    /// Sorted User IDs including the Owner. Empty for legacy Boards.
+    #[serde(default)]
+    pub members: Vec<Id>,
+    /// Whether every User could read the standalone Board.
+    #[serde(default)]
+    pub was_public: bool,
 }

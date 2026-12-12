@@ -380,6 +380,21 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"board": Id::new(), "name": "Board"}),
         ),
+        EventKind::BoardGrantSet => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"board": Id::new(), "principal": {"kind": "everyone"}, "role": "read"}),
+        ),
+        EventKind::BoardGrantRevoked => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"board": Id::new(), "principal": {"kind": "everyone"}}),
+        ),
+        EventKind::BoardArchived => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"board": Id::new(), "archived": true}),
+        ),
         EventKind::BoardDeleted => EventDraft::new(
             kind,
             Author::User(user),

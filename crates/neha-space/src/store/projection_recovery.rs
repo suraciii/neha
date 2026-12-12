@@ -851,6 +851,70 @@ async fn append_parity_corpus(projected: &ProjectedStore) -> ParityIds {
 }
 
 #[tokio::test]
+async fn sqlite_standalone_board_deletion_replays_the_hot_snapshot() {
+    let (directory, _home, record, projected) = sqlite_fixture().await;
+    let (owner, member, board) = (Id::new(), Id::new(), Id::new());
+    let author = Author::User(owner);
+    let mut members = [owner, member];
+    members.sort_unstable();
+    let create = vec![
+        joined(owner, "Owner"),
+        joined(member, "Member"),
+        EventDraft::new(
+            EventKind::BoardCreated,
+            author,
+            json!({
+                "board": board, "owner": owner, "name": "Team", "standalone": true,
+                "claimants": [], "tags": [],
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BoardGrantSet,
+            author,
+            json!({
+                "board": board, "principal": {"kind": "user", "id": member}, "role": "post",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::NotificationMuted,
+            author,
+            json!({
+                "scope": {"kind": "board", "board": board}, "user": owner, "muted": true,
+            }),
+        ),
+    ];
+    projected
+        .append(AppendRequest::new(Id::new(), "create".to_owned(), create))
+        .await
+        .unwrap();
+    let delete = EventDraft::new(
+        EventKind::BoardDeleted,
+        author,
+        json!({
+            "board": board, "owner": owner, "members": members, "was_public": false,
+        }),
+    );
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "delete".to_owned(),
+            vec![delete],
+        ))
+        .await
+        .unwrap();
+    let pool = sqlite_pool(&directory).await;
+    let incremental = sqlite_dump(&pool).await;
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    assert_eq!(incremental, sqlite_dump(&pool).await);
+    let reopened = ProjectedStore::open(record).await.unwrap();
+    let shared = reopened.shared_state();
+    let state = shared.read().unwrap();
+    assert!(!state.boards.contains_key(&board));
+    assert!(!state.muted(owner, neha::record::NotificationScope::Board { board }));
+}
+
+#[tokio::test]
 async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpus() {
     let (directory, _home, record, projected) = sqlite_fixture().await;
     let ids = append_parity_corpus(&projected).await;

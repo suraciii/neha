@@ -89,6 +89,8 @@ fn validate_scope(state: &State, user: Id, scope: NotificationScope) -> Result<(
                 return Err(ApiError::not_found("no such Group"));
             }
         }
+        // Board mutes become available with the standalone Board commands.
+        NotificationScope::Board { .. } => return Err(ApiError::not_found("no such Board")),
         NotificationScope::Bot { bot } => {
             if state.can_use_bot(bot, user).is_none() {
                 return Err(ApiError::not_found("no such Bot"));
