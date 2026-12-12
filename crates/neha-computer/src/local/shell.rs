@@ -2629,7 +2629,7 @@ cleanup() {
                 kill -KILL "$neha_pid" 2>/dev/null
                 neha_found=1
             fi
-        done
+        done 2>/dev/null
         [ "$neha_found" = 0 ] && return 0
         neha_round=$((neha_round + 1))
     done
