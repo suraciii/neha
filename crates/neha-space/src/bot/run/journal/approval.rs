@@ -329,7 +329,8 @@ fn plan_approval_bound_with_taint(
             && crate::bot::computer_access::requires_cross_boundary_card(
                 &call.tool,
                 granted,
-                local,
+                computer == home && ssh,
+                local || ssh,
                 crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
             );
         if cross_boundary {

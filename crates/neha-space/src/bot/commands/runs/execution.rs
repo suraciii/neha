@@ -1228,7 +1228,7 @@ mod tests {
         // whole session family, not only `shell`.
         for name in neha_loop::tools::PROCESS_NAMES {
             let mut tools = offered();
-            offer_subagent_tools(&mut tools, Some(Id::new()), neha::record::RunOrigin::User);
+            offer_subagent_tools(&mut tools, Some(Id::new()));
             assert!(
                 names(&tools).contains(name),
                 "{name} is offered to a Subagent"
