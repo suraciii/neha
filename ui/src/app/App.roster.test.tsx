@@ -158,7 +158,6 @@ describe("App roster", () => {
       "All Tasks",
       "Automations",
       "Plugins",
-      "Vault",
     ]);
     expect(view.container.querySelector(".roster .locale-switch")).toBeNull();
     expect(view.container.querySelector(".roster .notify")).toBeNull();
@@ -819,9 +818,6 @@ describe("App roster", () => {
 
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page"));
-    const vault = element(view, "[data-roster-vault]");
-    flush(() => fireEvent.click(vault));
-    await waitFor(() => expect(selected()).toEqual([vault]));
     await drain();
   });
 });

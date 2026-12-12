@@ -206,14 +206,7 @@ function isLibraryEvent(kind: string): boolean {
 }
 
 // The shell views the chat's route callbacks name.
-export type ChatView =
-  | "chats"
-  | "bots"
-  | "plugins"
-  | "boards"
-  | "all-tasks"
-  | "automations"
-  | "vault";
+export type ChatView = "chats" | "bots" | "plugins" | "boards" | "all-tasks" | "automations";
 
 // A route step the chat asks the shell to record. The chat only opens a Chat or
 // a Bot page, so it names those fields and no others.
@@ -3108,11 +3101,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.vault.used") {
-      // A delivery is what a row's last use reports, so Settings and the open
-      // workspace read the listing again; neither surface reads it on its own.
-      // The record callback runs outside tracking, so the route read is a
-      // deliberate current-value check rather than a reactive dependency.
-      if (settingsOpen() || untrack(() => view() === "vault")) void refreshVault();
+      // The Vault in Settings shows when a Bot last used an entry.
+      if (settingsOpen()) void refreshVault();
       return;
     }
     if (chat && activeId() === chat) {

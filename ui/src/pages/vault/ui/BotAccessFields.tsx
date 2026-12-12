@@ -15,8 +15,8 @@ export default function BotAccessFields(props: {
   onChosen: (id: string, next: boolean) => void;
 }) {
   return (
-    <div class="field vault-bots">
-      <span class="field__label">{t("vault.field.bots")}</span>
+    <fieldset class="vault-bots">
+      <legend class="field__label">{t("vault.field.bots")}</legend>
       <label class="check">
         <input
           type="checkbox"
@@ -50,6 +50,6 @@ export default function BotAccessFields(props: {
           </For>
         </div>
       </Show>
-    </div>
+    </fieldset>
   );
 }

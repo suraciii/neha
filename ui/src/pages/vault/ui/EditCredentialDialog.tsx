@@ -155,22 +155,23 @@ export default function EditCredentialDialog(props: {
     >
       <div class="vault-form" data-vault-edit>
         <div class="vault-form__identity">
-          <span class="chip">
-            {vaultTemplateLabel(props.entry.template) ?? t("vault.kind.secret")}
-          </span>
+          <span>{vaultTemplateLabel(props.entry.template) ?? t("vault.kind.secret")}</span>
           <span class="vault-form__name mono">{props.entry.name}</span>
         </div>
 
         <div class="field-row">
           <div class="field">
-            <span class="field__label">{t("vault.field.label")}</span>
+            <label class="field__label" for="vault-edit-label">
+              {t("vault.field.label")}
+            </label>
             <Input
+              id="vault-edit-label"
               name="vault_edit_label"
-              ariaLabel={t("vault.field.label")}
               value={label()}
               maxlength={80}
               disabled={props.busy}
               ariaInvalid={formErrors().label !== undefined}
+              ariaDescribedBy={formErrors().label ? "vault-edit-label-error" : undefined}
               onInput={(event) => {
                 setLabel(event.currentTarget.value);
                 setFormErrors((current) => ({ ...current, label: undefined }));
@@ -178,21 +179,24 @@ export default function EditCredentialDialog(props: {
             />
             <Show when={formErrors().label}>
               {(text) => (
-                <p class="field__error" role="alert">
+                <p class="field__error" id="vault-edit-label-error" role="alert">
                   {text()}
                 </p>
               )}
             </Show>
           </div>
           <div class="field">
-            <span class="field__label">{t("vault.field.hint")}</span>
+            <label class="field__label" for="vault-edit-hint">
+              {t("vault.field.hint")}
+            </label>
             <Input
+              id="vault-edit-hint"
               name="vault_edit_hint"
-              ariaLabel={t("vault.field.hint")}
               value={hint()}
               maxlength={200}
               disabled={props.busy}
               ariaInvalid={formErrors().hint !== undefined}
+              ariaDescribedBy={formErrors().hint ? "vault-edit-hint-error" : undefined}
               onInput={(event) => {
                 setHint(event.currentTarget.value);
                 setFormErrors((current) => ({ ...current, hint: undefined }));
@@ -200,7 +204,7 @@ export default function EditCredentialDialog(props: {
             />
             <Show when={formErrors().hint}>
               {(text) => (
-                <p class="field__error" role="alert">
+                <p class="field__error" id="vault-edit-hint-error" role="alert">
                   {text()}
                 </p>
               )}
@@ -208,23 +212,27 @@ export default function EditCredentialDialog(props: {
           </div>
         </div>
 
-        <BotAccessFields
-          bots={props.bots}
-          allBots={everyBot()}
-          chosen={chosen()}
-          disabled={props.busy}
-          prefix="vault_edit"
-          onAll={setEveryBot}
-          onChosen={(id, next) =>
-            setChosen((current) =>
-              next ? [...new Set([...current, id])] : current.filter((known) => known !== id),
-            )
-          }
-        />
+        <div class="vault-form__section">
+          <BotAccessFields
+            bots={props.bots}
+            allBots={everyBot()}
+            chosen={chosen()}
+            disabled={props.busy}
+            prefix="vault_edit"
+            onAll={setEveryBot}
+            onChosen={(id, next) =>
+              setChosen((current) =>
+                next ? [...new Set([...current, id])] : current.filter((known) => known !== id),
+              )
+            }
+          />
+        </div>
 
         <Show when={structured()}>
-          <section class="vault-form__fields" aria-label={t("vault.field.values")}>
-            <span class="field__label">{t("vault.field.values")}</span>
+          <section class="vault-form__fields" aria-labelledby="vault-edit-values-label">
+            <span class="field__label" id="vault-edit-values-label">
+              {t("vault.field.values")}
+            </span>
             <Show
               when={publicSchema()}
               fallback={<p class="field__hint">{t("vault.form.noPublic")}</p>}
@@ -244,22 +252,18 @@ export default function EditCredentialDialog(props: {
                 />
               )}
             </Show>
-            <p class="field__hint">{t("vault.field.values.hint")}</p>
           </section>
         </Show>
 
         <div class="vault-form__replace">
-          <div class="vault-form__replace-text">
-            <span class="field__label">{t("vault.replace.title")}</span>
-            <p class="field__hint">{t("vault.replace.hint")}</p>
-          </div>
+          <p class="field__hint">{t("vault.replace.hint")}</p>
           <button
             class="btn btn--quiet"
             type="button"
             disabled={props.busy}
             onClick={props.onReplace}
           >
-            {t("vault.replace.action")}
+            {t("vault.action.replace")}
           </button>
         </div>
 

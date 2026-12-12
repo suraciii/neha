@@ -1,4 +1,4 @@
-// The Vault workspace: the roster's entry to it, the list and its narrowing,
+// The Vault in Personal settings: the list and its narrowing,
 // creating a credential from a template or a custom schema, editing metadata
 // and readable fields, replacing a secret, removing an entry, and the
 // read-only MCP credentials. Every write goes through the fake Space's command
@@ -15,9 +15,10 @@ import {
   button,
   element,
   mobile,
+  openSettingsSection,
   record,
   renderApp,
-  rosterRow,
+  settingsSection,
   useView,
   type View,
 } from "@/test/view";
@@ -64,17 +65,9 @@ const loginEntry: VaultEntry = {
   owner: "u1",
 };
 
-// The roster's Vault entry, found by its own marker so a language switch does
-// not change what the test presses.
-function vaultButton(view: View): HTMLButtonElement {
-  return element<HTMLButtonElement>(view, "[data-roster-vault]");
-}
-
 async function openVault(): Promise<View> {
   const view = renderApp();
-  await waitFor(() => expect(vaultButton(view)).toBeTruthy());
-  flush(() => fireEvent.click(vaultButton(view)));
-  await waitFor(() => expect(element(view, ".vault__head h1").textContent).toBe("Vault"));
+  await openSettingsSection(view, "Vault");
   return view;
 }
 
@@ -113,9 +106,24 @@ function buttonIn(container: HTMLElement, label: string): HTMLButtonElement {
   return control;
 }
 
-// A drawer renders through the dialog portal, outside the App container.
+function choose(container: HTMLElement, name: string, value: string) {
+  const select = container.querySelector<HTMLSelectElement>(`select[name="${name}"]`);
+  if (!select) throw new Error(`no select ${name}`);
+  flush(() => fireEvent.change(select, { target: { value } }));
+}
+
+function rowAction(view: View, label: string, action: string) {
+  const trigger = row(view, label).querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
+  if (!trigger) throw new Error(`no actions for ${label}`);
+  flush(() => fireEvent.click(trigger));
+  const menu = document.querySelector<HTMLElement>('.action-menu [role="menu"]');
+  if (!menu) throw new Error(`no menu for ${label}`);
+  flush(() => fireEvent.click(buttonIn(menu, action)));
+}
+
+// A drawer renders above the Settings dialog through a portal.
 function dialog(): HTMLElement {
-  const found = document.querySelector<HTMLElement>(".dialog");
+  const found = document.querySelector<HTMLElement>(".vault-drawer");
   if (!found) throw new Error("no Vault dialog on screen");
   return found;
 }
@@ -151,22 +159,26 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(rows(view)).toHaveLength(3));
     const ssh = row(view, "Prod bastion");
     expect(ssh.textContent).toContain("SSH key");
+    expect(ssh.textContent).toContain("All Bots");
+    expect(ssh.textContent).not.toContain("PROD_BASTION_PRIVATE_KEY_FILE");
+    const details = ssh.querySelector<HTMLButtonElement>("button[aria-expanded=false]");
+    if (!details) throw new Error("no credential details");
+    flush(() => fireEvent.click(details));
+    expect(details.getAttribute("aria-expanded")).toBe("true");
     expect(ssh.textContent).toContain("prod-bastion");
     expect(ssh.textContent).toContain("Reach the production bastion.");
-    expect(ssh.textContent).toContain("All Bots");
     expect(ssh.textContent).toContain("10.0.1.5");
     expect(ssh.textContent).toContain("PROD_BASTION_PRIVATE_KEY_FILE");
     expect(ssh.textContent).toContain("by Scout");
     expect(row(view, "Old key").textContent).toContain("Needs attention");
     expect(row(view, "Site login").textContent).not.toContain("Needs attention");
-    expect(view.container.querySelector(".vault-count")?.textContent).toBe("Showing 3 of 3");
+    expect(view.container.textContent).not.toContain("Showing 3 of 3");
 
-    // The reader's language reaches the page and the roster entry.
+    // The reader's language reaches both the section and its navigation.
     flush(() => setLocale("zh-CN"));
-    await waitFor(() => expect(element(view, ".vault__head h1").textContent).toBe("凭证库"));
-    expect(view.container.querySelector(".vault__title")?.textContent).toBe("凭证库");
+    await waitFor(() => expect(element(view, ".vault__head h2").textContent).toBe("凭证库"));
     expect(row(view, "Prod bastion").textContent).toContain("SSH 密钥");
-    expect(vaultButton(view).textContent).toBe("凭证库");
+    expect(settingsSection(view, "凭证库").getAttribute("aria-current")).toBe("page");
   });
 
   it("starts the first credential from a template and then offers filters", async () => {
@@ -178,7 +190,7 @@ describe("App Vault workspace", () => {
 
     flush(() => fireEvent.click(button(view, "SSH key")));
     await waitFor(() => expect(dialog()).toBeTruthy());
-    expect(dialogButton("SSH key").getAttribute("aria-pressed")).toBe("true");
+    expect(field(dialog(), "vault_create_template").value).toBe("ssh");
 
     typed(dialog(), "vault_create_label", "Prod bastion");
     expect(field(dialog(), "vault_create_name").value).toBe("prod-bastion");
@@ -197,11 +209,11 @@ describe("App Vault workspace", () => {
     expect(sent.secrets).toEqual({ private_key: "-----BEGIN KEY-----" });
     expect(sent.values).toMatchObject({ host: "10.0.1.5", username: "ubuntu", port: 22 });
     expect(sent.bots).toBe("all");
-    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".vault-drawer")).toBeNull());
     await waitFor(() => expect(row(view, "Prod bastion")).toBeTruthy());
     expect(row(view, "Prod bastion").textContent).toContain("SSH key");
     expect(field(view.container, "vault_search").value).toBe("");
-    expect(view.container.textContent).toContain("Showing 1 of 1");
+    expect(view.container.textContent).not.toContain("Showing 1 of 1");
   });
 
   it("points to a missing identifier and saves a new credential without granting any Bot", async () => {
@@ -219,6 +231,18 @@ describe("App Vault workspace", () => {
     typed(dialog(), "vault_create_name", "work-key");
     typed(dialog(), "vault_create_hint", "For work");
     typed(dialog(), "vault-create-field-value", "fixture");
+    const draft = field(dialog(), "vault-create-field-value");
+    expect(draft.type).toBe("password");
+    const reveal = dialog().querySelector<HTMLButtonElement>(
+      'button[aria-label="Show entered API key"]',
+    );
+    if (!reveal) throw new Error("missing draft visibility control");
+    flush(() => fireEvent.click(reveal));
+    expect(draft.type).toBe("text");
+    expect(draft.value).toBe("fixture");
+    expect(space.vaultSets).toHaveLength(0);
+    flush(() => fireEvent.click(reveal));
+    expect(draft.type).toBe("password");
     flush(() => fireEvent.click(field(dialog(), "vault_create_all_bots")));
     expect(dialog().textContent).toContain("No Bot can use it yet.");
     flush(() => fireEvent.click(dialogButton("Add credential")));
@@ -231,7 +255,7 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
     flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
     await waitFor(() => expect(dialog()).toBeTruthy());
-    flush(() => fireEvent.click(dialogButton("Custom")));
+    choose(dialog(), "vault_create_template", "custom");
 
     typed(dialog(), "vault_create_label", "Deploy hook");
     typed(dialog(), "vault_create_hint", "Call the deploy hook.");
@@ -277,7 +301,7 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
     flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
     await waitFor(() => expect(dialog()).toBeTruthy());
-    flush(() => fireEvent.click(dialogButton("Custom")));
+    choose(dialog(), "vault_create_template", "custom");
 
     typed(dialog(), "vault_create_label", "Broken credential");
     typed(dialog(), "vault_create_hint", "Exercise the builder's checks.");
@@ -342,9 +366,10 @@ describe("App Vault workspace", () => {
     const view = await openVault();
     await waitFor(() => expect(rows(view)).toHaveLength(3));
 
-    flush(() => fireEvent.click(button(view, "SSH key")));
+    flush(() => fireEvent.click(button(view, "Filters")));
+    choose(view.container, "vault_template_filter", "ssh");
     await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion"]));
-    flush(() => fireEvent.click(button(view, "All templates")));
+    choose(view.container, "vault_template_filter", "all");
     await waitFor(() => expect(rows(view)).toHaveLength(3));
 
     // A Bot filter keeps every entry a Bot may use, including the shared ones.
@@ -357,7 +382,7 @@ describe("App Vault workspace", () => {
     fireEvent.change(select, { target: { value: "all" } });
     flush();
     await waitFor(() => expect(rows(view)).toHaveLength(3));
-    flush(() => fireEvent.click(button(view, "Needs attention")));
+    flush(() => fireEvent.click(field(view.container, "vault_repair_only")));
     await waitFor(() => expect(listedLabels(view)).toEqual(["Paused"]));
   });
 
@@ -370,8 +395,8 @@ describe("App Vault workspace", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     flush(() => fireEvent.click(toggle));
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    flush(() => fireEvent.click(button(view, "SSH key")));
-    flush(() => fireEvent.click(button(view, "Needs attention")));
+    choose(view.container, "vault_template_filter", "ssh");
+    flush(() => fireEvent.click(field(view.container, "vault_repair_only")));
     flush(() => fireEvent.click(toggle));
     typed(view.container, "vault_search", "site");
     expect(toggle.textContent).toContain("2");
@@ -387,7 +412,7 @@ describe("App Vault workspace", () => {
     const view = await openVault();
     await waitFor(() => expect(rows(view)).toHaveLength(1));
 
-    flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Edit")));
+    rowAction(view, "Prod bastion", "Edit");
     await waitFor(() => expect(dialog()).toBeTruthy());
     expect(dialog().classList.contains("vault-drawer")).toBe(true);
     typed(dialog(), "vault_edit_label", "Prod bastion (new)");
@@ -422,7 +447,7 @@ describe("App Vault workspace", () => {
     const view = await openVault();
     await waitFor(() => expect(rows(view)).toHaveLength(1));
 
-    flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Replace value")));
+    rowAction(view, "Prod bastion", "Replace value");
     await waitFor(() => expect(dialog()).toBeTruthy());
     expect(dialog().classList.contains("vault-drawer")).toBe(true);
     // Every secret input opens empty: a saved secret is never read back.
@@ -436,7 +461,7 @@ describe("App Vault workspace", () => {
       entry: "e1",
       secrets: { private_key: "-----BEGIN NEW KEY-----", passphrase: "" },
     });
-    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".vault-drawer")).toBeNull());
   });
 
   it("repairs an unreadable entry only once every required secret is filled", async () => {
@@ -462,7 +487,7 @@ describe("App Vault workspace", () => {
     const view = await openVault();
     await waitFor(() => expect(rows(view)).toHaveLength(1));
 
-    flush(() => fireEvent.click(buttonIn(row(view, "Broken key"), "Replace value")));
+    rowAction(view, "Broken key", "Replace value");
     await waitFor(() => expect(dialog()).toBeTruthy());
     // The value cannot be opened, so the form says how to repair it and offers
     // no partial clear that would rotate a value it could not read.
@@ -486,7 +511,7 @@ describe("App Vault workspace", () => {
         passphrase: "only-the-optional",
       },
     });
-    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".vault-drawer")).toBeNull());
   });
 
   it("removes an entry after a second press and says so", async () => {
@@ -495,7 +520,7 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(rows(view)).toHaveLength(1));
 
     typed(view.container, "vault_search", "bastion");
-    flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Remove")));
+    rowAction(view, "Prod bastion", "Remove");
     expect(space.vaultRemoves).toEqual([]);
     await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
     expect(view.container.textContent).toContain(
@@ -509,7 +534,7 @@ describe("App Vault workspace", () => {
 
     // The last search must not hide the next credential once the toolbar returns.
     space.vaultEntries = [loginEntry];
-    flush(() => fireEvent.click(vaultButton(view)));
+    record("neha.vault.saved", loginEntry);
     await waitFor(() => expect(listedLabels(view)).toEqual(["Site login"]));
     expect(field(view.container, "vault_search").value).toBe("");
   });
@@ -527,6 +552,7 @@ describe("App Vault workspace", () => {
 
     flush(() => fireEvent.click(button(view, "Manage in Plugins")));
     await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
+    expect(view.container.querySelector(".settings")).toBeNull();
   });
 
   it("hides the MCP section when no server holds a credential", async () => {
@@ -572,7 +598,7 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
     flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
     await waitFor(() => expect(dialog()).toBeTruthy());
-    flush(() => fireEvent.click(dialogButton("Custom")));
+    choose(dialog(), "vault_create_template", "custom");
 
     const key = field(dialog(), "vault_custom_key_1");
     key.focus();
@@ -592,7 +618,7 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
     flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
     await waitFor(() => expect(dialog()).toBeTruthy());
-    flush(() => fireEvent.click(dialogButton("Custom")));
+    choose(dialog(), "vault_create_template", "custom");
 
     typed(dialog(), "vault_custom_key_1", "engine");
     typed(dialog(), "vault_custom_title_1", "Engine");
@@ -614,7 +640,7 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
     flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
     await waitFor(() => expect(dialog()).toBeTruthy());
-    flush(() => fireEvent.click(dialogButton("Custom")));
+    choose(dialog(), "vault_create_template", "custom");
 
     typed(dialog(), "vault_create_label", "Ratio credential");
     typed(dialog(), "vault_create_hint", "Hold a ratio.");
@@ -657,7 +683,7 @@ describe("App Vault workspace", () => {
     const view = await openVault();
     await waitFor(() => expect(rows(view)).toHaveLength(1));
 
-    flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Remove")));
+    rowAction(view, "Prod bastion", "Remove");
     await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Remove entry?")));
     await waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeTruthy());
@@ -684,7 +710,7 @@ describe("App Vault workspace", () => {
       ).length;
     expect(reads()).toBe(1);
 
-    flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Remove")));
+    rowAction(view, "Prod bastion", "Remove");
     await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Remove entry?")));
     await waitFor(() => expect(rows(view)).toHaveLength(0));
@@ -706,7 +732,7 @@ describe("App Vault workspace", () => {
       ).length;
     const before = reads();
 
-    flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Edit")));
+    rowAction(view, "Prod bastion", "Edit");
     await waitFor(() => expect(dialog()).toBeTruthy());
     typed(dialog(), "vault_edit_label", "Prod bastion (new)");
     // The User narrows the entry to Quill and Sage, but another client moves
@@ -744,7 +770,7 @@ describe("App Vault workspace", () => {
       label: "Prod bastion (new)",
       expected_bots: { chosen: ["b3"] },
     });
-    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+    await waitFor(() => expect(document.querySelector(".vault-drawer")).toBeNull());
     expect(space.vaultEntries[0]?.label).toBe("Prod bastion (new)");
     expect(space.vaultEntries[0]?.bots).toEqual({ chosen: ["b3"] });
     // The conflict read and the saved entry's event each read the listing once.
@@ -766,57 +792,44 @@ describe("App Vault workspace", () => {
       ).length;
     const before = reads();
 
+    flush(() => fireEvent.click(element(view, ".vault-row__toggle")));
+    expect(row(view, "Prod bastion").textContent).toContain("Never used");
     space.useVault("e1", "b1", "2026-11-01T09:33:00.000Z");
     await waitFor(() => expect(row(view, "Prod bastion").textContent).toContain("by Scout"));
     expect(reads()).toBe(before + 1);
   });
 
-  it("leaves the Vault by consuming its history step, not by pushing one", async () => {
+  it("retains the last entries when a refresh fails in Settings", async () => {
+    space.vaultEntries = [loginEntry];
+    const view = await openVault();
+    await waitFor(() => expect(listedLabels(view)).toEqual(["Site login"]));
+    space.refuse.vault_list = new ProtocolError("internal", "the Space refused the read");
+    record("neha.vault.updated", { ...loginEntry, value_replaced: false });
+    await waitFor(() => expect(button(view, "Try again")).toBeTruthy());
+    expect(listedLabels(view)).toEqual(["Site login"]);
+    expect(view.container.textContent).not.toContain("No credentials yet");
+  });
+
+  it("returns from Vault to the phone settings list without another history step", async () => {
     history.replaceState(null, "");
     mobile();
     const view = await openVault();
     const stack = history.length;
-    expect(history.state?.view).toBe("vault");
-
-    flush(() => fireEvent.click(element(view, ".vault__back")));
+    expect(history.state?.section).toBe("vault");
+    flush(() => fireEvent.click(element(view, ".settings__back")));
     await waitFor(() => expect(view.container.querySelector(".vault__head")).toBeNull());
-    // Back lands on the Chat list entry and writes no new one; a system Back
-    // from here goes further back rather than reopening the Vault.
-    expect(history.state?.view ?? "chats").toBe("chats");
+    expect(history.state?.settings).toBe(true);
+    expect(history.state?.section).toBeNull();
+    expect(document.activeElement).toBe(settingsSection(view, "Vault"));
     expect(history.length).toBe(stack);
   });
 
-  it("persists the open view across a reload and leaves it for a Chat", async () => {
-    history.replaceState(null, "");
+  it("restores a legacy standalone Vault route inside Settings", async () => {
+    history.replaceState({ view: "vault", settings: false }, "");
     mobile();
     space.vaultEntries = [{ ...sshEntry }];
-    const first = await openVault();
-    await waitFor(() => expect(rows(first)).toHaveLength(1));
-    expect(history.state?.view).toBe("vault");
-
-    // A reload restores the entry the browser kept.
-    first.unmount();
     const restored = renderApp();
-    await waitFor(() => expect(element(restored, ".vault__head h1").textContent).toBe("Vault"));
     await waitFor(() => expect(rows(restored)).toHaveLength(1));
-
-    // The phone's workspace carries its own Back to the Chat list; the roster
-    // is visible again and a Chat opens from it.
-    const back = element(restored, ".vault__back");
-    expect(back.classList.contains("page__back")).toBe(true);
-    expect(back.classList.contains("icon-btn")).toBe(true);
-    expect(back.getAttribute("aria-label")).toBe("Back");
-    const stack = history.length;
-    flush(() => fireEvent.click(back));
-    await waitFor(() => expect(restored.container.querySelector(".vault__head")).toBeNull());
-    // The entry before the Vault is the Chat list, which the page wrote no
-    // state for: Back lands there without a new entry of its own.
-    await waitFor(() => expect(history.state?.view ?? "chats").toBe("chats"));
-    // The page's Back consumed the Vault's entry rather than writing a new one:
-    // a system Back afterwards leaves the workspace instead of reopening it.
-    expect(history.length).toBe(stack);
-    await waitFor(() => expect(rosterRow(restored, "Scout")).toBeTruthy());
-    flush(() => fireEvent.click(rosterRow(restored, "Scout")));
-    await waitFor(() => expect(element(restored, ".chat__name-text").textContent).toBe("Scout"));
+    expect(element(restored, ".settings .dialog__title").textContent).toBe("Vault");
   });
 });

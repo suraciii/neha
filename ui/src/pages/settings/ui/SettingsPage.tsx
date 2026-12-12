@@ -1,6 +1,7 @@
 // The settings page's surface: the Settings dialog, gated by the shell's route,
 // with the page's model behind it. The shell keeps the dialog's phone history,
 // the focus it gives back, and the session's sign-out paths.
+import type { JSX } from "@solidjs/web";
 import type { Accessor, StoreSetter } from "solid-js";
 import { createMemo, onSettled, Show } from "solid-js";
 import type {
@@ -44,8 +45,8 @@ export interface SettingsPageProps {
   mobile: Accessor<boolean>;
   onSection: (section: SettingsSection | null) => void;
   onClose: () => void;
-  // Closes the dialog and selects the Vault workspace.
-  onOpenVault: () => void;
+  // The app composes the Vault slice here only while its section is visible.
+  vaultPanel: () => JSX.Element;
   // A shell request that the Account pane open the Connect phone dialog when it
   // shows, from the desktop menu's "Connect phone…" entry.
   autoOpenPhoneConnect?: Accessor<boolean>;
@@ -121,12 +122,6 @@ export default function SettingsPage(props: SettingsPageProps) {
       await settings.refreshGeneral();
     },
     onRefreshInvitations: settings.refreshInvitations,
-    onRefreshVault: async () => {
-      await settings.refreshVaultRead();
-    },
-    get onOpenVault() {
-      return props.onOpenVault;
-    },
     onRename: settings.renameComputer,
     onSetDesktopQuotas: settings.setDesktopQuotas,
     onStopAdminComputer: settings.stopAdminComputer,
@@ -329,12 +324,6 @@ export default function SettingsPage(props: SettingsPageProps) {
           get sessionsStatus() {
             return props.state.sessionsStatus;
           },
-          get vault() {
-            return props.state.vault;
-          },
-          get vaultStatus() {
-            return props.state.vaultStatus;
-          },
           get spaceMuted() {
             return props.spaceMuted;
           },
@@ -355,6 +344,7 @@ export default function SettingsPage(props: SettingsPageProps) {
           },
         }}
         actions={actions}
+        vaultPanel={props.vaultPanel}
         section={section()}
         onSection={props.onSection}
         mobile={mobile()}

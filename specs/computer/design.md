@@ -124,7 +124,7 @@ Every input from outside the target Computer (an MCP result, an action on anothe
 
 An SSH Computer is a Computer the Space reaches over SSH and SFTP with no Neha process on the remote host. It declares `sandboxed` false, no Screen, no application control, no folder grants, and no full access, and it reports POSIX paths and a working directory.
 
-**SL1.** An SSH Computer's credential MUST live only as sealed ciphertext in the Space's secret store, one row for each Computer id. It MUST NOT reach an Event, a Bot's context, a log, model-visible text, or any Worker. It MUST NOT appear in a Vault workspace listing, and the Computer context MUST NOT depend on the Vault.
+**SL1.** An SSH Computer's credential MUST live only as sealed ciphertext in the Space's secret store, one row for each Computer id. It MUST NOT reach an Event, a Bot's context, a log, model-visible text, or any Worker. It MUST NOT appear in a Vault listing, and the Computer context MUST NOT depend on the Vault.
 
 **SL2.** Creating an SSH Computer, or moving it to another host, MUST carry the server's host-key SHA-256 fingerprint. Before the record changes, the Space MUST verify it with a handshake that sends no credential. Every connection MUST compare the fingerprint and fail closed when it changes.
 

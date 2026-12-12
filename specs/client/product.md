@@ -369,7 +369,6 @@ The New menu offers **New Bot**, **New Board**, and **New Group**. A Space with 
 | All Tasks | Every readable Task across the Space's active Boards |
 | Automations | Every Automation the User MAY manage, grouped by Bot |
 | Plugins | The unified Plugins view, with Discover selected by default |
-| Vault | The Vault workspace, where the User sees and changes their Vault entries |
 | The account menu | The User's name and role, Settings, and Sign out |
 
 The account menu signs this client out. Settings opens the Space's settings in a [dialog](#settings) that covers the client; its Close control and Escape leave it. The menu is a quiet popover over the roster: the User's name and role, then Settings and Sign out as quiet rows.
@@ -1042,9 +1041,9 @@ A row shows the entry's label, name, template, hint, readable values, variables,
 
 The User grants an existing entry by choosing it in **Choose an existing entry** and pressing **Add**. The picker lists the User's entries that do not name this Bot yet and whose value the Space can read, and a grant keeps the entry's other Bots.
 
-An entry whose Bots are a chosen list offers **Revoke**, which asks first and then removes this Bot while keeping the entry and its other Bots. An entry left with no Bot stays in the [Vault workspace](#vault), paused.
+An entry whose Bots are a chosen list offers **Revoke**, which asks first and then removes this Bot while keeping the entry and its other Bots. An entry left with no Bot stays in the [Vault section](#vault), paused.
 
-An entry marked **All Bots** is read-only here and offers no per-Bot control. It says `Every Bot can use this entry. To revoke it for this Bot, narrow its Bots on the Vault page.`
+An entry marked **All Bots** is read-only here and offers no per-Bot control. It says `Every Bot can use this entry. To revoke it for this Bot, change access in Settings → Vault.`
 
 An access write that races another client's change is refused. The tab keeps the refusal, rereads the list, and lets the User retry.
 
@@ -1102,7 +1101,7 @@ For a Plugin with MCP servers, the connection section shows their state and offe
 
 The client never shows a credential after it is saved.
 
-The [Vault workspace](#vault) lists an MCP server's credential read-only; Plugins is where a User connects, replaces, or removes it.
+The [Vault settings](#vault) list an MCP server's credential read-only; Plugins is where a User connects, replaces, or removes it.
 
 The Bot section shows a switch for each Bot the reader owns. A switch enables or disables all the Plugin's MCP servers and Skills for that Bot.
 
@@ -1116,52 +1115,6 @@ Removing uses an inline confirmation that names the affected Bots and credential
 
 Technical details collapse source address, commit, digest, supported Neha versions, whether the Space's version is supported, and skipped parts.
 
-## Vault
-
-The roster offers **Vault**, an independent workspace in the main area at the same level as Plugins, Boards, and Automations. The summary in [Settings → Personal → Vault](#vault-1) opens it and manages no entry.
-
-The workspace head names `Vault` and holds **Add credential**. When the User has entries, the toolbar below offers search and shows `Showing {shown} of {total}`. The User can filter by template, Bot, or **Needs attention**.
-
-In a narrow column, **Filters** expands the filters in place and shows a count when any are active. Search stays visible and does not count as a filter.
-
-Search matches an entry's label, name, hint, and readable values; a secret value never matches. The filters combine.
-
-**My credentials** lists the User's Vault entries. **MCP credentials** lists the credentials that connect MCP servers, appears only while a server holds one, and manages none.
-
-A credential row shows its label, template badge, name, the variables its secret values arrive under, its readable fields, the Bots that MAY use it, and its last use. A value is never shown.
-
-A row whose value cannot be read shows the needs-attention warning while its other fields stay visible. Replace value repairs it, and Remove still removes it.
-
-A row names every Bot, the chosen Bots, or that no Bot MAY use it. An entry that names no Bot is paused, not removed, and the row says so.
-
-| Action | What it does |
-| --- | --- |
-| Edit | Opens a drawer with the label, hint, readable values, and Bots; saving shows them in the row |
-| Replace value | Opens a drawer with the entry's secret fields; saving stores them, and the workspace never shows them |
-| Remove | Names the entry in an inline confirmation, and a second press removes it |
-
-Edit changes the label, hint, readable values, and Bots; the drawer shows the name and template read-only.
-
-Replace value fills only the fields the User changes and changes no Bots or metadata. A blank optional secret keeps its stored value, and a checked clear control removes it even when the field holds text.
-
-**Add credential** opens a drawer that starts from a template: API key, SSH key, Website login, Database, or Custom. The drawer takes a label, a hint, the template's fields, and the Bots that MAY use the entry; the label and hint are required.
-
-The drawer shows the entry's name, which follows its label until the User changes the name. The name never changes after the entry is created.
-
-Custom adds and removes the fields the User declares. Each field names a key, a title, a type, whether it is required, and whether it is secret, and a secret string MAY be multiline.
-
-A custom field MAY offer a list of choices or a default value. The drawer checks the schema before it saves and states what to fix; [Vault design](../vault/design.md#schema) owns the field rules.
-
-The Bots choice is every Bot, the chosen Bots, or no Bot. A User MAY create an entry with no Bot and grant it later.
-
-With no entry, **My credentials** says that a Bot MAY ask for a credential in a Chat. Choosing a template opens **Add credential** with that template selected.
-
-A search that matches nothing says so and offers to clear the query and filters. Removing the last entry clears the query and filters.
-
-A first read shows loading in place of the rows, and a failed read keeps the last rows and offers Retry.
-
-An MCP row shows the server's name, who connected it, whether the server serves the Space or one User, where its credential is held, and its connection state. **Manage in Plugins** opens [Plugins](#plugins), which connects, replaces, and removes the credential.
-
 ## Settings
 
 The account menu opens the Space's settings in a dialog over the client. Each section states who reads it and who changes it.
@@ -1174,7 +1127,7 @@ The dialog groups its sections under Personal and Space. Personal appears first.
 | Personal | [Usage](#personal-usage) | Personal and Hosted Compute spend, cache savings, tokens, Runs, and the merged Space limit status | The signed-in User (read-only) |
 | Personal | [Notifications](#notifications) | The whole-Space mute and this device's push setting | The signed-in User |
 | Personal | [Channels](#channels) | The signed-in User's WeChat (ClawBot) connection, its target Bot, sync mode, and proactive window | The signed-in User |
-| Personal | [Vault](#vault-1) | A summary of the signed-in User's Vault entries and a jump to the Vault workspace | The signed-in User (read-only) |
+| Personal | [Vault](#vault) | The signed-in User's Vault entries, with **Add credential**, search, filters, and row actions | The signed-in User |
 | Personal | [Personal Computers](#personal-computers) | The Computers the User added or created, and the Default Computer on a worker-backed Space | Each Computer's owner |
 | Personal | [Account](#account) | Identity and Account security, inline in SingleOrigin and linked to the root Account view in Subdomain | The signed-in User |
 | Space | [General](#general) | First Bot, Automation pause, Personal Providers policy, and SingleOrigin registration mode | The Space Owner or an Admin; registration mode is Operator-only |
@@ -1324,11 +1277,53 @@ The disconnect action follows the inline confirmation pattern and states that th
 
 ### Vault
 
-The Vault section is a summary of the signed-in User's Vault entries: how many the User holds and how many need attention. **Open Vault** closes Settings and opens the [Vault workspace](#vault).
+Settings → Personal → Vault manages the signed-in User's Vault entries. It holds **Add credential**, search, filters, the entry rows, and the read-only MCP credentials. [Vault](../vault/product.md) owns the entry and its Credential grants.
 
-The section offers no edit, replace, remove, or Bots control; the workspace owns every action.
+The section follows the Settings Back rule: on a narrow viewport it opens in place of the section list, and Back returns to that list. Escape closes an open form before it closes Settings.
 
-With no entry, it says that a Bot MAY ask for a credential in a Chat and that the User MAY add one in the Vault workspace.
+With no entry, the section says that a Bot MAY ask for a credential in a Chat, and it offers the templates API key, SSH key, Website login, Database, and Custom. Choosing a template opens **Add credential** with that template selected. **Add credential** opens with API key selected.
+
+With entries, the section shows one search field and **Filters**. **Filters** expands a Type select, a Bot select, and a **Needs attention** switch in place. The control states the number of active filters, and search text does not count.
+
+The section shows the matching count only while the search or a filter narrows the list.
+
+Search matches an entry's label, name, hint, and readable values; a secret value never matches. The filters combine.
+
+Choosing **All types**, **All Bots**, or the off switch clears that filter. **Clear filters** clears the search and every filter.
+
+The section lists the User's Vault entries. **MCP credentials** lists the credentials that connect MCP servers, appears only while a server holds one, and manages none.
+
+A row shows the entry's label and type and identifies the Bots that MAY use it. An entry that names no Bot stays paused. The row shows **Needs attention** when the Space cannot read the stored secret.
+
+Choosing a row expands it in place. The details include the hint and name, readable fields, delivery variables, and last use. The client never displays a saved secret.
+
+A row's shared **…** menu holds these actions.
+
+| Action | What it does |
+| --- | --- |
+| Edit | Opens a drawer with the label, hint, readable values, and Bots; saving shows them in the expansion |
+| Replace value | Opens a drawer with the entry's secret fields; saving stores them, and the section never shows them |
+| Remove | Names the entry by its unique name in an inline confirmation; confirming removes it |
+
+Edit changes the label, hint, readable values, and Bots; the drawer shows the name and template read-only.
+
+Replace value fills only the fields the User changes and changes no Bots or metadata. A blank optional secret keeps its stored value, and a checked clear control removes it even when the field holds text.
+
+**Add credential** opens a drawer with one Template select: API key, SSH key, Website login, Database, or Custom. The drawer takes a label, a hint, the template's fields, and the Bots that MAY use the entry; the label and hint are required.
+
+The drawer shows the entry's name, which follows its label until the User changes the name. The name never changes after the entry is created.
+
+Custom adds and removes the fields the User declares. Each field names a key, a title, a type, whether it is required, and whether it is secret, and a secret string MAY be multiline.
+
+A custom field MAY offer a list of choices or a default value. The drawer checks the schema before it saves and states what to fix; [Vault design](../vault/design.md#schema) owns the field rules.
+
+The Bots choice is every Bot, the chosen Bots, or no Bot. A User MAY create an entry with no Bot and grant it later.
+
+A search or filter that matches nothing says so and offers **Clear filters**, which clears the search and every filter. Removing the last entry clears the search and filters.
+
+A first read shows loading in place of the rows, and a failed read keeps the last rows and offers Retry.
+
+An MCP row shows the server's name, who connected it, whether the server serves the Space or one User, where its credential is held, and its connection state. **Manage in Plugins** opens [Plugins](#plugins), which connects, replaces, and removes the credential.
 
 ### Account
 

@@ -127,9 +127,6 @@ export function createRoute(deps: RouteDeps) {
   // asks the open surface to read again.
   const [taskEvents, setTaskEvents] = createSignal(0);
   const [boardOpenings, setBoardOpenings] = createSignal(0);
-  // The Vault workspace reads again when the roster opens it or selects it
-  // while it is already on screen.
-  const [vaultOpenings, setVaultOpenings] = createSignal(0);
   const [threadRequest, setThreadRequest] = createSignal<{
     group: string;
     thread: string;
@@ -182,21 +179,6 @@ export function createRoute(deps: RouteDeps) {
     showView("plugins");
   }
 
-  // Leaves one surface for another view. On a phone the surface's own history
-  // entry is consumed, so the page's Back runs the same step the system Back
-  // would and the system Back afterwards leaves the surface instead of
-  // reopening it. A screen with no step (a wide viewport, a window narrowed
-  // after the surface opened, a route the page did not write) switches
-  // directly.
-  function leaveView(from: ShellView, next: ShellView) {
-    const entry = screenOf(history.state);
-    if (isMobile() && entry.view === from && onPhoneStep()) {
-      history.back();
-      return;
-    }
-    selectView(next);
-  }
-
   // Puts one view on screen. A library view reads what it lists through the
   // library page, which follows the section the route names.
   function showView(next: ShellView) {
@@ -206,9 +188,6 @@ export function createRoute(deps: RouteDeps) {
     }
     if (next === "boards" || next === "all-tasks") {
       setBoardOpenings((count) => count + 1);
-    }
-    if (next === "vault") {
-      setVaultOpenings((count) => count + 1);
     }
   }
 
@@ -257,7 +236,9 @@ export function createRoute(deps: RouteDeps) {
     const view = (entry as { view?: unknown }).view;
     // A client before this dialog wrote its Settings as a surface of its own.
     // The same dialog is open over whatever the rest of the entry names.
-    const settings = entry.settings === true || view === "settings";
+    // Restore an older standalone Vault step inside Personal settings.
+    const legacyVault = view === "vault" && !entry.settings;
+    const settings = entry.settings === true || view === "settings" || legacyVault;
     const search = entry.search === true;
     const bot = typeof entry.bot === "string" ? entry.bot : null;
     // The Bots view is a Bot's details panel, never a list of Bots: an entry
@@ -276,8 +257,7 @@ export function createRoute(deps: RouteDeps) {
             view === "skills" ||
             view === "boards" ||
             view === "all-tasks" ||
-            view === "automations" ||
-            view === "vault"
+            view === "automations"
           ? view === "integrations" || view === "skills"
             ? "plugins"
             : view
@@ -294,7 +274,7 @@ export function createRoute(deps: RouteDeps) {
       pluginsTab,
       settings,
       search,
-      section: normalizeSettingsSection(entry.section),
+      section: legacyVault ? "vault" : normalizeSettingsSection(entry.section),
       bot,
     };
   }
@@ -322,7 +302,6 @@ export function createRoute(deps: RouteDeps) {
         entry.view === "boards" ||
         entry.view === "all-tasks" ||
         entry.view === "automations" ||
-        entry.view === "vault" ||
         entry.settings ||
         entry.search) &&
       sameScreen(entry, screen())
@@ -412,6 +391,7 @@ export function createRoute(deps: RouteDeps) {
     remember({
       chat: openId(),
       view: view(),
+      pluginsTab: pluginsTab(),
       settings: true,
       search: false,
       section: settingsSection(),
@@ -585,6 +565,7 @@ export function createRoute(deps: RouteDeps) {
         {
           chat: openId(),
           view: view(),
+          pluginsTab: pluginsTab(),
           settings: true,
           section: next,
           bot: chat().pageBotId(),
@@ -777,8 +758,6 @@ export function createRoute(deps: RouteDeps) {
     setTaskEvents,
     boardOpenings,
     setBoardOpenings,
-    vaultOpenings,
-    setVaultOpenings,
     threadRequest,
     setThreadRequest,
     openGroupThread,
@@ -789,7 +768,6 @@ export function createRoute(deps: RouteDeps) {
     computerEvents,
     setComputerEvents,
     selectView,
-    leaveView,
     openPluginsTab,
     selectPluginsTab,
     showView,

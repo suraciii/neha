@@ -6,7 +6,6 @@
 import type { Accessor } from "solid-js";
 import { createEffect, createMemo, createSignal } from "solid-js";
 import type {
-  Bot,
   CommandArgs,
   Commands,
   McpServer,
@@ -29,14 +28,9 @@ export type VaultBotFilter = "all" | string;
 
 export interface VaultWorkspaceDeps {
   commands: Commands;
-  bots: Accessor<Bot[]>;
   // The shell's shared listing; the record's events refresh it.
   entries: Accessor<VaultEntry[]>;
   status: Accessor<VaultReadStatus>;
-  // Whether the workspace is the surface on screen, so a reload into the view
-  // and every roster press read the Vault again.
-  open: Accessor<boolean>;
-  openings: Accessor<number>;
   // Library and MCP record events, which move the read-only MCP section.
   mcpEvents: Accessor<number>;
   // Reads the Vault and publishes its status.
@@ -116,25 +110,10 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     () => [templateFilter() !== "all", botFilter() !== "all", repairOnly()].filter(Boolean).length,
   );
 
-  // Refresh whenever the view opens or the roster selects it again. The first
-  // render that already shows the Vault (a reload restored to the view) reads
-  // too, because its `open` is true from the start.
-  createEffect(
-    () => ({ open: deps.open(), opening: deps.openings() }),
-    (state) => {
-      if (!state.open) return;
-      void deps.refresh();
-      void readMcp();
-    },
-  );
-
-  createEffect(
-    () => ({ open: deps.open(), events: deps.mcpEvents() }),
-    (state, previous) => {
-      if (!state.open || previous === undefined || previous.events === state.events) return;
-      void readMcp();
-    },
-  );
+  // Settings owns the initial Vault read. Only MCP data is local to this pane.
+  createEffect(deps.mcpEvents, () => {
+    void readMcp();
+  });
 
   function clearFilters(): void {
     setQuery("");
@@ -217,9 +196,6 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
   );
 
   return {
-    entries,
-    status: deps.status,
-    bots: deps.bots,
     query,
     setQuery,
     templateFilter,

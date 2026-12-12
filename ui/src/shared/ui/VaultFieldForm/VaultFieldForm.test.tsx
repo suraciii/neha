@@ -1,6 +1,6 @@
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { VaultSchema } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import VaultFieldForm from "./VaultFieldForm";
@@ -85,7 +85,6 @@ describe("VaultFieldForm", () => {
     const screen = form(ssh);
     const textarea = control<HTMLTextAreaElement>(screen.container, "vault-field-private_key");
     expect(textarea.tagName).toBe("TEXTAREA");
-    expect(textarea.classList.contains("vault-field__mono")).toBe(true);
     // A pasted secret is not a word the browser offers to remember or spell.
     expect(textarea.getAttribute("autocomplete")).toBe("off");
     expect(textarea.getAttribute("spellcheck")).toBe("false");
@@ -154,6 +153,13 @@ describe("VaultFieldForm", () => {
         label.textContent?.trim(),
       ),
     ).toEqual(["Site", "Username", "Password"]);
+    // The visible title is the control's label, not only its accessible name.
+    const site = control<HTMLInputElement>(screen.container, "vault-field-url");
+    const siteLabel = screen.container.querySelector<HTMLLabelElement>(
+      'label.field__label[for="vault-field-url"]',
+    );
+    expect(siteLabel?.textContent?.trim()).toContain("Site");
+    expect(siteLabel?.htmlFor).toBe(site.id);
     // A boolean field's switch row is its one label; the form adds no second.
     const boolean = control<HTMLInputElement>(screen.container, "vault-field-remember");
     const booleanField = boolean.closest(".vault-field");

@@ -51,17 +51,8 @@ import { GroupRow, NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
 import "./Roster.css";
 
-// What the main area shows beside the roster: Chats, a Bot's details panel, the
-// unified Plugins page, the task boards, or the Vault workspace. Settings is a
-// surface of its own.
-export type ShellView =
-  | "chats"
-  | "bots"
-  | "plugins"
-  | "boards"
-  | "all-tasks"
-  | "automations"
-  | "vault";
+// The views beside the roster. Settings opens over the current view.
+export type ShellView = "chats" | "bots" | "plugins" | "boards" | "all-tasks" | "automations";
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_MOVE_PX = 10;
@@ -108,8 +99,6 @@ interface RosterProps {
   onRetryWorkspace: () => void;
   // The Plugins row reads as the one open while a library view is on screen.
   libraryOpen: boolean;
-  // The Vault row reads as the one open while the Vault workspace is on screen.
-  vaultOpen?: boolean;
   boardsOpen?: boolean;
   allTasksOpen?: boolean;
   automationsOpen?: boolean;
@@ -160,7 +149,6 @@ interface RosterProps {
   // the form, so the shortcut only counts requests.
   newBotRequest: number;
   onPlugins: () => void;
-  onVault?: () => void;
   onBoards?: () => void;
   onAllTasks?: () => void;
   onAutomations?: () => void;
@@ -600,11 +588,7 @@ export default function Roster(props: RosterProps) {
 
   // A workspace view replaces the conversation and owns the selected mark.
   const chatSurfaceActive = () =>
-    !props.libraryOpen &&
-    !props.boardsOpen &&
-    !props.allTasksOpen &&
-    !props.automationsOpen &&
-    !props.vaultOpen;
+    !props.libraryOpen && !props.boardsOpen && !props.allTasksOpen && !props.automationsOpen;
 
   function chatBotName(chat: Chat): string {
     return chat.bot_name ?? props.bots.find((bot) => bot.id === chat.bot)?.name ?? t("chat.title");
@@ -1500,17 +1484,6 @@ export default function Roster(props: RosterProps) {
           >
             <Icon name="server" size="sm" />
             {t("roster.plugins")}
-          </button>
-          <button
-            class={`roster__work${props.vaultOpen ? " is-active" : ""}`}
-            type="button"
-            data-roster-vault
-            aria-current={props.vaultOpen ? "page" : undefined}
-            disabled={!props.onVault}
-            onClick={props.onVault}
-          >
-            <Icon name="lock" size="sm" />
-            {t("roster.vault")}
           </button>
         </nav>
       </footer>
