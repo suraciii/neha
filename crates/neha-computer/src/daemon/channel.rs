@@ -1002,7 +1002,7 @@ pub(super) async fn serve_channel(
     shutdown_screens(&desktops, &screens, &draining, &controls).await;
     // Every session this channel started ends with it: a Space that left must
     // not leave a dev server or an interactive CLI running on the machine.
-    processes.shutdown();
+    processes.shutdown_and_wait().await;
 
     if panic {
         return Err(ChannelPanic.into());

@@ -330,6 +330,19 @@ pub(super) fn kill_group(pid: Option<u32>) {
     }
 }
 
+/// Delivers one signal to a session's process group.
+///
+/// Only the task that owns the unreaped `Child` calls this: the leader's id is
+/// still reserved, so the group it names is the session's and cannot belong to
+/// a reused process id.
+#[cfg(unix)]
+pub(super) fn signal_group(pid: u32, signal: i32) {
+    // SAFETY: the caller owns the leader, so this group is the session's.
+    unsafe {
+        libc::kill(-(pid as i32), signal);
+    }
+}
+
 #[cfg(windows)]
 fn kill_group(_pid: Option<u32>) {
     // The Windows shell's Job Object owns the whole tree. Its owner closes the
