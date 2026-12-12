@@ -2062,7 +2062,7 @@ fn bot_access_update(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_process_start_carries_the_current_grants_not_the_runs_pinned_ones() {
     let (_dir, running, invite) = running().await;
-    let (mut local, _recorded, gates) = local_bot_recording_gated(
+    let (mut local, recorded, gates) = local_bot_recording_gated(
         &running,
         &invite,
         vec![
@@ -2081,9 +2081,18 @@ async fn a_process_start_carries_the_current_grants_not_the_runs_pinned_ones() {
     )
     .await;
 
-    // The first Model request waits, so the Run is pinned with the grant and
-    // the owner can revoke it before the Run asks for the process start.
+    // The first Model request waits, so once it is recorded the Run exists
+    // with the grant pinned; the owner then revokes it before the Run asks
+    // for the process start.
     let run = run_of(&submit(&mut local.socket, local.chat, "start the dev server", None).await);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while recorded.lock().unwrap().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Run starts and awaits its first Model answer"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     command(
         &mut local.socket,
         Id::new(),
