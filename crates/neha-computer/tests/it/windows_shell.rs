@@ -234,6 +234,8 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
     wait_for_pid_file(&ready).await;
     let both = icacls(&shared, &[]);
     assert_ne!(both, only_b);
+    // A File delivery carries no folder roots: it writes through the
+    // narrowed runtime inside the Bot's Workspace.
     open_delivery(
         &bots,
         &[],
@@ -242,6 +244,7 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
         &runtimes,
         &a,
         false,
+        &[],
         false,
     )
     .unwrap();
