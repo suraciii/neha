@@ -401,6 +401,7 @@ const core: Record<CoreKey, string> = {
   "device.approval.titleNamedNoRole": "终端“{client}”请求以 {name} 身份登录",
   "device.approval.titleDesktop": "“Neha 桌面端”请求以 {name}（{role}）身份登录",
   "device.approval.titleDesktopNoRole": "“Neha 桌面端”请求以 {name} 身份登录",
+  "device.approval.titlePending": "正在确认这次登录请求",
   "device.approval.titleNoRole": "一台终端请求以 {name} 身份登录",
   "device.approved.sessions": "在“会话”中管理",
   "device.approved.sub": "回到终端即可，它会自动完成。此页可以关闭。",

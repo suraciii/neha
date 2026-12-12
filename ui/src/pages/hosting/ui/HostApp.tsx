@@ -107,11 +107,24 @@ export default function HostApp() {
   // A desktop connect that carried a Space invitation opens the device page
   // with the token in its fragment. An invite-only Deployment has no sign-up
   // of its own, so a new invited Account is sent to the invitation's own
-  // registration route; the token keeps riding in the fragment there.
+  // registration route; the token keeps riding in the fragment there, and the
+  // pending device code rides in the query so the join can return to it.
+  const deviceCodeForInvite = () => {
+    const direct = deviceCodeFromLocation();
+    if (direct !== null) return direct;
+    // The signed-out device route rewrites its address to /login?return_to=…
+    // before the link is read back; the code then lives in that return target.
+    const returnTo = loginReturnTo();
+    if (returnTo === "") return null;
+    const code = new URL(returnTo, window.location.origin).searchParams.get("code")?.trim() ?? "";
+    return code === "" ? null : code;
+  };
   const deviceInviteRegisterHref = () => {
     const token = spaceInviteToken();
     if (token === "" || config()?.registration_mode === "open") return undefined;
-    return `/space-invite#${encodeURIComponent(token)}`;
+    const code = deviceCodeForInvite();
+    const query = code === null ? "" : `?device=${encodeURIComponent(code)}`;
+    return `/space-invite${query}#${encodeURIComponent(token)}`;
   };
   const joinRefs: JoinRefs = {};
   const spaceActionRefs: SpaceActionRefs = {};

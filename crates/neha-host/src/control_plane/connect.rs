@@ -869,14 +869,22 @@ impl ControlPlane {
     }
 
     /// Previews the client and invitation behind one pending browser code.
-    pub(crate) async fn preview_browser_connect(&self, code: &str) -> Option<DeviceLoginPreview> {
+    ///
+    /// The approving Account is the viewer: an invitation it already consumed
+    /// still names the Space it joined, so a new Account that registered from
+    /// the invitation page can finish the same approval.
+    pub(crate) async fn preview_browser_connect(
+        &self,
+        viewer: Id,
+        code: &str,
+    ) -> Option<DeviceLoginPreview> {
         let request = self.browser_connect_by_code(code).await.ok()??;
         if request.state != ConnectState::Pending {
             return None;
         }
         let invitation = request.space_invite.is_some();
         let space = self
-            .invitation_preview(request.space_invite.as_deref())
+            .invitation_preview(request.space_invite.as_deref(), viewer)
             .await;
         Some(DeviceLoginPreview {
             client: request.client_name,
@@ -895,9 +903,16 @@ impl ControlPlane {
     /// A token that is expired, revoked, or spent reveals nothing, so the page
     /// learns only that the request carried an invitation and the approval
     /// reports the refusal.
-    async fn invitation_preview(&self, token: Option<&str>) -> Option<DevicePreviewSpace> {
+    async fn invitation_preview(
+        &self,
+        token: Option<&str>,
+        viewer: Id,
+    ) -> Option<DevicePreviewSpace> {
         let token = token?;
-        let info = self.lookup_space_invitation(token, None).await.ok()?;
+        let info = self
+            .lookup_space_invitation(token, Some(viewer))
+            .await
+            .ok()?;
         Some(DevicePreviewSpace {
             space_name: info.space_name,
             inviter: info.inviter,

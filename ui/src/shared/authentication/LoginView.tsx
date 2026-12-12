@@ -7,6 +7,7 @@ import {
   isLocalDeployment,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { browserLocation } from "@/shared/lib/navigation";
 import { getPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
 import AuthShell from "./AuthShell";
@@ -131,11 +132,18 @@ export default function LoginView(props: LoginViewProps) {
     setPassword("");
     setTotp("");
     setEmailCode("");
+    // A desktop connect started this sign-in: its code rides in the query, and
+    // the invitation's acceptance returns there so the approval can finish.
+    const deviceCode = new URLSearchParams(window.location.search).get("device")?.trim() ?? "";
     restoreReturn();
     if (props.invitationToken) {
       clearFragment();
       try {
         const answer = await api.acceptSpaceInvitation(props.invitationToken);
+        if (deviceCode !== "") {
+          browserLocation.assign(`/device?code=${encodeURIComponent(deviceCode)}`);
+          return;
+        }
         openAnswer(answer.url);
         return;
       } catch (reason) {

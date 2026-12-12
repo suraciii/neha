@@ -440,4 +440,71 @@ describe("Space invitation external sign-in", () => {
     );
     expect(window.location.search).toBe("");
   });
+
+  it("keeps the pending approval code on the register and sign-in routes", async () => {
+    history.replaceState(null, "", "/space-invite?device=ABCD-EFGH#space-secret");
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(lookup));
+    const view = render(() => (
+      <SpaceInviteView config={{ ...config, require_email: true }} token="space-secret" />
+    ));
+
+    await waitFor(() => expect(view.getByText("Shared Work")).toBeTruthy());
+    expect(view.getByRole("link", { name: "Create Account" }).getAttribute("href")).toBe(
+      "/register?invitation=default&device=ABCD-EFGH#space-secret",
+    );
+    expect(view.getByRole("link", { name: "I already have an Account" }).getAttribute("href")).toBe(
+      "/login?join=1&device=ABCD-EFGH#space-secret",
+    );
+  });
+
+  it("returns to the pending approval after registering", async () => {
+    history.replaceState(null, "", "/space-invite?device=ABCD-EFGH#space-secret");
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(answer({ account: { id: "a1" }, url: "http://localhost:3000/" }));
+    const view = render(() => <SpaceInviteView config={config} token="space-secret" />);
+
+    await waitFor(() => expect(view.getByLabelText("Username")).toBeTruthy());
+    flush(() => fireEvent.input(view.getByLabelText("Username"), { target: { value: "grace" } }));
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/device?code=ABCD-EFGH"));
+    expect(assign).not.toHaveBeenCalledWith("http://localhost:3000/");
+  });
+
+  it("returns to the pending approval after a signed-in Account accepts", async () => {
+    const signedIn = {
+      id: "a1",
+      email: "ada@example.test",
+      username: null,
+      email_verified: true,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    };
+    history.replaceState(null, "", "/space-invite?device=ABCD-EFGH#space-secret");
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer(lookup))
+      .mockResolvedValueOnce(answer({ url: "http://localhost:3000/__auth?code=handoff" }));
+    const view = render(() => (
+      <SpaceInviteView config={{ ...config, account: signedIn }} token="space-secret" />
+    ));
+
+    await waitFor(() =>
+      expect(view.getByRole<HTMLButtonElement>("button", { name: "Join Space" })).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "Join Space" })),
+    );
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/device?code=ABCD-EFGH"));
+    expect(assign).not.toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff");
+  });
 });

@@ -854,7 +854,7 @@ impl ControlPlane {
             }
             // The code may name a browser connection instead of a command
             // line login; the two share one approval surface.
-            None => match self.preview_browser_connect(code).await {
+            None => match self.preview_browser_connect(account, code).await {
                 Some(preview) => {
                     self.refund_device_attempt(account, &permit).await?;
                     Ok(preview)

@@ -68,6 +68,7 @@ export default function DesktopLauncher() {
 
   let addButton: HTMLButtonElement | undefined;
   let addressField: HTMLInputElement | undefined;
+  let cancelWaitButton: HTMLButtonElement | undefined;
   let remoteNavRow: HTMLButtonElement | undefined;
   let welcomeTitle: HTMLHeadingElement | undefined;
 
@@ -136,6 +137,15 @@ export default function DesktopLauncher() {
     () => adding(),
     (open, previous) => {
       if (!open && previous) queueMicrotask(() => addButton?.focus());
+    },
+  );
+
+  createEffect(
+    () => waiting() !== null,
+    (isWaiting) => {
+      // The submit button the person just used leaves the screen; the one
+      // control that still acts must take the focus.
+      if (isWaiting) queueMicrotask(() => cancelWaitButton?.focus());
     },
   );
 
@@ -385,7 +395,12 @@ export default function DesktopLauncher() {
               </>
             }
           >
-            <button class="btn btn--quiet" type="button" onClick={() => void cancelWaiting()}>
+            <button
+              ref={cancelWaitButton}
+              class="btn btn--quiet"
+              type="button"
+              onClick={() => void cancelWaiting()}
+            >
               {t("common.cancel")}
             </button>
           </Show>

@@ -14,7 +14,13 @@ const POLL_FLOOR_MS = 500;
 const CONFIG_TIMEOUT_MS = 5_000;
 const CONNECT_TIMEOUT_MS = 8_000;
 
-module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = POLL_FLOOR_MS }) {
+module.exports = function createRemoteLogin({
+  ctx,
+  electron,
+  lib,
+  pollFloorMs = POLL_FLOOR_MS,
+  pollTimeoutMs = CONNECT_TIMEOUT_MS,
+}) {
   const { shell, session } = electron;
   const { URL, selection } = lib;
 
@@ -196,7 +202,7 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
           state.root,
           `/api/host/connect/${encodeURIComponent(state.device)}/poll`,
           { method: "POST" },
-          state.abort.signal,
+          AbortSignal.any([state.abort.signal, AbortSignal.timeout(pollTimeoutMs)]),
         );
         if (state.status !== "waiting") return;
         if (!answer.ok) {
@@ -207,7 +213,9 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
           }
           // Any other refusal is permanent for this request; retrying the
           // same poll cannot answer differently.
-          if (answer.status >= 400 && answer.status < 500) {
+          // A timeout or a rate limit can answer differently on the next
+          // poll; any other refusal cannot.
+          if (answer.status >= 400 && answer.status < 500 && ![408, 429].includes(answer.status)) {
             settle(state, { status: "failed" });
             return;
           }
@@ -221,12 +229,10 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
           settle(state, { status: "denied" });
           return;
         }
-      } catch (error) {
-        if (error?.name === "AbortError") {
-          settle(state, { status: "cancelled" });
-          return;
-        }
-        // A transient poll failure leaves the same request open.
+      } catch {
+        // A cancelled wait has already settled; a timeout or a network
+        // failure leaves the same request open for the next poll.
+        if (state.status !== "waiting") return;
       }
     }
     settle(state, { status: "expired" });
@@ -293,8 +299,8 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
   function cancelRemoteLogin() {
     if (pending === null) return { status: "idle" };
     const state = pending;
-    state.abort.abort();
     settle(state, { status: "cancelled" });
+    state.abort.abort();
     return { status: "cancelled" };
   }
 

@@ -426,6 +426,7 @@ const core = {
   "device.approval.titleNamedNoRole": 'Terminal "{client}" wants to sign in as {name}',
   "device.approval.titleDesktop": '"Neha Desktop" wants to sign in as {name} ({role})',
   "device.approval.titleDesktopNoRole": '"Neha Desktop" wants to sign in as {name}',
+  "device.approval.titlePending": "Checking this sign-in request",
   "device.approval.titleNoRole": "A terminal wants to sign in as {name}",
   "device.approved.sessions": "Manage in Sessions",
   "device.approved.sub":

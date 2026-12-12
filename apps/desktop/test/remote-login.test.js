@@ -10,7 +10,7 @@ function answer(body, status = 200) {
   };
 }
 
-function shell(handler, bootstrap = null) {
+function shell(handler, bootstrap = null, options = {}) {
   const opened = [];
   const saved = [];
   const bootstraps = [];
@@ -54,6 +54,7 @@ function shell(handler, bootstrap = null) {
       },
     },
     pollFloorMs: 1,
+    ...options,
   });
   return { remote, opened, saved, bootstraps, requests };
 }
@@ -224,6 +225,39 @@ test("an approval that lands after cancel never opens the Space", async () => {
   await waiting;
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(saved, []);
+});
+
+test("a hung poll times out and the next poll still decides", async () => {
+  let polls = 0;
+  const { remote, saved } = shell(
+    (url, init) => {
+      if (signedIn(url)) {
+        return answer({ initialized: true, account: null, address_mode: "single_origin" });
+      }
+      if (url.endsWith("/api/host/connect/start")) {
+        return answer({ device: "device-6", code: "YZAB1234", expires_in: 60, interval: 0.001 });
+      }
+      if (url.endsWith("/api/host/connect/device-6/poll")) {
+        polls += 1;
+        if (polls === 1) {
+          // A request that never answers on its own; the poll timeout aborts it.
+          return new Promise((_, reject) => {
+            init.signal.addEventListener("abort", () =>
+              reject(new DOMException("aborted", "AbortError")),
+            );
+          });
+        }
+        return answer({ status: "approved" });
+      }
+      throw new Error(`unexpected request ${url}`);
+    },
+    null,
+    { pollTimeoutMs: 5 },
+  );
+  await remote.beginRemoteConnect("https://space.example.com");
+  assert.equal((await remote.waitRemoteLogin()).status, "approved");
+  assert.ok(polls >= 2, `polled ${polls} times`);
+  assert.deepEqual(saved, ["https://space.example.com"]);
 });
 
 test("a deployment that cannot start the ceremony keeps the in-app path", async () => {

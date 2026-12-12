@@ -153,6 +153,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
     }
     if (state() === "declined") return t("device.declined.title");
     if (state() === "invalid") return t("device.invalid.title");
+    if (previewPending()) return t("device.approval.titlePending");
     return approvalHeading();
   };
 

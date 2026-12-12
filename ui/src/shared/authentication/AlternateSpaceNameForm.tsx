@@ -1,6 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { api, type HostAccount } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { browserLocation } from "@/shared/lib/navigation";
 import { accountLabel, entryError, openAnswer } from "./model";
 
 export default function AlternateSpaceNameForm(props: { token: string; account: HostAccount }) {
@@ -14,7 +15,15 @@ export default function AlternateSpaceNameForm(props: { token: string; account: 
     setPending(true);
     setError(null);
     try {
-      openAnswer((await api.acceptSpaceInvitation(props.token, name().trim())).url);
+      const answer = await api.acceptSpaceInvitation(props.token, name().trim());
+      // A pending desktop approval named its code in this page's query; the
+      // recovered acceptance returns there instead of opening the Space.
+      const deviceCode = new URLSearchParams(window.location.search).get("device")?.trim() ?? "";
+      if (deviceCode !== "") {
+        browserLocation.assign(`/device?code=${encodeURIComponent(deviceCode)}`);
+        return;
+      }
+      openAnswer(answer.url);
     } catch (reason) {
       setError(entryError(reason, "space-invite"));
     } finally {

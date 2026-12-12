@@ -478,12 +478,13 @@ describe("the Deployment root", () => {
 
     await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
     // The invitation stays in the fragment and only feeds this exit: the
-    // reader without an Account registers on the invitation's own page.
+    // reader without an Account registers on the invitation's own page, which
+    // carries the pending device code so the join can return to this approval.
     expect(
       view
         .getByRole("link", { name: "No account? Create one with the invitation link" })
         .getAttribute("href"),
-    ).toBe("/space-invite#space-secret");
+    ).toBe("/space-invite?device=ABCD-EFGH#space-secret");
 
     flush(() =>
       fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
