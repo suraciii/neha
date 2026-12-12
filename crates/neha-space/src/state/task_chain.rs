@@ -401,7 +401,13 @@ pub(crate) fn may_touch_lane(
         let Some(chain) = chain else {
             return false;
         };
-        return chain.is_claim(run.id) && chain.is_child(child.id);
+        // A lane that already finished is still the claim's: its Run names
+        // the claim Run that spawned it.
+        return chain.is_claim(run.id)
+            && (chain.is_child(child.id)
+                || child
+                    .subagent_parent
+                    .is_some_and(|parent| chain.is_claim(parent)));
     }
     !is_claim_run(run) && parent.is_some_and(|parent| !is_claim_run(parent))
 }
@@ -429,36 +435,6 @@ pub(crate) fn may_derive(
         run.origin,
         RunOrigin::BoardTask | RunOrigin::SubagentDelivery
     )
-}
-
-/// Whether one Run may continue the Subagent behind `child`.
-///
-/// A bound Task only lets a claim Run continue a Subagent the claim spawned:
-/// the child's recorded parent is on the claim, or the child itself is. An
-/// unbound Task leaves ordinary Runs their own lanes only, so a follow-up never
-/// reaches into the ended claim.
-pub(crate) fn may_continue(
-    run: &RunView,
-    child: &RunView,
-    task: Option<&TaskView>,
-    chain: Option<&TaskChain>,
-) -> bool {
-    if !may_derive(run, task, chain) {
-        return false;
-    }
-    let Some(task) = task else {
-        return true;
-    };
-    if is_bound(task.state) {
-        let Some(chain) = chain else {
-            return false;
-        };
-        return chain.is_child(child.id)
-            || child
-                .subagent_parent
-                .is_some_and(|parent| chain.is_claim(parent));
-    }
-    child.subagent_parent == Some(run.id)
 }
 
 #[cfg(test)]

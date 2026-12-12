@@ -1383,18 +1383,6 @@ impl State {
         task_chain::may_derive(run, task, chain.as_ref())
     }
 
-    /// Whether one main Run may continue the Subagent behind `child`.
-    ///
-    /// The caller passes the Subagent's latest Run. A bound Task only lets a
-    /// claim Run continue a Subagent of that same claim, so a follow-up never
-    /// reaches into another Task's lane or an ordinary lane of the Thread.
-    #[must_use]
-    pub(crate) fn may_continue_subagent(&self, run: &RunView, child: &RunView) -> bool {
-        let task = self.task_for_thread(run.chat, self.run_thread(run));
-        let chain = task.map(|task| self.task_chain(task));
-        task_chain::may_continue(run, child, task, chain.as_ref())
-    }
-
     /// Returns the Task whose work log is one Thread of one Conversation.
     ///
     /// A Task owns its Thread, so the pair identifies at most one Task.
