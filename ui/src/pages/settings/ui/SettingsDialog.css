@@ -852,17 +852,12 @@
   .provider-model-entry {
     display: flex;
     flex-wrap: wrap;
-    align-items: end;
-    gap: var(--sp-3);
+    align-items: center;
+    gap: var(--sp-2);
   }
 
   .provider-model-entry .field {
     flex: 1 1 220px;
-  }
-
-  .provider-model-entry__fetch {
-    min-height: 40px;
-    margin-bottom: 1px;
   }
 
   /* The add form is the next block of the section, opened in place under the
@@ -871,7 +866,7 @@
   .model-add {
     display: grid;
     gap: var(--sp-3);
-    max-width: 480px;
+    max-width: 560px;
   }
 
   .model-add__title {

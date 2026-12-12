@@ -2882,10 +2882,6 @@
     min-width: 0;
   }
 
-  .chat-onboarding__flow .provider-connect {
-    max-width: none;
-  }
-
   .chat-onboarding__flow .provider-key-field + .field__hint {
     display: block;
   }

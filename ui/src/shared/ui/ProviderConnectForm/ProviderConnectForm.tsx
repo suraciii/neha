@@ -1237,7 +1237,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 <div class="provider-catalog__search">
                   <Icon name="search" size="sm" />
                   <input
-                    class="input"
+                    class="input input--sm"
                     type="search"
                     name="vendor_search"
                     aria-label={t("settings.models.quick.search")}
@@ -1352,7 +1352,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               }}
             />
             <button
-              class="icon-btn icon-btn--lg icon-btn--outline provider-key-field__toggle"
+              class="icon-btn provider-key-field__toggle"
               type="button"
               aria-label={showKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
               title={showKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
@@ -1376,7 +1376,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         <div class="provider-model-entry">
           <Show when={props.onTestProvider}>
             <button
-              class="btn btn--quiet"
+              class="btn btn--quiet btn--sm"
               type="button"
               disabled={props.busy || testing()}
               onClick={() => void testConnection()}
@@ -1386,7 +1386,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           </Show>
           <Show when={props.onPreviewProvider}>
             <button
-              class="btn btn--quiet provider-model-entry__fetch"
+              class="btn btn--quiet btn--sm provider-model-entry__fetch"
               type="button"
               disabled={props.busy || discoveryLoading() || apiKey().trim() === ""}
               onClick={() => void runDiscovery({ automatic: false })}
@@ -1403,7 +1403,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         <div class="provider-model-entry">
           <Show when={props.onTestProvider}>
             <button
-              class="btn btn--quiet"
+              class="btn btn--quiet btn--sm"
               type="button"
               disabled={props.busy || testing()}
               onClick={() => void testConnection()}
@@ -1413,7 +1413,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           </Show>
           <Show when={props.onPreviewProvider}>
             <button
-              class="btn btn--quiet provider-model-entry__fetch"
+              class="btn btn--quiet btn--sm provider-model-entry__fetch"
               type="button"
               disabled={props.busy || discoveryLoading()}
               onClick={() => void runDiscovery({ automatic: false })}
@@ -1535,15 +1535,18 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               </Show>
               <Show when={curateOpen() && preview().models.length > 0}>
                 <Show when={preview().models.length > MODEL_SEARCH_THRESHOLD}>
-                  <input
-                    class="input"
-                    type="search"
-                    name="discovery_search"
-                    aria-label={t("settings.models.preview.search")}
-                    placeholder={t("settings.models.preview.search")}
-                    value={discoveryQuery()}
-                    onInput={(event) => setDiscoveryQuery(event.currentTarget.value)}
-                  />
+                  <div class="provider-preview__search">
+                    <Icon name="search" size="sm" />
+                    <input
+                      class="input input--sm"
+                      type="search"
+                      name="discovery_search"
+                      aria-label={t("settings.models.preview.search")}
+                      placeholder={t("settings.models.preview.search")}
+                      value={discoveryQuery()}
+                      onInput={(event) => setDiscoveryQuery(event.currentTarget.value)}
+                    />
+                  </div>
                 </Show>
                 <div class="provider-preview__tools">
                   <span class="caption" role="status">
