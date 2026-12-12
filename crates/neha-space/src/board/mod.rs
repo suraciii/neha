@@ -17,6 +17,8 @@ use crate::state::{BoardView, State};
 pub(crate) use continuation::{
     Batch, Step, drafts as continuation_drafts, is_bound, snapshot, steps as continuation_steps,
 };
+#[cfg(test)]
+pub(crate) use continuation::{Snapshot, stays_blocked};
 pub(crate) use reactor::commit_reactor;
 #[cfg(test)]
 pub(crate) use reactor::derive_task_transitions;

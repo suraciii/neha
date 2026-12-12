@@ -35,6 +35,9 @@ def test_pure_docs_skips_code_builds() -> None:
         "eng/agent-desktop/README.md",
         ".github/PULL_REQUEST_TEMPLATE.md",
         ".github/ISSUE_TEMPLATE/bug_report.yml",
+        ".agents/skills/verify-neha/SKILL.md",
+        ".agents/skills/verify-neha/features/onboarding-chat.md",
+        ".agents/skills/verify-formal-neha/SKILL.md",
         "scripts/check_arch.py",
         "scripts/test_check_arch.py",
     ]
@@ -97,6 +100,11 @@ def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
         "workflows",
         "e2e",
     }
+    assert active(classify_paths([".agents/skills/verify-neha/control-neha.mjs"])) == {
+        "docs",
+        "workflows",
+        "e2e",
+    }
     assert active(classify_paths(["eng/test_headless_watch.py"])) == {"docs", "platform"}
 
 
@@ -132,6 +140,8 @@ def test_ci_infrastructure_and_unknown_paths_fail_closed() -> None:
         )
     ) == {"docs"}
     assert active(classify_paths(["crates/neha/README.md"])) == {"docs", "rust", "platform"}
+    assert classify_paths([".agents/README.md"]) == all_domains()
+    assert classify_paths([".agents/skills/verify-neha/other.mjs"]) == all_domains()
     assert classify_paths(["unexpected-new-root-file.txt"]) == all_domains()
     assert classify_paths([]) == all_domains()
     assert classify_paths(["", "   "]) == all_domains()

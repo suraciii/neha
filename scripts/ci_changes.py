@@ -142,6 +142,8 @@ def is_pure_doc(path: str, parts: tuple[str, ...]) -> bool:
         return True
     if len(parts) == 2 and parts[0] == "eng" and path.endswith(".md"):
         return True
+    if len(parts) >= 3 and parts[0] == ".agents" and parts[1] == "skills" and path.endswith(".md"):
+        return True
     return False
 
 
@@ -217,7 +219,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             continue
 
         # The release gate's browser smoke runs in the release workflow only.
-        if path.startswith("scripts/e2e/"):
+        if path.startswith("scripts/e2e/") or path == ".agents/skills/verify-neha/control-neha.mjs":
             # A syntax check runs in Preflight; a full browser run needs the
             # release build and stays in the release workflow.
             domains["e2e"] = True

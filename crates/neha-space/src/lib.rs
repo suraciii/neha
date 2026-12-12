@@ -335,3 +335,6 @@ pub mod test_support {
         pub use super::super::presence::{Clock, ManualClock, NoticeKind};
     }
 }
+
+#[cfg(test)]
+mod formal_models;
