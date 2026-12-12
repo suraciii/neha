@@ -619,7 +619,15 @@ impl Session {
             job.terminate();
         }
         #[cfg(unix)]
-        super::process::kill_tree(Some(self.pid));
+        {
+            super::process::kill_tree(Some(self.pid));
+            // The leader is still in the process table when this runs, so its
+            // process id is reserved and the group it names is this session's:
+            // a child forked just before the kill joined that group after the
+            // tree snapshot. Sweeping here rather than after the reap keeps a
+            // reused process id from naming someone else's group.
+            super::process::kill_group(Some(self.pid));
+        }
     }
 
     /// Clears a pending kill: the platform answered.
@@ -771,18 +779,6 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
         #[cfg(windows)]
         super::shell::SessionWait::Boxed(wait) => wait.await,
     };
-    // A SIGKILLed leader runs no exit trap, and a child it forked at that
-    // instant joined the process group after the kill's own signal went out:
-    // for a start refused or cancelled as it spawned, that child is the
-    // command itself. The group is signalled again once the leader is reaped,
-    // as a shell's group is after its exit.
-    #[cfg(target_os = "linux")]
-    if let Ok(status) = &status {
-        use std::os::unix::process::ExitStatusExt as _;
-        if status.signal() == Some(libc::SIGKILL) {
-            super::process::kill_group(Some(session.pid));
-        }
-    }
     // A Windows session's Job owns the tree, and the wait above observes only
     // the leader: close the Job now so kill-on-close ends every descendant
     // before its output descriptors can keep the pumps (and this session)
@@ -1103,9 +1099,11 @@ impl ProcessManager {
             .filter(|(_, starting)| starting.committed)
             .map(|(id, _)| id.clone())
             .collect();
+        // A committed start keeps its record until its answer is queued, so
+        // only a read-out session of this Bot gives its slot away.
         registry.sessions.retain(|id, session| {
-            !unanswered.contains(id)
-                && !(session.bot == bot && session.exited() && session.fully_read())
+            unanswered.contains(id)
+                || !(session.bot == bot && session.exited() && session.fully_read())
         });
         if registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT {
             return Err(format!(
@@ -1331,7 +1329,11 @@ impl ProcessManager {
         let mut ticket = self.reserve_start(request.bot, request.run, None)?;
         let reply = self.start(&mut ticket, runtime, request).await?;
         // No channel queues this answer: the caller reads it at once.
-        ticket.answer(|| true);
+        if !ticket.answer(|| true) {
+            return Err(
+                "this session was stopped while it started, so its answer was dropped".to_owned(),
+            );
+        }
         Ok(reply)
     }
 
@@ -2833,10 +2835,10 @@ mod tests {
             run: "run-1",
         };
         let pid_file = directory.path().join("pid");
-        let command = format!(
-            "( sh -c 'echo $$ > \"{}\"; exec sleep 30' & ); exit 0",
-            pid_file.display()
-        );
+        // The parent names the child before it exits, so the test never races
+        // a group kill that is already doing its job: the child is in the
+        // leader's process group, which is what the end sweeps.
+        let command = format!("sleep 30 & echo $! > \"{}\"; exit 0", pid_file.display());
         manager
             .start_now(
                 &runtime,
