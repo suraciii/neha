@@ -2433,21 +2433,26 @@ async fn next_space_answer(socket: &mut SpaceSocket) -> DeviceFrame {
 
 /// Reads one process answer, failing the test on a refused frame.
 async fn expect_process_reply(socket: &mut SpaceSocket, id: u64) -> neha_computer::ProcessReply {
-    match next_space_answer(socket).await {
-        DeviceFrame::Result {
-            id: answered,
-            status,
-            output,
-            ..
-        } => {
-            assert_eq!(answered, id, "the answer names the request that asked");
-            assert_eq!(status, ActionStatus::Succeeded, "{}", output.text);
-            serde_json::from_str(&output.text).expect("a process answer is JSON")
+    loop {
+        match next_space_answer(socket).await {
+            DeviceFrame::Result {
+                id: answered,
+                status,
+                output,
+                ..
+            } => {
+                assert_eq!(answered, id, "the answer names the request that asked");
+                assert_eq!(status, ActionStatus::Succeeded, "{}", output.text);
+                return serde_json::from_str(&output.text).expect("a process answer is JSON");
+            }
+            DeviceFrame::Failed { id, message } => {
+                panic!("process request {id} was refused: {message}")
+            }
+            // A natural exit is an unsolicited notice that can arrive beside
+            // any answer: read past it.
+            DeviceFrame::ProcessEnded { .. } => continue,
+            other => panic!("expected a process answer, got {other:?}"),
         }
-        DeviceFrame::Failed { id, message } => {
-            panic!("process request {id} was refused: {message}")
-        }
-        other => panic!("expected a process answer, got {other:?}"),
     }
 }
 

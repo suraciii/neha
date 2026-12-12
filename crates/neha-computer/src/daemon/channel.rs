@@ -115,9 +115,12 @@ static CONNECTION_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 fn spawn_exit_notice(
     answers: mpsc::Sender<(String, usize)>,
     outbound: Arc<AtomicUsize>,
-) -> mpsc::UnboundedSender<crate::local::SessionEnded> {
+) -> (
+    mpsc::UnboundedSender<crate::local::SessionEnded>,
+    tokio::task::JoinHandle<()>,
+) {
     let (ended, mut exits) = mpsc::unbounded_channel::<crate::local::SessionEnded>();
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         while let Some(exit) = exits.recv().await {
             let frame = DeviceFrame::ProcessEnded {
                 bot: exit.bot,
@@ -131,7 +134,7 @@ fn spawn_exit_notice(
             }
         }
     });
-    ended
+    (ended, task)
 }
 
 /// A reader, writer, or action task panicked. The payload is deliberately not
@@ -536,6 +539,7 @@ pub(super) async fn serve_channel(
     // One channel's session ids carry the Computer and this connection's
     // generation, so a reconnected daemon never reuses an id the Space still
     // remembers from the previous connection.
+    let (exit_notices, exit_task) = spawn_exit_notice(answers.clone(), Arc::clone(&outbound_bytes));
     let processes: Arc<crate::ProcessManager> = Arc::new(
         crate::ProcessManager::with_scope(format!(
             "{}-{}-{}",
@@ -543,10 +547,7 @@ pub(super) async fn serve_channel(
             std::process::id(),
             CONNECTION_EPOCH.fetch_add(1, Ordering::SeqCst)
         ))
-        .with_exit_notice(spawn_exit_notice(
-            answers.clone(),
-            Arc::clone(&outbound_bytes),
-        )),
+        .with_exit_notice(exit_notices),
     );
     let (frames, mut incoming) = mpsc::channel::<(HostFrame, usize)>(CHANNEL_QUEUE);
     let inbound_bytes = Arc::new(AtomicUsize::new(0));
@@ -944,6 +945,11 @@ pub(super) async fn serve_channel(
             panic = true;
         }
     }
+    // The exit-notice task holds an answer sender of its own. Stop it first,
+    // or the writer would wait for that sender while the sessions it reports
+    // are still alive; the Space corrects their count on disconnect anyway.
+    exit_task.abort();
+    let _ = exit_task.await;
     // The reader and worker have dropped their senders. Closing the original
     // sender lets the writer observe EOF immediately instead of waiting for
     // its cancellation timeout on every normal channel shutdown.
