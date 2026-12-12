@@ -593,7 +593,11 @@ export default function AddedView(props: AddedViewProps) {
         </Show>
         <Show
           when={!loading()}
-          fallback={<p class="muted library__loading">{t("library.loading")}</p>}
+          fallback={
+            <p class="muted library__loading" role="status">
+              {t("library.loading")}
+            </p>
+          }
         >
           <Show
             when={totalAdded() > 0}

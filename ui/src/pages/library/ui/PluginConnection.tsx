@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { McpServer } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { createCopyFeedback, selectElementText } from "@/shared/lib/copyFeedback";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { ServerOAuthInfo } from "../model/library";
@@ -28,8 +29,6 @@ export interface PluginConnectionProps {
   onOAuthClientClear: (server: string) => Promise<boolean>;
 }
 
-type CopyState = "idle" | "working" | "copied" | "failed";
-
 function run(action: () => Promise<void>) {
   void action().catch(() => undefined);
 }
@@ -47,10 +46,12 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const [oauthClientId, setOAuthClientId] = createSignal("");
   const [oauthSecret, setOAuthSecret] = createSignal("");
   const [oauthScopes, setOAuthScopes] = createSignal("");
-  const [copyState, setCopyState] = createSignal<CopyState>("idle");
   const [clearArmed, setClearArmed] = createSignal(false);
-  let copyRequest = 0;
   let redirectCode: HTMLElement | undefined;
+  const copyFeedback = createCopyFeedback({
+    resetOnFail: false,
+    fallbackElement: () => redirectCode,
+  });
   const canChooseScope = () =>
     props.isAdmin && props.members > 1 && props.servers.some((server) => server.scope === "space");
   const connectionScope = (server: McpServer): "space" | "user" =>
@@ -105,11 +106,10 @@ export default function PluginConnection(props: PluginConnectionProps) {
 
   function toggleOAuth(server: McpServer) {
     if (props.busy) return;
-    copyRequest += 1;
+    copyFeedback.reset();
     const open = oauthOpen() === server.server;
     setOAuthOpen(open ? null : server.server);
     setClearArmed(false);
-    setCopyState("idle");
     setOAuthSecret("");
     setOAuthInfo(null);
     if (open) {
@@ -169,30 +169,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
   }
 
   function selectRedirect() {
-    if (!redirectCode) return;
-    const selection = window.getSelection();
-    if (!selection) return;
-    const range = document.createRange();
-    range.selectNodeContents(redirectCode);
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }
-
-  async function copyRedirect(uri: string) {
-    const request = ++copyRequest;
-    setCopyState("working");
-    try {
-      await navigator.clipboard.writeText(uri);
-      if (request !== copyRequest) return;
-      setCopyState("copied");
-    } catch {
-      if (request !== copyRequest) return;
-      // Clipboard access can be refused. Select the address so the keyboard's
-      // normal copy action remains a complete fallback.
-      setCopyState("failed");
-      redirectCode?.focus();
-      selectRedirect();
-    }
+    selectElementText(redirectCode);
   }
 
   return (
@@ -434,22 +411,28 @@ export default function PluginConnection(props: PluginConnectionProps) {
                             <button
                               class="btn btn--quiet btn--sm"
                               type="button"
-                              disabled={copyState() === "working"}
-                              onClick={() => void copyRedirect(info().redirect_uri)}
+                              disabled={copyFeedback.state() === "working"}
+                              onClick={() => void copyFeedback.copy(info().redirect_uri)}
                             >
-                              {copyState() === "working"
+                              {copyFeedback.state() === "working"
                                 ? t("common.working")
-                                : t("plugins.connection.oauth.copy")}
+                                : copyFeedback.state() === "copied"
+                                  ? t("plugins.connection.oauth.copied")
+                                  : t("plugins.connection.oauth.copy")}
                             </button>
                           </div>
-                          <Show when={copyState() === "copied" || copyState() === "failed"}>
+                          <Show
+                            when={
+                              copyFeedback.state() === "copied" || copyFeedback.state() === "failed"
+                            }
+                          >
                             <span
                               class="field__hint"
                               role="status"
                               aria-live="polite"
-                              data-copy-state={copyState()}
+                              data-copy-state={copyFeedback.state()}
                             >
-                              {copyState() === "copied"
+                              {copyFeedback.state() === "copied"
                                 ? t("plugins.connection.oauth.copied")
                                 : t("plugins.connection.oauth.copyFailed")}
                             </span>
@@ -507,7 +490,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       type="submit"
                       disabled={props.busy || oauthClientId().trim() === ""}
                     >
-                      {t("plugins.connection.oauth.save")}
+                      {props.busy ? t("common.working") : t("plugins.connection.oauth.save")}
                     </button>
                     <Show when={server.oauth_client?.source === "space"}>
                       <InlineConfirm

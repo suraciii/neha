@@ -65,7 +65,7 @@
     height: 30px;
     display: grid;
     place-items: center;
-    border-radius: 9px;
+    border-radius: var(--r-sm);
     background: var(--ink);
     color: var(--bg);
   }

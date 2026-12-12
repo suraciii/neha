@@ -132,6 +132,7 @@
     width: min(288px, calc(100vw - 96px));
     max-height: calc(100vh - 96px);
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   /* The menu's head repeats the chip's own mark and name, so the Space it
@@ -663,6 +664,7 @@
     gap: var(--sp-4);
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--sp-4) var(--sp-4) var(--sp-5);
   }
 
@@ -692,6 +694,7 @@
     padding: 6px 0;
     border-radius: var(--r-sm);
     font-size: var(--text-md);
+    transition: background-color 140ms var(--ease-soft);
   }
 
   .group-sheet__choice:hover {
@@ -712,6 +715,7 @@
     min-height: 44px;
     padding: 6px 8px;
     border-radius: var(--r-sm);
+    transition: background-color 140ms var(--ease-soft);
   }
 
   .group-members__row + .group-members__row {
@@ -802,6 +806,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--sp-1) var(--sp-4) var(--sp-4);
   }
 

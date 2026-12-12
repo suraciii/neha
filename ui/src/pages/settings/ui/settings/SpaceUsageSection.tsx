@@ -257,7 +257,7 @@ export default function SpaceUsageSection(props: {
             when={editingMember() === row.user_id}
             fallback={
               <button
-                class="row-action"
+                class="btn btn--ghost btn--sm"
                 type="button"
                 disabled={props.busy}
                 onClick={() => startEditMember(row)}
@@ -268,7 +268,7 @@ export default function SpaceUsageSection(props: {
           >
             <div class="usage-inline-form">
               <button
-                class="btn btn--quiet"
+                class="btn btn--quiet btn--sm"
                 type="button"
                 disabled={props.busy}
                 onClick={() => setEditingMember(null)}
@@ -276,7 +276,7 @@ export default function SpaceUsageSection(props: {
                 {t("common.cancel")}
               </button>
               <button
-                class="btn btn--primary"
+                class="btn btn--primary btn--sm"
                 type="button"
                 disabled={props.busy}
                 onClick={() => void saveMemberLimit(row.user_id)}

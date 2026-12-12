@@ -394,7 +394,11 @@ export default function VaultTab(props: VaultTabProps) {
         <div class="side-empty" role="alert">
           <p class="side-empty__title">{t("vault.error.title")}</p>
           <p class="side-empty__text">{t("vault.error.text")}</p>
-          <button class="side-empty__retry" type="button" onClick={() => void load()}>
+          <button
+            class="btn btn--quiet btn--sm side-empty__retry"
+            type="button"
+            onClick={() => void load()}
+          >
             {t("common.retry")}
           </button>
         </div>

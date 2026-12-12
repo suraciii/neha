@@ -20,6 +20,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--sp-3) var(--chat-gutter, 24px) var(--sp-5);
   }
 

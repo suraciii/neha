@@ -5,6 +5,7 @@ import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import type { RegistrationMode } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
 import TabBar from "@/shared/ui/TabBar";
@@ -156,17 +157,22 @@ export default function AdminView(props: AdminViewProps) {
 
   return (
     <section class="host__admin" aria-busy={props.busy ? "true" : "false"}>
-      <div class="host__admin-head">
-        <div>
-          <h1>{t("host.admin.title")}</h1>
+      <PageHeader
+        variant="inline"
+        measure="full"
+        class="host__admin-head"
+        title={t("host.admin.title")}
+        sub={
           <p class="host__muted">
             {t(props.singleSpace ? "host.admin.hint.single" : "host.admin.hint")}
           </p>
-        </div>
-        <a class="btn btn--quiet" href="/">
-          {t(props.singleSpace ? "host.admin.backToSpace" : "host.admin.back")}
-        </a>
-      </div>
+        }
+        actions={
+          <a class="btn btn--quiet" href="/">
+            {t(props.singleSpace ? "host.admin.backToSpace" : "host.admin.back")}
+          </a>
+        }
+      />
 
       <Show when={props.emailVerification && !props.accountEmailVerified}>
         <div class="banner" role="status">

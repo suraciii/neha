@@ -1,39 +1,135 @@
 import type { JSX } from "@solidjs/web";
+import { children, Show } from "solid-js";
 import IconButton from "@/shared/ui/IconButton";
 
-// One management, details, or drawer head: a 32px Back square (44px circle on
-// a phone), a single-line title, and a non-shrinking action slot. The 56px
-// height is the page head's own step.
-export default function PageHeader(props: {
-  title: string;
-  sub?: string;
-  measure?: "read" | "wide";
-  backLabel: string;
-  onBack: () => void;
+export interface PageHeaderProps {
+  title?: string;
+  titleId?: string;
+  titleClass?: string;
+  titleRef?: (element: HTMLHeadingElement) => void;
+  titleTabIndex?: number;
+  headingLevel?: 1 | 2;
+  sub?: JSX.Element;
+  start?: JSX.Element;
+  /** Wrap start + titles in .page__identity (used for the mobile floating pill). */
+  identity?: boolean;
+  measure?: "read" | "wide" | "full";
+  variant?: "bar" | "inline";
+  backLabel?: string;
+  backClass?: string;
+  backRef?: (element: HTMLButtonElement) => void;
+  backDataAttr?: string;
+  onBack?: () => void;
   class?: string;
   actions?: JSX.Element;
   children?: JSX.Element;
-}) {
+}
+
+// One management, details, or drawer head: an optional 32px Back square (44px
+// circle on a phone), a single-line title, and a non-shrinking action slot.
+export default function PageHeader(props: PageHeaderProps) {
+  const resolvedStart = children(() => props.start);
+  const resolvedSub = children(() => props.sub);
+  const resolvedActions = children(() => props.actions);
+  const resolvedChildren = children(() => props.children);
+
+  const hasStart = () => resolvedStart.toArray().length > 0;
+  const hasSub = () => resolvedSub.toArray().length > 0;
+  const hasActions = () => resolvedActions.toArray().length > 0;
+  const hasChildren = () => resolvedChildren.toArray().length > 0;
+  const hasTitles = () => props.title !== undefined || hasChildren();
+  const hasIdentity = () => hasStart() || hasTitles();
+
+  const renderHeading = () =>
+    props.headingLevel === 2 ? (
+      <h2
+        id={props.titleId}
+        class={props.titleClass}
+        ref={(element) => props.titleRef?.(element)}
+        tabindex={props.titleTabIndex}
+      >
+        {props.title}
+      </h2>
+    ) : (
+      <h1
+        id={props.titleId}
+        class={props.titleClass}
+        ref={(element) => props.titleRef?.(element)}
+        tabindex={props.titleTabIndex}
+      >
+        {props.title}
+      </h1>
+    );
+
+  const renderTitles = () => (
+    <Show when={hasTitles()}>
+      <div class="page__titles">
+        <Show when={props.title !== undefined}>{renderHeading()}</Show>
+        <Show when={hasSub()}>
+          <div class="page__sub">{resolvedSub()}</div>
+        </Show>
+        {resolvedChildren()}
+      </div>
+    </Show>
+  );
+
+  const backData = () =>
+    props.backDataAttr ? { [props.backDataAttr]: "" } : ({} as Record<string, string>);
+
   return (
-    <header class={["page__head", props.class ?? ""].filter(Boolean).join(" ")}>
+    <header
+      class={[
+        "page__head",
+        props.variant === "inline" ? "page__head--inline" : "",
+        props.class ?? "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
       <div
-        class={["page__head-inner", props.measure === "wide" ? "page__head-inner--wide" : ""]
+        class={[
+          "page__head-inner",
+          props.measure === "wide"
+            ? "page__head-inner--wide"
+            : props.measure === "full"
+              ? "page__head-inner--full"
+              : "",
+        ]
           .filter(Boolean)
           .join(" ")}
       >
-        <IconButton
-          icon="chevron-left"
-          label={props.backLabel}
-          class="page__back"
-          shape="square"
-          onClick={props.onBack}
-        />
-        <div class="page__titles">
-          <h1>{props.title}</h1>
-          {props.sub ? <span class="page__sub">{props.sub}</span> : null}
-          {props.children}
-        </div>
-        {props.actions ? <div class="page__actions">{props.actions}</div> : null}
+        <Show when={props.onBack}>
+          {(goBack) => (
+            <IconButton
+              {...backData()}
+              icon="chevron-left"
+              label={props.backLabel ?? ""}
+              class={["page__back", props.backClass ?? ""].filter(Boolean).join(" ")}
+              shape="square"
+              ref={(element) => props.backRef?.(element)}
+              onClick={() => goBack()()}
+            />
+          )}
+        </Show>
+        <Show
+          when={props.identity}
+          fallback={
+            <>
+              {resolvedStart()}
+              {renderTitles()}
+            </>
+          }
+        >
+          <Show when={hasIdentity()}>
+            <div class="page__identity">
+              {resolvedStart()}
+              {renderTitles()}
+            </div>
+          </Show>
+        </Show>
+        <Show when={hasActions()}>
+          <div class="page__actions">{resolvedActions()}</div>
+        </Show>
       </div>
     </header>
   );

@@ -13,6 +13,7 @@ import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, plainPreview, timeOfDay } from "@/shared/lib/format";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import DialogShell from "@/shared/ui/DialogShell";
+import EmptyState from "@/shared/ui/EmptyState";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import "./SearchDialog.css";
@@ -252,6 +253,19 @@ export default function SearchDialog(props: SearchDialogProps) {
     return answer()?.groups.some((group) => group.more) ?? false;
   }
 
+  function hasActiveFilters(): boolean {
+    return bot() !== "" || group() !== "" || fileOnly() || range() !== "any";
+  }
+
+  function clearFilters() {
+    setBot("");
+    setGroup("");
+    setFileOnly(false);
+    setRange("any");
+    narrow();
+    input?.focus();
+  }
+
   return (
     <DialogShell
       ariaLabel={t("search.title")}
@@ -384,9 +398,18 @@ export default function SearchDialog(props: SearchDialogProps) {
           <Show
             when={groupsWithMatches().length > 0}
             fallback={
-              <p class="search__state search__state-text">
-                {t("search.empty", { query: query().trim() })}
-              </p>
+              <EmptyState
+                class="search__state"
+                live
+                title={t("search.empty", { query: query().trim() })}
+                action={
+                  <Show when={hasActiveFilters()}>
+                    <button class="btn btn--quiet btn--sm" type="button" onClick={clearFilters}>
+                      {t("search.filter.clear")}
+                    </button>
+                  </Show>
+                }
+              />
             }
           >
             <For each={groupsWithMatches()}>

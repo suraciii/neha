@@ -249,7 +249,7 @@
     flex: none;
     width: 34px;
     height: 34px;
-    border-radius: 10px;
+    border-radius: var(--r-md);
     background: var(--sunken);
     color: var(--ink-2);
   }
@@ -419,6 +419,7 @@
     color: var(--ink-3);
     font: inherit;
     text-align: start;
+    transition: color 140ms var(--ease-soft);
   }
 
   .bot-usage__summary:hover {
@@ -494,6 +495,10 @@
     background: transparent;
     color: var(--ink-3);
     font-size: var(--text-sm);
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
   }
 
   .bot-model__trigger--capsule:hover:not(:disabled) {
@@ -536,6 +541,7 @@
   .bot-model__list {
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 2px 6px 8px;
   }
 
@@ -567,6 +573,7 @@
     color: var(--ink);
     font-size: var(--text-md);
     text-align: start;
+    transition: background-color 140ms var(--ease-soft);
   }
 
   .bot-model__row:hover:not(:has(.bot-model__radio:disabled)) {
@@ -835,7 +842,7 @@
      top corners, a floating Back circle, and the Bot's identity as a pill. */
     .bot-panel {
       margin-top: 6px;
-      border-radius: 20px 20px 0 0;
+      border-radius: var(--r-sheet) var(--r-sheet) 0 0;
       background: var(--raised);
     }
     .bot-panel .page__head {

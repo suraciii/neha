@@ -13,6 +13,7 @@
     width: 320px;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 0 16px var(--sp-6);
     border-left: 1px solid var(--line);
     background: var(--raised);
@@ -22,12 +23,20 @@
    bar: panel title on the left, quiet collapse button on the right. */
 
   .computer__head {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-sticky);
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-3);
     min-width: 0;
     min-height: var(--h-head-chat);
+    margin: 0 -16px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--raised);
   }
 
   .computer__title {

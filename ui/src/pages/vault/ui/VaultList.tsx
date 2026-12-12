@@ -6,6 +6,7 @@ import type { Bot, VaultEntry } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
 import { vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
+import EmptyState from "@/shared/ui/EmptyState";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import { vaultBotsLabel } from "../model/display";
 import { effectiveTemplate, type VaultCategory, vaultCategoryOf } from "../model/templates";
@@ -161,29 +162,36 @@ export default function VaultList(props: {
       </Show>
 
       <Show when={entriesReady() && w.visible().length === 0}>
-        <div class="vault-empty">
-          <Show
-            when={w.entries().length > 0 && (w.query().trim() !== "" || w.botScope() !== null)}
-            fallback={
-              <p class="vault-empty__line">
-                {w.entries().length > 0 ? t("vault.empty.group") : t("vault.empty.list")}
-              </p>
+        <Show
+          when={w.entries().length > 0 && (w.query().trim() !== "" || w.botScope() !== null)}
+          fallback={
+            <EmptyState
+              class="vault-empty"
+              align="start"
+              title={w.entries().length > 0 ? t("vault.empty.group") : t("vault.empty.list")}
+            />
+          }
+        >
+          <EmptyState
+            class="vault-empty"
+            align="start"
+            live
+            title={t("vault.noMatch.title")}
+            description={t("vault.noMatch.text")}
+            action={
+              <button
+                type="button"
+                class="btn btn--quiet"
+                onClick={() => {
+                  w.clearNarrowing();
+                  props.onCloseSearch();
+                }}
+              >
+                {t("vault.filter.clear")}
+              </button>
             }
-          >
-            <p class="vault-empty__line">{t("vault.noMatch.title")}</p>
-            <p class="vault-empty__text">{t("vault.noMatch.text")}</p>
-            <button
-              type="button"
-              class="btn btn--quiet"
-              onClick={() => {
-                w.clearNarrowing();
-                props.onCloseSearch();
-              }}
-            >
-              {t("vault.filter.clear")}
-            </button>
-          </Show>
-        </div>
+          />
+        </Show>
       </Show>
       <Show when={!entriesReady() && w.visible().length === 0}>
         <p class="vault-empty__line" role="status">

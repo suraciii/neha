@@ -38,6 +38,7 @@ import { type MessageKey, t } from "@/shared/i18n";
 import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAvatar";
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
+import PageHeader from "@/shared/ui/PageHeader";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import TabBar from "@/shared/ui/TabBar";
 import type { MemorySave } from "../model/botPage";
@@ -655,46 +656,38 @@ export default function BotPanel(props: BotPanelProps) {
       ref={root}
       tabindex="-1"
     >
-      <header class="page__head">
-        <button
-          class="icon-btn page__back"
-          type="button"
-          onClick={props.onClose}
-          aria-label={t("common.back")}
-          title={t("common.back")}
-        >
-          <Icon name="chevron-left" size="sm" />
-        </button>
-        {/* The Bot's identity is one floating pill on a phone, as the Chat's
-            header draws it; the wide head keeps the compact line it always
-            drew, so the wrapper generates no box above the breakpoint. */}
-        <Show when={props.bot}>
-          {(bot) => (
-            <div class="page__identity">
-              <BotAvatar name={bot().name} size="lg" picture={bot().picture} />
-              <div class="page__titles">
-                <h1>{bot().name}</h1>
-                <p class="page__sub">
-                  <span>{kindLabel()}</span>
-                  <Show when={props.computer}>
-                    {(computer) => (
-                      <>
-                        <span class="bot-panel__dot" />
-                        <span
-                          class={computer().online ? "state-text state-text--online" : "state-text"}
-                        >
-                          {sshState(computer()) ??
-                            (computer().online ? t("chat.online") : t("chat.offline"))}
-                        </span>
-                      </>
-                    )}
-                  </Show>
-                </p>
-              </div>
-            </div>
-          )}
-        </Show>
-      </header>
+      <PageHeader
+        measure="full"
+        identity
+        backLabel={t("common.back")}
+        onBack={props.onClose}
+        start={
+          <Show when={props.bot}>
+            {(bot) => <BotAvatar name={bot().name} size="lg" picture={bot().picture} />}
+          </Show>
+        }
+        title={props.bot?.name}
+        sub={
+          <Show when={props.bot}>
+            <>
+              <span>{kindLabel()}</span>
+              <Show when={props.computer}>
+                {(computer) => (
+                  <>
+                    <span class="bot-panel__dot" />
+                    <span
+                      class={computer().online ? "state-text state-text--online" : "state-text"}
+                    >
+                      {sshState(computer()) ??
+                        (computer().online ? t("chat.online") : t("chat.offline"))}
+                    </span>
+                  </>
+                )}
+              </Show>
+            </>
+          </Show>
+        }
+      />
 
       <Show when={props.error}>
         <div class="banner banner--error page__error" role="alert">

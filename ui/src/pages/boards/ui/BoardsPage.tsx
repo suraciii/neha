@@ -14,8 +14,8 @@ import { canManageGroup, taskTags } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
 import DialogShell from "@/shared/ui/DialogShell";
-import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import PageHeader from "@/shared/ui/PageHeader";
 import TaskList from "@/shared/ui/TaskList";
 import "./BoardsPage.css";
 
@@ -359,25 +359,26 @@ export default function BoardsPage(props: BoardsPageProps) {
         ref={page}
         aria-label={props.section() === "boards" ? t("boards.title") : t("all.title")}
       >
-        <header class="boards-page__head">
-          <IconButton
-            icon="chevron-left"
-            label={t("chat.back")}
-            class="page__back boards-page__back"
-            onClick={() => props.onNavigate("chats")}
-          />
-          <h1>{props.section() === "boards" ? t("boards.title") : t("all.title")}</h1>
-          <Show when={props.section() === "boards" && boards().length > 0}>
-            <button
-              class="btn btn--primary"
-              type="button"
-              ref={newBoardTrigger}
-              onClick={(event) => openForm({}, event.currentTarget)}
-            >
-              {t("boards.new")}
-            </button>
-          </Show>
-        </header>
+        <PageHeader
+          class="boards-page__head"
+          measure="full"
+          backClass="boards-page__back"
+          backLabel={t("chat.back")}
+          onBack={() => props.onNavigate("chats")}
+          title={props.section() === "boards" ? t("boards.title") : t("all.title")}
+          actions={
+            <Show when={props.section() === "boards" && boards().length > 0}>
+              <button
+                class="btn btn--primary btn--sm"
+                type="button"
+                ref={newBoardTrigger}
+                onClick={(event) => openForm({}, event.currentTarget)}
+              >
+                {t("boards.new")}
+              </button>
+            </Show>
+          }
+        />
         <div class="boards-page__body">
           <Show when={error()}>
             {(said) => (

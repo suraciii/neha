@@ -411,7 +411,7 @@ export default function ProviderCard(props: {
         </div>
         <div class="provider-card__actions">
           <button
-            class="row-action provider-card__expand"
+            class="btn btn--ghost btn--sm provider-card__expand"
             type="button"
             aria-expanded={props.open ? "true" : "false"}
             aria-label={t(
@@ -493,7 +493,7 @@ export default function ProviderCard(props: {
             confirmLabel={t("settings.providers.remove.confirm")}
             hint={t("settings.providers.remove.hint")}
             disabled={props.busy}
-            actionClass="row-action row-action--danger"
+            actionClass="btn btn--ghost btn--ghost-danger btn--sm"
             onArm={() => props.onArmRemove(props.provider.id)}
             onCancel={props.onCancelRemove}
             onConfirm={async () => {
@@ -685,7 +685,7 @@ export default function ProviderCard(props: {
             />
             <Show when={custom() && canMaintainModels()}>
               <button
-                class="row-action"
+                class="btn btn--ghost btn--sm"
                 type="button"
                 disabled={props.busy || saving()}
                 onClick={toggleAddModels}

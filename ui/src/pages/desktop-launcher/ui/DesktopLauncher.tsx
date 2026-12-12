@@ -383,7 +383,7 @@ export default function DesktopLauncher() {
                 </button>
                 <Show when={canGoBack}>
                   <button
-                    class="btn launcher__secondary"
+                    class="btn btn--ghost"
                     type="button"
                     disabled={busy()}
                     onClick={cancelAdd}
@@ -435,7 +435,7 @@ export default function DesktopLauncher() {
             </button>
             <button
               ref={addButton}
-              class="btn launcher__secondary"
+              class="btn btn--ghost"
               type="button"
               disabled={busy()}
               onClick={startAdd}

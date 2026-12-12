@@ -1134,6 +1134,7 @@ const app: Record<AppKey, string> = {
   "search.filter.allGroups": "所有群组",
   "search.filter.any": "所有时间",
   "search.filter.bot": "Bot",
+  "search.filter.clear": "清除筛选",
   "search.filter.day": "前 24 小时",
   "search.filter.file": "带文件",
   "search.filter.group": "群组",

@@ -85,6 +85,7 @@
     flex-direction: column;
     max-height: 260px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--raised);
@@ -263,6 +264,7 @@
     gap: var(--sp-2);
     max-height: min(40dvh, 360px);
     overflow-y: auto;
+    overscroll-behavior: contain;
     /* Keep the outer focus ring visible as Tab scrolls through the directory. */
     margin: calc(-1 * var(--sp-1));
     padding: var(--sp-1);

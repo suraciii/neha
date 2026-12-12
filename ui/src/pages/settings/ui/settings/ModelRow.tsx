@@ -136,7 +136,7 @@ export default function ModelRow(props: {
             }
           >
             <button
-              class="row-action"
+              class="btn btn--ghost btn--sm"
               type="button"
               disabled={props.busy}
               onClick={() => void props.onDefault?.(model().id)}
@@ -160,7 +160,7 @@ export default function ModelRow(props: {
               hint={t("settings.providers.removeModel.hint")}
               tone="neutral"
               disabled={props.busy}
-              actionClass="row-action row-action--danger"
+              actionClass="btn btn--ghost btn--ghost-danger btn--sm"
               onArm={() => setConfirmingRemove(true)}
               onCancel={() => setConfirmingRemove(false)}
               onConfirm={async () => {

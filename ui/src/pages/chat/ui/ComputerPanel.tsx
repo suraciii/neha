@@ -10,6 +10,7 @@ import {
   type RunActivity,
 } from "@/shared/api";
 import { permissionKind, permissionState, t } from "@/shared/i18n";
+import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import {
   computeAwakeSeconds,
   computeDrainingReason,
@@ -263,40 +264,20 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       setPinned(null);
     },
   );
-  const [copyState, setCopyState] = createSignal<"idle" | "copied" | "failed">("idle");
-  let copyTimer: ReturnType<typeof setTimeout> | undefined;
-  let disposed = false;
-  onCleanup(() => {
-    disposed = true;
-    if (copyTimer !== undefined) clearTimeout(copyTimer);
+  let workspaceRef: HTMLSpanElement | undefined;
+  const copyFeedback = createCopyFeedback({
+    fallbackElement: () => workspaceRef,
   });
   createEffect(
     () => props.computer?.workspace,
     () => {
-      if (copyTimer !== undefined) clearTimeout(copyTimer);
-      setCopyState("idle");
+      copyFeedback.reset();
     },
   );
-
-  async function copyWorkspace(path: string) {
-    if (copyTimer !== undefined) clearTimeout(copyTimer);
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
-      await navigator.clipboard.writeText(path);
-      if (disposed) return;
-      setCopyState("copied");
-    } catch {
-      if (disposed) return;
-      setCopyState("failed");
-    }
-    copyTimer = setTimeout(() => {
-      if (!disposed) setCopyState("idle");
-    }, 1800);
-  }
   const copyWorkspaceLabel = () =>
-    copyState() === "copied"
+    copyFeedback.state() === "copied"
       ? t("computer.panel.workspace.copied")
-      : copyState() === "failed"
+      : copyFeedback.state() === "failed"
         ? t("chat.message.copyFailed")
         : t("computer.panel.workspace.copy");
   const percent = () => {
@@ -844,7 +825,13 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                       )}
                     </dt>
                     <dd class="computer__workspace">
-                      <span class="mono computer__workspace-path" title={computer().workspace}>
+                      <span
+                        ref={(element) => {
+                          workspaceRef = element;
+                        }}
+                        class="mono computer__workspace-path"
+                        title={computer().workspace}
+                      >
                         {computer().workspace}
                       </span>
                       <button
@@ -852,22 +839,24 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                         type="button"
                         aria-label={copyWorkspaceLabel()}
                         title={copyWorkspaceLabel()}
-                        data-state={copyState()}
-                        onClick={() => void copyWorkspace(computer().workspace)}
+                        data-state={copyFeedback.state()}
+                        onClick={() => void copyFeedback.copy(computer().workspace)}
                       >
                         <Icon
                           name={
-                            copyState() === "copied"
+                            copyFeedback.state() === "copied"
                               ? "check"
-                              : copyState() === "failed"
+                              : copyFeedback.state() === "failed"
                                 ? "alert"
                                 : "copy"
                           }
                           size="sm"
                         />
                       </button>
-                      <span class="md-sr" role="status" aria-live="polite">
-                        {copyState() === "idle" ? "" : copyWorkspaceLabel()}
+                      <span class="sr-only" role="status" aria-live="polite">
+                        {copyFeedback.state() === "copied" || copyFeedback.state() === "failed"
+                          ? copyWorkspaceLabel()
+                          : ""}
                       </span>
                     </dd>
                   </div>

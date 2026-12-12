@@ -7,7 +7,7 @@ import type { Bot, Commands, StandingWorkView } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import BotAvatar from "@/shared/ui/BotAvatar";
-import IconButton from "@/shared/ui/IconButton";
+import PageHeader from "@/shared/ui/PageHeader";
 import { compareSeq } from "../model/seq";
 import { standingNext, standingWhen } from "../model/standing";
 import "./AutomationsPage.css";
@@ -117,114 +117,115 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   return (
     <Show when={props.open}>
       <section class="automations-page" aria-label={t("automations.title")}>
-        <header class="automations-page__head">
-          <IconButton
-            icon="chevron-left"
-            label={t("chat.back")}
-            class="page__back automations-page__back"
-            onClick={props.onBack}
-          />
-          <h1>{t("automations.title")}</h1>
-        </header>
+        <PageHeader
+          class="automations-page__head"
+          measure="full"
+          backClass="automations-page__back"
+          backLabel={t("chat.back")}
+          onBack={props.onBack}
+          title={t("automations.title")}
+        />
         <div class="automations-page__body">
-          <Show when={spacePaused()}>
-            <p class="automations-page__note" role="status">
-              {t("automations.spacePaused")}
-            </p>
-          </Show>
-          <Show when={error()}>
-            {(said) => (
-              <div class="automations-page__empty" role="alert">
-                <p>{said()}</p>
-                <button class="btn btn--quiet" type="button" onClick={() => void load()}>
-                  {t("automations.retry")}
-                </button>
+          <div class="automations-page__column">
+            <Show when={spacePaused()}>
+              <p class="automations-page__note" role="status">
+                {t("automations.spacePaused")}
+              </p>
+            </Show>
+            <Show when={error()}>
+              {(said) => (
+                <div class="automations-page__empty" role="alert">
+                  <p>{said()}</p>
+                  <button class="btn btn--quiet" type="button" onClick={() => void load()}>
+                    {t("automations.retry")}
+                  </button>
+                </div>
+              )}
+            </Show>
+            <Show when={!error() && loading() && !loaded()}>
+              <p class="automations-page__empty" role="status">
+                {t("common.loading")}
+              </p>
+            </Show>
+            <Show when={!error() && loaded() && rows().length === 0}>
+              <div class="automations-page__empty">
+                <p>{t("automations.empty")}</p>
+                <p class="automations-page__hint">{t("automations.empty.hint")}</p>
               </div>
-            )}
-          </Show>
-          <Show when={!error() && loading() && !loaded()}>
-            <p class="automations-page__empty" role="status">
-              {t("common.loading")}
-            </p>
-          </Show>
-          <Show when={!error() && loaded() && rows().length === 0}>
-            <div class="automations-page__empty">
-              <p>{t("automations.empty")}</p>
-              <p class="automations-page__hint">{t("automations.empty.hint")}</p>
-            </div>
-          </Show>
-          <For each={groups()}>
-            {(group) => (
-              <section class="automations-page__group">
-                <Show when={group.bot}>
-                  {(bot) => (
-                    <h2 class="automations-page__bot">
-                      <BotAvatar name={bot().name} picture={bot().picture} size="sm" />
-                      <span>{bot().name}</span>
-                    </h2>
-                  )}
-                </Show>
-                <ul class="automations-page__list">
-                  <For each={group.works}>
-                    {(work) => {
-                      const state = () => stateOf(work);
-                      return (
-                        <li class="automations-page__row" data-work={work.work}>
-                          <div class="automations-page__text">
-                            <span class="automations-page__name">{work.name}</span>
-                            <span class="automations-page__meta">
-                              {standingWhen(work.trigger, work.time_zone, locale())}
+            </Show>
+            <For each={groups()}>
+              {(group) => (
+                <section class="automations-page__group">
+                  <Show when={group.bot}>
+                    {(bot) => (
+                      <h2 class="automations-page__bot">
+                        <BotAvatar name={bot().name} picture={bot().picture} size="sm" />
+                        <span>{bot().name}</span>
+                      </h2>
+                    )}
+                  </Show>
+                  <ul class="automations-page__list">
+                    <For each={group.works}>
+                      {(work) => {
+                        const state = () => stateOf(work);
+                        return (
+                          <li class="automations-page__row" data-work={work.work}>
+                            <div class="automations-page__text">
+                              <span class="automations-page__name">{work.name}</span>
+                              <span class="automations-page__meta">
+                                {standingWhen(work.trigger, work.time_zone, locale())}
+                              </span>
+                              <span class="automations-page__meta">
+                                {standingNext(work.next_due, work.time_zone, locale())}
+                              </span>
+                            </div>
+                            <span
+                              class={`automations-page__state automations-page__state--${state().kind}`}
+                            >
+                              {state().label}
                             </span>
-                            <span class="automations-page__meta">
-                              {standingNext(work.next_due, work.time_zone, locale())}
-                            </span>
-                          </div>
-                          <span
-                            class={`automations-page__state automations-page__state--${state().kind}`}
-                          >
-                            {state().label}
-                          </span>
-                          <div class="automations-page__actions">
-                            <Show when={!work.done && work.can_manage === true}>
-                              <button
-                                class="btn btn--quiet"
-                                type="button"
-                                disabled={busy() !== null}
-                                onClick={() => void setPaused(work, !work.paused)}
-                              >
-                                {work.paused ? t("automations.resume") : t("automations.pause")}
-                              </button>
-                              <Show when={!work.paused}>
+                            <div class="automations-page__actions">
+                              <Show when={!work.done && work.can_manage === true}>
                                 <button
                                   class="btn btn--quiet"
                                   type="button"
                                   disabled={busy() !== null}
-                                  onClick={() => void runNow(work.work)}
+                                  onClick={() => void setPaused(work, !work.paused)}
                                 >
-                                  {t("automations.runNow")}
+                                  {work.paused ? t("automations.resume") : t("automations.pause")}
                                 </button>
+                                <Show when={!work.paused}>
+                                  <button
+                                    class="btn btn--quiet"
+                                    type="button"
+                                    disabled={busy() !== null}
+                                    onClick={() => void runNow(work.work)}
+                                  >
+                                    {t("automations.runNow")}
+                                  </button>
+                                </Show>
                               </Show>
-                            </Show>
-                            <Show when={group.bot}>
-                              {(bot) => (
-                                <button
-                                  class="btn btn--quiet"
-                                  type="button"
-                                  onClick={() => props.onOpenBot(bot())}
-                                >
-                                  {t("automations.openBot")}
-                                </button>
-                              )}
-                            </Show>
-                          </div>
-                        </li>
-                      );
-                    }}
-                  </For>
-                </ul>
-              </section>
-            )}
-          </For>
+                              <Show when={group.bot}>
+                                {(bot) => (
+                                  <button
+                                    class="btn btn--quiet"
+                                    type="button"
+                                    onClick={() => props.onOpenBot(bot())}
+                                  >
+                                    {t("automations.openBot")}
+                                  </button>
+                                )}
+                              </Show>
+                            </div>
+                          </li>
+                        );
+                      }}
+                    </For>
+                  </ul>
+                </section>
+              )}
+            </For>
+          </div>
         </div>
       </section>
     </Show>
