@@ -2588,3 +2588,138 @@ async fn a_reconnect_refused_at_its_final_check_keeps_the_old_generation() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// The frame can wait for room in a congested outbound queue after the
+/// dispatch's last check passed. The same check has the last word once the
+/// room is reserved, right before the frame enters the queue, so a Grant the
+/// owner revokes during the wait still stops the frame.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, recorded, script) = gated_provider_with_script(vec![
+        tool(
+            "process_start",
+            json!({"command": "npm run dev", "wait_ms": 0}),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (home, home_machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(63)).await;
+    let mut home_device = connect_computer(&running, &home_machine, home).await;
+    wait_online(&mut socket, home).await;
+    let (granted, granted_machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(64)).await;
+    let mut granted_device = connect_computer(&running, &granted_machine, granted).await;
+    wait_online(&mut socket, granted).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(home))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: granted,
+            bot,
+        },
+    )
+    .await;
+    script.lock().unwrap()[0] = tool(
+        "process_start",
+        json!({"computer": granted.to_string(), "command": "npm run dev", "wait_ms": 0}),
+    );
+
+    // The writer pauses on the first frame it takes and holds it there. The
+    // queue behind it is then filled to its capacity, so the start's frame
+    // has to wait for room.
+    let (reached, release) = neha_space::test_support::server::pause_writer_for_test(granted);
+    let link = running
+        .test_fields()
+        .links
+        .link(granted)
+        .expect("the granted Computer is online");
+    let filler = |index: u64| HostFrame::Action {
+        id: 10_000 + index,
+        bot: bot.to_string(),
+        action: neha_computer::channel::WireAction::Shell {
+            command: "true".to_owned(),
+        },
+        working_dir: None,
+        access: neha_computer::channel::AccessFrame::default(),
+        env: Vec::new(),
+        secret_files: Vec::new(),
+        traceparent: None,
+        screen_generation: None,
+    };
+    let filler_count = neha_space::computer_link::FRAME_QUEUE as u64 + 1;
+    assert!(link.notify(filler(0)), "the queue takes the first frame");
+    reached.notified().await;
+    for index in 1..filler_count {
+        assert!(
+            link.notify(filler(index)),
+            "the queue takes the filler frames"
+        );
+    }
+
+    let run = run_of(&submit(&mut socket, chat, "start the dev server", None).await);
+    let approval = approval_for_run(&mut socket, run).await;
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    // The approved start waits for room: its request is pending and none of
+    // its frame is queued.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while link.pending_actions() != 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the start's frame waits for room in the queue"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    // The Grant is revoked while the frame still has no room.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerGrantRemove {
+            computer: granted,
+            bot,
+        },
+    )
+    .await;
+    release.notify_one();
+
+    let shown = wait_run(&mut socket, run).await;
+    let requests = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
+    assert_eq!(shown["status"], "succeeded", "{shown}");
+    if running.test_fields().links.online(granted) {
+        assert!(
+            requests.contains("no grant for that Computer"),
+            "the Model reads why the call did not run: {requests}"
+        );
+    }
+    // Every filler frame arrives; the start's frame never does.
+    for _ in 0..filler_count {
+        let frame = next_host_frame(&mut granted_device).await;
+        assert!(
+            !matches!(frame, HostFrame::ProcessStart { .. }),
+            "the revoked Computer receives no process start: {frame:?}"
+        );
+    }
+    let later = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        next_host_frame(&mut granted_device),
+    )
+    .await;
+    if let Ok(frame) = later {
+        assert!(
+            !matches!(frame, HostFrame::ProcessStart { .. }),
+            "the revoked Computer receives no process start: {frame:?}"
+        );
+    }
+
+    home_device.close(None).await.unwrap();
+    granted_device.close(None).await.unwrap();
+    running.shutdown().await;
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+}

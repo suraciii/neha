@@ -356,8 +356,14 @@ impl RedactingRuntime<'_> {
         if let Some(reason) = self.process_refusal(target) {
             return ActionResult::failed(reason);
         }
+        // The frame may then wait for room in the channel's queue. The same
+        // check has the last word once the room is there, with nothing
+        // awaiting between it and the queue, so a revocation that lands
+        // during that wait still stops the frame.
         let result = runtime
-            .process(self.bot, self.run, call.clone(), cursors)
+            .process(self.bot, self.run, call.clone(), cursors, || {
+                self.process_refusal(target)
+            })
             .await;
         self.finish_process(
             target,

@@ -1150,6 +1150,7 @@ async fn a_process_call_is_refused_by_a_version_thirteen_computer() {
             Id::new(),
             neha_computer::ProcessCall::List,
             neha_computer::local::ProcessCursors::default(),
+            || None,
         )
         .await;
     assert_eq!(refused.status, ActionStatus::Failed);
@@ -1212,6 +1213,7 @@ async fn a_process_call_is_refused_by_a_version_thirteen_computer() {
             Id::new(),
             neha_computer::ProcessCall::List,
             neha_computer::local::ProcessCursors::default(),
+            || None,
         )
         .await;
     assert_eq!(listed.status, ActionStatus::Succeeded, "{listed:?}");

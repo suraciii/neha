@@ -1717,16 +1717,21 @@ impl RunRuntime {
     /// sends the call over its channel. The stop carries the Computer cursors
     /// the Space stopped reading at, so a session's last output still reaches
     /// the Model.
+    ///
+    /// `authorize` has the last word before a frame enters the channel's
+    /// queue. A managed Computer queues nothing: its call follows the
+    /// caller's own check with nothing awaiting in between.
     pub(crate) async fn process(
         &self,
         bot: Id,
         run: Id,
         call: neha_computer::ProcessCall,
         cursors: neha_computer::local::ProcessCursors,
+        authorize: impl FnOnce() -> Option<String> + Send,
     ) -> neha_computer::ActionResult {
         match self {
             Self::Managed(runtime) => runtime.process(bot, run, call, cursors).await,
-            Self::Remote(runtime) => runtime.process(run, call, cursors).await,
+            Self::Remote(runtime) => runtime.process(run, call, cursors, authorize).await,
             Self::Ssh(_) => neha_computer::ActionResult::failed(
                 "an SSH Computer does not run managed process sessions; run them on a Computer this Space hosts"
                     .to_owned(),
