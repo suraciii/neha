@@ -644,8 +644,8 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         Some(pending.chat.id()),
     )
     .await;
-    offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
-    offer_multi_computer_tools(&mut offered, state, &pending);
+    offer_subagent_tools(&mut offered, pending.subagent);
+    offer_multi_computer_tools(&mut offered, state, pending.run, pending.bot.id);
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
     let log = RunLog {
         plane: plane.as_ref(),
