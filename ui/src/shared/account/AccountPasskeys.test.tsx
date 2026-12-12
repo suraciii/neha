@@ -1,11 +1,11 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAccountSectionState } from "@/shared/account";
 import { ApiError, api } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { createPasskey } from "@/shared/lib/webauthn";
 import AccountPasskeys from "./AccountPasskeys";
-import { createAccountSectionState } from "./settings/sectionState";
 
 vi.mock("@/shared/lib/webauthn", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/shared/lib/webauthn")>();

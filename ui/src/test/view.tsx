@@ -371,15 +371,6 @@ export async function openPlugins(view: View): Promise<void> {
   await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
 }
 
-// Opens Added, where custom MCP servers and Skills live.
-export async function openSkills(view: View): Promise<void> {
-  await openPlugins(view);
-  flush(() => fireEvent.click(element(view, '[data-plugins-tab-button="added"]')));
-  await waitFor(() =>
-    expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
-  );
-}
-
 // One event the page follows from the record. A test can name who wrote it,
 // which is how a File event says whose File it is.
 export function record(kind: EventKind, data: Record<string, unknown>, author?: Author) {
