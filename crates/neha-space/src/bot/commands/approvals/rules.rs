@@ -251,7 +251,7 @@ fn normalize_rule(
         )
     {
         return Err(ApiError::invalid_argument(format!(
-            "the {tool} tool asks no approval, so a lasting rule could never match; a managed start is covered by a shell rule, and the rest of a session is steered without one"
+            "no lasting rule can cover the {tool} tool: a managed start is judged by a shell rule, a cross-boundary process_write asks a card that names no rule, and the other session calls ask no approval at all"
         )));
     }
     // A lasting rule covers a Computer action; a record tool is an operation
