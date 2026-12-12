@@ -24,6 +24,11 @@ export default function BotAvatar(props: BotAvatarProps) {
       .filter((part) => part)
       .join(" ");
 
+  const showDot = () =>
+    size() !== "xl" &&
+    props.showDot !== false &&
+    (state() === "waiting" || state() === "unread" || state() === "blocked");
+
   return (
     <div class={classes()} data-avatar-engine={resolved().engine.id} aria-hidden="true">
       <Dynamic
@@ -35,7 +40,7 @@ export default function BotAvatar(props: BotAvatarProps) {
         live={props.pose === "front"}
         reducedMotion={reducedMotion()}
       />
-      <Show when={state() === "waiting" || state() === "unread" || state() === "blocked"}>
+      <Show when={showDot()}>
         <span class="bav__dot" />
       </Show>
     </div>

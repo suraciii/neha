@@ -542,6 +542,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
                           size="sm"
                           state={avatarState()}
                           pose="front"
+                          showDot={false}
                           picture={bot().picture}
                         />
                       </span>

@@ -398,13 +398,32 @@ describe("BotAvatar", () => {
     }
   });
 
-  it("carries size and state as classes; only the states that need the User get a dot", () => {
+  it("carries size and state as classes; only compact states that need the User get a dot", () => {
     for (const state of STATES) {
       const view = draw("Ada", state, "sm");
       expect(view.root.classList.contains("bav--sm")).toBe(true);
       expect(view.root.classList.contains(`bav--${state}`)).toBe(true);
       const dot = view.root.querySelector(".bav__dot");
       expect(Boolean(dot)).toBe(state === "waiting" || state === "unread" || state === "blocked");
+      cleanup();
+    }
+    // XL previews omit the corner dot so expressive avatars (such as Neha Cats)
+    // communicate waiting or blocked state directly without a floating badge.
+    for (const state of ["waiting", "unread", "blocked"] as const) {
+      const xlView = draw("Mochi", state, "xl", { engine: "cat_coats", cat: "calico" });
+      expect(xlView.root.querySelector(".bav__dot")).toBeNull();
+      cleanup();
+
+      const suppressed = render(() => (
+        <BotAvatar
+          name="Mochi"
+          picture={{ engine: "cat_coats", cat: "calico" }}
+          state={state}
+          size="sm"
+          showDot={false}
+        />
+      ));
+      expect(suppressed.container.querySelector(".bav__dot")).toBeNull();
       cleanup();
     }
     for (const size of SIZES) {

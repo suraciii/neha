@@ -13,6 +13,8 @@ export interface BotAvatarProps {
   size?: BotSize;
   /** The exact still by default; `front` runs the live layer in create/edit previews. */
   pose?: "still" | "front";
+  /** Whether to draw the corner status dot on compact sizes; XL previews never show a dot. */
+  showDot?: boolean;
   /** Optional engine table override; defaults to the built-in registry. */
   engines?: readonly AnyAvatarEngine[];
   class?: string;
