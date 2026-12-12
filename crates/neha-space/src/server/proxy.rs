@@ -206,3 +206,94 @@ fn has_forwarding_marker(headers: &HeaderMap) -> bool {
     .iter()
     .any(|name| headers.contains_key(*name))
 }
+
+#[cfg(test)]
+mod origin_proptests {
+    use std::path::Path;
+
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use crate::authority::same_authority;
+
+    use super::{browser_host, loopback_host, normalize_public_url};
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            rng_seed: RngSeed::Fixed(0x4e65_6861_006d),
+            ..ProptestConfig::default()
+        }
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn loopback_aliases_are_never_confused_with_browser_host_or_foreign_hosts(
+            a in 0_u8..=255,
+            b in 0_u8..=255,
+            c in 0_u8..=255,
+            port in prop::option::of(1_u16..=65_535),
+            home_suffix in "[a-z0-9/_-]{1,24}",
+            foreign_label in "[a-z]{2,10}",
+        ) {
+            let port_part = port.map(|p| format!(":{p}")).unwrap_or_default();
+            for alias in [
+                format!("127.{a}.{b}.{c}{port_part}"),
+                format!("[::1]{port_part}"),
+                format!("localhost{port_part}"),
+            ] {
+                prop_assert!(loopback_host(&alias), "expected loopback alias: {:?}", alias);
+            }
+
+            // Port 0 is never a valid loopback authority.
+            prop_assert!(!loopback_host("127.0.0.1:0"));
+            prop_assert!(!loopback_host("localhost:0"));
+
+            // Dedicated per-Space `neha-<hash>.localhost` host is never a bare loopback alias,
+            // guaranteeing bare loopback cookies/hosts can never collide with a Space's browser origin.
+            let dedicated = browser_host(Path::new(&format!("/tmp/{home_suffix}")));
+            prop_assert!(dedicated.starts_with("neha-"));
+            prop_assert!(dedicated.ends_with(".localhost"));
+            prop_assert!(!loopback_host(&dedicated));
+            let dedicated_with_port = format!("{dedicated}{port_part}");
+            prop_assert!(!loopback_host(&dedicated_with_port));
+
+            // Arbitrary non-loopback domains never pass `loopback_host`.
+            let foreign = format!("{foreign_label}.example.com{port_part}");
+            prop_assert!(!loopback_host(&foreign));
+        }
+
+        #[test]
+        fn normalize_public_url_accepts_only_clean_https_origins(
+            host in "[a-z]{2,10}\\.[a-z]{2,6}",
+            port in prop::option::of(1_u16..=65_535),
+            extra in "[a-z0-9]{1,8}",
+        ) {
+            let port_part = port.map(|p| format!(":{p}")).unwrap_or_default();
+            let valid = format!("https://{host}{port_part}");
+            let normalized = normalize_public_url(Some(valid.clone())).unwrap().unwrap();
+            prop_assert!(normalized.starts_with("https://"));
+            let host_with_port = format!("{host}{port_part}");
+            prop_assert!(same_authority(&normalized, &host_with_port, "https"));
+            prop_assert!(!same_authority(&normalized, &host_with_port, "http"));
+
+            // Non-HTTPS, credentials, paths, queries, and fragments are always refused.
+            for bad in [
+                format!("http://{host}{port_part}"),
+                format!("https://{extra}@{host}{port_part}"),
+                format!("https://{host}{port_part}/{extra}"),
+                format!("https://{host}{port_part}?{extra}=1"),
+                format!("https://{host}{port_part}#{extra}"),
+            ] {
+                prop_assert!(
+                    normalize_public_url(Some(bad.clone())).is_err(),
+                    "accepted invalid public URL: {:?}",
+                    bad
+                );
+            }
+        }
+    }
+}

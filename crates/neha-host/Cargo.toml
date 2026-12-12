@@ -47,6 +47,7 @@ neha-computer = { path = "../neha-computer" }
 neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
 neha-space = { path = "../neha-space", features = ["test-support"] }
 p256 = "0.14"
+proptest.workspace = true
 rsa = "0.10"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

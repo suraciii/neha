@@ -1508,3 +1508,223 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use super::{REDACTED, SecretSet, percent_encoded};
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 96,
+            failure_persistence: None,
+            rng_seed: RngSeed::Fixed(0x4e65_6861_002a),
+            ..ProptestConfig::default()
+        }
+    }
+
+    /// Secrets of at least `MIN_SCRUB_BYTES` (6) bytes containing printable
+    /// ASCII, spaces, punctuation, quotes, and slashes to exercise plain,
+    /// base64, percent, and JSON-escaped forms.
+    fn long_secret() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9_:/+= ?&\"\\\\-]{8,36}".prop_filter("avoid literal marker substring", |s| {
+            !REDACTED.contains(s.as_str())
+        })
+    }
+
+    fn benign_padding() -> impl Strategy<Value = String> {
+        "[0-9a-zA-Z .,_-]{0,16}"
+    }
+
+    /// Re-cases each `%XX` escape using bits from `mask`.
+    fn mix_percent_case(encoded: &str, mask: u64) -> String {
+        let bytes = encoded.as_bytes();
+        let mut out = String::with_capacity(encoded.len());
+        let mut i = 0;
+        let mut bit = 0_u32;
+        while i < bytes.len() {
+            if bytes[i] == b'%' && i + 2 < bytes.len() {
+                out.push('%');
+                let lower = ((mask >> (bit % 64)) & 1) == 1;
+                bit += 1;
+                let h1 = char::from(bytes[i + 1]);
+                let h2 = char::from(bytes[i + 2]);
+                if lower {
+                    out.push(h1.to_ascii_lowercase());
+                    out.push(h2.to_ascii_lowercase());
+                } else {
+                    out.push(h1.to_ascii_uppercase());
+                    out.push(h2.to_ascii_uppercase());
+                }
+                i += 3;
+            } else {
+                out.push(char::from(bytes[i]));
+                i += 1;
+            }
+        }
+        out
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn multi_encoding_secrets_never_leak_through_scrub_or_detect(
+            secret in long_secret(),
+            prefix in benign_padding(),
+            suffix in benign_padding(),
+            align in prop::collection::vec(b'a'..=b'z', 0..=2),
+            case_mask in any::<u64>(),
+        ) {
+            let set = SecretSet::single(&secret);
+
+            // 1. Plain form.
+            let plain_hay = format!("{prefix}{secret}{suffix}");
+            prop_assert!(set.contains_in_text(&plain_hay));
+            let scrubbed_plain = set.scrub_text(&plain_hay);
+            prop_assert!(!scrubbed_plain.contains(&secret));
+            prop_assert!(!set.contains_unredacted_in_text(&scrubbed_plain));
+
+            // 2. Standard and URL-safe base64 across all 3 byte alignments (0, 1, 2).
+            let mut framed = align;
+            framed.extend_from_slice(secret.as_bytes());
+            framed.extend_from_slice(b"!!");
+            for encoded in [
+                STANDARD.encode(&framed),
+                STANDARD_NO_PAD.encode(&framed),
+                URL_SAFE.encode(&framed),
+                URL_SAFE_NO_PAD.encode(&framed),
+            ] {
+                let hay = format!("{prefix}{encoded}{suffix}");
+                prop_assert!(set.contains_in_text(&hay), "missed base64 form: {}", encoded);
+                let scrubbed = set.scrub_text(&hay);
+                prop_assert!(scrubbed.contains(REDACTED));
+                prop_assert!(!set.contains_unredacted_in_text(&scrubbed));
+            }
+
+            // 3. Mixed-case RFC 3986 percent-encoding.
+            let pct = mix_percent_case(&percent_encoded(&secret), case_mask);
+            let pct_hay = format!("{prefix}{pct}{suffix}");
+            prop_assert!(set.contains_in_text(&pct_hay), "missed mixed-case pct: {}", pct);
+            let scrubbed_pct = set.scrub_text(&pct_hay);
+            prop_assert!(!scrubbed_pct.contains(&pct));
+            prop_assert!(!set.contains_unredacted_in_text(&scrubbed_pct));
+
+            // 4. JSON-escaped representation inside a JSON string.
+            let json_encoded = serde_json::to_string(&secret).unwrap();
+            let inner = &json_encoded[1..json_encoded.len() - 1];
+            let json_hay = format!("{{\"k\":\"{prefix}{inner}{suffix}\"}}");
+            prop_assert!(set.contains_in_text(&json_hay));
+            let scrubbed_json = set.scrub_text(&json_hay);
+            prop_assert!(!scrubbed_json.contains(inner));
+            prop_assert!(!set.contains_unredacted_in_text(&scrubbed_json));
+        }
+
+        #[test]
+        fn multiline_pem_body_lines_are_scrubbed_individually_and_across_crlf(
+            line1 in "[A-Za-z0-9+/]{12,32}",
+            line2 in "[A-Za-z0-9+/]{12,32}",
+            use_crlf in any::<bool>(),
+        ) {
+            let nl = if use_crlf { "\r\n" } else { "\n" };
+            let pem = format!(
+                "-----BEGIN PRIVATE KEY-----{nl}{line1}{nl}{line2}{nl}-----END PRIVATE KEY-----"
+            );
+            let set = SecretSet::single(&pem);
+            for fragment in [line1.as_str(), line2.as_str(), pem.as_str()] {
+                let scrubbed = set.scrub_text(&format!("out: {fragment} end"));
+                prop_assert!(!scrubbed.contains(&line1));
+                prop_assert!(!scrubbed.contains(&line2));
+                prop_assert!(!set.contains_unredacted_in_text(&scrubbed));
+            }
+        }
+
+        #[test]
+        fn chunked_streaming_with_partial_suffix_never_emits_secret(
+            secret in "[A-Za-z0-9_/-]{8,24}"
+                .prop_filter("avoid literal marker substring", |s| !REDACTED.contains(s.as_str())),
+            prefix in "[a-z0-9 ]{0,12}",
+            suffix in "[a-z0-9 ]{0,12}",
+            chunk_sizes in prop::collection::vec(1_usize..=7, 1..=32),
+        ) {
+            let set = SecretSet::single(&secret);
+            // Non-prefix sentinel text must not be over-withheld.
+            prop_assert_eq!(set.partial_suffix_len("!!!"), 0);
+            let stream = format!("{prefix}{secret}{suffix}");
+            let mut pending = String::new();
+            let mut emitted = String::new();
+            let mut pos = 0;
+            let mut idx = 0;
+            while pos < stream.len() {
+                let step = chunk_sizes[idx % chunk_sizes.len()];
+                idx += 1;
+                let end = (pos + step).min(stream.len());
+                pending.push_str(&stream[pos..end]);
+                pos = end;
+
+                // Mirror managed session streaming (`PrefixScrubber::scrub_prefix`):
+                // match against the FULL pending buffer, never cut a match crossing
+                // `safe_end`, and emit only complete matches + plain prefix before it.
+                let hold = set.partial_suffix_len(&pending);
+                let safe_end = pending.len().saturating_sub(hold);
+                if safe_end > 0 {
+                    let spans = set.match_spans(&pending);
+                    let mut cursor = 0;
+                    let mut stop = safe_end;
+                    for (start, end) in spans {
+                        if start >= stop {
+                            break;
+                        }
+                        if end > safe_end {
+                            stop = start;
+                            break;
+                        }
+                        emitted.push_str(&pending[cursor..start]);
+                        emitted.push_str(REDACTED);
+                        cursor = end;
+                    }
+                    if cursor < stop {
+                        emitted.push_str(&pending[cursor..stop]);
+                        cursor = stop;
+                    }
+                    pending.drain(..cursor);
+                }
+            }
+            if !pending.is_empty() {
+                emitted.push_str(&set.scrub_text(&pending));
+            }
+            prop_assert!(!emitted.contains(&secret), "secret leaked across chunks: {:?}", emitted);
+            prop_assert!(!set.contains_unredacted_in_text(&emitted));
+        }
+
+        #[test]
+        fn scrub_text_never_nests_redacted_marker(
+            short in prop::sample::select(vec!["a", "red", "act", "redacted", "[redacted]"]),
+            text in "[a-z ]{0,48}",
+        ) {
+            let set = SecretSet::single(short);
+            let once = set.scrub_text(&text);
+            prop_assert!(
+                once.len() <= text.len().saturating_mul(REDACTED.len()).saturating_add(REDACTED.len()),
+                "unexpected expansion: {:?}",
+                once
+            );
+            // Single-pass replacement never re-scans inserted `[redacted]` markers.
+            prop_assert!(!once.contains("[[redacted]"));
+            prop_assert!(!once.contains("[redacted]]"));
+            for part in once.split(REDACTED) {
+                prop_assert!(
+                    !part.contains(short),
+                    "unredacted {:?} remained in {:?} (output {:?})",
+                    short,
+                    part,
+                    once
+                );
+            }
+        }
+    }
+}

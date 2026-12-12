@@ -537,3 +537,202 @@ mod tests {
         assert!(!has_safe_components(r"C:\foo.\bar", windows));
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use super::{
+        FolderError, PathStyle, has_safe_components, normalize_folder_for, normalize_recorded_for,
+        path_is_within, paths_equal,
+    };
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            rng_seed: RngSeed::Fixed(0x4e65_6861_0004),
+            ..ProptestConfig::default()
+        }
+    }
+
+    fn safe_segment() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9_-]{1,12}"
+    }
+
+    fn drive_letter() -> impl Strategy<Value = char> {
+        prop::sample::select(vec!['a', 'c', 'd', 'z', 'A', 'C', 'D', 'Z'])
+    }
+
+    /// Combines arbitrary fuzz noise with structured valid/near-valid paths
+    /// (extra slashes, `.`, mixed separators/case, padding) so both acceptance
+    /// invariants and rejection boundaries receive dense coverage.
+    fn mixed_path() -> impl Strategy<Value = (PathStyle, String)> {
+        prop_oneof![
+            (
+                prop_oneof![Just(PathStyle::Posix), Just(PathStyle::Windows)],
+                "[a-zA-Z0-9_./\\\\: \t\0-]{0,40}",
+            ),
+            (
+                "[ \t]{0,2}",
+                prop::collection::vec(prop_oneof![safe_segment(), Just(".".to_owned())], 1..=5),
+                prop::collection::vec(prop_oneof![Just("/"), Just("//"), Just("/./")], 1..=5),
+                "[ \t]{0,2}",
+            )
+                .prop_map(|(lead, segs, seps, trail)| {
+                    let mut out = format!("{lead}/");
+                    for (i, seg) in segs.iter().enumerate() {
+                        out.push_str(seg);
+                        out.push_str(seps[i % seps.len()]);
+                    }
+                    out.push_str(&trail);
+                    (PathStyle::Posix, out)
+                }),
+            (
+                drive_letter(),
+                prop::collection::vec(prop_oneof![safe_segment(), Just(".".to_owned())], 1..=5),
+                prop::collection::vec(
+                    prop_oneof![Just("\\"), Just("/"), Just("\\\\"), Just("/./")],
+                    1..=5,
+                ),
+            )
+                .prop_map(|(drive, segs, seps)| {
+                    let mut out = format!("{drive}:{}", seps[0]);
+                    for (i, seg) in segs.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(seps[i % seps.len()]);
+                        }
+                        out.push_str(seg);
+                    }
+                    (PathStyle::Windows, out)
+                }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn normalize_folder_and_recorded_are_idempotent_and_safe(
+            (style, raw) in mixed_path(),
+        ) {
+            for norm in [
+                normalize_folder_for(&raw, style),
+                normalize_recorded_for(&raw, style),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                prop_assert!(!norm.is_empty());
+                prop_assert!(!norm.contains('\0'));
+                prop_assert!(style.is_absolute(&norm));
+                prop_assert!(!style.is_drive_root(&norm));
+                prop_assert!(has_safe_components(&norm, style));
+                prop_assert!(
+                    !norm.split(style.separator()).any(|part| part == ".."),
+                    "normalized path kept `..`: {:?}",
+                    norm
+                );
+                if style == PathStyle::Windows {
+                    prop_assert!(!norm.contains('/'));
+                    prop_assert!(norm.as_bytes()[0].is_ascii_uppercase());
+                }
+                // Normalized output is a fixed point under both entry points.
+                prop_assert_eq!(normalize_recorded_for(&norm, style), Ok(norm.clone()));
+                if style == PathStyle::Windows || norm.trim() == norm {
+                    prop_assert_eq!(normalize_folder_for(&norm, style), Ok(norm));
+                }
+            }
+        }
+
+        #[test]
+        fn path_is_within_enforces_component_boundaries(
+            root_segs in prop::collection::vec(safe_segment(), 1..=4),
+            child_segs in prop::collection::vec(safe_segment(), 1..=3),
+            sibling_tail in "[a-zA-Z0-9_-]{1,6}",
+            drive in drive_letter(),
+            style in prop_oneof![Just(PathStyle::Posix), Just(PathStyle::Windows)],
+        ) {
+            let sep = style.separator().to_string();
+            let root = match style {
+                PathStyle::Posix => format!("/{}", root_segs.join("/")),
+                PathStyle::Windows => format!("{drive}:\\{}", root_segs.join("\\")),
+            };
+            let child = format!("{root}{sep}{}", child_segs.join(&sep));
+            let sibling = format!("{root}{sibling_tail}");
+            let sibling_child = format!("{sibling}{sep}{}", child_segs.join(&sep));
+
+            prop_assert!(path_is_within(&root, &root, style));
+            prop_assert!(path_is_within(&child, &root, style));
+            prop_assert!(
+                !path_is_within(&sibling, &root, style),
+                "prefix-adjacent sibling {:?} leaked into {:?}",
+                sibling,
+                root
+            );
+            prop_assert!(
+                !path_is_within(&sibling_child, &root, style),
+                "sibling descendant {:?} leaked into {:?}",
+                sibling_child,
+                root
+            );
+        }
+
+        #[test]
+        fn windows_always_rejects_unsafe_forms(
+            drive in drive_letter(),
+            seg in safe_segment(),
+            tail in safe_segment(),
+            bad_suffix in prop_oneof![Just(" "), Just(".")],
+        ) {
+            let cases = [
+                (format!("\\\\{seg}\\{tail}"), FolderError::Unsupported),
+                (format!("\\\\.\\{drive}:\\{seg}"), FolderError::Unsupported),
+                (format!("\\\\?\\{drive}:\\{seg}"), FolderError::Unsupported),
+                (format!("\\{seg}"), FolderError::Unsupported),
+                (format!("{drive}:\\"), FolderError::DriveRoot),
+                (format!("{drive}:/"), FolderError::DriveRoot),
+                (format!("{drive}:{seg}"), FolderError::Relative),
+                (format!("{drive}:\\{seg}\\..\\{tail}"), FolderError::ParentDir),
+                (format!("{drive}:\\{seg}\0{tail}"), FolderError::Nul),
+                (format!("{drive}:\\{seg}{bad_suffix}\\{tail}"), FolderError::InvalidComponent),
+                (format!("{drive}:\\{seg}\\{tail}{bad_suffix}"), FolderError::InvalidComponent),
+            ];
+            for (path, expected) in cases {
+                prop_assert_eq!(
+                    normalize_folder_for(&path, PathStyle::Windows),
+                    Err(expected),
+                    "normalize_folder_for failed on {:?}",
+                    path
+                );
+                prop_assert_eq!(
+                    normalize_recorded_for(&path, PathStyle::Windows),
+                    Err(expected),
+                    "normalize_recorded_for failed on {:?}",
+                    path
+                );
+            }
+        }
+
+        #[test]
+        fn case_rules_differ_between_posix_and_windows(
+            drive in drive_letter(),
+            seg in "[a-z]{1,8}",
+            child in "[a-z]{1,8}",
+        ) {
+            let upper_seg = seg.to_ascii_uppercase();
+            let win_lower = format!("{drive}:\\{seg}");
+            let win_upper = format!("{}:\\{upper_seg}", drive.to_ascii_uppercase());
+            let win_child = format!("{drive}:\\{upper_seg}\\{child}");
+            prop_assert!(paths_equal(&win_lower, &win_upper, PathStyle::Windows));
+            prop_assert!(path_is_within(&win_child, &win_lower, PathStyle::Windows));
+
+            let posix_lower = format!("/{seg}");
+            let posix_upper = format!("/{upper_seg}");
+            let posix_child = format!("/{upper_seg}/{child}");
+            prop_assert!(!paths_equal(&posix_lower, &posix_upper, PathStyle::Posix));
+            prop_assert!(!path_is_within(&posix_child, &posix_lower, PathStyle::Posix));
+        }
+    }
+}

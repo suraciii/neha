@@ -1161,3 +1161,124 @@ mod normalize_email_tests {
 mod contract;
 #[cfg(all(test, feature = "postgres"))]
 mod postgres_tests;
+
+#[cfg(test)]
+mod normalize_email_proptests {
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use super::{HostError, normalize_email};
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            rng_seed: RngSeed::Fixed(0x4e65_6861_006a),
+            ..ProptestConfig::default()
+        }
+    }
+
+    fn valid_label() -> impl Strategy<Value = String> {
+        prop_oneof![
+            "[a-zA-Z0-9]{1,12}",
+            ("[a-zA-Z0-9]", "[a-zA-Z0-9-]{0,10}", "[a-zA-Z0-9]")
+                .prop_map(|(a, m, b)| format!("{a}{m}{b}")),
+        ]
+    }
+
+    fn valid_local_word() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]{1,12}"
+    }
+
+    /// Mixes raw noise with structured valid/near-valid addresses so `Ok`
+    /// invariants and idempotency are heavily exercised alongside fuzz rejections.
+    fn mixed_email_input() -> impl Strategy<Value = String> {
+        prop_oneof![
+            "[a-zA-Z0-9@.+_\\- \t\n\x00-\x1f]{0,90}",
+            (
+                "[ \t]{0,2}",
+                prop::collection::vec(valid_local_word(), 1..=3),
+                prop::collection::vec(valid_label(), 1..=3),
+                "[a-zA-Z]{2,8}",
+                "[ \t]{0,2}",
+            )
+                .prop_map(|(lead, locals, labels, tld, trail)| {
+                    format!(
+                        "{lead}{}@{}.{tld}{trail}",
+                        locals.join("."),
+                        labels.join(".")
+                    )
+                }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn accepted_emails_obey_rfc_bounds_and_are_idempotent(
+            raw in mixed_email_input(),
+        ) {
+            if let Ok(norm) = normalize_email(&raw) {
+                prop_assert!(norm.len() <= 254);
+                prop_assert_eq!(&norm, &norm.to_ascii_lowercase());
+                prop_assert_eq!(&norm, norm.trim());
+                prop_assert!(!norm.chars().any(|c| c.is_whitespace() || c.is_ascii_control()));
+                let (local, domain) = norm.split_once('@').expect("normalized email has @");
+                prop_assert!(!domain.contains('@'));
+                prop_assert!(!local.is_empty() && local.len() <= 64);
+                prop_assert!(!local.starts_with('.') && !local.ends_with('.') && !local.contains(".."));
+                let (_, tld) = domain.rsplit_once('.').expect("normalized domain has TLD");
+                prop_assert!(tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()));
+                for label in domain.split('.') {
+                    prop_assert!(!label.is_empty() && label.len() <= 63);
+                    prop_assert!(!label.starts_with('-') && !label.ends_with('-'));
+                }
+                // Idempotent fixed point.
+                prop_assert_eq!(normalize_email(&norm).ok(), Some(norm));
+            }
+        }
+
+        #[test]
+        fn valid_generated_emails_normalize_to_trimmed_lowercase(
+            local_parts in prop::collection::vec(valid_local_word(), 1..=3),
+            labels in prop::collection::vec(valid_label(), 1..=3),
+            tld in "[a-zA-Z]{2,8}",
+            lead_ws in "[ \t]{0,3}",
+            trail_ws in "[ \t]{0,3}",
+        ) {
+            let local = local_parts.join(".");
+            let domain = format!("{}.{tld}", labels.join("."));
+            let raw = format!("{lead_ws}{local}@{domain}{trail_ws}");
+            if local.len() <= 64 && local.len() + 1 + domain.len() <= 254 {
+                let expected = format!("{}@{}", local.to_ascii_lowercase(), domain.to_ascii_lowercase());
+                prop_assert_eq!(normalize_email(&raw).ok(), Some(expected));
+            }
+        }
+
+        #[test]
+        fn malformed_structural_variants_are_always_rejected(
+            local in "[a-z]{1,8}",
+            domain in "[a-z]{1,8}",
+            tld in "[a-z]{2,5}",
+        ) {
+            for bad in [
+                format!(".{local}@{domain}.{tld}"),
+                format!("{local}.@{domain}.{tld}"),
+                format!("{local}..x@{domain}.{tld}"),
+                format!("{local}@{domain}@{tld}.com"),
+                format!("{local}@-{domain}.{tld}"),
+                format!("{local}@{domain}-.{tld}"),
+                format!("{local}@{domain}.a"),
+                format!("{local}@{domain}.12"),
+                format!("{local} {local}@{domain}.{tld}"),
+            ] {
+                prop_assert!(
+                    matches!(normalize_email(&bad), Err(HostError::InvalidEmail)),
+                    "accepted {:?}",
+                    bad
+                );
+            }
+        }
+    }
+}

@@ -1540,6 +1540,9 @@ pub(crate) fn sanitize_text(text: &str) -> String {
 }
 
 #[cfg(test)]
+mod proptests;
+
+#[cfg(test)]
 mod tests {
     use neha::folder::PathStyle;
     use neha::id::Id;

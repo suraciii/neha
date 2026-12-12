@@ -2242,3 +2242,71 @@ mod tests {
         assert!(meter.awake_since(computer).is_none());
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use neha::usage::calculate_compute_cost_micro_usd;
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use super::charge_slice;
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            rng_seed: RngSeed::Fixed(0x4e65_6861_003b),
+            ..ProptestConfig::default()
+        }
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn charge_slice_matches_whole_segment_across_arbitrary_rate_changes(
+            segments in prop::collection::vec(
+                (0_u64..=50_000_000, prop::collection::vec(0_u64..=7_200, 1..=8)),
+                1..=6,
+            ),
+        ) {
+            let mut seg_rate = segments[0].0;
+            let mut seg_seconds = 0_u64;
+            let mut seg_cost = 0_u64;
+
+            // Merge consecutive segments that accidentally picked the same rate so
+            // our expected reference matches `charge_slice`'s segment boundary rule.
+            let mut merged: Vec<(u64, Vec<u64>)> = Vec::new();
+            for (rate, slices) in segments {
+                if let Some(last) = merged.last_mut().filter(|(r, _)| *r == rate) {
+                    last.1.extend(slices);
+                } else {
+                    merged.push((rate, slices));
+                }
+            }
+
+            let mut total_charged = 0_u64;
+            let mut expected_total = 0_u64;
+            for (rate, slices) in merged {
+                let mut seg_charged = 0_u64;
+                let mut expected_seconds = 0_u64;
+                for delta in slices {
+                    let charge = charge_slice(seg_rate, seg_seconds, seg_cost, rate, delta);
+                    prop_assert_eq!(charge.rate_micro_usd_per_hour, rate);
+                    seg_rate = charge.rate_micro_usd_per_hour;
+                    seg_seconds = charge.segment_billed_seconds;
+                    seg_cost = charge.segment_billed_cost;
+                    seg_charged = seg_charged.saturating_add(charge.cost_micro_usd);
+                    expected_seconds = expected_seconds.saturating_add(delta);
+                }
+                let expected_seg = calculate_compute_cost_micro_usd(expected_seconds, rate);
+                prop_assert_eq!(seg_charged, expected_seg);
+                prop_assert_eq!(seg_seconds, expected_seconds);
+                prop_assert_eq!(seg_cost, expected_seg);
+                total_charged = total_charged.saturating_add(seg_charged);
+                expected_total = expected_total.saturating_add(expected_seg);
+            }
+            prop_assert_eq!(total_charged, expected_total);
+        }
+    }
+}
