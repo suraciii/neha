@@ -63,6 +63,8 @@ pub struct WorkerConfig {
     compute_settle: Duration,
     /// How long a draining Worker may keep serving in-flight requests.
     compute_drain_grace: Duration,
+    /// How often an idle pass re-reads the clock and retries a failed stop.
+    reconcile_interval: Duration,
     /// Bounded connect-refusal retry policy across a Supervisor `Recreate` window.
     connect_retry: ConnectRetryPolicy,
 }
@@ -82,6 +84,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("desktops_per_space", &self.desktops_per_space)
             .field("compute_settle", &self.compute_settle)
             .field("compute_drain_grace", &self.compute_drain_grace)
+            .field("reconcile_interval", &self.reconcile_interval)
             .field("connect_retry", &self.connect_retry)
             .finish()
     }
@@ -235,6 +238,7 @@ impl WorkerConfig {
             desktops_per_space,
             compute_settle: crate::compute_meter::DEFAULT_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
+            reconcile_interval: RECONCILE_INTERVAL,
             connect_retry: ConnectRetryPolicy::production(),
         }
     }
@@ -261,6 +265,7 @@ impl WorkerConfig {
             desktops_per_space: 10,
             compute_settle: crate::compute_meter::DEFAULT_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
+            reconcile_interval: RECONCILE_INTERVAL,
             connect_retry: ConnectRetryPolicy::for_test(),
         }
     }
@@ -283,6 +288,17 @@ impl WorkerConfig {
     #[must_use]
     pub fn with_image(mut self, image: impl Into<String>) -> Self {
         self.image = Some(image.into());
+        self
+    }
+
+    /// Sets how often an idle pass re-reads the clock for one test Space.
+    ///
+    /// Production keeps the one-second floor. A test that only needs the
+    /// manager's first decision does not have to pay it.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_reconcile_interval(mut self, interval: Duration) -> Self {
+        self.reconcile_interval = interval;
         self
     }
 
@@ -2358,10 +2374,12 @@ pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::ta
         settle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // The reconcile deadline is its own clock: an event or a completion
         // must not push it back, or a busy Space would never retry an idle
-        // stop or re-read the clock without a trigger.
+        // stop or re-read the clock without a trigger. Production keeps the
+        // one-second floor; tests shorten it so a fixture does not pay it.
+        let reconcile_every = config.reconcile_interval.max(Duration::from_millis(1));
         let mut reconcile = tokio::time::interval_at(
-            tokio::time::Instant::now() + RECONCILE_INTERVAL,
-            RECONCILE_INTERVAL,
+            tokio::time::Instant::now() + reconcile_every,
+            reconcile_every,
         );
         reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // A task stays in flight until the loop applies its outcome, so a pass

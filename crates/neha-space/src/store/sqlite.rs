@@ -45,6 +45,7 @@ use super::{
     channel, projection_metadata, reads,
 };
 
+/// One record page.
 const PAGE_SIZE: usize = 256;
 
 type WriterJob = Box<dyn FnOnce(&mut SqliteConnection) -> BoxFuture<'_, ()> + Send>;
@@ -4000,7 +4001,7 @@ mod runtime_read_tests {
     }
 
     #[tokio::test]
-    async fn runtime_reads_ignore_a_hundred_thousand_unrelated_rows() {
+    async fn runtime_reads_ignore_an_unrelated_history() {
         let pool = pool().await;
         let (chat, bot, acting) = (Id::new(), Id::new(), Id::new());
         let expected = Id::new();
@@ -4017,8 +4018,12 @@ mod runtime_read_tests {
         .await;
         let pending = Id::new();
         insert_question(&pool, pending, chat, false, false, false, 200000).await;
+        // A few thousand rows in tables these reads do not target dwarf the one
+        // or two matching rows, so a read that drops its predicate returns too
+        // much. The intended index for each read is asserted separately in
+        // `runtime_reads_use_their_partial_indexes`.
         sqlx::query(
-            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000) \
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) \
              INSERT INTO proj_questions (\
                  question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call, \
                  input_json, decision_json, expired, closed, seq\
@@ -4030,21 +4035,21 @@ mod runtime_read_tests {
         .await
         .unwrap();
         sqlx::query(
-            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000)              INSERT INTO proj_runs (                 run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,                  usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json,                  plan_json, subagent, delivered             ) SELECT 'noise-' || x, 'noise-chat', 'noise-bot', 'noise-acting',                       'noise-command', 'noise-message', 'subagent', 0, 'succeeded', x + 10, 0,                       0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 'noise-subagent', 1 FROM n",
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000)              INSERT INTO proj_runs (                 run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,                  usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json,                  plan_json, subagent, delivered             ) SELECT 'noise-' || x, 'noise-chat', 'noise-bot', 'noise-acting',                       'noise-command', 'noise-message', 'subagent', 0, 'succeeded', x + 10, 0,                       0, 0, 0, 0, 0, 0, '[]', '[]', '[]', 'noise-subagent', 1 FROM n",
         )
         .execute(&pool)
         .await
         .unwrap();
         sqlx::query(
-            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000)              INSERT INTO proj_tasks (                 task_id, group_id, root_message_id, thread_id, owner_id, state,                  created, changed_seq, tags_json, needs_json             ) SELECT 'noise-' || x, 'noise-group', 'noise-message', 'noise-thread',                       'noise-owner', 'waiting', x, x, '[]', '[]' FROM n",
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000)              INSERT INTO proj_tasks (                 task_id, group_id, root_message_id, thread_id, owner_id, state,                  created, changed_seq, tags_json, needs_json             ) SELECT 'noise-' || x, 'noise-group', 'noise-message', 'noise-thread',                       'noise-owner', 'waiting', x, x, '[]', '[]' FROM n",
         )
         .execute(&pool)
         .await
         .unwrap();
-        // Another Bot's long queue and this Bot's own 100k terminal Runs in
-        // the same Chat must not slow lane, queue, task, or delivery reads.
+        // Another Bot's long queue and this Bot's own terminal Runs in the same
+        // Chat must not leak into lane, queue, task, or delivery reads.
         sqlx::query(
-            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000) \
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) \
              INSERT INTO proj_runs (\
                  run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
@@ -4114,7 +4119,7 @@ mod runtime_read_tests {
                 .active_run_count()
                 .unwrap(),
             1,
-            "the queued Run is the only active place under 100k finished noise"
+            "the queued Run is the only active place under finished noise"
         );
         assert!(
             read_projection(&pool, ReadRequest::CompletionTasks { run: Id::new() },)
@@ -4513,7 +4518,7 @@ mod runtime_read_tests {
     }
 
     #[tokio::test]
-    async fn standing_reads_cover_active_occurrences_handled_and_unfired_under_100k_noise() {
+    async fn standing_reads_cover_active_occurrences_handled_and_unfired_under_noise() {
         let pool = pool().await;
         let (chat, bot, acting) = (Id::new(), Id::new(), Id::new());
         let (work, other_work) = (Id::new(), Id::new());
@@ -4522,8 +4527,12 @@ mod runtime_read_tests {
         let t3 = neha::time::Timestamp::from_microseconds(3_000_000).unwrap();
         let t4 = neha::time::Timestamp::from_microseconds(4_000_000).unwrap();
 
+        // A few thousand completed Runs with no Standing Work dwarf the four
+        // relevant Runs, so a Standing read that drops its predicate returns
+        // extra rows. The partial indexes these reads need are asserted in
+        // `runtime_reads_use_their_partial_indexes`.
         sqlx::query(
-            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000) \
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) \
              INSERT INTO proj_runs (\
                  run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet, \
                  status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \

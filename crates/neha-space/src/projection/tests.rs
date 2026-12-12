@@ -850,7 +850,7 @@ async fn sqlite_page_and_bot_deletes_cascade_without_deleting_question_history()
 }
 
 #[tokio::test]
-async fn sqlite_bot_scope_delete_leaves_one_hundred_thousand_unrelated_runs() {
+async fn sqlite_bot_scope_delete_leaves_unrelated_runs() {
     let (directory, _record, projected) = sqlite_store().await;
     let pool = pool(&directory).await;
     let (setup, ids) = group_setup();
@@ -880,9 +880,10 @@ async fn sqlite_bot_scope_delete_leaves_one_hundred_thousand_unrelated_runs() {
         .await
         .unwrap();
     // A per-Run delete would have to name each of these; the scope predicate
-    // must leave every unrelated row in place.
+    // must leave every unrelated row in place. A few thousand rows already
+    // make a leak impossible to miss without paying for a five-figure fixture.
     sqlx::query(
-        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 100000) \
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) \
          INSERT INTO proj_runs (\
            run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, \
            origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
@@ -897,7 +898,34 @@ async fn sqlite_bot_scope_delete_leaves_one_hundred_thousand_unrelated_runs() {
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(count(&pool, "proj_runs").await, 100_001);
+    assert_eq!(count(&pool, "proj_runs").await, 2_001);
+    // The scope delete must reach the Bot's Runs and the Chat's Runs through
+    // their indexes instead of scanning the table. This text mirrors
+    // `push_run_scope_predicate`.
+    let plan =
+        sqlx::query("EXPLAIN QUERY PLAN DELETE FROM proj_runs WHERE bot_id = ? OR chat_id IN (?)")
+            .bind(ids.bot.to_string())
+            .bind(ids.group.to_string())
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>();
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("proj_runs_bot_started")),
+        "the scope delete reads the Bot index: {plan:?}"
+    );
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("proj_runs_chat_seq")),
+        "the scope delete reads the Chat index: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|detail| detail.contains("SCAN proj_runs")),
+        "the scope delete must not scan every Run: {plan:?}"
+    );
     projected
         .append(AppendRequest::new(
             Id::new(),
@@ -915,8 +943,8 @@ async fn sqlite_bot_scope_delete_leaves_one_hundred_thousand_unrelated_runs() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(unrelated, 100_000);
-    assert_eq!(count(&pool, "proj_runs").await, 100_000);
+    assert_eq!(unrelated, 2_000);
+    assert_eq!(count(&pool, "proj_runs").await, 2_000);
     pool.close().await;
 }
 
@@ -2595,7 +2623,7 @@ async fn sqlite_handoff_budget_uses_the_thread_index_and_ignores_other_threads()
 }
 
 #[tokio::test]
-async fn sqlite_bot_reply_range_ignores_a_hundred_thousand_unrelated_rows() {
+async fn sqlite_bot_reply_range_ignores_unrelated_rows() {
     let (directory, record, projected) = sqlite_store().await;
     let (setup, ids) = private_corpus();
     projected
@@ -2623,28 +2651,45 @@ async fn sqlite_bot_reply_range_ignores_a_hundred_thousand_unrelated_rows() {
     }
     // A second Conversation's history is large but never part of this read.
     let pool = pool(&directory).await;
-    let mut transaction = pool.begin().await.unwrap();
-    for chunk in 0..2_000 {
-        let mut sql = String::from(
-            "INSERT INTO proj_message_cursors \
-             (chat_id, message_id, seq, at, thread_id, bot_id, author, reply_to_id, \
-              handoff_json, text, file_id, card_json) VALUES ",
-        );
-        for row in 0..50 {
-            if row > 0 {
-                sql.push(',');
-            }
-            sql.push_str("('unrelated',?,?,1,NULL,NULL,'{\"kind\":\"user\",\"id\":\"x\"}',NULL,NULL,'text',NULL,NULL)");
-            let _ = row;
-        }
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
-        for row in 0..50 {
-            let value = chunk * 50 + row + 1;
-            query = query.bind(format!("m{value:08}")).bind(i64::from(value));
-        }
-        query.execute(&mut *transaction).await.unwrap();
-    }
-    transaction.commit().await.unwrap();
+    sqlx::query(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 2000) \
+         INSERT INTO proj_message_cursors \
+         (chat_id, message_id, seq, at, thread_id, bot_id, author, reply_to_id, \
+          handoff_json, text, file_id, card_json) \
+         SELECT 'unrelated', 'm' || printf('%08d', x), x, 1, NULL, NULL, \
+                '{\"kind\":\"user\",\"id\":\"x\"}', NULL, NULL, 'text', NULL, NULL FROM n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The fixture's volume no longer has to model index cost, so assert the
+    // plan directly. This text mirrors `read_bot_replied_since`; the test still
+    // asks the real reader below.
+    let plan = sqlx::query(
+        "EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM proj_message_cursors \
+         WHERE chat_id = ? AND thread_id IS NULL AND seq > ? AND seq <= ? \
+           AND bot_id IS NOT NULL)",
+    )
+    .bind("chat")
+    .bind(0_i64)
+    .bind(1_i64)
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.get::<String, _>("detail"))
+    .collect::<Vec<_>>();
+    assert!(
+        plan.iter()
+            .any(|detail| detail.contains("proj_message_cursors_chat_thread_seq")),
+        "the Bot reply range reads the Chat index: {plan:?}"
+    );
+    assert!(
+        !plan
+            .iter()
+            .any(|detail| detail.contains("SCAN proj_message_cursors")),
+        "the Bot reply range must not scan every Chat: {plan:?}"
+    );
     let last = record.last_seq().await.unwrap();
     assert!(
         record

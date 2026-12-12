@@ -316,6 +316,12 @@ pub mod test_support {
         crate::channel::set_manager_for_test(enabled);
     }
 
+    /// Shortens the channel manager's reconcile cadence for tests that must
+    /// observe a poller takeover without waiting out the production interval.
+    pub fn set_channel_reconcile_interval_for_test(interval: std::time::Duration) {
+        neha_space::channel::set_reconcile_interval_for_test(interval);
+    }
+
     /// Returns the PostgreSQL Pod id of one running Cluster deployment.
     #[cfg(feature = "postgres")]
     pub fn pod_id_for_test(running: &super::RunningHosting) -> Option<String> {

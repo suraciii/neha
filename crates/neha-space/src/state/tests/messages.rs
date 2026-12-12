@@ -263,7 +263,7 @@ fn message_added_does_not_iterate_the_base_history() {
     let first = Id::new();
     add_message(&mut state, owner, first, chat, "first", 4);
     let template = state.messages.iter().next().unwrap().clone();
-    state.messages = HistoryCollection::from_complete((0..100_000_i64).map(|index| {
+    state.messages = HistoryCollection::from_complete((0..1_000_i64).map(|index| {
         let mut view = template.clone();
         view.id = Id::from_deterministic(7, &[&(index as u64).to_be_bytes()]);
         view.seq = seq(4 + index);
@@ -289,7 +289,7 @@ fn message_added_does_not_iterate_the_base_history() {
 
     let mut patched = state.clone();
     delta.apply_to(&mut patched);
-    assert_eq!(patched.messages.len(), 100_001);
+    assert_eq!(patched.messages.len(), 1_001);
     assert_eq!(
         patched.messages.get_first(added, chat).unwrap().seq,
         seq(200_004)

@@ -51,6 +51,10 @@ struct ChannelGlobals;
 
 impl ChannelGlobals {
     fn install() -> Self {
+        // The production cadence bounds staleness; a test that waits for a
+        // takeover does not need to pay it. Restored on drop for the next test
+        // in this binary.
+        hosting_test::set_channel_reconcile_interval_for_test(Duration::from_millis(100));
         Self
     }
 }
@@ -58,6 +62,9 @@ impl ChannelGlobals {
 impl Drop for ChannelGlobals {
     fn drop(&mut self) {
         hosting_test::set_channel_manager_for_test(false);
+        hosting_test::set_channel_reconcile_interval_for_test(
+            neha_space::channel::RECONCILE_INTERVAL,
+        );
         neha_space::channel::service::set_test_api_base(None);
     }
 }
@@ -646,9 +653,9 @@ async fn postgres_pod_claims_by_uuid_and_completes_the_getupdates_loop() {
     )
     .await;
     let second_pod_id = second.pod_id().expect("the second Pod UUID");
-    // Give the second manager one reconciliation pass before asserting it
-    // leaves the fresh lease alone.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Give the second manager several reconciliation passes before asserting
+    // it leaves the fresh lease alone.
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let nodes = node_identities(&admin).await.unwrap();
     assert_eq!(nodes.len(), 2, "two Space Pods are registered: {nodes:?}");
     for (pod_id, pod_addr) in &nodes {

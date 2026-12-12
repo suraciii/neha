@@ -26,6 +26,23 @@ use super::single_origin::SingleFixture;
 /// end-to-end channel tests that install them cannot overlap.
 static CHANNEL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Restores the process-global channel fixtures even when a test panics.
+///
+/// The manager switch, the mock iLink base, and the shortened reconcile
+/// cadence are global; the next test in this binary must start from the
+/// production defaults.
+struct ChannelGlobals;
+
+impl Drop for ChannelGlobals {
+    fn drop(&mut self) {
+        crate::channel::set_manager_for_test(false);
+        neha_space::channel::set_reconcile_interval_for_test(
+            neha_space::channel::RECONCILE_INTERVAL,
+        );
+        neha_space::channel::service::set_test_api_base(None);
+    }
+}
+
 #[derive(Default)]
 struct MockIlink {
     batches: Mutex<VecDeque<Vec<Value>>>,
@@ -33,6 +50,8 @@ struct MockIlink {
     sent_notify: Notify,
     base: Mutex<String>,
     updates: AtomicU64,
+    /// Non-empty batches the mock has served; the replay test waits for it.
+    batches_served: AtomicU64,
     send_count: AtomicU64,
 }
 
@@ -106,6 +125,8 @@ async fn mock_ilink(
                 // The manager polls again immediately after an empty answer;
                 // pace the mock so the test does not spin.
                 tokio::time::sleep(Duration::from_millis(150)).await;
+            } else {
+                state.batches_served.fetch_add(1, Ordering::SeqCst);
             }
             Json(json!({
                 "ret": 0,
@@ -169,12 +190,17 @@ async fn start_mock_ilink() -> (Arc<MockIlink>, tokio::task::JoinHandle<()>) {
     });
     neha_space::channel::service::set_test_api_base(Some(mock_base));
     crate::channel::enable_manager_for_test();
+    // The manager's production cadence only exists to bound staleness, not to
+    // shape behavior: the fixture observes the first pass, so it does not pay
+    // the five-second floor.
+    neha_space::channel::set_reconcile_interval_for_test(Duration::from_millis(100));
     (ilink, server)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
     let _channel_test = CHANNEL_TEST_LOCK.lock().await;
+    let _globals = ChannelGlobals;
     // 1. A process-local iLink server whose status is already confirmed.
     let (ilink, mock_server) = start_mock_ilink().await;
 
@@ -298,7 +324,7 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
         }),
     ]);
 
-    // The manager reconciles every five seconds; the reply proves the full loop.
+    // The reply proves the full manager-to-poller loop on the test cadence.
     let replied = wait_for_sent(&ilink, Duration::from_secs(25)).await;
     assert!(
         replied.iter().any(|text| text.contains("你可以这样回复")),
@@ -344,6 +370,7 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
 
     // A third delivery of the same protocol message adds no Message, no Run,
     // and no WeChat delivery: the connection records the routed message id.
+    let served_before = ilink.batches_served.load(Ordering::SeqCst);
     ilink.push_batch(vec![json!({
         "seq": 3,
         "message_id": "message-hello",
@@ -353,7 +380,25 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
         "create_time_ms": 1_700_000_000_001u64,
         "item_list": [{"type": 1, "text_item": {"text": "hello"}}],
     })]);
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Wait until the mock served the replay and the poller asked again: a
+    // following getupdates can only run after the delivery attempt finished.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while ilink.batches_served.load(Ordering::SeqCst) == served_before {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the mock never served the replayed batch"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let next_poll = ilink.updates.load(Ordering::SeqCst) + 1;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while ilink.updates.load(Ordering::SeqCst) < next_poll {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the poller never asked for the next page"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(
         ilink.sent_texts().len(),
         delivered,
@@ -402,7 +447,6 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
     let listed: Value = listed.json().await.expect("the empty channel list");
     assert_eq!(listed["channels"].as_array().map(Vec::len), Some(0));
 
-    neha_space::channel::service::set_test_api_base(None);
     mock_server.abort();
 }
 
@@ -512,6 +556,7 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
     use crate::runtime::control::{ControlDelivery, ControlRequest, Owner};
 
     let _channel_test = CHANNEL_TEST_LOCK.lock().await;
+    let _globals = ChannelGlobals;
     let (_ilink, mock_server) = start_mock_ilink().await;
     let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
     let cookie = fixture.set_up(false).await;
@@ -712,7 +757,6 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
         .expect("the Space opens after the freeze");
     assert!(reopened.server.channels.connections().is_empty());
 
-    neha_space::channel::service::set_test_api_base(None);
     mock_server.abort();
 }
 

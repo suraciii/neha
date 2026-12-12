@@ -1667,6 +1667,30 @@ async fn a_reader_outlives_the_writer_without_owning_it() {
     assert_eq!(page.events.len(), 1);
 }
 
+/// Inserts one event row directly, so a fixture can seed history past the
+/// append path's cost without depending on the reader under test.
+async fn insert_raw_event(
+    connection: &mut SqliteConnection,
+    seq: i64,
+    kind: EventKind,
+    acting: Option<Id>,
+    data: serde_json::Value,
+) {
+    sqlx::query(
+        "INSERT INTO events (seq, kind, class, version, at, author, acting, command, data) \
+         VALUES (?, ?, ?, 1, 0, ?, ?, NULL, ?)",
+    )
+    .bind(seq)
+    .bind(kind.as_str())
+    .bind(kind.class().as_str())
+    .bind(serde_json::to_string(&Author::Bot(Id::new())).unwrap())
+    .bind(acting.map(|id| id.to_string()))
+    .bind(serde_json::to_string(&data).unwrap())
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+}
+
 async fn insert_raw(home: &Home, seq: i64, kind: &str, class: &str) {
     let mut connection = sqlx::SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
@@ -1963,83 +1987,94 @@ async fn reasoning_previews_with_a_nul_are_not_returned() {
 
 #[tokio::test]
 async fn a_standing_prompt_author_is_found_beyond_the_first_event_page() {
-    let (_dir, _home, store) = open().await;
+    let (_dir, home, store) = open().await;
     let creator = Id::new();
     let owner = Id::new();
     let first = Id::new();
     let second = Id::new();
-    let mut drafts = Vec::new();
-    // More events than the old 100,000-event read admitted, so a capped page
-    // read cannot prove the latest prompt edit.
-    for _ in 0..100_100 {
-        drafts.push(EventDraft::new(
-            EventKind::UserUpdated,
-            Author::User(creator),
-            serde_json::json!({"user": creator, "role": "admin"}),
-        ));
-    }
-    drafts.push(
-        EventDraft::new(
-            EventKind::StandingWorkUpdated,
-            Author::Bot(Id::new()),
-            serde_json::json!({"work": first, "prompt": "owner edit"}),
-        )
-        .acting(owner),
-    );
-    drafts.push(
-        EventDraft::new(
-            EventKind::StandingWorkUpdated,
-            Author::Bot(Id::new()),
-            serde_json::json!({"work": first, "prompt": "creator reset"}),
-        )
-        .acting(creator),
-    );
-    drafts.push(
-        EventDraft::new(
-            EventKind::StandingWorkUpdated,
-            Author::Bot(Id::new()),
-            serde_json::json!({"work": second, "prompt": "owner edit"}),
-        )
-        .acting(owner),
-    );
-    // A rename after the prompt edit names no prompt; it must not hide the
-    // prompt event or become the prompt author.
-    drafts.push(
-        EventDraft::new(
-            EventKind::StandingWorkUpdated,
-            Author::Bot(Id::new()),
-            serde_json::json!({"work": second, "name": "renamed"}),
-        )
-        .acting(owner),
-    );
     let third = Id::new();
     let bot = Id::new();
-    drafts.push(
-        EventDraft::new(
-            EventKind::StandingWorkAdded,
-            Author::Bot(bot),
-            serde_json::json!({
-                "work": third,
-                "bot": bot,
-                "conversation": Id::new(),
-                "creator": creator,
-                "name": "created",
-                "trigger": {"kind": "schedule", "every_seconds": 300},
-                "prompt": "creation prompt",
-                "time_zone": "UTC",
-            }),
-        )
-        .acting(creator),
-    );
-    drafts.push(
-        EventDraft::new(
-            EventKind::StandingWorkUpdated,
-            Author::Bot(bot),
-            serde_json::json!({"work": third, "name": "renamed again"}),
-        )
-        .acting(owner),
-    );
-    store.append(request(drafts)).await.unwrap();
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(home.db_path())
+            .create_if_missing(false),
+    )
+    .await
+    .unwrap();
+    // More events than the historical 100,000-event read cap, inserted with
+    // one statement so the boundary stays affordable. A read that restored a
+    // bounded forward scan would stop before the prompt edits below.
+    sqlx::query(
+        "WITH RECURSIVE noise(seq) AS (\n\
+             SELECT 1 UNION ALL SELECT seq + 1 FROM noise WHERE seq < 100000\n\
+         )\n\
+         INSERT INTO events (seq, kind, class, version, at, author, acting, command, data)\n\
+         SELECT seq, ?, ?, 1, 0, ?, NULL, NULL, '{}' FROM noise",
+    )
+    .bind(EventKind::UserUpdated.as_str())
+    .bind(EventKind::UserUpdated.class().as_str())
+    .bind(serde_json::to_string(&Author::User(creator)).unwrap())
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let mut seq = 100_000;
+    let mut next = || {
+        seq += 1;
+        seq
+    };
+    // The creator's later reset restores authority over the owner's edit.
+    insert_raw_event(
+        &mut connection,
+        next(),
+        EventKind::StandingWorkUpdated,
+        Some(owner),
+        serde_json::json!({"work": first, "prompt": "owner edit"}),
+    )
+    .await;
+    insert_raw_event(
+        &mut connection,
+        next(),
+        EventKind::StandingWorkUpdated,
+        Some(creator),
+        serde_json::json!({"work": first, "prompt": "creator reset"}),
+    )
+    .await;
+    // A later rename names no prompt; it must not hide the prompt event or
+    // become the prompt author.
+    insert_raw_event(
+        &mut connection,
+        next(),
+        EventKind::StandingWorkUpdated,
+        Some(owner),
+        serde_json::json!({"work": second, "prompt": "owner edit"}),
+    )
+    .await;
+    insert_raw_event(
+        &mut connection,
+        next(),
+        EventKind::StandingWorkUpdated,
+        Some(owner),
+        serde_json::json!({"work": second, "name": "renamed"}),
+    )
+    .await;
+    // A creation prompt keeps its creator's authority through a later rename.
+    insert_raw_event(
+        &mut connection,
+        next(),
+        EventKind::StandingWorkAdded,
+        Some(creator),
+        serde_json::json!({"work": third, "bot": bot, "prompt": "creation prompt"}),
+    )
+    .await;
+    insert_raw_event(
+        &mut connection,
+        next(),
+        EventKind::StandingWorkUpdated,
+        Some(owner),
+        serde_json::json!({"work": third, "name": "renamed again"}),
+    )
+    .await;
+    connection.close().await.unwrap();
 
     assert_eq!(
         store.reader().standing_prompt_source(first).await.unwrap(),
