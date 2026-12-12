@@ -265,10 +265,8 @@ pub(crate) async fn resume_run(
         Some(run.chat),
     )
     .await;
-    super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent, run.origin);
-    if let Ok(pending) = pending.as_ref() {
-        super::execution::offer_multi_computer_tools(&mut recovered_offered, state, pending);
-    }
+    super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent);
+    super::execution::offer_multi_computer_tools(&mut recovered_offered, state, run.id, run.bot);
     restore_loaded_mcp_tools(
         state,
         run.id,
