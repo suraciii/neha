@@ -12,7 +12,6 @@
 //! exactly as it does for a screen.
 
 use std::collections::{HashMap, VecDeque};
-#[cfg(all(unix, not(target_os = "macos")))]
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -617,8 +616,11 @@ impl Session {
         {
             job.terminate();
         }
+        // The group is signalled by the task that owns the `Child`, which can
+        // hold the leader unreaped: a signal from here could race that reap and
+        // name a process id the kernel had already reused.
         #[cfg(unix)]
-        super::process::kill_tree(Some(self.pid));
+        super::process::kill_descendants(Some(self.pid));
     }
 
     /// Clears a pending kill: the platform answered.
@@ -753,15 +755,15 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
         .unwrap_or_else(|error| error.into_inner())
         .take();
     let status = match wait {
-        super::shell::SessionWait::Child(child) => {
+        #[allow(unused_mut)]
+        super::shell::SessionWait::Child(mut child) => {
             #[cfg(target_os = "macos")]
             {
                 end_group_before_reap(&session, child, tree.as_mut()).await
             }
             #[cfg(all(unix, not(target_os = "macos")))]
             {
-                let swept = end_group_before_reap(&session, child).await;
-                swept.await
+                end_group_before_reap(&session, child).await
             }
             #[cfg(windows)]
             {
@@ -931,18 +933,20 @@ async fn end_group_before_reap(
 /// and the group it names cannot be another process's. The returned future
 /// leaves the reap to its caller.
 #[cfg(target_os = "linux")]
-async fn end_group_before_reap<'a>(
+async fn end_group_before_reap(
     session: &Arc<Session>,
     mut child: tokio::process::Child,
-) -> impl std::future::Future<Output = std::io::Result<std::process::ExitStatus>> + use<'a> {
-    let pid = child.id();
-    if let Some(pid) = pid {
-        // The retry loop keeps a kill asked again until the platform answers,
-        // exactly as `supervised` does for the waiting path.
-        let watched = tokio::task::spawn_blocking(move || {
+) -> std::io::Result<std::process::ExitStatus> {
+    let Some(pid) = child.id() else {
+        return child.wait().await;
+    };
+    // The retry loop keeps a kill asked again until the platform answers,
+    // exactly as the waiting path always has.
+    let watched = tokio::task::spawn_blocking(move || {
+        loop {
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            // SAFETY: the child is not reaped yet, so its pid names it; the
-            // buffer is a live local and WNOWAIT leaves the zombie in place.
+            // SAFETY: the child is not reaped yet, so its pid names it; the buffer
+            // is a live local and WNOWAIT leaves the zombie in place.
             let outcome = unsafe {
                 libc::waitid(
                     libc::P_PID,
@@ -951,30 +955,49 @@ async fn end_group_before_reap<'a>(
                     libc::WEXITED | libc::WNOWAIT,
                 )
             };
-            if outcome != 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
+            if outcome == 0 {
+                return Ok(());
             }
-        });
-        tokio::pin!(watched);
-        loop {
-            tokio::select! {
-                biased;
-                _ = watched.as_mut() => break,
-                _ = session.retry_kill.notified() => {
-                    while session.kill_pending.load(Ordering::SeqCst) {
-                        session.kill();
-                        tokio::time::sleep(KILL_RETRY).await;
-                    }
-                }
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EINTR) {
+                return Err(error);
             }
         }
+    });
+    tokio::pin!(watched);
+    let mut retry_at: Option<tokio::time::Instant> = None;
+    let observed = loop {
+        let retry = async {
+            match retry_at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            outcome = watched.as_mut() => {
+                break outcome.unwrap_or_else(|_| {
+                    Err(std::io::Error::other("the exit watch ended"))
+                });
+            }
+            _ = session.retry_kill.notified() => {}
+            _ = retry => {
+                session.kill();
+                retry_at = None;
+            }
+        }
+        if session.kill_pending.load(Ordering::SeqCst) && retry_at.is_none() {
+            retry_at = Some(tokio::time::Instant::now() + KILL_RETRY);
+        }
+    };
+    // An exit the platform could not report proves nothing about the leader, so
+    // the group is left alone and the reap still happens.
+    if observed.is_ok() {
         // The leader is a zombie: its pid is reserved, so the group is this
         // session's and nothing else's.
         super::process::kill_group(Some(pid));
     }
-    async move { child.wait().await }
+    child.wait().await
 }
 
 /// One start that has not been answered yet.
