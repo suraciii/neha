@@ -1505,21 +1505,24 @@ fn interrupt_note(windows: bool, pty: bool) -> Option<String> {
 /// Builds one answer chunk from a ring.
 ///
 /// `closed` is the stream's write side. The end marker is a property of this
-/// page: it is true only when the write side is closed *and* this page's bytes
-/// reach the stream's last one. A closed stream can still have unread pages,
-/// and a page that ends inside a multi-byte character is not the end of the
-/// text: only the page that reaches the last byte may flush the incomplete
-/// sequence, so the character is carried to the next page instead of being
-/// replaced in the middle of the stream.
+/// page: it is true only when the write side is closed *and* the cursor this
+/// page stops at is the stream's last byte. A closed stream can still have
+/// unread pages, and a page that ends inside a multi-byte character is not the
+/// end of the text: only the page that takes in the last byte may flush an
+/// incomplete sequence, so the character is carried to the next page instead
+/// of being replaced in the middle of the stream. A page the decoder leaves
+/// early, at an invalid byte, is not the end either: the bytes it left wait
+/// for the next page even though this one took in every remaining byte.
 fn chunk(ring: &Ring, cursor: u64, budget: usize, closed: bool) -> Result<Chunk, String> {
     let (start, bytes, lost) = ring.read(cursor, budget)?;
-    let at_end = closed && start + bytes.len() as u64 == ring.total;
-    let (text, consumed) = decode(&bytes, at_end);
+    let reaches_last = start + bytes.len() as u64 == ring.total;
+    let (text, consumed) = decode(&bytes, closed && reaches_last);
     let next_cursor = if bytes.is_empty() && lost > 0 {
         start
     } else {
         start + consumed as u64
     };
+    let at_end = closed && next_cursor == ring.total;
     Ok(Chunk {
         cursor,
         next_cursor,
@@ -2409,6 +2412,71 @@ mod tests {
         assert!(
             text.bytes().all(|byte| byte == b'a'),
             "no page is duplicated or reordered"
+        );
+    }
+
+    /// An invalid byte stops its page there: the bytes after it wait for the
+    /// next page, so that page is not the stream's end even though the
+    /// process already ended and the page took in every remaining byte.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_invalid_byte_does_not_mark_its_page_as_the_end() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    // `x`, one byte that is no character, then `y`.
+                    command: "printf 'x\\377y'",
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !manager.list(owner).await.sessions[0].exited {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the process ends within the test's deadline"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut cursors = Cursors::default();
+        let mut pages = Vec::new();
+        loop {
+            assert!(pages.len() < 4, "the pages reach their end");
+            let reply = manager
+                .read(owner, &started.session, cursors, Duration::ZERO)
+                .await
+                .expect("the session reads");
+            cursors.stdout = reply.stdout.next_cursor;
+            let ended = reply.stdout.at_end;
+            pages.push(reply.stdout);
+            if ended {
+                break;
+            }
+        }
+        assert_eq!(pages[0].text, "x\u{fffd}", "the invalid byte is replaced");
+        assert_eq!(pages[0].next_cursor, 2, "`y` stays for the next page");
+        assert!(
+            !pages[0].at_end,
+            "a page that stopped before the last byte is not the end"
+        );
+        assert_eq!(pages[1].text, "y");
+        assert_eq!(pages[1].next_cursor, 3);
+        assert!(
+            pages[1].at_end,
+            "the page that reaches the last byte is the end"
         );
     }
 
