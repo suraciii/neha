@@ -1,0 +1,48 @@
+# Approvals and Vault
+
+## Sub-features
+
+- `approval-cards`: Pausing a Run on a gated tool (`shell`, `write_file`, `run_skill_script`, MCP tool), deciding Allow / Always allow / Deny, and resuming.
+- `questions`: Pausing on a structured Question card and resolving via Answer (`--option` or text) or Skip.
+- `rules`: Managing Bot allow/ask Rules (`--tool`, prefixes, `--server`, `--skill`/`--script`) where equal-priority `Ask` beats `Allow`.
+- `vault-entries`: Creating, editing, replacing, removing, and granting Vault credentials (`secret`, `ssh`, `login`, `database`, `contact`, `custom`) without ever passing raw secrets on CLI flags.
+
+## How to get to it (user POV)
+
+- Pending Approval, Question, and Vault request cards appear inline in the waiting Chat/Thread and badge the roster row (`attention`).
+- Vault management lives in Settings -> **Vault** (`section: "vault"` in `ui/src/pages/vault/ui/VaultPage.tsx`).
+- CLI entry points:
+  - `neha approval list`, `neha approval show <id>`, `neha approval allow <id> [--always]`, `neha approval deny <id>`
+  - `neha question list [--chat <id> | --group <id>]`, `neha question answer <id> [--option N] [TEXT]`, `neha question skip <id>`
+  - `neha rule list [--bot <id>]`, `neha rule add ...`
+  - `neha vault list`, `neha vault requests`, `neha vault set <name> --label ... --hint ... [--secret-file KEY=PATH]`, `neha vault replace <id>`, `neha vault submit <request> [--grant-entry <id>]`, `neha vault decline <request>`
+
+## Driving it with control-neha
+
+```bash
+STATE=/tmp/neha-verify-state.json
+
+node .agents/skills/verify-neha/control-neha.mjs launch --state "$STATE" --with-mock-model
+node .agents/skills/verify-neha/control-neha.mjs setup-owner --state "$STATE"
+
+# Verify CLI help & secret-flag surface against the real compiled binary
+node .agents/skills/verify-neha/control-neha.mjs cli --state "$STATE" -- approval --help
+node .agents/skills/verify-neha/control-neha.mjs cli --state "$STATE" -- vault set --help
+node .agents/skills/verify-neha/control-neha.mjs cli --state "$STATE" -- rule add --help
+
+node .agents/skills/verify-neha/control-neha.mjs teardown --state "$STATE"
+```
+
+Pair live verification with the deterministic security suites:
+
+```bash
+cargo nextest run --locked --all-features -p neha-space bot::approval
+cargo nextest run --locked --all-features -p neha-mcp redact
+cargo nextest run --locked --all-features -p neha-app cli::tests::cli_exposes_no_raw_secret_value_flags
+```
+
+## Gotchas
+
+- `neha vault set`, `replace`, and `submit` intentionally refuse raw secret CLI arguments; pass single values through `NEHA_VAULT_VALUE` or structured fields through `--secret-file KEY=PATH` (outside the repo).
+- `neha approval`, `rule`, and `vault` commands talk to a Space through a saved CLI Session (`neha login`); unauthenticated invocations exit non-zero by design.
+- Approval ambiguity (shell metacharacters, `..`, whitespace paths) fails closed when any matching `Ask` rule exists.

@@ -31,6 +31,7 @@ Push every repeatable check as high up the deterministic pyramid as it will go (
 | Desktop preload bridge allowlist per page kind | `just desktop-check` (`apps/desktop/test/preload.test.js`) |
 | No new raw secret CLI flags; built-in tool naming and `NotUndoable` contract | `neha-app` `cli::tests`, `neha-loop` `tools`, `neha-space` `bot::approval` |
 | Core security, redaction, billing, path-fence, OIDC, and state-replay invariants | Workspace `proptest` suites (`just test`) |
+| Cluster lease/fencing/epoch/purge and Board claim-chain settlement invariants | Exhaustive BFS models (`crates/neha-space/src/formal_models.rs`, `just test`) |
 | Dependency licenses, advisories, and `unsafe_code = "forbid"` | `cargo deny check`, `cargo clippy -- -D warnings` |
 | Spec hygiene, links, domain terms, and anti-code-cache budgets | `just check-specs` (`scripts/check_specs.py --strict`) |
 
@@ -41,3 +42,4 @@ Push every repeatable check as high up the deterministic pyramid as it will go (
 - Keep custom `CARGO_TARGET_DIR` directories outside the repository when running parallel worktrees.
 - Before handing off code, run `just ci` and report its result.
 - Exercise changed behavior through the real entry point (for example `just smoke` for server/UI flows), and report failures, environment limits, and the scope of the evidence.
+- For live feature verification and feature-to-code entry points, use [verify-neha](.agents/skills/verify-neha/SKILL.md) and its [feature map](.agents/skills/verify-neha/features/README.md).

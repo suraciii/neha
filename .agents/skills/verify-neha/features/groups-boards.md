@@ -1,0 +1,45 @@
+# Groups and Boards
+
+## Sub-features
+
+- `groups-threads`: Creating a Group (`New` -> **New Group**), addressing Bots (`--bot` / `--all-bots`), and replying inside Threads (`--reply-to`).
+- `boards`: Creating a Board with claimant Bots and tag filters, attaching/detaching it on a Group, and browsing **Boards** / **All tasks**.
+- `task-lifecycle`: Creating or promoting a Group Thread root to a Task, updating tags/needs/assignee, canceling, and reopening.
+- `subagent-settlement`: Holding a claimed Task open until active Subagent children, human waits, and undelivered results settle through `SubagentDelivery` Runs.
+
+## How to get to it (user POV)
+
+- Roster navigation switches main views (`ShellView` in `ui/src/app/shell/Roster.tsx`): `chats`, `bots`, `plugins`, `boards`, `all-tasks`, `automations`.
+- Group rows open the Group conversation; Thread roots promote to Tasks shown on the Group's attached Board (`ui/src/pages/boards/ui/BoardsPage.tsx`).
+- CLI entry points:
+  - `neha chat send --group <id> [--bot <name> | --all-bots] [--reply-to <msg>] "<text>"`
+  - `neha board create <name> [--bot <name>] [--tag <tag>]`, `neha board list`, `neha board attach <group> <board>`, `neha board detach <group>`
+  - `neha task create --group <id> "<text>" [--bot <name>] [--tag <tag>] [--needs <task>]`, `neha task promote <message>`, `neha task list [--group <id> | --board <id>]`, `neha task cancel <id>`, `neha task reopen <id>`
+
+## Driving it with control-neha
+
+```bash
+STATE=/tmp/neha-verify-state.json
+
+node .agents/skills/verify-neha/control-neha.mjs launch --state "$STATE" --with-mock-model
+node .agents/skills/verify-neha/control-neha.mjs setup-owner --state "$STATE"
+
+# Verify Board and Task CLI surfaces against the real binary
+node .agents/skills/verify-neha/control-neha.mjs cli --state "$STATE" -- board --help
+node .agents/skills/verify-neha/control-neha.mjs cli --state "$STATE" -- task --help
+
+node .agents/skills/verify-neha/control-neha.mjs teardown --state "$STATE"
+```
+
+Pair live verification with the exhaustive Board claim-chain BFS checker and UI task integration suite:
+
+```bash
+cargo test --locked --all-features -p neha-space --lib formal_models::board_claim_chain_settlement_exhaustive_bfs
+pnpm --dir ui exec vitest run src/app/App.tasks.test.tsx src/app/App.groups.test.tsx
+```
+
+## Gotchas
+
+- `board` is Tier 4 in `crates/neha-space/src/lib.rs`: only Tier 5 (`commands`, `dispatch`, `server`, `space`) may import it (enforced by `just check-arch`).
+- A `Blocked` Task never jumps directly to `Completed`; `continuation::steps` emits `Step::Claim` before `Step::Settle { state: Completed }`.
+- Stopping or failing a binding Run outranks pending human waits and cascades cancellation to all active Subagent children in the claim chain.
