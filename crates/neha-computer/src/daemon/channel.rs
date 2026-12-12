@@ -648,6 +648,12 @@ pub(super) async fn serve_channel(
                             }
                             Ok(HostFrame::Cancel { id }) => {
                                 cancels.cancel(id);
+                                // A start is not an action the serial worker
+                                // runs: its own task can commit and answer in
+                                // the poll that first sees the tracker. The
+                                // manager takes the Cancel at once, so the
+                                // start's commit and its answer both refuse.
+                                process_manager.cancel_request(id);
                             }
                             Ok(HostFrame::QueryPermissions) if worker => {
                                 if let Err(error) = observe(DeviceFrame::Permissions {

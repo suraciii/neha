@@ -51,8 +51,10 @@ pub use process_sessions::{
     Chunk as ProcessChunk, Cursors as ProcessCursors, MAX_INPUT_BYTES as MAX_PROCESS_INPUT_BYTES,
     MAX_READ_BYTES as MAX_PROCESS_READ_BYTES, MAX_SESSIONS_PER_BOT, MAX_WAIT as MAX_PROCESS_WAIT,
     Owner as ProcessOwner, ProcessCall, ProcessInfo, ProcessListReply, ProcessManager,
-    ProcessReply, SessionEnded, StartRequest as ProcessStartRequest,
+    ProcessReply, SessionEnded, StartRequest as ProcessStartRequest, StartTicket,
 };
+#[cfg(test)]
+pub(crate) use process_sessions::{wait_for_exit, wait_for_pid};
 pub use read_isolation::{ReadIsolation, machine_home, protected_paths, toolchain_read_roots};
 
 #[cfg(windows)]

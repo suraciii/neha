@@ -7,7 +7,9 @@
 //! and stops with the channel.
 //!
 //! A cancelled start must not leave a session nobody can name: the manager
-//! kills the session it just made when its start future is dropped.
+//! kills the session it just made when its start future is dropped, and the
+//! reader reserves each start where it receives the frame, so a `StopRun` or
+//! a `Cancel` it serves next finds the start in the registry.
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
@@ -18,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::local::{
-    ProcessCursors, ProcessManager, ProcessOwner, ProcessStartRequest, ReadIsolation,
+    ProcessCursors, ProcessManager, ProcessOwner, ProcessStartRequest, ReadIsolation, StartTicket,
 };
 use crate::resident::{Runtimes, bot_runtime};
 use crate::{ActionStatus, DeviceFrame, HostFrame, ToolOutput};
@@ -121,13 +123,25 @@ impl ProcessContext {
     }
 }
 
-/// One served process frame: its answer and the session a start created.
+/// One served process frame: its answer and, for a start that committed, the
+/// ticket that owes that answer.
 struct Served {
     /// The frame that answers the Space.
     answer: DeviceFrame,
-    /// The session a successful start created, which must be rolled back when
-    /// its answer never reaches the Space.
-    started: Option<String>,
+    /// The committed start this answer names. Its answer is queued through
+    /// the ticket, which rolls the session back when the answer is refused or
+    /// cannot be queued.
+    start: Option<StartTicket>,
+}
+
+impl Served {
+    /// An answer that names no session.
+    fn answered(answer: DeviceFrame) -> Self {
+        Self {
+            answer,
+            start: None,
+        }
+    }
 }
 
 /// Serves one process frame on its own task.
@@ -139,9 +153,15 @@ pub(super) fn spawn(context: ProcessContext, frame: HostFrame) {
         return;
     }
     let request_id = frame.request_id();
-    let (bot, run) = match &frame {
-        HostFrame::ProcessStart { bot, run, .. } => (bot.clone(), run.clone()),
-        _ => (String::new(), String::new()),
+    // Reserve the slot here, where the reader holds the frame, and not in
+    // the task: a StopRun or a Cancel the reader serves next finds this
+    // start in the registry instead of nothing. A task that never runs drops
+    // its ticket, and with it the record.
+    let reserved = match &frame {
+        HostFrame::ProcessStart { id, bot, run, .. } => {
+            Some(context.processes.reserve_start(bot, run, Some(*id)))
+        }
+        _ => None,
     };
     let tasks = Arc::clone(&context.tasks);
     let task = tokio::spawn(async move {
@@ -153,45 +173,43 @@ pub(super) fn spawn(context: ProcessContext, frame: HostFrame) {
         if *stopped.borrow() || cancels.is_cancelled(request_id) || context.processes.is_closed() {
             return;
         }
-        let running = serve(&context, frame);
+        let running = serve(&context, frame, reserved);
         tokio::pin!(running);
         // A stop or a cancellation already arrived outranks a start that is
-        // finishing: those branches are polled first, and the manager's
-        // commit and answer checks are the last word either way.
+        // finishing: those branches are polled first. They only end a waiting
+        // start sooner; the manager's own commit and answer checks are what
+        // refuse a start that was cancelled in the very poll it finished in.
         let answer = tokio::select! {
             biased;
             _ = stopped.changed() => None,
             _ = cancels.wait_for(request_id) => None,
             answer = &mut running => Some(answer),
         };
-        let Some(served) = answer else {
+        let Some(mut served) = answer else {
             return;
         };
-        let owner = ProcessOwner {
-            bot: &bot,
-            run: &run,
-        };
-        if let Some(session) = &served.started
-            && !context.processes.may_answer(owner, session)
-        {
-            // The Run ended or the channel closed after the start committed:
-            // the answer must not name a session nobody can reach.
-            context.processes.discard(owner, session);
+        let Some(start) = served.start.as_mut() else {
+            // No session depends on this answer: one that cannot enter the
+            // queue is simply not answered.
+            let _ = context.answer(served.answer);
             return;
-        }
-        if !context.answer(served.answer)
-            && let Some(session) = served.started
-        {
-            // The Space never learned this session's id, so nothing else could
-            // ever stop it.
-            context.processes.discard(owner, &session);
-        }
+        };
+        // The last word on a start. The ticket checks the Run, the Cancel, and
+        // the channel, and queues the answer, all in one step against the
+        // registry: a Cancel the reader served cannot be overtaken by the
+        // answer of the start it cancelled. A refused or lost answer rolls
+        // the session back, because the Space never learned its id.
+        let _ = start.answer(|| context.answer(served.answer));
     });
     tasks.track(task);
 }
 
 /// Serves one process frame and builds its answer.
-async fn serve(context: &ProcessContext, frame: HostFrame) -> Served {
+async fn serve(
+    context: &ProcessContext,
+    frame: HostFrame,
+    reserved: Option<Result<StartTicket, String>>,
+) -> Served {
     let answer = match frame {
         HostFrame::ProcessStart {
             id,
@@ -205,17 +223,18 @@ async fn serve(context: &ProcessContext, frame: HostFrame) -> Served {
             secret_files,
             wait_ms,
         } => {
-            // Reserve the slot before any work, so a Run's end, a Cancel,
-            // or a channel stop that lands while the runtime is built sees
+            // The reader reserved the slot before this task existed, so a
+            // Run's end, a Cancel, or a channel stop that landed since sees
             // this start and can refuse it. The ticket kills whatever the
-            // start made if this task ends without committing.
-            let ticket = match context.processes.reserve_start(&bot, &run) {
-                Ok(ticket) => ticket,
-                Err(message) => {
-                    return Served {
-                        answer: DeviceFrame::Failed { id, message },
-                        started: None,
-                    };
+            // start made if this task ends without answering.
+            let mut ticket = match reserved {
+                Some(Ok(ticket)) => ticket,
+                Some(Err(message)) => return Served::answered(DeviceFrame::Failed { id, message }),
+                None => {
+                    return Served::answered(DeviceFrame::Failed {
+                        id,
+                        message: "the start reached its task without a reserved slot".to_owned(),
+                    });
                 }
             };
             if *context.stop.borrow()
@@ -223,13 +242,10 @@ async fn serve(context: &ProcessContext, frame: HostFrame) -> Served {
                 || context.processes.is_closed()
                 || ticket.is_cancelled()
             {
-                return Served {
-                    answer: DeviceFrame::Failed {
-                        id,
-                        message: "the channel stopped before the session started".to_owned(),
-                    },
-                    started: None,
-                };
+                return Served::answered(DeviceFrame::Failed {
+                    id,
+                    message: "the channel stopped before the session started".to_owned(),
+                });
             }
             // A start opens the same fence an action does, so a Local Windows
             // Computer reconciles the same access-control entries before its
@@ -240,10 +256,7 @@ async fn serve(context: &ProcessContext, frame: HostFrame) -> Served {
                 &access,
                 context.worker,
             ) {
-                return Served {
-                    answer: DeviceFrame::Failed { id, message },
-                    started: None,
-                };
+                return Served::answered(DeviceFrame::Failed { id, message });
             }
             let runtime = match bot_runtime(
                 &context.config.workspace,
@@ -257,17 +270,12 @@ async fn serve(context: &ProcessContext, frame: HostFrame) -> Served {
                 context.worker,
             ) {
                 Ok(runtime) => runtime,
-                Err(message) => {
-                    return Served {
-                        answer: DeviceFrame::Failed { id, message },
-                        started: None,
-                    };
-                }
+                Err(message) => return Served::answered(DeviceFrame::Failed { id, message }),
             };
             let started = context
                 .processes
                 .start(
-                    ticket,
+                    &mut ticket,
                     &runtime,
                     ProcessStartRequest {
                         bot: &bot,
@@ -280,10 +288,14 @@ async fn serve(context: &ProcessContext, frame: HostFrame) -> Served {
                     },
                 )
                 .await;
-            let session = started.as_ref().ok().map(|reply| reply.session.clone());
-            return Served {
-                answer: session_answer(id, started),
-                started: session,
+            return match started {
+                // The start committed and owes this answer. The ticket leaves
+                // with it; dropping it unanswered rolls the session back.
+                Ok(reply) => Served {
+                    answer: session_answer(id, Ok(reply)),
+                    start: Some(ticket),
+                },
+                Err(message) => Served::answered(DeviceFrame::Failed { id, message }),
             };
         }
         HostFrame::ProcessRead {
@@ -383,10 +395,7 @@ async fn serve(context: &ProcessContext, frame: HostFrame) -> Served {
             message: "a non-process frame reached the process task".to_owned(),
         },
     };
-    Served {
-        answer,
-        started: None,
-    }
+    Served::answered(answer)
 }
 
 /// Turns one session answer into the result frame the Space reads.
@@ -422,6 +431,7 @@ mod tests {
 
     use super::{ProcessContext, ProcessTasks, spawn};
     use crate::daemon::test_support::config;
+    use crate::local::{wait_for_exit, wait_for_pid};
 
     /// Builds one channel's process context over an empty workspace.
     fn context(
@@ -468,29 +478,10 @@ mod tests {
         }
     }
 
-    async fn wait_for_file(path: &Path) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while !path.exists() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the session started before its answer was awaited"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
-    fn pid_of(path: &Path) -> u32 {
-        std::fs::read_to_string(path)
-            .expect("the session named its pid")
-            .trim()
-            .parse()
-            .expect("a process id")
-    }
-
-    /// The start's process and its record must be gone once the frame task
-    /// ends; the test waits for that task instead of shutting the manager down
-    /// over a leaked session.
-    async fn assert_rolled_back(processes: &ProcessManager, owner: ProcessOwner<'_>, pid: u32) {
+    /// The start's records must be gone once the frame task ends; the test
+    /// waits for that task instead of shutting the manager down over a leaked
+    /// session.
+    async fn assert_no_records(processes: &ProcessManager, owner: ProcessOwner<'_>) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while !processes.list(owner).await.sessions.is_empty() {
             assert!(
@@ -499,14 +490,66 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while std::path::Path::new(&format!("/proc/{pid}")).exists() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the cancelled start kept its process tree"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        assert_eq!(
+            processes.starts_in_flight(),
+            0,
+            "the cancelled start kept its reserved record"
+        );
+    }
+
+    /// The start's process and its records must be gone once the frame task
+    /// ends. Liveness is the platform's own answer: a filesystem such as
+    /// `/proc` is missing on some platforms, where waiting for it to lose the
+    /// process would return at once and prove nothing.
+    async fn assert_rolled_back(processes: &ProcessManager, owner: ProcessOwner<'_>, pid: u32) {
+        assert_no_records(processes, owner).await;
+        wait_for_exit(pid).await;
+    }
+
+    /// A Run's end that the reader serves right after the start frame, before
+    /// the start's task has run at all, finds the start already reserved:
+    /// nothing is started and no record stays.
+    #[tokio::test]
+    async fn a_stop_run_before_the_start_task_runs_leaves_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let bot = neha::id::Id::new().to_string();
+        let pid_file = workspace.join("pid");
+        let processes = Arc::new(ProcessManager::new());
+        let (answers, _outgoing) = mpsc::channel(16);
+        let (stop, _stop_receiver) = watch::channel(false);
+        let tasks = Arc::new(ProcessTasks::default());
+        // Both frames are handed over before this thread yields, so on the
+        // single-threaded runtime the start's task has not been polled once
+        // when the reader serves the Run's end.
+        spawn(
+            context(
+                &workspace,
+                &bot,
+                &processes,
+                answers.clone(),
+                stop.clone(),
+                &tasks,
+            ),
+            waiting_start(&bot, "run-1", &pid_file, 2_000),
+        );
+        spawn(
+            context(&workspace, &bot, &processes, answers, stop, &tasks),
+            HostFrame::ProcessStopRun {
+                bot: bot.clone(),
+                run: "run-1".to_owned(),
+            },
+        );
+        tasks.join_all().await;
+        let owner = ProcessOwner {
+            bot: &bot,
+            run: "run-1",
+        };
+        assert_no_records(&processes, owner).await;
+        assert!(
+            !pid_file.exists(),
+            "the refused start ran no command: {pid_file:?}"
+        );
     }
 
     /// A Run that ends while its start waits for the first output cancels the
@@ -532,8 +575,7 @@ mod tests {
             ),
             waiting_start(&bot, "run-1", &pid_file, 2_000),
         );
-        wait_for_file(&pid_file).await;
-        let pid = pid_of(&pid_file);
+        let pid = wait_for_pid(&pid_file).await;
         // The Run ends while the start still awaits its first output.
         spawn(
             context(&workspace, &bot, &processes, answers, stop, &tasks),
@@ -576,8 +618,7 @@ mod tests {
             start_context,
             waiting_start(&bot, "run-1", &pid_file, 2_000),
         );
-        wait_for_file(&pid_file).await;
-        let pid = pid_of(&pid_file);
+        let pid = wait_for_pid(&pid_file).await;
         cancels.cancel(1);
         tasks.join_all().await;
         let owner = ProcessOwner {
@@ -603,8 +644,7 @@ mod tests {
             context(&workspace, &bot, &processes, answers, stop.clone(), &tasks),
             waiting_start(&bot, "run-1", &pid_file, 2_000),
         );
-        wait_for_file(&pid_file).await;
-        let pid = pid_of(&pid_file);
+        let pid = wait_for_pid(&pid_file).await;
         let _ = stop.send(true);
         tasks.join_all().await;
         let owner = ProcessOwner {
@@ -650,8 +690,7 @@ mod tests {
                 wait_ms: 200,
             },
         );
-        wait_for_file(&pid_file).await;
-        let pid = pid_of(&pid_file);
+        let pid = wait_for_pid(&pid_file).await;
         // Wait for the frame task itself: the rollback happens before it ends,
         // so no trailing shutdown can hide a leaked session.
         tasks.join_all().await;

@@ -774,18 +774,25 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
     }
 }
 
-/// One start that has not become a running session yet.
+/// One start that has not been answered yet.
 ///
 /// The record exists before the command is spawned, so the Run's end, a
 /// cancellation, or the channel's end can stop a start that is still waiting
-/// for its first output. `cancelled` is the start task's flag; `session` is the
-/// process once it exists, so a cancellation that lands after the spawn can
-/// still kill the tree the Space has no id for.
+/// for its first output. It stays until the start's answer is queued, so a
+/// Cancel still reaches a start that has already committed. `cancelled` is the
+/// start task's flag; `session` is the process once it exists, so a
+/// cancellation that lands after the spawn can still kill the tree the Space
+/// has no id for.
 struct Starting {
     bot: String,
     run: String,
+    /// The request that asked for this start, so its Cancel reaches it.
+    request: Option<u64>,
     cancelled: Arc<AtomicBool>,
     session: Arc<Mutex<Option<Arc<Session>>>>,
+    /// Set by the commit: the session is registered and only its answer is
+    /// still owed.
+    committed: bool,
 }
 
 impl Starting {
@@ -798,7 +805,7 @@ impl Starting {
 #[derive(Default)]
 struct Registry {
     sessions: HashMap<String, Arc<Session>>,
-    /// Starts that have not inserted their session yet, by session id.
+    /// Starts that have not answered yet, by session id.
     starting: HashMap<String, Starting>,
 }
 
@@ -811,14 +818,16 @@ impl Registry {
             + self
                 .starting
                 .values()
-                .filter(|starting| starting.bot == bot)
+                .filter(|starting| starting.bot == bot && !starting.committed)
                 .count()
     }
 }
 
 /// The sessions one Computer channel started.
 pub struct ProcessManager {
-    registry: Mutex<Registry>,
+    /// The registry is shared with the tickets, so a ticket can be moved into
+    /// the task that serves its start and still roll it back when dropped.
+    registry: Arc<Mutex<Registry>>,
     ids: AtomicU64,
     /// What every session id this manager makes starts with.
     ///
@@ -833,7 +842,7 @@ pub struct ProcessManager {
     ended: Option<tokio::sync::mpsc::UnboundedSender<SessionEnded>>,
     /// Set by [`shutdown`](Self::shutdown): no start may commit after the
     /// channel that would answer for it has ended.
-    closed: AtomicBool,
+    closed: Arc<AtomicBool>,
 }
 
 impl Default for ProcessManager {
@@ -857,11 +866,11 @@ impl ProcessManager {
     #[must_use]
     pub fn with_scope(scope: impl Into<String>) -> Self {
         Self {
-            registry: Mutex::new(Registry::default()),
+            registry: Arc::new(Mutex::new(Registry::default())),
             ids: AtomicU64::new(0),
             scope: scope.into(),
             ended: None,
-            closed: AtomicBool::new(false),
+            closed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -878,13 +887,23 @@ impl ProcessManager {
         self
     }
 
-    /// Reserves a start slot before the command exists.
+    /// Reserves a start slot before any task serves the start.
     ///
     /// The record is in the same registry as the running sessions, so the
-    /// concurrent bound counts it and every cancellation path can see it. The
-    /// ticket removes the record and kills any process the start already made
-    /// when it is dropped without being committed.
-    pub fn reserve_start(&self, bot: &str, run: &str) -> Result<StartTicket<'_>, String> {
+    /// concurrent bound counts it and every cancellation path can see it. A
+    /// channel's reader calls this where it receives the frame, so a
+    /// `StopRun` or a `Cancel` it serves next finds the start instead of
+    /// nothing. `request` is the id of the frame that asked, when a channel
+    /// did, so [`cancel_request`](Self::cancel_request) reaches this start.
+    ///
+    /// The ticket removes the record and kills any process the start already
+    /// made when it is dropped without having answered.
+    pub fn reserve_start(
+        &self,
+        bot: &str,
+        run: &str,
+        request: Option<u64>,
+    ) -> Result<StartTicket, String> {
         let mut registry = self
             .registry
             .lock()
@@ -894,10 +913,18 @@ impl ProcessManager {
         }
         // Reclaim first: a session whose process ended and whose output the
         // caller has already read in full must not hold a slot against the
-        // next start.
-        registry
-            .sessions
-            .retain(|_, session| !(session.bot == bot && session.exited() && session.fully_read()));
+        // next start. A committed start still owes its answer, so its record
+        // stays until then.
+        let unanswered: Vec<String> = registry
+            .starting
+            .iter()
+            .filter(|(_, starting)| starting.committed)
+            .map(|(id, _)| id.clone())
+            .collect();
+        registry.sessions.retain(|id, session| {
+            !unanswered.contains(id)
+                && !(session.bot == bot && session.exited() && session.fully_read())
+        });
         if registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT {
             return Err(format!(
                 "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
@@ -915,18 +942,22 @@ impl ProcessManager {
             Starting {
                 bot: bot.to_owned(),
                 run: run.to_owned(),
+                request,
                 cancelled: Arc::clone(&cancelled),
                 session: Arc::clone(&session),
+                committed: false,
             },
         );
         Ok(StartTicket {
-            manager: self,
+            registry: Arc::clone(&self.registry),
+            closed: Arc::clone(&self.closed),
             id,
             bot: bot.to_owned(),
             run: run.to_owned(),
             cancelled,
             session,
             committed: false,
+            answered: false,
         })
     }
 
@@ -935,14 +966,20 @@ impl ProcessManager {
     /// The answer waits at most `request.wait` (capped at [`MAX_WAIT`]) for
     /// output or the command's exit. The start's record is registered before
     /// the command exists, so a cancellation that lands while it waits kills
-    /// the tree and the start never commits.
+    /// the tree and the start never commits. A successful return is a
+    /// committed start that still owes its answer: the caller queues that
+    /// answer through [`StartTicket::answer`], or drops the ticket to roll
+    /// the session back.
     pub async fn start(
         &self,
-        mut ticket: StartTicket<'_>,
+        ticket: &mut StartTicket,
         runtime: &LocalRuntime,
         request: StartRequest<'_>,
     ) -> Result<ProcessReply, String> {
-        debug_assert!(std::ptr::eq(ticket.manager, self));
+        debug_assert!(
+            Arc::ptr_eq(&ticket.registry, &self.registry),
+            "a ticket belongs to the manager that reserved it"
+        );
         if request.command.trim().is_empty() {
             return Err("the command is empty".to_owned());
         }
@@ -1001,6 +1038,13 @@ impl ProcessManager {
             .session
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(Arc::clone(&session));
+        if ticket.is_cancelled() {
+            // A Cancel, a Run's end, or a channel stop that landed since the
+            // spawn found nothing to take. The flag still says so: the tree
+            // ends here, not when the first-output wait runs out.
+            session.kill();
+            return Err("the start was cancelled as its process appeared".to_owned());
+        }
         let mut pumps = Vec::new();
         let mut expected = 0usize;
         #[cfg(unix)]
@@ -1059,7 +1103,8 @@ impl ProcessManager {
         // The last word on the transaction: under the registry lock, the
         // start must still be reserved, uncancelled, and on a live channel.
         // A Run that ended while the first output was awaited wins here.
-        if !self.commit_start(&mut ticket, Arc::clone(&session)) {
+        if !self.commit_start(ticket, Arc::clone(&session)) {
+            session.kill();
             return Err("the start was cancelled while it waited for output".to_owned());
         }
         let mut reply = reply;
@@ -1077,17 +1122,20 @@ impl ProcessManager {
         runtime: &LocalRuntime,
         request: StartRequest<'_>,
     ) -> Result<ProcessReply, String> {
-        let ticket = self.reserve_start(request.bot, request.run)?;
-        self.start(ticket, runtime, request).await
+        let mut ticket = self.reserve_start(request.bot, request.run, None)?;
+        let reply = self.start(&mut ticket, runtime, request).await?;
+        // No channel queues this answer: the caller reads it at once.
+        ticket.answer(|| true);
+        Ok(reply)
     }
 
     /// Commits one reserved start as a running session, or refuses.
-    fn commit_start(&self, ticket: &mut StartTicket<'_>, session: Arc<Session>) -> bool {
+    fn commit_start(&self, ticket: &mut StartTicket, session: Arc<Session>) -> bool {
         let mut registry = self
             .registry
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let Some(entry) = registry.starting.get(&ticket.id) else {
+        let Some(entry) = registry.starting.get_mut(&ticket.id) else {
             return false;
         };
         debug_assert!(Arc::ptr_eq(&entry.cancelled, &ticket.cancelled));
@@ -1101,28 +1149,59 @@ impl ProcessManager {
             registry.starting.remove(&ticket.id);
             return false;
         }
-        registry.starting.remove(&ticket.id);
+        // The record stays until the answer is queued, so a Cancel can still
+        // refuse it.
+        entry.committed = true;
         registry.sessions.insert(ticket.id.clone(), session);
         ticket.committed = true;
         true
     }
 
-    /// Whether one committed session is still the registered one for its Run.
+    /// Cancels the start one request asked for.
     ///
-    /// The answer may only name a session the manager still holds: a Run's end
-    /// that landed while the start was finishing removed it.
-    pub fn may_answer(&self, owner: Owner<'_>, session: &str) -> bool {
-        if self.closed.load(Ordering::SeqCst) {
-            return false;
+    /// A Cancel has nothing to answer, so a channel's reader serves it where
+    /// it receives it, as it serves a Run's end. The flag refuses the start's
+    /// commit and its answer; the reader's own cancellation branch is then
+    /// only what makes a waiting start return sooner, not what keeps a
+    /// cancelled start from being committed and answered in the same poll.
+    /// A process the start already made is killed at once.
+    pub fn cancel_request(&self, request: u64) {
+        let started = {
+            let mut registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut started = Vec::new();
+            for starting in registry
+                .starting
+                .values_mut()
+                .filter(|starting| starting.request == Some(request))
+            {
+                starting.cancelled.store(true, Ordering::SeqCst);
+                if let Some(session) = starting
+                    .session
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take()
+                {
+                    started.push(session);
+                }
+            }
+            started
+        };
+        for session in started {
+            session.kill();
         }
+    }
+
+    /// How many starts still owe their answer, for the tests.
+    #[cfg(test)]
+    pub(crate) fn starts_in_flight(&self) -> usize {
         let registry = self
             .registry
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        registry
-            .sessions
-            .get(session)
-            .is_some_and(|session| session.owns(owner))
+        registry.starting.len()
     }
 
     /// Whether this manager's channel has ended.
@@ -1255,25 +1334,6 @@ impl ProcessManager {
             .collect();
         sessions.sort_by(|left, right| left.session.cmp(&right.session));
         ProcessListReply { sessions }
-    }
-
-    /// Ends one session whose start answer never reached the Space.
-    ///
-    /// The Space has no id for such a session, so no later request could name
-    /// it. The record is removed and its tree killed here, before the caller
-    /// returns to serve more frames.
-    pub fn discard(&self, owner: Owner<'_>, session: &str) {
-        let removed = self
-            .registry
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .sessions
-            .remove(session);
-        if let Some(removed) = removed
-            && removed.owns(owner)
-        {
-            removed.kill();
-        }
     }
 
     /// Ends every session one Run owns, and forgets its records.
@@ -1416,25 +1476,32 @@ impl Drop for ProcessManager {
     }
 }
 
-/// One reserved start, removed however the start ends.
+/// One reserved start, from its reservation to its answer.
 ///
-/// A ticket that is dropped before [`ProcessManager::commit_start`] removes
-/// its record and kills the process it may already have made. That covers a
-/// start future the daemon drops on a stop or cancellation as well as one that
-/// fails after spawning.
-pub struct StartTicket<'a> {
-    manager: &'a ProcessManager,
+/// A ticket that is dropped before its answer is queued rolls the start back:
+/// it removes the record and kills the process the start may already have
+/// made. That covers a start future the daemon drops on a stop or a
+/// cancellation, one that fails after spawning, and a committed start whose
+/// answer was never queued.
+pub struct StartTicket {
+    /// The manager's registry and its closed flag: the ticket owns them so it
+    /// can move into the task that serves the start.
+    registry: Arc<Mutex<Registry>>,
+    closed: Arc<AtomicBool>,
     id: String,
     bot: String,
     run: String,
     cancelled: Arc<AtomicBool>,
     /// The process this start made, once it exists.
     session: Arc<Mutex<Option<Arc<Session>>>>,
-    /// Set by a successful commit: the start now owns a registered session.
+    /// Set by a successful commit: the manager holds the session.
     committed: bool,
+    /// Set once the answer was queued: the start is no longer this ticket's
+    /// to roll back.
+    answered: bool,
 }
 
-impl StartTicket<'_> {
+impl StartTicket {
     /// The session id this start reserved.
     #[must_use]
     pub fn id(&self) -> &str {
@@ -1446,35 +1513,91 @@ impl StartTicket<'_> {
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
-}
 
-impl Drop for StartTicket<'_> {
-    fn drop(&mut self) {
-        if self.committed {
-            return;
-        }
-        self.cancelled.store(true, Ordering::SeqCst);
-        let (removed, started) = {
+    /// Queues the committed start's answer through `enqueue`, or rolls the
+    /// start back and answers `false`.
+    ///
+    /// The decision and the enqueue are one step against the registry. A
+    /// Cancel the reader served before it refuses the answer here; one served
+    /// after it is too late for a Space that already dropped its request. A
+    /// queue that cannot take the answer rolls the start back too: the Space
+    /// would never learn the session's id, so nothing else could stop it.
+    pub fn answer(&mut self, enqueue: impl FnOnce() -> bool) -> bool {
+        debug_assert!(
+            self.committed && !self.answered,
+            "only a committed start answers"
+        );
+        let sent = {
             let mut registry = self
-                .manager
                 .registry
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let removed = registry.starting.remove(&self.id).is_some();
-            let started = self
-                .session
+            // A Run's end or a channel's stop removes the record; a Cancel
+            // turns the flag; the manager's close refuses every answer. The
+            // queue is asked under the same lock, so no Cancel lands between
+            // the check and the answer.
+            let committed = registry
+                .starting
+                .get(&self.id)
+                .is_some_and(|starting| starting.committed)
+                && registry.sessions.contains_key(&self.id);
+            let allowed = committed
+                && !self.closed.load(Ordering::SeqCst)
+                && !self.cancelled.load(Ordering::SeqCst);
+            let sent = allowed && enqueue();
+            registry.starting.remove(&self.id);
+            sent
+        };
+        if !sent {
+            self.rollback();
+        }
+        self.answered = sent;
+        sent
+    }
+
+    /// Ends the session a start that will not be answered made.
+    ///
+    /// A cancellation may have removed the record and killed the process
+    /// already; killing again through a spent session is harmless, and the
+    /// tree kill is idempotent.
+    fn rollback(&mut self) {
+        let registered = self
+            .committed
+            .then(|| {
+                self.registry
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .sessions
+                    .remove(&self.id)
+            })
+            .flatten();
+        self.committed = false;
+        let started = registered.or_else(|| {
+            self.session
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .take();
-            (removed, started)
-        };
-        // A cancellation may have removed the record and killed the process
-        // already; killing again through a spent session is harmless and the
-        // tree is idempotent.
-        let _ = removed;
+                .take()
+        });
         if let Some(session) = started {
             session.kill();
         }
+    }
+}
+
+impl Drop for StartTicket {
+    fn drop(&mut self) {
+        if self.answered {
+            return;
+        }
+        self.cancelled.store(true, Ordering::SeqCst);
+        {
+            let mut registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            registry.starting.remove(&self.id);
+        }
+        self.rollback();
     }
 }
 
@@ -1566,10 +1689,89 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+/// Whether a process with this id still exists, by the platform's own account.
+///
+/// Only the tests use it, in place of a filesystem such as `/proc`: a
+/// platform without it would answer "gone" for every process, and a test
+/// that relies on the file would prove nothing there.
+#[cfg(test)]
+pub(crate) fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: signal zero checks that the process exists and changes
+        // nothing about it. A refusal other than "no such process" means the
+        // process is there and belongs to someone else.
+        let result = unsafe { libc::kill(pid as i32, 0) };
+        result == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::STILL_ACTIVE;
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: the call takes a process id and flags only, and answers an
+        // owned handle or null.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return false;
+        }
+        let mut code = 0;
+        // SAFETY: `process` is the live handle this function just opened and
+        // `code` is a valid `u32` for the API to fill.
+        let queried = unsafe { GetExitCodeProcess(process, &mut code) };
+        // SAFETY: the handle is owned here and is not used after this call.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(process) };
+        queried != 0 && code == STILL_ACTIVE as u32
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Waits until a file names a process id, and returns it.
+///
+/// Only the tests use it. A command creates its pid file before it writes the
+/// id, so a test that only waits for the file to exist can read it empty.
+#[cfg(test)]
+pub(crate) async fn wait_for_pid(path: &std::path::Path) -> u32 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return pid;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the session's process names itself in {path:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Waits until no process has this id any more. Only the tests use it.
+#[cfg(test)]
+pub(crate) async fn wait_for_exit(pid: u32) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while process_alive(pid) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the process {pid} ends before the test's deadline"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::LocalRuntime;
-    use super::{Cursors, MAX_SESSIONS_PER_BOT, Owner, ProcessManager, StartRequest};
+    use super::{
+        Cursors, MAX_SESSIONS_PER_BOT, Owner, ProcessManager, StartRequest, wait_for_exit,
+        wait_for_pid,
+    };
     use crate::channel::ProcessSignal;
     use std::time::Duration;
 
@@ -1904,6 +2106,120 @@ mod tests {
             manager.session(owner, &started[0]).is_err(),
             "a removed session can no longer be named"
         );
+    }
+
+    /// A Cancel is part of the start's transaction, not only a branch its
+    /// task happens to poll first. Served while the start waits for its first
+    /// output, it reaches the start through the manager alone: the process is
+    /// killed, the commit refuses, and no record stays.
+    #[tokio::test]
+    async fn a_cancel_before_the_commit_rolls_the_start_back() {
+        let (directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let pid_file = directory.path().join("pid");
+        let mut ticket = manager
+            .reserve_start(owner.bot, owner.run, Some(9))
+            .expect("the slot is reserved");
+        let command = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+        let starting = manager.start(
+            &mut ticket,
+            &runtime,
+            StartRequest {
+                bot: owner.bot,
+                run: owner.run,
+                command: &command,
+                pty: false,
+                wait: Duration::from_secs(2),
+                env: &[],
+                secret_files: &[],
+            },
+        );
+        tokio::pin!(starting);
+        // The start runs until it waits for output; the reader serves the
+        // Cancel for its request then.
+        let cancel = async {
+            let pid = wait_for_pid(&pid_file).await;
+            manager.cancel_request(9);
+            pid
+        };
+        let (started, pid) = tokio::join!(starting, cancel);
+        let refused = started.expect_err("a cancelled start never commits");
+        assert!(refused.contains("cancelled"), "{refused}");
+        assert_eq!(
+            manager.starts_in_flight(),
+            0,
+            "the refused start leaves no reserved record"
+        );
+        assert!(
+            manager.list(owner).await.sessions.is_empty(),
+            "no session is registered"
+        );
+        wait_for_exit(pid).await;
+    }
+
+    /// A Cancel served after the commit and before the answer is queued
+    /// refuses that answer and rolls the committed session back. The Space
+    /// never hears the session's id, so nothing could have stopped it later.
+    #[tokio::test]
+    async fn a_cancel_after_the_commit_refuses_the_answer() {
+        let (directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let pid_file = directory.path().join("pid");
+        let mut ticket = manager
+            .reserve_start(owner.bot, owner.run, Some(9))
+            .expect("the slot is reserved");
+        let reply = manager
+            .start(
+                &mut ticket,
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: &format!(
+                        "echo $$ > '{}'; echo ready; exec sleep 30",
+                        pid_file.display()
+                    ),
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the start commits once its first output arrives");
+        assert!(!reply.exited, "the committed session is running");
+        let pid = wait_for_pid(&pid_file).await;
+        assert_eq!(
+            manager.list(owner).await.sessions.len(),
+            1,
+            "the committed session is registered"
+        );
+        // The reader serves the Cancel now: after the commit, before the
+        // answer is queued.
+        manager.cancel_request(9);
+        let mut queued = false;
+        assert!(
+            !ticket.answer(|| {
+                queued = true;
+                true
+            }),
+            "the answer of a cancelled start is refused"
+        );
+        assert!(!queued, "the Space never receives the session's id");
+        assert!(
+            manager.list(owner).await.sessions.is_empty(),
+            "the committed session is rolled back"
+        );
+        assert_eq!(manager.starts_in_flight(), 0);
+        wait_for_exit(pid).await;
     }
 
     /// Reclaiming a finished, fully read session happens before the concurrent
