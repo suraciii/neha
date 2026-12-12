@@ -1143,7 +1143,7 @@ fn runtime_at_version(
 async fn a_process_call_is_refused_by_a_version_thirteen_computer() {
     // An older Computer would drop the whole channel on a frame it does not
     // know, so nothing is sent and the refusal says what to do.
-    let (runtime, _link, mut outgoing) = runtime_at_version(neha_computer::PROCESS_VERSION - 1);
+    let (runtime, link, mut outgoing) = runtime_at_version(neha_computer::PROCESS_VERSION - 1);
     let refused = runtime
         .process(
             Id::new(),
@@ -1163,6 +1163,33 @@ async fn a_process_call_is_refused_by_a_version_thirteen_computer() {
         outgoing.try_recv().is_err(),
         "no process frame reaches a Computer that cannot answer it"
     );
+
+    // The same channel still serves an ordinary action: refusing the process
+    // frames must not have broken the link for everything else.
+    let answered = tokio::spawn(async move {
+        let frame = outgoing.recv().await.expect("the action frame");
+        let HostFrame::Action { id, .. } = frame else {
+            panic!("expected an action, got {frame:?}");
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("ok")),
+                picture: None,
+            },
+        );
+    });
+    let result = runtime
+        .execute(Action::Shell {
+            command: "pwd".to_owned(),
+        })
+        .await;
+    assert_eq!(
+        result.status,
+        ActionStatus::Succeeded,
+        "the old link keeps serving ordinary requests: {result:?}"
+    );
+    answered.await.unwrap();
 
     // A Computer that speaks the version receives the frame and answers it.
     let (runtime, link, mut outgoing) = runtime_at_version(neha_computer::PROCESS_VERSION);
