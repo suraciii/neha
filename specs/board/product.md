@@ -2,138 +2,114 @@
 
 ## Authority
 
-Owned by board. A Board depends on [Space](../space/product.md) for its Record, on [Bot](../bot/product.md) for the Bots that run Tasks, and on [Group](../messaging/group/product.md) for the Thread, Grant, and Canvas primitives it reuses.
+Owned by board. A Board depends on [Space](../space/product.md) for its Record, on [Bot](../bot/product.md) and [Subagents](../bot/subagent/product.md) for Task execution, on [Group](../messaging/group/product.md) for shared Thread, Grant, and Canvas primitives, and on [Library](../library/product.md#board-outputs) for Outputs.
 
 ## Laws
 
 1. A Board is a standalone solo or shared workboard with its own Grants, Canvas, Tasks, Outputs view, and archive state.
-2. A Board's Grants are its sole permission authority; a User sees only Boards they MAY read.
-3. A Task has one state at a time, and its Thread is its work log.
-4. A Task's `active_run` binds the one Run allowed to settle it.
-5. A Task MUST NOT settle to `completed` while any Subagent spawned by its `active_run` is still running or awaiting delivery.
+2. Board Grants are a Board's sole permission authority; a User sees only Boards they MAY read.
+3. A Task has one state at a time, and its Board Thread is its work log.
+4. A Task's `active_run` binds the sole Run allowed to settle it.
+5. A Task MUST NOT settle to `completed` while any Subagent spawned by its `active_run` is running or awaiting delivery.
 
 ## Boards
 
-A Space has any number of Boards. A User opens a Board directly, or asks a Bot with Space management to open one from a Chat or Group, without creating a Group first.
+A Space holds any number of standalone Boards, opened directly by a User or through a Bot with Space management without creating a Group first.
 
-A new Board starts solo with its creator as Board Owner and optional initial Bots. The Board Owner holds implicit `Manage` that no command can revoke, and only the Board Owner MAY delete the Board.
-
-The Board Owner and Users with `Manage` MAY share a Board with Space Users or `Everyone` using the `Read`, `Post`, and `Manage` roles from [Group](../messaging/group/product.md#creating-a-group). A Bot Grant is always `Post`, and a shared Board MUST NOT include a Bot using a Personal Model.
-
-A Board holds:
-
-| Part | What it holds |
+| Part | Holds |
 | --- | --- |
 | Grants | Who MAY read, post, or manage the Board, and which Bots participate |
-| Canvas | Shared Markdown document(s) for goals, specifications, checklists, and live notes |
-| Tasks | Cards with states, owners, optional assignees, tags, dependencies, and per-Task Threads |
-| Outputs | The Board's view of Pages authored and Files delivered inside the Board |
-| Claimants | Bots eligible to claim unassigned ready Tasks |
+| Canvas | Up to 16 named Markdown documents (starting with a default), each up to 64 KiB |
+| Tasks | Cards with state, owner, optional assignee, tags, dependencies, and per-Task Threads |
+| Outputs | Read-only view of Pages authored and Files delivered inside the Board ([Library](../library/product.md#board-outputs)) |
+| Claimants | Built-in Bots eligible to claim unassigned ready Tasks |
 | Lifecycle | `active` or `archived` |
 
-A Board's Canvas holds up to 16 named Markdown documents, starting with a default document, each at most 64 KiB. Every write names the document and its expected revision, so stale edits never overwrite newer text.
-
-Every Board reader reads the Canvas, and Bots and Users with `Post` or `Manage` edit it. A Subagent reads the Canvas and never edits it.
-
-A Board's Outputs view lists Pages and delivered Files produced in that Board's Tasks and Threads; [Library](../library/product.md#board-outputs) owns its rules.
-
-A Board Owner or a User with `Manage` MAY archive a Board and restore it later. Archiving stops active and blocked Task Runs and their Subagents, returns those Tasks to `ready`, and moves the Board out of the active roster.
-
-An archived Board is read-only for Messages, Canvas edits, and Task mutations, and schedules no ready Tasks. It stays readable and searchable, and keeps its Record intact.
-
-A Group stays without a Board by default. A User or Bot MAY open a new Board from a Group, or promote a Group Thread Root onto an active Board they can post to.
-
-The Board schedules only built-in Bots among its claimants. Claimants gain no authority beyond Board `Post` and what the Bot's owner and Computer grant.
+- **Ownership and sharing**: A Board starts solo with its creator as Board Owner (irrevocable implicit `Manage`, sole deleter) and optional initial Bots. Board Owner or `Manage` shares with Space Users or `Everyone` via `Read`, `Post`, and `Manage` ([Group](../messaging/group/product.md#creating-a-group)).
+- **Bot constraints**: Bot Grants are always `Post`, and a shared Board MUST NOT include a Bot using a Personal Model.
+- **Canvas editing**: Every write names the document and expected revision so stale edits never overwrite newer text. All readers read the Canvas, Bots and `Post` or `Manage` Users edit it, and Subagents read only.
+- **Archiving**: Board Owner or `Manage` MAY archive and restore a Board. Archiving stops active and blocked Task Runs and their Subagents, returns those Tasks to `ready`, and removes the Board from the active roster.
+- **Archived behavior**: An archived Board rejects Messages, Canvas edits, and Task mutations and schedules no ready Tasks. It stays readable and searchable with its Record intact.
+- **Groups and claimants**: Groups stay Board-free by default; Users or Bots MAY open a Board or promote a Group Thread Root onto an active Board. Claimants schedule built-in Bots only and gain no authority beyond Board `Post` and owner or Computer Grants.
 
 ## Tasks
 
-A Task is a Card on a Board Thread Root. Its Board Thread is the work log, and its state is a field the Board owns.
+A Task is a Card on a Board Thread Root whose Thread is its work log and whose state belongs to the Board.
 
-| Field | What it holds |
+| Field | Holds |
 | --- | --- |
-| State | One of the states below |
-| Owner | The User who owns the work |
-| Assignee | The Bot the work is assigned to, when there is one |
-| Tags | Optional labels for filtering and organization |
-| Needs | Other Tasks that MUST complete first |
-| Active run | The Run bound to the Task, when one exists |
+| State | `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`, or `canceled` |
+| Owner | User who owns the work |
+| Assignee | Optional Bot assigned to run the Task |
+| Tags | Optional labels for filtering |
+| Needs | Prerequisite Tasks that MUST complete first |
+| Active run | Run bound to the Task, if any |
 
-A User or a Bot creates a Task on an active Board, or promotes a Group Thread Root onto an active Board they can post to. Promoting creates a new Board Task and Board Thread seeded with the source Root's text and a read-only back-reference to the source Group Message.
-
-The promoted Task and all Replies in its work log live strictly under the Board's Grants. The source Group stays under its own Group Grants, and deleting the source Group leaves the Board Task intact with an unavailable back-reference.
-
-An assignee is optional. An assignee MUST be a Bot member of the Board with `Post` and available to the creator.
-
-Only the assignee can run an assigned Task; claimants never override that. Assigning a ready Task to a Bot posts a Message in the Task's Thread that addresses the Bot.
+- **Promotion from Group**: Promoting a Group Thread Root onto an active Board with `Post` access seeds a Board Task and Thread with the source text and a read-only back-reference.
+- **Promoted isolation**: The Task and Replies stay strictly under Board Grants while the source Group stays under Group Grants. Deleting the source Group leaves the Task intact with an unavailable back-reference.
+- **Assignment**: An optional assignee MUST be a Board Bot with `Post` available to the creator. Only the assignee runs an assigned Task (claimants never override), and assigning a ready Task posts an addressing Message in its Thread.
 
 ## States
 
-| State | Meaning |
-| --- | --- |
-| waiting | A need has not completed. |
-| ready | A Bot can be scheduled for the Task. |
-| claimed | A Run is bound to the Task. |
-| blocked | The Task waits for a User: a Question, an Approval, a Credential request, or a Control request. |
-| completed | The work is done. |
-| failed | The work ended in failure. |
-| canceled | No one will do the Task. |
+```mermaid
+stateDiagram-v2
+    [*] --> waiting: open needs
+    [*] --> ready: no open needs
+    waiting --> ready: all needs completed
+    ready --> claimed: scheduled (bind active_run)
+    claimed --> blocked: request Card posted
+    blocked --> claimed: resolved or Approval denied
+    claimed --> completed: Run finishes, 0 pending Subagents
+    claimed --> failed: Run fails
+    blocked --> failed: Run fails
+    claimed --> ready: stop, dead Run, or archive
+    blocked --> ready: stop, dead Run, or archive
+    failed --> ready: retry
+    completed --> ready: owner reopens
+    waiting --> canceled: cancel
+    ready --> canceled: cancel
+    claimed --> canceled: cancel
+    blocked --> canceled: cancel
+    failed --> canceled: cancel
+```
 
-A need that completes moves its dependents from waiting to ready in the same transaction. A need that fails or is canceled leaves its dependents waiting.
-
-Scheduling binds `active_run` and moves a ready Task to claimed in the same transaction. Normal completion moves it to completed once all Subagents spawned by `active_run` have finished and delivered, and failure moves it to failed.
-
-Stop or recovery of a dead Run clears `active_run`, stops active Subagents owned by that Run, and moves the Task back to ready. A claimed Task can become completed, failed, or blocked. A failed Task can become ready again.
-
-The Task owner or a User with Board `Manage` can cancel a Task. The Task owner can reopen a completed Task by moving it to ready. A canceled Task stays canceled.
+- **Dependencies**: Completing a need moves dependents from `waiting` to `ready` in the same transaction. A failed or canceled need leaves its dependents `waiting`.
+- **Scheduling and settlement**: Scheduling binds `active_run` and moves `ready` to `claimed` atomically, and completion waits until every Subagent spawned by `active_run` finishes and delivers. Stop or dead-Run recovery clears `active_run`, stops active Subagents, and returns the Task to `ready`.
+- **Cancel and reopen**: Task owner or Board `Manage` MAY cancel a Task; `canceled` is terminal. Task owner MAY reopen a `completed` Task to `ready`.
 
 ## Run binding
 
-A Task has at most one `active_run`. Only that Run can settle the Task, and its id is the ownership proof against stale writes.
+A Task holds at most one `active_run`, which proves ownership against stale writes and ends only when the Task settles or cancels. Writing a Message never claims a Task, and a Bot runs a Task only with Board `Post`.
 
-A Board Task Run MAY spawn [Subagents](../bot/product.md#subagents) to delegate isolated work in parallel. While any Subagent of `active_run` is running or awaiting delivery, the Task stays `claimed` and keeps its binding until the parent Run receives the results and finishes.
-
-The binding ends when the work ends or the Task is canceled. A blocked Task keeps its binding until an answer, denial, stop, cancellation, or recovery resolves it.
-
-A Bot runs a Task only when it has Board `Post`. Writing a Message is not claiming.
+A Board Task Run MAY spawn [Subagents](../bot/subagent/product.md) concurrently. While any child Subagent is running or awaiting delivery, the Task stays `claimed` until the parent receives results and finishes. A `blocked` Task keeps its binding until resolved, stopped, canceled, or recovered.
 
 ## Blocked work
 
-A Task becomes blocked when its `active_run` posts a Question, Approval (including Space management), Credential request, or Control request Card, or when a Subagent spawned by `active_run` posts an ordinary Approval Card. The same transaction moves claimed to blocked and keeps `active_run`; the Task holds no execution place and has no 30-minute unattended-request expiry.
+A Task moves `claimed` to `blocked` atomically when `active_run` posts a Question, Approval (including Space management), Credential, or Control request Card, or a Subagent posts an ordinary Approval Card. The Task keeps `active_run`, holds no execution place, and has no 30-minute unattended expiry.
 
-Proactively taking control of the Screen without a Control request Card pauses the `active_run` and MUST NOT move the Task to blocked; the Task stays claimed until control ends.
+Proactive Screen Take control without a Control request Card pauses `active_run` and MUST NOT move the Task to `blocked`; the Task stays `claimed` until control ends.
 
-Who MAY answer depends on the request Card:
+| Request Card | Authorized answerers and rules |
+| --- | --- |
+| Question or ordinary Approval | Any User with Board `Post` or `Manage`; Board Approvals offer Allow once and Deny only (lasting rules stay in Chat) |
+| Space management Approval | Acting User or Bot's owner only |
+| Credential request | Acting User (Task owner) only; Board roles grant no Vault authority |
+| Control request | Offered only when Acting User owns Bot's Screen; only that Acting User accepts with Take control (non-owner Acting User MAY choose Not now only) |
 
-- For a Question or an ordinary Board Approval, any User with Board `Post` or `Manage` MAY answer; an Approval on a Board offers Allow once and Deny only, and lasting Approval rules are set in Chat.
-- For a Space management Approval, only the Acting User or the Bot's owner MAY answer.
-- For a Credential request, only the Acting User (the Task owner) MAY answer; Board `Post` or `Manage` grants no authority over another User's Vault.
-- For a Control request, the Bot offers Control requests only when the Acting User owns the Bot's Screen, and only that Acting User MAY accept with Take control. If a Control request exists for a non-owner Acting User, only Not now is allowed.
-
-Resolving a request resumes the waiting Run and moves blocked to claimed in the same transaction:
-
-- Answering or skipping a Question, through the Card or a Thread Message.
-- Allowing an Approval or answering a Credential request with a save, a grant, or a decline.
-- Answering a Control request with Not now, or ending an accepted Control request (`I'm done`, lost control, or Space restart).
-
-Accepting a Control request with Take control keeps the Task blocked until control ends.
-
-Denying an Approval rejects that one action and resumes the waiting Run, so the Task returns to claimed. A declined Credential request resumes the waiting Run the same way, and the Bot continues without the entry.
-
-Stop ends the waiting request, stops active Subagents of the Task, clears `active_run`, and moves blocked to ready. Cancel moves the Task to canceled and cancels `active_run` and its Subagents.
-
-A Bot cannot unblock a Task by itself. [Board design](design.md) owns the scheduler and recovery boundaries.
-
-By default, the Space notifies the Task owner when a Task completes, fails, or becomes blocked.
+- **Resuming to claimed**: Resolving a request resumes the waiting Run and moves `blocked` to `claimed` atomically. This covers Question answers or skips (Card or Thread Message), Approval Allow or Deny (Deny rejects that Action and continues), and Credential saves, grants, or declines.
+- **Control request resolution**: Answering a Control request with Not now, or ending an accepted Control request (`I'm done`, lost control, or Space restart), also moves `blocked` to `claimed`. Accepting with Take control keeps the Task `blocked` until control ends.
+- **Bot boundary**: A Bot cannot unblock a Task itself. [Board design](design.md) owns scheduler and recovery boundaries.
+- **Stop, cancel, and notices**: Stop ends the waiting request, stops active Subagents, clears `active_run`, and moves `blocked` to `ready`; Cancel moves to `canceled` and cancels `active_run` and its Subagents. By default, the Space notifies the Task owner on completion, failure, or blocking.
 
 ## Handoffs
 
-A Handoff is a Bot giving work to another Bot in the open. [Group](../messaging/group/product.md#who-answers) owns its route, repeated-Bot paths, and automatic relay budget, and Board Threads follow the same rules.
+[Group](../messaging/group/product.md#who-answers) owns Handoff routing, repeated-Bot paths, and automatic relay budgets, and Board Threads follow the same rules.
 
-The next Bot acts under the first Bot's Acting User's authority, and never more, as [Bot](../bot/design.md#runs) states. Replaying the same send cannot write a second Message or Run.
+The next Bot acts under the first Bot's Acting User authority and never more ([Bot design](../bot/design.md)). Replaying the same send cannot write a duplicate Message or Run.
 
 ## Gaps
 
-- Standalone solo or shared Boards that own Grants, Canvas, Tasks, Outputs, and Archive state without requiring an attached Group are not yet implemented; Boards currently attach to Groups as tag-filtered schedulers.
+- Standalone solo or shared Boards owning Grants, Canvas, Tasks, Outputs, and Archive state are not yet implemented; Boards currently attach to Groups as tag-filtered schedulers.
 - Multi-document Board Canvas support is not yet implemented; only a single 64 KiB Group Canvas exists today.
 - Board-scoped Outputs views and `PageAccess::Board` are not yet implemented.
 - Archiving and restoring a Board are not yet implemented.

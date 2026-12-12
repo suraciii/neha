@@ -9,7 +9,7 @@ Neha is one Rust codebase that runs in several forms. A Deployment has one Contr
 | Form | Processes | How it reaches the Deployment |
 | --- | --- | --- |
 | Server, `neha serve` | One Control Plane and one or more Space runtimes | Listens on loopback, or on an origin its Operator binds behind a TLS proxy |
-| Desktop app | An Electron shell, a `neha serve` child for a Local Deployment, an optional local `neha supervisor` child when isolated Hosted Computers are enabled, and a `neha computer` child for a Local Computer | The window loads the Local Space or a Hosted Space; closing the window hides the app, and the Deployment keeps running unless the User set the app to exit |
+| Desktop app | An Electron shell, a `neha serve` child for a Local Deployment, and a `neha computer` child for a Local Computer | The window loads the Local Space or a Hosted Space; closing the window hides the app, and the Deployment keeps running unless the User set the app to exit |
 | Web | None | Any browser; the Control Plane or Space serves the client |
 | Android app | A Capacitor shell | Connects to a Space; the same UI runs in the system WebView |
 | CLI, `neha <command>` | A client | Account operations reach the Control Plane; Space work uses the command surface |
@@ -17,7 +17,7 @@ Neha is one Rust codebase that runs in several forms. A Deployment has one Contr
 | Worker | One process per Hosted Computer in a Docker container (Local Space with the local Supervisor, or Standalone) or Kubernetes Pod (Cluster) | An outbound Computer channel it initiates |
 | Hosted Deployment | A Control Plane and its Space runtimes on a server (Standalone) or Kubernetes cluster (Cluster) | Direct proxy (Standalone) or Deployment-aware Gateway (Cluster) |
 | Gateway | A stateless HTTP and WebSocket routing proxy in a Cluster deployment (`neha-gateway`) | Routes Control Plane traffic to stateless host handlers and Space traffic to each Space's owner Pod |
-| Supervisor | An internal control process for Docker (the `neha-supervisor-docker` binary in the Standalone container; `neha supervisor` in the desktop app) or Kubernetes via `kube-rs` (Cluster) | Internal HTTP from a Space; never public |
+| Supervisor | An internal control process for Docker (the `neha-supervisor-docker` binary in the Standalone container or `neha supervisor` on a Local Space) or Kubernetes via `kube-rs` (Cluster) | Internal HTTP from a Space; never public |
 
 A Deployment runs in one of three topologies: **Local** (personal computer), **Standalone** (single host, native or Docker Compose), or **Cluster** (multi-node Kubernetes high availability). Every topology has one Control Plane and one or more Spaces.
 
@@ -54,7 +54,7 @@ SingleOrigin uses one Host Session cookie for the Control Plane and the default 
                         authority   File store   Local Computer or Worker
 ```
 
-In the Cluster topology, one `neha` binary runs behind a TLS Ingress with role selection specified in [Space design](../specs/space/design.md#cluster-routing). Small and medium clusters run `neha-gateway`, `neha-space`, and `neha-supervisor-k8s`, where `neha-space` runs with `--role all` and also serves stateless Control Plane requests. Large clusters may split that handling into a separate `neha-host` Deployment running `--role host`.
+In the Cluster topology, one `neha` binary runs behind a TLS Ingress with role selection specified in [Space Cluster design](../specs/space/cluster/design.md#cluster-routing). Small and medium clusters run `neha-gateway`, `neha-space`, and `neha-supervisor-k8s`, where `neha-space` runs with `--role all` and also serves stateless Control Plane requests. Large clusters may split that handling into a separate `neha-host` Deployment running `--role host`.
 
 ```text
 Internet (HTTPS / WSS, one origin or <domain> and *.<domain>)
@@ -88,7 +88,7 @@ Neha's clients, its Computers, Model providers, and MCP servers use four planes 
 
 ### Command surface
 
-The command surface carries typed commands and events between a Space and each GUI, CLI, or Bot, over one WebSocket; files travel over HTTP. It owns Space work, including role changes and ownership transfers. [Space](../specs/space/design.md#the-command-surface) states the Laws, including versioning and capability negotiation.
+The command surface carries typed commands and events between a Space and each GUI or CLI, over one WebSocket; the built-in Bot loop runs in-process, and files travel over HTTP. It owns Space work, including role changes and ownership transfers. [Space](../specs/space/design.md#the-command-surface) states the Laws, including versioning and capability negotiation.
 
 The Rust types are the single source of the client's wire types. [`crates/neha-wire`](../crates/neha-wire/src/main.rs) writes them into [`ui/src/generated`](../ui/src/generated), [`ui/src/shared/api/wire/wire.ts`](../ui/src/shared/api/wire/wire.ts) re-exports them under the names the client reads, and `just wire-types` in `just ci` fails when the committed files drift. Protocol 25 removes the Space-local identity commands; older clients are refused at the handshake. A wire change starts in Rust; the generated files are not edited by hand.
 
@@ -120,7 +120,7 @@ Durable auxiliary state (Web Push subscriptions, sealed Provider/MCP/VAPID secre
 
 An external Chat channel is a delivery layer beside the browser client, the CLI, and Web Push: four auxiliary tables, `channel_connections`, `channel_inbound_messages`, `channel_approval_tags`, and `channel_run_origins`, hold its connection, routed-message receipts, Approval tags, and Run-origin state outside the Record; its bot token is sealed in `space_secrets`, and its protocol client lives in [`crates/neha-channel`](../crates/neha-channel); the Record gains no Event kind or projection table, and `PROTOCOL_VERSION` and `HOT_STATE_MANIFEST_VERSION` do not change.
 
-The channel's delivery matrix answers a Run the connection started, and in smart sync it sends a waiting card, an Automation or Standing Work result at any duration, and a non-WeChat User Run only after 120 seconds with an open window, no fresh desktop lease, and no Mute. Approval tags persist in `channel_approval_tags`, so a restart keeps each tag bound to its own request, and `全部允许` records one Allow-once decision per waiting Approval instead of a lasting rule. The QR login's `expires_in` is seconds, and both the client and the CLI wait that lifetime with a one-second floor.
+The channel's delivery matrix answers a Run the connection started, and in smart sync it sends a waiting card, an Automation result at any duration, and a non-WeChat User Run only after 120 seconds with an open window, no fresh desktop lease, and no Mute. Approval tags persist in `channel_approval_tags`, so a restart keeps each tag bound to its own request, and `全部允许` records one Allow-once decision per waiting Approval instead of a lasting rule. The QR login's `expires_in` is seconds, and both the client and the CLI wait that lifetime with a one-second floor.
 
 Stateless Cluster Control Plane replicas keep sign-in budgets, email codes, WebAuthn challenges, Authenticator challenges, and Space handoffs in PostgreSQL. Replica failover therefore does not interrupt an account ceremony. A Space's OAuth bind nonce belongs to one Space Owner and may remain process-local, as [Identity](../specs/identity/design.md#cluster-deployments) states.
 
@@ -142,6 +142,7 @@ crates/
   neha-space-api/ Space projections, directory views, and command response wire contracts; no I/O
   neha-host-api/  Control Plane HTTP wire contracts (`/api/host/*`); no I/O
   neha-loop/      the built-in Bot loop
+  neha-channel/   external Chat channel protocol clients (WeChat ClawBot)
   neha-mcp/       tool access: MCP HTTP/OAuth/stdio clients, plugins, package indexes, skills, and secret scrubbing
   neha-space/     the Space runtime: Record, projections, command surface, Bot loop adapter, and HTTP/WS server
   neha-host/      the Control Plane: Accounts, Host Sessions, passkeys, Authenticators, Space directory, credits, and database migration
@@ -171,7 +172,7 @@ Within `crates/neha-space`, modules follow a target five-tier Feature-Sliced Des
 - **`shared`**: Unified database execution (`db`), Record storage (`store`, `commit`, `state`, `projection`, `entities`, `schema`), Control Plane seams (`seam`), lock ordering (`locks`), secrets/blobs/config, and observability (`diagnostics`, `metrics`).
 - **`upstream`**: Bounded contexts ordered below `bot`, `board`, and `app`: Messaging (`conversation`), Computer (`computer`, `computer_link`, `ssh`, `screens`, `remote`, `workers`), Model access (`model`), Billing (`billing`, `compute_meter`), Vault (`vault`), and Plugin/MCP re-exports from `neha-mcp`.
 - **`bot`**: Bot execution, Runs, Memory, Approvals, Questions, and Automations (`bot`).
-- **`board`**: Board access rules and the single commit-time policy reactor (`board::commit_reactor`) installed on `ProjectedStore`, which derives `TaskStateChanged` drafts atomically from Run lifecycle events inside the write lock so `bot`, `vault`, `dispatch`, and `screens` never depend on `board`.
+- **`board`**: Board access rules and the single commit-time policy reactor (`board::reactor`) installed on `ProjectedStore`, which derives `TaskStateChanged` drafts atomically from Run lifecycle events inside the write lock so `bot`, `vault`, `dispatch`, and `screens` never depend on `board`.
 - **`app`**: Cross-context coordinators (`dispatch`), command routing (`commands`), and the HTTP/WebSocket server (`server`, `space`).
 
 Known implementation gaps against this target layering remain where runtime loops or command-plane helpers are tightly coupled: `workers` and `screens` hold `SpaceServer` (and `workers` calls `bot::run::fail_queued_runs_on_computer` / `fail_runs_on_computer`); `billing` wakes `workers` on balance changes; `bot` invokes command-plane helpers (`commands`, `server`), including Board tools and `commands::schedule_group`; and `config` validates defaults against `catalog`/`package_index`.
@@ -198,9 +199,9 @@ Shared dependency versions are declared once in the root `[workspace.dependencie
 
 ## Container and Cluster deployment
 
-A Standalone Hosted Deployment can run in Docker containers on one host. A Space container keeps no bwrap and no Docker socket; the Rust Docker Supervisor creates one Worker per Hosted Computer, and each connects out over the Computer channel. Each image carries only its own binary: the Space image runs `neha`, the Supervisor image runs the `neha-supervisor-docker` binary from the `neha-supervisor-docker` crate, and a Worker image runs the `neha-worker` binary from `neha-computer`'s default-off `daemon` feature (linked as `neha` for a Bot's shell commands). The desktop app still runs one `neha` binary and reaches the same Supervisor through `neha supervisor`, which parses the same settings and runs the same stop path as the container binary. [Container deployment](container-deployment.md) states the Standalone Docker topology, trust boundaries, storage, and lifecycle.
+A Standalone Hosted Deployment can run in Docker containers on one host. A Space container keeps no bwrap and no Docker socket; the Rust Docker Supervisor creates one Worker per Hosted Computer, and each connects out over the Computer channel. Each image carries only its own binary: the Space image runs `neha`, the Supervisor image runs the `neha-supervisor-docker` binary from the `neha-supervisor-docker` crate, and a Worker image runs the `neha-worker` binary from `neha-computer`'s default-off `daemon` feature (linked as `neha` for a Bot's shell commands). A Local Space started via CLI can reach the same Supervisor through `neha supervisor`, which parses the same settings and runs the same stop path as the container binary (the desktop app starts no local Supervisor). [Container deployment](container-deployment.md) states the Standalone Docker topology, trust boundaries, storage, and lifecycle.
 
-A Cluster Hosted Deployment runs its Control Plane and partitioned single-writer Space Virtual Actors behind `neha-gateway`, backed by PostgreSQL, S3, a deployment KEK, and a `kube-rs` Supervisor managing Workers in an isolated namespace. [Space](../specs/space/design.md#cluster-routing) and [Computer](../specs/computer/design.md#lifecycle) state the Cluster contracts. A Local Space may optionally pair with its own local Docker Supervisor (`neha-supervisor-docker`) to run isolated Hosted Computer Workers on the User's machine, while a Local Computer always stays outside containerized shapes.
+A Cluster Hosted Deployment runs its Control Plane and partitioned single-writer Space Virtual Actors behind `neha-gateway`, backed by PostgreSQL, S3, a deployment KEK, and a `kube-rs` Supervisor managing Workers in an isolated namespace. [Space Cluster](../specs/space/cluster/design.md#cluster-routing) and [Worker Supervisor](../specs/computer/worker/design.md) state the Cluster contracts. A Local Space may optionally pair with its own local Docker Supervisor (`neha-supervisor-docker`) to run isolated Hosted Computer Workers on the User's machine, while a Local Computer always stays outside containerized shapes.
 
 ## Cross-cutting conventions
 
@@ -212,21 +213,7 @@ A Cluster Hosted Deployment runs its Control Plane and partitioned single-writer
 
 ## Where a rule lives
 
-| Topic | Behavior | Boundaries and invariants |
-| --- | --- | --- |
-| Space | [product](../specs/space/product.md) | [design](../specs/space/design.md) |
-| Bot | [product](../specs/bot/product.md) | [design](../specs/bot/design.md) |
-| Computer | [product](../specs/computer/product.md) | [design](../specs/computer/design.md) |
-| Identity | [product](../specs/identity/product.md) | [design](../specs/identity/design.md) |
-| Vault | [product](../specs/vault/product.md) | [design](../specs/vault/design.md) |
-| Plugin | [product](../specs/plugin/product.md) | [design](../specs/plugin/design.md) |
-| Model | [product](../specs/model/product.md) | [design](../specs/model/design.md) |
-| Billing | [product](../specs/billing/product.md) | [design](../specs/billing/design.md) |
-| CLI | [product](../specs/cli/product.md) | [design](../specs/cli/design.md) |
-| Board | [product](../specs/board/product.md) | [design](../specs/board/design.md) |
-| Library | [product](../specs/library/product.md) | |
-| Messaging | [product](../specs/messaging/product.md): [chat](../specs/messaging/chat/product.md), [group](../specs/messaging/group/product.md), [message](../specs/messaging/message/product.md), [notification](../specs/messaging/notification/product.md), [search](../specs/messaging/search/product.md) | [group design](../specs/messaging/group/design.md) |
-| Client | [product](../specs/client/product.md) | [design](../specs/client/design.md), [design system](../specs/client/design-system.md) |
+[specs/AGENTS.md](../specs/AGENTS.md#topic-index) holds the authoritative topic index mapping every product capability and sub-topic to its `product.md`, `design.md`, and `design-system.md`. [Release identity and distribution](release.md) holds the monorepo versioning and release asset contracts.
 
 ## Ownership
 

@@ -2,49 +2,26 @@
 
 ## Why
 
-A Bot's work costs money in two places: the Models it thinks with and the machine it acts on. A User who runs Neha on their own computer pays for neither through Neha. A Hosted Deployment supplies both, so the Deployment meters that use, bounds it, and says who pays.
+A Bot's work consumes two paid resources: the Models it thinks with and the Hosted Computers it acts on. A self-hosted Local user pays for neither through Neha, while a Hosted Deployment supplies both and meters, bounds, and attributes that use cleanly.
 
-Billing exists so that a Hosted Computer can be offered without an unlimited bill. Usage is recorded once, charged against one credit balance or one Member limit, and refused when it runs out.
-
-## What
-
-Billing meters two resources in immutable ledgers: Model calls and Hosted Compute.
-
-A Model call records its token counts and cost. A worker-backed Hosted Computer records each second it is awake and the charge those seconds carry.
-
-A Deployment credit balance and each Space Member's monthly limit cover both. A Hosted Computer's usage belongs to the Computer's owner.
-
-An hourly rate prices Hosted Compute, and a rate of zero is Free.
-
-Billing prices runtime alone: a Hosted Computer's charge follows its awake time, and its Workspace stays under the Space's count-based quota.
-
-When a credit balance or limit is reached, Billing refuses new work and stops a running Hosted Computer within 60 seconds. The Computer keeps its Workspace.
+Billing lets a Deployment offer Hosted Computers without an unbounded bill. Every charge records once, draws from one credit balance or Member limit, and stops new work when exhausted.
 
 ## Why this way
 
-One credit balance for both resources gives a User one number to watch and one limit to raise. It also keeps the mental model of the product small.
+One Deployment credit balance and one Member limit cover both Models and Hosted Compute, giving Users a single budget to track and raise.
 
-Owner attribution keeps a shared Bot's cost with the Computer's owner and never splits a charge across a Run's callers.
+Attributing Hosted Compute to the Computer's owner keeps shared-Bot costs predictable instead of splitting one machine across callers.
 
-Recording a charge when the work happens keeps history stable through a price change, a Bot deletion, or a departure.
-
-A Free rate lets a Local Deployment and a Hosted Deployment offer the same kind of Computer for free.
+Recording immutable charges when work occurs keeps history stable across price changes, Bot deletions, and Member departures. Pricing a zero rate as Free lets Local and Hosted Deployments share one Computer model without billing friction.
 
 ## Principles
 
-- **One credit balance.** Model usage and Hosted Compute draw on the same Deployment credit and the same Member limit.
-- **The owner pays.** A Hosted Computer's usage belongs to its owner, whatever Bot or caller started the work.
-- **Recorded once.** Every Model call and every Compute slice writes one immutable row.
-- **Refuse before waking.** Admission is checked before a Worker starts, not after.
-- **Keep the work.** Running out stops a Worker and never deletes its Workspace or Files.
-- **Free is a price.** A zero rate is a published price, not a missing one.
-
-## What this enables
-
-- A User with no machine of their own running an always-on Bot under a known monthly bound.
-- A Space Owner seeing what the Space spends on Models and on Computers, with one limit for each Member.
-- An Operator pricing Hosted Compute for the Deployment, or offering it for free.
-- A User keeping a model key and a Local Computer when a Hosted credit balance runs out.
+- **One shared budget.** Model usage and Hosted Compute draw from the same Deployment credit balance and Space Member monthly limit.
+- **The owner pays.** A Hosted Computer's runtime belongs to its owner regardless of which Bot or caller triggered work.
+- **Recorded once.** Every Model call and Compute slice writes one immutable ledger row.
+- **Refuse before waking.** Admission runs before a Worker starts, never after runtime begins.
+- **Keep the work.** Exhausting a limit stops a Worker while preserving its Workspace and Files.
+- **Free is a price.** A zero rate is an explicit published price, not an unpriced gap.
 
 ## User stories
 

@@ -358,7 +358,7 @@ target/debug/neha search budget --chat "$CHAT_ID" --older
 target/debug/neha search budget --bot "$BOT_ID" --since 2026-01-01T00:00:00Z
 ```
 
-`neha search` prints each kind's matches with the place, the author, the time, and the words that matched. `--file` narrows to Messages that carry a File, `--until` ends a time range, and `--older` widens the search. Another User's Chats, the Vault, and a Bot's memory are never searched. [Search](../specs/messaging/search/product.md) states what search covers.
+`neha search` prints each kind's matches with the place, the author, the time, and the words that matched. `--file` narrows to Messages that carry a File, `--until` ends a time range, and `--older` widens the search. Another User's Chats, the Vault, and a Bot's memory are never searched. [Search](../specs/messaging/product.md#search) states what search covers.
 
 ## Keyboard shortcuts
 

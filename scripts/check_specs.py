@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Check durable documentation links, structure, and spec presentation.
 
-Errors reject broken links or anchors, malformed headings, and modal case
-(specs uppercase, other durable docs lowercase). Presentation warnings report violations of the limits in
-`specs/AGENTS.md`; `--strict` turns those warnings into errors. Transient warnings report release-relative
-language in `specs/` and `CONTEXT.md`; a `## Gaps` section states what the target lacks today and is exempt.
+Errors reject broken links or anchors, malformed headings (including missing
+blank lines), modal case (specs uppercase, other durable docs lowercase),
+non-monotonic `## Laws` numbering, non-bullet `## Gaps` entries, and non-English
+prose in `specs/`. Presentation warnings report violations of the length,
+file-budget, and code-cache limits in `specs/AGENTS.md`; `--strict` turns those
+warnings into errors. Transient warnings report release-relative language in
+`specs/` and `CONTEXT.md`; single-line bullets under `## Gaps` are exempt.
 """
 
 from __future__ import annotations
@@ -22,17 +25,27 @@ UPPER_MODAL = re.compile(r"\b(?:MUST NOT|MUST|MAY|SHOULD NOT|SHOULD|REQUIRED)\b"
 LOWER_MODAL = re.compile(r"\b(?:must not|must|may|should not|should)\b")
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
-FENCE = "```"
 FENCE_RUN = re.compile(r"^(`{3,}|~{3,})")
+CJK = re.compile(r"[\u4e00-\u9fff]")
+SOURCE_FILE = re.compile(r"\b[A-Za-z0-9_-]+\.(?:tsx|ts|jsx|rs|java)\b")
+PIXEL_LITERAL = re.compile(r"\b\d+(?:\.\d+)?px\b")
+NUMBERED_ITEM = re.compile(r"^(\d+)\.\s+")
+
 PARAGRAPH_SENTENCES = 3
 PARAGRAPH_WORDS = 60
 BULLET_SENTENCES = 2
 BULLET_WORDS = 60
-SENTENCE_WORDS = 40
+SENTENCE_WORDS = 30
+NARRATIVE_SENTENCE_WORDS = 40
+TABLE_CELL_WORDS = 35
+MAX_CONSECUTIVE_PROSE = 3
+MAX_SPEC_LINES = 350
+MAX_SPEC_BYTES = 26_000
+PROSE_EXEMPT_NAMES = {"AGENTS.md", "VISION.md", "USER-STORIES.md"}
 
 GOVERNED_ROOTS = {"specs", "docs", "eng"}
 GOVERNED_FILES = {
-    "AGENTS.md", "CONTEXT.md", "CONTEXT-MAP.md", "CODING_STANDARDS.md",
+    "AGENTS.md", "CONTEXT.md", "CODING_STANDARDS.md",
     "CONTRIBUTING.md", "README.md", "SECURITY.md",
 }
 
@@ -50,13 +63,88 @@ TRANSIENT = (
     )),
 )
 
+# Unambiguous deprecated aliases from CONTEXT.md `_Avoid_:` lines.
+AVOID_TERMS = (
+    ("standing work", "Automation"),
+    ("private chat", "Chat"),
+    ("remote space", "Hosted Space"),
+    ("cloud space", "Hosted Space"),
+    ("built-in space", "Local Space"),
+    ("desktop space", "Local Space"),
+    ("worker container", "Worker"),
+    ("hosted computer worker", "Worker"),
+    ("takeover request", "Control request"),
+    ("regular user", "Member"),
+    ("non-admin", "Member"),
+    ("system administrator", "Operator"),
+    ("sysadmin", "Operator"),
+    ("quota invitation", "Account invitation"),
+    ("member invite", "Space invitation"),
+    ("join link", "Space invitation"),
+    ("built-in computer", "Default Computer"),
+    ("helper bot", "Subagent or Bot"),
+    ("child bot", "Subagent"),
+    ("main chat", "Chat"),
+    ("space mute", "Mute"),
+    ("global mute", "Mute"),
+    ("deployment root", "Control Plane"),
+)
+AVOID_PATTERNS = tuple(
+    (alias, preferred, re.compile(r"\b" + re.escape(alias) + r"\b", re.IGNORECASE))
+    for alias, preferred in AVOID_TERMS
+)
+
+
+def strip_inline_code(line: str) -> str:
+    """Return the non-code prose segments of a Markdown line."""
+    out: list[str] = []
+    index = 0
+    length = len(line)
+    while index < length:
+        if line[index] != "`":
+            next_tick = line.find("`", index)
+            if next_tick == -1:
+                out.append(line[index:])
+                break
+            out.append(line[index:next_tick])
+            index = next_tick
+            continue
+        run_end = index
+        while run_end < length and line[run_end] == "`":
+            run_end += 1
+        ticks = run_end - index
+        search = run_end
+        closed = -1
+        while search < length:
+            found = line.find("`", search)
+            if found == -1:
+                break
+            end = found
+            while end < length and line[end] == "`":
+                end += 1
+            if end - found == ticks:
+                closed = end
+                break
+            search = end
+        if closed != -1:
+            out.append(" ")
+            index = closed
+        else:
+            out.append(line[index:run_end])
+            index = run_end
+    return "".join(out)
+
 
 def tracked_markdown(root: Path) -> list[Path]:
     try:
         output = subprocess.check_output(
             ["git", "ls-files", "-z", "--", "*.md"], cwd=root, stderr=subprocess.DEVNULL
         )
-        return [root / name for name in output.decode().split("\0") if name]
+        return [
+            root / name
+            for name in output.decode().split("\0")
+            if name and (root / name).exists()
+        ]
     except (OSError, subprocess.CalledProcessError):
         return sorted(root.rglob("*.md"))
 
@@ -66,15 +154,30 @@ def governed(path: Path, root: Path) -> bool:
     return relative.parts[0] in GOVERNED_ROOTS or relative.name in GOVERNED_FILES
 
 
+def update_fence(fence: str, line: str) -> tuple[str, bool]:
+    """Track fenced code blocks (backticks or tildes of length >= 3).
+
+    Returns (new_fence, is_fence_or_inside).
+    """
+    stripped = line.strip()
+    run = FENCE_RUN.match(stripped)
+    if not fence:
+        if run:
+            return run.group(1), True
+        return "", False
+    if (run and run.group(1)[0] == fence[0]
+            and len(run.group(1)) >= len(fence) and len(stripped) == len(run.group(1))):
+        return "", True
+    return fence, True
+
+
 def heading_slugs(path: Path) -> set[str]:
     seen: collections.Counter[str] = collections.Counter()
     slugs: set[str] = set()
-    in_fence = False
+    fence = ""
     for line in path.read_text(encoding="utf-8").splitlines():
-        if line.lstrip().startswith(FENCE):
-            in_fence = not in_fence
-            continue
-        if in_fence:
+        fence, skip = update_fence(fence, line)
+        if skip:
             continue
         match = HEADING.match(line)
         if not match:
@@ -96,14 +199,12 @@ def check_links(root: Path, files: list[Path]) -> list[str]:
     for path in files:
         if path.suffix != ".md":
             continue
-        in_fence = False
+        fence = ""
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if line.lstrip().startswith(FENCE):
-                in_fence = not in_fence
+            fence, skip = update_fence(fence, line)
+            if skip:
                 continue
-            if in_fence:
-                continue
-            for target in LINK.findall(line):
+            for target in LINK.findall(strip_inline_code(line)):
                 if target.startswith(("http://", "https://", "mailto:")):
                     continue
                 path_part, _, anchor = target.partition("#")
@@ -129,15 +230,18 @@ def check_headings(root: Path, files: list[Path]) -> list[str]:
         if not governed(path, root) or path.suffix != ".md":
             continue
         headings = []
-        in_fence = False
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if line.lstrip().startswith(FENCE):
-                in_fence = not in_fence
-                continue
-            if in_fence:
+        fence = ""
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for number, line in enumerate(lines, 1):
+            fence, skip = update_fence(fence, line)
+            if skip:
                 continue
             match = HEADING.match(line)
             if match:
+                if number > 1 and lines[number - 2].strip():
+                    problems.append(
+                        f"{path.relative_to(root)}:{number}: missing blank line before heading"
+                    )
                 headings.append((number, len(match.group(1)), match.group(2)))
         h1 = [heading for heading in headings if heading[1] == 1]
         if len(h1) != 1:
@@ -168,20 +272,127 @@ def check_modals(root: Path, files: list[Path]) -> list[str]:
             if spec
             else "use lowercase must/may/should outside specs"
         )
-        in_fence = False
+        fence = ""
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if line.lstrip().startswith(FENCE):
-                in_fence = not in_fence
+            fence, skip = update_fence(fence, line)
+            if skip:
                 continue
-            if in_fence:
-                continue
-            prose = []
-            spans = line.split("`")
-            for position, segment in enumerate(spans):
-                if position % 2 == 0:
-                    prose.append(segment)
-            if pattern.search("".join(prose)):
+            if pattern.search(strip_inline_code(line)):
                 problems.append(f"{relative}:{number}: {message}")
+    return problems
+
+
+def check_laws(root: Path, files: list[Path]) -> list[str]:
+    """Ensure numbered items under `## Laws` increment 1, 2, 3, ... cleanly."""
+    problems = []
+    for path in files:
+        relative = path.relative_to(root)
+        if not governed(path, root) or relative.parts[0] != "specs":
+            continue
+        fence = ""
+        in_laws = False
+        expected = 1
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            fence, skip = update_fence(fence, line)
+            if skip:
+                continue
+            heading = HEADING.match(line)
+            if heading:
+                level = len(heading.group(1))
+                if level == 2 and heading.group(2).strip() == "Laws":
+                    in_laws = True
+                    expected = 1
+                elif level <= 2:
+                    in_laws = False
+                continue
+            if not in_laws:
+                continue
+            match = NUMBERED_ITEM.match(line)
+            if match:
+                found = int(match.group(1))
+                if found != expected:
+                    problems.append(
+                        f"{relative}:{number}: Laws numbering expected {expected}, found {found}"
+                    )
+                expected = found + 1
+    return problems
+
+
+def check_gaps(root: Path, files: list[Path]) -> list[str]:
+    """Require `## Gaps` sections in `specs/` to hold only single-line bullets."""
+    problems = []
+    for path in files:
+        relative = path.relative_to(root)
+        if not governed(path, root) or relative.parts[0] != "specs":
+            continue
+        fence = ""
+        in_gaps = False
+        gaps_line = 0
+        bullet_count = 0
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.strip()
+            run = FENCE_RUN.match(stripped)
+            if not fence:
+                if run:
+                    fence = run.group(1)
+                    if in_gaps:
+                        problems.append(
+                            f"{relative}:{number}: ## Gaps must not contain code blocks"
+                        )
+                    continue
+            else:
+                if (run and run.group(1)[0] == fence[0]
+                        and len(run.group(1)) >= len(fence) and len(stripped) == len(run.group(1))):
+                    fence = ""
+                continue
+            heading = HEADING.match(line)
+            if heading:
+                level = len(heading.group(1))
+                if in_gaps:
+                    if level > 2:
+                        problems.append(
+                            f"{relative}:{number}: ## Gaps must not contain subheadings"
+                        )
+                        continue
+                    if bullet_count == 0:
+                        problems.append(
+                            f"{relative}:{gaps_line}: empty ## Gaps section"
+                        )
+                    in_gaps = False
+                if level == 2 and heading.group(2).strip() == "Gaps":
+                    in_gaps = True
+                    gaps_line = number
+                    bullet_count = 0
+                continue
+            if not in_gaps or not stripped:
+                continue
+            if line.startswith("- ") and line[2:].strip():
+                bullet_count += 1
+            else:
+                problems.append(
+                    f"{relative}:{number}: ## Gaps allows only single-line `- ` bullets"
+                )
+        if in_gaps and bullet_count == 0:
+            problems.append(f"{relative}:{gaps_line}: empty ## Gaps section")
+    return problems
+
+
+def check_non_english(root: Path, files: list[Path]) -> list[str]:
+    """Reject non-English (CJK) prose outside code spans in `specs/`."""
+    problems = []
+    for path in files:
+        relative = path.relative_to(root)
+        if not governed(path, root) or relative.parts[0] != "specs":
+            continue
+        fence = ""
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            fence, skip = update_fence(fence, line)
+            if skip:
+                continue
+            if CJK.search(strip_inline_code(line)):
+                problems.append(
+                    f"{relative}:{number}: write active prose in specs in English"
+                )
     return problems
 
 
@@ -190,7 +401,7 @@ def blocks(path: Path):
     current: list[str] = []
     kind = None
     start = 0
-    in_fence = False
+    fence = ""
 
     def flush():
         nonlocal current, kind, start
@@ -203,11 +414,9 @@ def blocks(path: Path):
     lines = path.read_text(encoding="utf-8").splitlines()
     for number, line in enumerate(lines, 1):
         stripped = line.strip()
-        if stripped.startswith(FENCE):
+        fence, skip = update_fence(fence, line)
+        if skip:
             yield from flush()
-            in_fence = not in_fence
-            continue
-        if in_fence:
             continue
         if (not stripped
                 or stripped.startswith(("#", "|", ">", "!["))
@@ -221,11 +430,8 @@ def blocks(path: Path):
             start = number
             current = [item.group(1)]
             continue
-        if stripped.startswith(("    ", "\t")):
-            if current:
-                current.append(stripped)
-            else:
-                yield from flush()
+        if line.startswith(("  ", "\t")) and current:
+            current.append(stripped)
             continue
         if current and kind == "bullet":
             yield from flush()
@@ -237,6 +443,7 @@ def blocks(path: Path):
 
 
 def words(text: str) -> int:
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
     return len(re.findall(r"[A-Za-z0-9_`'’./-]+", text)) + len(
         re.findall(r"[\u4e00-\u9fff]", text)
     )
@@ -251,8 +458,17 @@ def sentences(text: str) -> list[str]:
 def check_presentation(root: Path, files: list[Path]) -> list[tuple[str, int, str]]:
     problems = []
     for path in files:
-        if not governed(path, root) or path.relative_to(root).parts[0] != "specs":
+        relative = path.relative_to(root)
+        if not governed(path, root) or relative.parts[0] != "specs":
             continue
+        raw = path.read_bytes()
+        text_lines = raw.decode("utf-8").splitlines()
+        if len(text_lines) > MAX_SPEC_LINES or len(raw) > MAX_SPEC_BYTES:
+            problems.append((
+                str(relative), 1,
+                f"file exceeds budget ({len(text_lines)} lines / {len(raw)} bytes; "
+                f"limit {MAX_SPEC_LINES} lines / {MAX_SPEC_BYTES} bytes)",
+            ))
         for kind, line, text in blocks(path):
             count = words(text)
             parts = sentences(text)
@@ -260,19 +476,80 @@ def check_presentation(root: Path, files: list[Path]) -> list[tuple[str, int, st
             if kind == "paragraph":
                 if sentence_count > PARAGRAPH_SENTENCES or count > PARAGRAPH_WORDS:
                     problems.append((
-                        str(path.relative_to(root)), line,
+                        str(relative), line,
                         f"paragraph has {sentence_count} sentences / {count} words",
                     ))
             elif sentence_count > BULLET_SENTENCES or count > BULLET_WORDS:
                 problems.append((
-                    str(path.relative_to(root)), line,
+                    str(relative), line,
                     f"bullet has {sentence_count} sentences / {count} words",
                 ))
+            sentence_limit = (
+                NARRATIVE_SENTENCE_WORDS
+                if relative.name in PROSE_EXEMPT_NAMES
+                else SENTENCE_WORDS
+            )
             for sentence in parts:
-                if words(sentence) > SENTENCE_WORDS:
+                if words(sentence) > sentence_limit:
                     problems.append((
-                        str(path.relative_to(root)), line,
+                        str(relative), line,
                         f"sentence has {words(sentence)} words",
+                    ))
+        if relative.name not in PROSE_EXEMPT_NAMES:
+            fence = ""
+            consecutive_prose = 0
+            in_prose = False
+            for number, line in enumerate(text_lines, 1):
+                fence, skip = update_fence(fence, line)
+                if skip:
+                    consecutive_prose = 0
+                    in_prose = False
+                    continue
+                stripped = line.strip()
+                if not stripped:
+                    in_prose = False
+                    continue
+                if stripped.startswith("|"):
+                    consecutive_prose = 0
+                    in_prose = False
+                    if set(stripped.replace("|", "").replace("-", "").replace(":", "").strip()):
+                        for cell in [c.strip() for c in stripped.strip("|").split("|")]:
+                            cell_words = words(cell)
+                            if cell_words > TABLE_CELL_WORDS:
+                                problems.append((
+                                    str(relative), number,
+                                    f"table cell has {cell_words} words",
+                                ))
+                    continue
+                if (stripped.startswith(("#", ">", "!["))
+                        or re.match(r"^(?:[-*]|\d+\.)\s+", stripped)
+                        or re.match(r"^(?:\*{3,}|-{3,}|_{3,})$", stripped)):
+                    consecutive_prose = 0
+                    in_prose = False
+                    continue
+                if not in_prose:
+                    in_prose = True
+                    consecutive_prose += 1
+                    if consecutive_prose == MAX_CONSECUTIVE_PROSE + 1:
+                        problems.append((
+                            str(relative), number,
+                            f"more than {MAX_CONSECUTIVE_PROSE} consecutive prose paragraphs",
+                        ))
+        if relative.name != "AGENTS.md":
+            fence = ""
+            for number, line in enumerate(text_lines, 1):
+                fence, skip = update_fence(fence, line)
+                if skip:
+                    continue
+                if SOURCE_FILE.search(line):
+                    problems.append((
+                        str(relative), number,
+                        "source file path cached in spec",
+                    ))
+                if relative.name != "design-system.md" and PIXEL_LITERAL.search(strip_inline_code(line)):
+                    problems.append((
+                        str(relative), number,
+                        "pixel literal outside design-system.md",
                     ))
     return problems
 
@@ -342,20 +619,34 @@ def check_transient(root: Path, files: list[Path]) -> list[tuple[str, int, str]]
 
 def check_context_terms(root: Path, files: list[Path]) -> list[tuple[str, int, str]]:
     context = root / "CONTEXT.md"
-    if not context.exists():
-        return []
-    terms = re.findall(r"^\*\*(.+?)\*\*:", context.read_text(encoding="utf-8"), re.M)
+    terms = (
+        re.findall(r"^\*\*(.+?)\*\*:", context.read_text(encoding="utf-8"), re.M)
+        if context.exists()
+        else []
+    )
     problems = []
     for path in files:
-        if path.relative_to(root).parts[0] != "specs":
+        relative = path.relative_to(root)
+        if relative.parts[0] != "specs":
             continue
+        fence = ""
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            fence, skip = update_fence(fence, line)
+            if skip:
+                continue
             for term in terms:
                 pattern = r"\*\*" + re.escape(term) + r"\*\*\s*(?::|\bis\b|\bare\b|\bmeans\b)"
                 if re.search(pattern, line):
                     problems.append((
-                        str(path.relative_to(root)), number,
+                        str(relative), number,
                         f"term also defined in CONTEXT.md: {term}",
+                    ))
+            prose = strip_inline_code(line)
+            for alias, preferred, pattern in AVOID_PATTERNS:
+                if pattern.search(prose):
+                    problems.append((
+                        str(relative), number,
+                        f"avoided term '{alias}' (use {preferred})",
                     ))
     return problems
 
@@ -386,6 +677,7 @@ def main() -> int:
     def selected(relative: str) -> bool:
         if not args.only:
             return True
+        normalized = relative.replace("\\", "/")
         wanted = []
         for item in args.only:
             candidate = root / item if not Path(item).is_absolute() else Path(item)
@@ -398,14 +690,17 @@ def main() -> int:
             if not owned:
                 raise SystemExit(f"no Markdown file or directory matches --only: {item}")
             wanted.extend(owned)
-        return relative in wanted or any(
-            relative.startswith(item.rstrip("/") + "/") for item in wanted
+        return normalized in wanted or any(
+            normalized.startswith(item.rstrip("/") + "/") for item in wanted
         )
 
     errors = []
     errors.extend(check_links(root, files))
     errors.extend(check_headings(root, files))
     errors.extend(check_modals(root, files))
+    errors.extend(check_laws(root, files))
+    errors.extend(check_gaps(root, files))
+    errors.extend(check_non_english(root, files))
     errors = [problem for problem in errors if selected(problem.split(":", 1)[0])]
 
     presentation = [item for item in check_presentation(root, files) if selected(item[0])]

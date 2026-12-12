@@ -1,20 +1,20 @@
 # Billing
 
-[product.md](product.md) states what Billing charges and who pays. This page states the ledgers, their settlement, and the boundaries Billing keeps.
+[product.md](product.md) states what Billing meters and who pays. This page states the ledgers, settlement mechanics, admission pseudocode, and draining boundaries.
 
 ## Authority
 
-Owned by billing. It depends on [Space](../space/design.md#storage) for the database each Space writes and on the Control Plane for the credit balance it debits. [Computer](../computer/design.md#lifecycle) supplies the session a Compute charge belongs to.
+Owned by billing. It depends on [Space storage](../space/design.md#storage) for Space ledgers, the Control Plane for credit balances, and [Worker](../computer/worker/design.md#billing-gates) for Compute session lifecycle and billing gates.
 
 ## Laws
 
-1. A charge is one immutable row, written once under one idempotency key.
-2. The Space writes its row before it asks the Control Plane to debit.
-3. The slices of one rate segment add up to exactly the charge for the whole segment.
-4. A Compute charge exists only while a Compute session is open.
-5. Admission reads one authority and refuses when that read fails.
-6. Billing never reads a Model, Computer, or Bot aggregate to decide a charge; those contexts read Billing.
-7. The Space and the Control Plane are each the only writer of their own ledger.
+1. Every ledger charge writes one immutable row under one deterministic idempotency key so retries never double-charge.
+2. The Space commits its local ledger row before asking the Control Plane to debit credit.
+3. The slices of one rate segment sum to the exact charge for the whole segment.
+4. Compute charges exist only while a Compute session is open.
+5. Admission reads one authority and fails closed when that read fails.
+6. Billing never reads Model, Computer, or Bot aggregates; those contexts read Billing.
+7. Each Space and the Control Plane exclusively write their own ledgers.
 
 ## Ledgers
 
@@ -26,34 +26,29 @@ Owned by billing. It depends on [Space](../space/design.md#storage) for the data
 | `host_deployment_compute_usage` | Control Plane | One Deployment Compute debit |
 | `host_space_credits` | Control Plane | One Space's credit balance and its Model and Compute shares |
 
-The Space keeps its monthly Member spend and its unsynced Deployment spend as the sum of its two ledgers. The Control Plane adds a compute debit to the same `spent_micro_usd` and records that share in `compute_spent_micro_usd`, so a Model spend is the difference.
-
-A compute debit settles in the same atomic transaction that records its usage row. A repeated idempotency key records and charges nothing.
-
-The Control Plane ledgers hold billing metadata only: no chat content, no Bot name, and no File.
+- **Aggregate sums**: The Space sums both local ledgers for monthly Member spend and unsynced Deployment spend. The Control Plane adds compute debits to `spent_micro_usd` and tracks them in `compute_spent_micro_usd`, deriving Model spend by subtraction.
+- **Atomic debit and privacy**: Each Control Plane debit commits atomically with its usage row, ignoring duplicate idempotency keys. Control Plane ledgers hold billing metadata only, never chat content, Bot names, or Files.
 
 ## Compute slices
 
-A Compute session opens at channel registration and closes on stop, disconnect, or shutdown. A session does not survive a Space restart: a reconnect opens a new session, and a crash loses at most its open slice. A deferred final slice is lost only when the process stops before the Control Plane answers.
-
-A final slice whose rate cannot be read defers instead of recording a guessed one. The Space keeps a bounded queue of those slices in memory and writes each at the next authoritative rate; it never writes a permanent Free row from an outage.
+- **Session lifecycle**: A Compute session opens at channel registration and closes on stop, disconnect, or shutdown. Sessions never survive a Space restart; reconnects open new sessions, and crashes lose at most the open slice.
+- **Deferred final slices**: If the rate cannot be read at session close, the Space queues the final slice in a bounded in-memory buffer. It settles at the next authoritative rate instead of guessing Free, losing it only if the process stops first.
+- **Resource shape**: Slices omit vCPU, memory, and compute profiles because the Supervisor contract exposes no resource shape and pricing is strictly per hour.
 
 | Slice field | Contract |
 | --- | --- |
-| `idempotency_key` | `compute:{space_id}:{session_id}:{slice_index}`, unique, where `space_id` is `space` without a Control Plane seam |
-| `owner_user_id` | The Hosted Computer's owner |
-| `computer_id`, `computer_name`, `is_default` | The Computer, with the name snapshot a deletion keeps |
-| `duration_seconds` | Whole seconds since the previous settlement |
-| `rate_micro_usd_per_hour`, `cost_micro_usd` | The rate in effect and the slice charge |
-| `billing_scope` | `deployment` with a Control Plane credit seam, otherwise `space` |
-| `deployment_synced` | False until the Control Plane confirms a deployment debit |
+| `idempotency_key` | `compute:{space_id}:{session_id}:{slice_index}`, unique (`space_id` is `space` without a Control Plane seam) |
+| `owner_user_id` | Hosted Computer's owner |
+| `computer_id`, `computer_name`, `is_default` | Computer reference plus preserved name snapshot on deletion |
+| `duration_seconds` | Whole seconds since the prior settlement |
+| `rate_micro_usd_per_hour`, `cost_micro_usd` | Active hourly rate and slice charge |
+| `billing_scope` | `deployment` with a Control Plane credit seam; otherwise `space` |
+| `deployment_synced` | `false` until the Control Plane confirms a deployment debit |
 | `month_key`, `day_key` | UTC month and day |
-
-A slice carries no vCPU, memory, or compute profile. The Supervisor contract exposes no resource shape, and pricing is per hour.
 
 ## Rate segments
 
-A session keeps its rate segment: the rate, the whole seconds settled, and the charge settled. A slice under a changed rate opens a new segment at the previous settlement boundary, so the change applies to the seconds after it and no earlier second is rebilled.
+A session tracks its active rate segment: hourly rate, whole seconds settled, and micro-USD settled. Any rate change opens a new segment at the prior settlement boundary so earlier seconds are never rebilled.
 
 ```text
 segment_cost(seconds, rate):
@@ -61,19 +56,17 @@ segment_cost(seconds, rate):
   otherwise: (seconds * rate + 1800) / 3600, integer division
 ```
 
-The formula rounds one settled total half up. A slice charges the new total minus the previous total, so a session's slices add up to one settlement with zero error.
+Each slice charges `segment_cost(new_total_seconds, rate) - settled_cost`, rounding half up on the cumulative total so slices sum to the exact segment charge with zero drift.
 
 ## Settlement and reconciliation
 
-The Space records a slice before it asks the Control Plane to debit it. A failed debit leaves `deployment_synced` false, and the Space retries that row at its next settlement, at its next admission check, and at start; a confirmed debit marks it synced.
-
-Admission counts the unsynced deployment rows, so a Space never spends a credit balance it already consumed. A replay of the same idempotency key charges nothing.
-
-`compute_usage_records` also records a Free rate's runtime, and a multi-Space Deployment receives that zero-cost debit for its usage report.
+- **Write-ahead order**: The Space writes its local slice before requesting a Control Plane debit. Failed debits leave `deployment_synced = false` and retry on the next settlement, admission check, and Space start.
+- **Double-spend protection**: Admission includes unsynced deployment rows in effective spend, and idempotent Control Plane replay ignores duplicate keys.
+- **Free reporting**: `compute_usage_records` records runtime for Free rates too, and multi-Space Deployments record that zero-cost debit for reporting.
 
 ## Admission
 
-One function decides every entrance. It reads the policy, the owner's monthly spend, and, on a multi-Space Deployment, the Space's credit balance through the Control Plane seam.
+One authoritative function evaluates every entrance using the active policy, owner monthly spend, and (on multi-Space Deployments) the Control Plane credit balance.
 
 ```text
 admit(policy, owner_spend, owner_limit, credit_ledger, balance, unsynced_spend):
@@ -87,42 +80,31 @@ admit(policy, owner_spend, owner_limit, credit_ledger, balance, unsynced_spend):
   allow
 ```
 
-A failed read of the store or the seam refuses, and no entrance retries it on its own. A refusal carries the spent amount and the reset date only when the Acting User owns the Computer.
-
-A Deployment with a credit ledger is multi-Space; a single-Space Deployment keeps no credit balance and admits a nonzero rate on the Member limit alone. The effective credit balance is the reported remaining credit minus the Deployment spend the Space has recorded but not yet synced.
-
-The Control Plane holds the live rate and pause. A Space reads them through `compute_policy(space_id)`; on a multi-Space Deployment the credit seam also exposes `record_compute_debit(debit)`, which returns the credit balance after the debit. A single-Space Deployment reads the same deployment configuration in-process, and a Local Deployment's rate is zero.
+- **Fail-closed reads**: Any store or seam read failure refuses admission without automatic retry. Refusals include spent amounts and reset dates only when the Acting User owns the Computer.
+- **Topology scope**: Multi-Space Deployments enforce `balance.remaining - unsynced_spend` via the credit ledger; single-Space Deployments keep no credit ledger and check the Member limit alone.
+- **Policy seam**: Spaces read live rate and pause via `compute_policy(space_id)`; multi-Space credit seams also expose `record_compute_debit(debit)`, returning the post-debit balance. Single-Space Deployments read the same configuration in-process, and Local Deployments fix the rate at zero.
 
 ## Worker draining
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Awake: a Worker registers
+    [*] --> Awake: Worker registers
     Awake --> Draining: admission refuses
-    Draining --> Stopped: no Action is in flight
-    Draining --> Stopped: the Action ends
+    Draining --> Stopped: no Action in flight
+    Draining --> Stopped: in-flight Action ends
     Draining --> Stopped: 60 seconds elapse
-    Stopped --> [*]: the final slice settles and the Workspace stays
+    Stopped --> [*]: final slice settles, Workspace stays
 ```
 
-`WorkerPhase` keeps its three values, and draining is a runtime mark with a reason and an optional deadline. A draining Computer refuses every new Computer Action, Hosted Watcher check, and Watch; a purely textual Run is not refused. A Worker that reconnects while draining stops before it serves.
-
-A Model debit that spends the last credit or reaches the owner's limit marks the same drain at once, without waiting for the next slice. A purely textual Run is not refused by that drain; its next Computer tool answers with the reason.
+- **Runtime mark**: `WorkerPhase` retains its three values; draining is a runtime mark holding a reason and optional deadline. Draining refuses new Computer Actions, Hosted Watcher checks, and Watch, allows purely textual Runs, and stops any reconnecting Worker before serving.
+- **Cross-resource trigger**: A Model debit exhausting credit or the owner's monthly limit sets the same drain mark immediately without waiting for the next slice. Purely textual Runs continue until a Computer tool returns the refusal reason.
 
 ## Schema and compatibility
 
-Space schema 40 adds `compute_usage_records`. A SQLite Space migrates in place and sets both versions to 40; a PostgreSQL Space expands to add the table at its current physical version and advances to 40 at contract. The table is auxiliary: it never enters the record, and no projection certifies it.
-
-The Control Plane keeps `SCHEMA_VERSION = 12` and adds its rate, pause, compute share, and usage table with idempotent statements. The migration copies the table through the Deployment's table map.
-
-The hourly rate has one home in the Control Plane's deployment configuration, and a Space's quota policy holds no copy.
-
-The command surface adds optional fields with defaults, so protocol 28 keeps its version. The rate, the pause, and the compute spend use the Control Plane's existing admin billing and usage routes. The Supervisor protocol, its images, and their requests do not change.
+- **Space and Control Plane storage**: Space compute metering uses auxiliary table `compute_usage_records` outside the Record and projections, expanding and contracting per [PostgreSQL expand and contract](../space/cluster/design.md#postgresql-expand-and-contract). The hourly rate and pause live solely in Control Plane deployment config with no Space quota copy.
+- **Wire stability**: Command surface additions stay optional with defaults so existing clients remain compatible. Rate, pause, and compute spend reuse existing Control Plane admin billing and usage routes; Supervisor protocol, images, and requests stay unchanged.
 
 ## Boundary with the Model ledger
 
-A Model call records tokens and cost in `usage_records`; Hosted Compute records runtime and cost in `compute_usage_records`. Both rows are immutable, both name a User, and both count in the Space's monthly and unsynced sums.
-
-The ledgers stay separate: a Model row holds no seconds and a compute row holds no token. One Member limit and one Space credit add the two totals.
-
-A Compute charge never joins the Model quota reservation, because a Worker holds one running session and its slice settles every minute. Mixing the two in one reservation would refuse a Bot's first Model call on a nearly empty credit balance.
+- **Ledger separation**: `usage_records` holds Model tokens and cost; `compute_usage_records` holds Hosted Compute seconds and cost. Both are immutable, attributed to a User, and summed together for Member limits and Space credit.
+- **Reservation isolation**: Hosted Compute never joins Model quota reservations because a Worker settles in 60-second slices. Mixing them into one reservation would block a Bot's initial Model call when remaining credit is small.
