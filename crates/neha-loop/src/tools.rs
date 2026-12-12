@@ -69,6 +69,30 @@ const MAX_KEY_CHARS: usize = 64;
 
 /// The shell tool.
 pub const SHELL: &str = "shell";
+/// The tool that starts a managed process or terminal session.
+pub const PROCESS_START: &str = "process_start";
+/// The tool that reads a managed session's output by cursor.
+pub const PROCESS_READ: &str = "process_read";
+/// The tool that writes input, or one signal, into a managed session.
+pub const PROCESS_WRITE: &str = "process_write";
+/// The tool that stops a managed session.
+pub const PROCESS_STOP: &str = "process_stop";
+/// The tool that lists a Run's managed sessions.
+pub const PROCESS_LIST: &str = "process_list";
+/// Every managed process tool, in the order they are offered.
+pub const PROCESS_NAMES: &[&str] = &[
+    PROCESS_START,
+    PROCESS_READ,
+    PROCESS_WRITE,
+    PROCESS_STOP,
+    PROCESS_LIST,
+];
+/// The longest one managed session read may wait, in milliseconds.
+pub const MAX_PROCESS_WAIT_MS: u64 = 30_000;
+/// The most text one managed session write may deliver.
+pub const MAX_PROCESS_INPUT_BYTES: usize = 16 * 1024;
+/// The longest session id a managed process tool accepts.
+pub const MAX_PROCESS_SESSION_BYTES: usize = 128;
 /// The read file tool.
 pub const READ_FILE: &str = "read_file";
 /// The write file tool.
@@ -179,7 +203,7 @@ pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 55] = [
+pub const NAMES: [&str; 60] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -211,6 +235,11 @@ pub const NAMES: [&str; 55] = [
     AUTOMATION_PAUSE,
     AUTOMATION_DELETE,
     AUTOMATION_RUN,
+    PROCESS_START,
+    PROCESS_READ,
+    PROCESS_WRITE,
+    PROCESS_STOP,
+    PROCESS_LIST,
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -333,7 +362,38 @@ pub fn is_automation(name: &str) -> bool {
 /// Returns whether a tool is a Computer tool, which a lasting rule can name.
 #[must_use]
 pub fn is_computer(name: &str) -> bool {
-    matches!(name, SHELL | READ_FILE | WRITE_FILE | LIST_FILES) || is_screen(name)
+    matches!(name, SHELL | READ_FILE | WRITE_FILE | LIST_FILES)
+        || is_screen(name)
+        || is_process(name)
+}
+
+/// Returns whether a tool runs a managed process session.
+#[must_use]
+pub fn is_process(name: &str) -> bool {
+    PROCESS_NAMES.contains(&name)
+}
+
+/// Returns whether a tool only reads or steers a session that already runs.
+///
+/// These four never ask a second card: the session exists only because the
+/// Run started it, and the Computer refuses every request a Run did not make.
+#[must_use]
+pub fn is_process_lifecycle(name: &str) -> bool {
+    matches!(
+        name,
+        PROCESS_READ | PROCESS_WRITE | PROCESS_STOP | PROCESS_LIST
+    )
+}
+
+/// Returns the tool whose approval rules cover one process tool.
+///
+/// A managed start is a shell command under the same fence, so the User's
+/// `shell` rules and consent cover it: the approval layer reads and writes its
+/// rules as `shell`, and the card's own tool name stays `process_start` so the
+/// record shows what the Bot asked for.
+#[must_use]
+pub fn approval_tool(name: &str) -> &str {
+    if name == PROCESS_START { SHELL } else { name }
 }
 
 /// Whether a successful call is the look a handoff resume owes.
@@ -983,7 +1043,126 @@ pub fn specs() -> Vec<ToolSpec> {
         },
     ];
     tools.extend(automation_specs());
+    tools.extend(process_specs());
     tools
+}
+
+/// Returns the managed process tool schemas.
+///
+/// The Model needs to tell these from `shell`: a managed session outlives its
+/// answer, keeps running, and is read and steered later. The descriptions say
+/// what the bounds are, so a refused call names a fix the Model can make.
+fn process_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: PROCESS_START.to_owned(),
+            description: "Start a long-running process or terminal session that outlives this \
+                          answer; process_read, process_write, and process_stop steer it. Use \
+                          shell for commands that finish in time. It ends with its Run."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "The command line to run."},
+                    "pty": {
+                        "type": "boolean",
+                        "description": "Run on a pseudo-terminal for an interactive CLI; its output is one stream."
+                    },
+                    "wait_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_PROCESS_WAIT_MS,
+                        "description": "How long to wait for the first output, in milliseconds. Defaults to 1000."
+                    }
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: PROCESS_READ.to_owned(),
+            description: format!(
+                "Read a session's new output from the last answer's stdout_cursor and \
+                 stderr_cursor, waiting up to {} ms for output or its end. A stream's last \
+                 bytes may be held briefly.",
+                MAX_PROCESS_WAIT_MS
+            ),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "The session to read."},
+                    "stdout_cursor": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "stdout position from the last answer; omit to read from the start."
+                    },
+                    "stderr_cursor": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "stderr position from the last answer."
+                    },
+                    "wait_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_PROCESS_WAIT_MS,
+                        "description": "How long to wait for output or the end, in milliseconds. Defaults to 1000."
+                    }
+                },
+                "required": ["session_id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: PROCESS_WRITE.to_owned(),
+            description: "Write text into a session, or send one signal: interrupt stops the \
+                          foreground work as Ctrl-C, and eof closes the input. A text write on \
+                          another Computer asks the one-time pivot card."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "The session to write into."},
+                    "input": {
+                        "type": "string",
+                        "maxLength": MAX_PROCESS_INPUT_BYTES,
+                        "description": "The text to deliver, ending with a newline for a program that reads lines."
+                    },
+                    "signal": {
+                        "type": "string",
+                        "enum": ["interrupt", "eof"],
+                        "description": "One signal instead of text."
+                    }
+                },
+                "required": ["session_id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: PROCESS_STOP.to_owned(),
+            description: "Stop a session and its whole process tree; the answer carries its \
+                          last output and how it ended."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "The session to stop."}
+                },
+                "required": ["session_id"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: PROCESS_LIST.to_owned(),
+            description: "List this Run's sessions with their command, terminal use, exit state, \
+                          and next read position."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+    ]
 }
 
 /// Returns the Automation tool schemas.
@@ -1303,7 +1482,7 @@ pub fn offers_computer_parameter(name: &str) -> bool {
     matches!(
         name,
         SHELL | READ_FILE | WRITE_FILE | LIST_FILES | RUN_SKILL_SCRIPT
-    )
+    ) || is_process(name)
 }
 
 /// Adds the optional `computer` argument to one Computer tool.
@@ -1426,6 +1605,12 @@ pub fn load_mcp_tools_spec() -> ToolSpec {
 pub enum Call {
     /// An action for the Computer.
     Computer(Action),
+    /// A managed process or terminal session on the Computer.
+    ///
+    /// The loop records it like a Computer action, but its frame is answered
+    /// beside the Computer's serial work so a read that waits for output holds
+    /// nothing else behind it.
+    Process(neha_computer::ProcessCall),
     /// A tool the Space serves itself.
     Space(SpaceCall),
     /// A record operation on the Bot's memory.
@@ -2088,6 +2273,48 @@ struct QuestionArguments {
     detail: Option<String>,
 }
 
+/// Parses the arguments of a `process_start` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessStartArguments {
+    command: String,
+    #[serde(default)]
+    pty: bool,
+    #[serde(default)]
+    wait_ms: Option<u64>,
+}
+
+/// Parses the arguments of a `process_read` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessReadArguments {
+    session_id: String,
+    #[serde(default)]
+    stdout_cursor: Option<u64>,
+    #[serde(default)]
+    stderr_cursor: Option<u64>,
+    #[serde(default)]
+    wait_ms: Option<u64>,
+}
+
+/// Parses the arguments of a `process_write` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessWriteArguments {
+    session_id: String,
+    #[serde(default)]
+    input: Option<String>,
+    #[serde(default)]
+    signal: Option<neha_computer::ProcessSignal>,
+}
+
+/// Parses the arguments of a `process_stop` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessStopArguments {
+    session_id: String,
+}
+
 /// The largest script call: a skill name, a script name, and 64 arguments of
 /// 4 KiB each fit well under this.
 const MAX_SCRIPT_CALL_BYTES: usize = 300 * 1024;
@@ -2344,6 +2571,9 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         REQUEST_CREDENTIAL | LIST_CREDENTIALS | DELETE_CREDENTIAL => {
             vault(name, arguments).map(Call::Vault)
         }
+        PROCESS_START | PROCESS_READ | PROCESS_WRITE | PROCESS_STOP | PROCESS_LIST => {
+            process_call(name, arguments).map(Call::Process)
+        }
         _ => action(name, arguments).map(Call::Computer),
     }
 }
@@ -2452,6 +2682,99 @@ pub fn vault(name: &str, arguments: &str) -> Result<VaultCall, String> {
         }
         _ => Err(format!("there is no Vault tool named {name}")),
     }
+}
+
+/// Turns one managed process tool's arguments into the call it asks for.
+///
+/// Bounds are checked here, on the step that made the call, so a malformed
+/// request never reaches a Computer: a wait over the cap is clamped to it, and
+/// a write either delivers text or one signal.
+fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCall, String> {
+    let session = |session_id: String| check_process_session(&session_id);
+    match name {
+        PROCESS_START => {
+            let arguments: ProcessStartArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            if arguments.command.trim().is_empty() {
+                return Err("process_start needs a command".to_owned());
+            }
+            if arguments.command.len() > MAX_COMMAND_BYTES {
+                return Err(format!(
+                    "the command is larger than {MAX_COMMAND_BYTES} bytes"
+                ));
+            }
+            Ok(neha_computer::ProcessCall::Start {
+                command: arguments.command,
+                pty: arguments.pty,
+                wait_ms: arguments.wait_ms.unwrap_or(1_000).min(MAX_PROCESS_WAIT_MS),
+            })
+        }
+        PROCESS_READ => {
+            let arguments: ProcessReadArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            session(arguments.session_id.clone())?;
+            Ok(neha_computer::ProcessCall::Read {
+                session: arguments.session_id,
+                stdout_cursor: arguments.stdout_cursor.unwrap_or(0),
+                stderr_cursor: arguments.stderr_cursor.unwrap_or(0),
+                wait_ms: arguments.wait_ms.unwrap_or(1_000).min(MAX_PROCESS_WAIT_MS),
+            })
+        }
+        PROCESS_WRITE => {
+            let arguments: ProcessWriteArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            session(arguments.session_id.clone())?;
+            match (arguments.input, arguments.signal) {
+                (Some(input), None) => {
+                    if input.len() > MAX_PROCESS_INPUT_BYTES {
+                        return Err(format!(
+                            "one process_write delivers at most {MAX_PROCESS_INPUT_BYTES} bytes"
+                        ));
+                    }
+                    Ok(neha_computer::ProcessCall::Write {
+                        session: arguments.session_id,
+                        input: Some(input),
+                        signal: None,
+                    })
+                }
+                (None, Some(signal)) => Ok(neha_computer::ProcessCall::Write {
+                    session: arguments.session_id,
+                    input: None,
+                    signal: Some(signal),
+                }),
+                _ => Err(
+                    "process_write delivers either `input` or one `signal`, not both or neither"
+                        .to_owned(),
+                ),
+            }
+        }
+        PROCESS_STOP => {
+            let arguments: ProcessStopArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            session(arguments.session_id.clone())?;
+            Ok(neha_computer::ProcessCall::Stop {
+                session: arguments.session_id,
+            })
+        }
+        PROCESS_LIST => {
+            serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
+            Ok(neha_computer::ProcessCall::List)
+        }
+        _ => Err(format!("{name} is not a managed process tool")),
+    }
+}
+
+/// Refuses a session id a Computer could not name.
+fn check_process_session(session: &str) -> Result<(), String> {
+    if session.trim().is_empty() {
+        return Err("the call names no session".to_owned());
+    }
+    if session.len() > MAX_PROCESS_SESSION_BYTES {
+        return Err(format!(
+            "a session id is at most {MAX_PROCESS_SESSION_BYTES} bytes"
+        ));
+    }
+    Ok(())
 }
 
 /// Turns one raw tool call into a Computer action.
@@ -3283,16 +3606,18 @@ mod tests {
         DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall,
         HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES,
         LOAD_MCP_TOOLS, ListedCredential, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES,
-        MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES, MAX_WAIT_MS,
-        MemoryCall, NAMES, PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES,
-        REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT,
-        SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall,
-        SpaceCall, StandingWorkCall, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE,
-        TRANSFER_FILE, VaultCall, WRITE_FILE, action, granted_output, is_automation, is_builtin,
-        is_computer, is_credential, is_load_mcp_tools, is_memory, is_plan, is_question, is_screen,
-        is_space_management, is_takeover, list_output, load_mcp_tools_spec, multi_computer_specs,
-        observes_screen, parse, plan_output, request_output, screen_specs, space_management_specs,
-        specs, takeover_spec, vault,
+        MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES,
+        MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_WAIT_MS, MAX_WAIT_MS, MemoryCall, NAMES, PROCESS_LIST,
+        PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, PlanCall,
+        PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
+        REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
+        SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
+        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE,
+        action, granted_output, is_automation, is_builtin, is_computer, is_credential,
+        is_load_mcp_tools, is_memory, is_plan, is_question, is_screen, is_space_management,
+        is_takeover, list_output, load_mcp_tools_spec, multi_computer_specs, observes_screen,
+        parse, plan_output, request_output, screen_specs, space_management_specs, specs,
+        takeover_spec, vault,
     };
 
     #[test]
@@ -3592,7 +3917,7 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_strict_schema() {
-        assert_eq!(specs().len(), 31);
+        assert_eq!(specs().len(), 36);
         assert_eq!(screen_specs().len(), 2);
         for spec in specs()
             .iter()
@@ -4085,7 +4410,7 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            55,
+            60,
             "a rename keeps every built-in slot; the loader and screen_act differ from the plan's count"
         );
         let declared = specs();
@@ -5286,6 +5611,91 @@ mod tests {
                 "Its secret values never enter this conversation.",
             )
         );
+    }
+
+    #[test]
+    fn the_process_tools_are_offered_and_bounded() {
+        let declared = specs();
+        // Every Run pays for these five schemas in its prompt. Keep their
+        // combined wire size small: the descriptions say what the Model needs
+        // and leave the platform detail to the user docs.
+        let cost: usize = declared
+            .iter()
+            .filter(|spec| PROCESS_NAMES.contains(&spec.name.as_str()))
+            .map(|spec| {
+                serde_json::to_string(spec)
+                    .expect("a schema serializes")
+                    .len()
+            })
+            .sum();
+        assert!(
+            cost <= 2_600,
+            "the five process schemas cost {cost} characters"
+        );
+        for name in PROCESS_NAMES {
+            assert!(
+                declared.iter().any(|spec| spec.name == *name),
+                "{name} is offered"
+            );
+        }
+        let start = parse(PROCESS_START, r#"{"command":"npm run dev","pty":true}"#).unwrap();
+        let Call::Process(neha_computer::ProcessCall::Start { pty, wait_ms, .. }) = start else {
+            panic!("a start parses");
+        };
+        assert!(pty, "the terminal flag reaches the call");
+        assert_eq!(wait_ms, 1_000, "a start waits one second by default");
+        // A wait over the cap is clamped, never refused for a legal call.
+        let read = parse(
+            PROCESS_READ,
+            r#"{"session_id":"process-1","wait_ms":600000}"#,
+        )
+        .unwrap();
+        let Call::Process(neha_computer::ProcessCall::Read { wait_ms, .. }) = read else {
+            panic!("a read parses");
+        };
+        assert_eq!(wait_ms, MAX_PROCESS_WAIT_MS);
+        // A write is text or one signal, exactly.
+        assert!(
+            parse(
+                PROCESS_WRITE,
+                r#"{"session_id":"process-1","input":"yes\n","signal":"interrupt"}"#
+            )
+            .is_err(),
+            "a write cannot carry both"
+        );
+        assert!(
+            parse(PROCESS_WRITE, r#"{"session_id":"process-1"}"#).is_err(),
+            "a write needs text or a signal"
+        );
+        let signal = parse(
+            PROCESS_WRITE,
+            r#"{"session_id":"process-1","signal":"eof"}"#,
+        );
+        assert!(signal.is_ok(), "{signal:?}");
+        // Bounds a refusal can name.
+        let long = "x".repeat(MAX_PROCESS_INPUT_BYTES + 1);
+        let oversized = parse(
+            PROCESS_WRITE,
+            &serde_json::json!({"session_id": "process-1", "input": long}).to_string(),
+        );
+        assert!(oversized.is_err(), "an oversized write is refused");
+        assert!(
+            parse(PROCESS_READ, r#"{"session_id":""}"#).is_err(),
+            "a read needs a session"
+        );
+        let list = parse(PROCESS_LIST, "{}");
+        assert!(matches!(
+            list,
+            Ok(Call::Process(neha_computer::ProcessCall::List))
+        ));
+        let stop = parse(PROCESS_STOP, r#"{"session_id":"process-1"}"#);
+        assert!(stop.is_ok(), "{stop:?}");
+        // The optional target Computer travels beside the call, not inside it.
+        let targeted = parse(
+            PROCESS_START,
+            r#"{"computer":"cmp_1","command":"make","wait_ms":0}"#,
+        );
+        assert!(targeted.is_ok(), "{targeted:?}");
     }
 
     #[test]

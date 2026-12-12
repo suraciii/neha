@@ -30,6 +30,7 @@ pub mod channel;
 mod config;
 pub mod diag;
 pub mod egress;
+mod process;
 pub mod screen;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -103,10 +104,32 @@ pub async fn worker() -> Result<()> {
         reason = shutdown.wait() => {
             stop(reason);
             stop_tx.send_replace(true);
-            let _ = serving.await;
-            Ok(())
+            // A channel that ends because this daemon asked it to reports the
+            // stopped writer; that is the expected end, not a failure. Every
+            // other answer - a tree that did not confirm its exit included -
+            // is the channel's own.
+            match serving.await {
+                Err(error)
+                    if error
+                        .downcast_ref::<channel::ChannelStopped>()
+                        .is_some() =>
+                {
+                    Ok(())
+                }
+                other => other,
+            }
         }
     }
+}
+
+/// Whether `error` says this daemon asked the channel to stop.
+///
+/// The channel answers a requested stop with its own type so a caller can tell
+/// a clean stop from a writer that really failed; this keeps that test in one
+/// place for every entry point.
+#[must_use]
+pub fn stopped_by_request(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<channel::ChannelStopped>().is_some()
 }
 
 /// Serves one Space until the daemon stops, reconnecting after every failure.
@@ -157,14 +180,34 @@ pub async fn serve_space(
                 // blocking pool. Always join its ordinary cancellation path
                 // before the runtime shuts down.
                 channel_stop.send_replace(true);
-                let _ = serving.await;
-                return Ok(());
+                // The channel's own answer says whether every managed tree
+                // confirmed its exit; a daemon that stopped on request must
+                // report that as loudly as one that failed on its own.
+                // The error keeps its type: the Worker and the Local Computer
+                // tell an asked-for stop from a tree that did not confirm its
+                // exit by it, and stringifying it here would hide both.
+                return serving.await;
             }
             served = &mut serving => served,
         };
         let served = match served {
             Ok(()) => None,
             Err(error) => {
+                // A tree that could not confirm its exit is not a lost
+                // connection: reconnecting would hide a process still running.
+                if error.downcast_ref::<channel::UnconfirmedTrees>().is_some() {
+                    tracing::error!(
+                        target: "neha::computer",
+                        event = "computer.connect.failed",
+                        space_key = %config.space_key,
+                        space_url = %config.space_url,
+                        computer_id = %config.computer,
+                        reason = "unconfirmed_trees",
+                        error_kind = "unconfirmed_trees",
+                        "managed sessions did not confirm their exit; not reconnecting"
+                    );
+                    return Err(error);
+                }
                 if worker && error.downcast_ref::<channel::ChannelPanic>().is_some() {
                     tracing::error!(
                         target: "neha::computer",

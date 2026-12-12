@@ -1727,6 +1727,48 @@ impl RunRuntime {
         }
     }
 
+    /// Binds this runtime's Computer before a caller re-checks the Run.
+    ///
+    /// A Managed Computer already runs in this process. A Remote one may bind
+    /// its channel lazily, so the checks that decide whether a frame may leave
+    /// run after this and name the machine that will receive it.
+    pub(crate) async fn bind(&self) -> Result<(), String> {
+        match self {
+            Self::Managed(_) => Ok(()),
+            Self::Remote(runtime) => runtime.bind().await,
+            // An SSH Computer is dialed as the frame is sent, not bound ahead.
+            Self::Ssh(_) => Ok(()),
+        }
+    }
+
+    /// Serves one managed process call on this Computer.
+    ///
+    /// A managed Computer runs its sessions inside this process; a real one
+    /// sends the call over its channel. The stop carries the Computer cursors
+    /// the Space stopped reading at, so a session's last output still reaches
+    /// the Model.
+    ///
+    /// `authorize` has the last word before a frame enters the channel's
+    /// queue. A managed Computer queues nothing: its call follows the
+    /// caller's own check with nothing awaiting in between.
+    pub(crate) async fn process(
+        &self,
+        bot: Id,
+        run: Id,
+        call: neha_computer::ProcessCall,
+        cursors: neha_computer::local::ProcessCursors,
+        authorize: impl FnOnce() -> Option<String> + Send,
+    ) -> neha_computer::ActionResult {
+        match self {
+            Self::Managed(runtime) => runtime.process(bot, run, call, cursors).await,
+            Self::Remote(runtime) => runtime.process(run, call, cursors, authorize).await,
+            Self::Ssh(_) => neha_computer::ActionResult::failed(
+                "an SSH Computer does not run managed process sessions; run them on a Computer this Space hosts"
+                    .to_owned(),
+            ),
+        }
+    }
+
     /// Replaces the environment the next action sees.
     ///
     /// The Vault is resolved per action, so an entry the User removes while the

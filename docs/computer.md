@@ -61,6 +61,8 @@ Each Space's ticket sits at `$XDG_CONFIG_HOME/neha/spaces/<space-key>/local-comp
 
 The Computer belongs to the User the ticket names: the Space Owner for a startup ticket, or the signed-in User who asked for one.
 
+Update a Space before the machines paired to it: a Space accepts a daemon one version older, so a newer daemon connects only after the Space update.
+
 Run `neha computer pair` again if the ticket expired or was used, and restart the Space first if it wrote the old one. Pass `--yes` to skip the confirmation, `--space <url>` to name the Space address, and `--ticket-file <path>` to name another ticket file. A local ticket names this machine's Space, and the fallback calls only the Space that saved the CLI session. Pairing the same Space again updates that one entry: the new Computer replaces the old one in the same Workspace, and the other Spaces' entries stay as they were.
 
 ### Run a Linux server as a Local Computer service
@@ -624,7 +626,7 @@ A worker-backed Hosted Computer wakes when a Computer tool, Hosted Watcher check
 
 On a worker-backed deployment, a worker-backed Hosted Computer may be renamed, woken, or stopped from the browser client's Settings → Personal → Personal Computers list, and an empty Hosted Computer may be deleted there. Choosing a Bot's chip on a Hosted Computer opens that Bot's Chat and Screen. Deleting a Hosted Computer that holds a Bot is refused until its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
-The channel speaks version 12, and a Space accepts versions 11 and 12 during an upgrade. If the Space refuses an older daemon, update both to the same release and restart `neha computer run`.
+The channel speaks version 14, and a Space accepts versions 13 and 14 during an upgrade. A version 13 daemon serves no managed process sessions, so the process tools answer that the Computer must be updated; everything else keeps working. If the Space refuses an older daemon, update both to the same release and restart `neha computer run`.
 
 `neha chat send` waits up to 180 seconds for the run to end. If the run is still queued, the command stops with `the run did not end within 180s`, and the Message and its run stay in the record.
 

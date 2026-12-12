@@ -649,6 +649,7 @@ async fn group_fixture_with_presence(
                 supports_cwd: Some(true),
                 path_style: Some(Default::default()),
                 origin: None,
+                connection: Some(neha::id::Id::new().to_string()),
             })
             .unwrap()
             .into(),

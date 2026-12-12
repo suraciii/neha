@@ -1,13 +1,28 @@
 //! Track children that move out of the shell's process group. Darwin can
 //! reparent an unobserved child to launchd between samples.
 
+use super::process::Identity;
 use std::collections::{HashMap, HashSet};
 use std::mem::{MaybeUninit, size_of_val};
 use std::time::Duration;
 
-type Birth = (u64, u64);
+pub(super) type Birth = (u64, u64);
 
-fn identity(pid: i32) -> Option<(i32, Birth)> {
+/// What one Darwin process is: its parent, its birth identity, and whether it
+/// has ended without being waited for.
+#[derive(Clone, Copy)]
+struct Facts {
+    parent: i32,
+    birth: Birth,
+    ended: bool,
+}
+
+/// Reads one process's facts, or says why the platform could not give them.
+///
+/// libproc answers zero bytes both for a process that is gone and for a query
+/// it could not complete; `errno` separates the two. Only `ESRCH` means the
+/// process is gone, and nothing else is read as that.
+fn facts(pid: i32) -> Identity<Facts> {
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let len = size_of_val(&info) as i32;
     // SAFETY: the buffer is exactly the structure requested by PROC_PIDTBSDINFO.
@@ -21,14 +36,24 @@ fn identity(pid: i32) -> Option<(i32, Birth)> {
         )
     };
     if read != len {
-        return None;
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) => Identity::Gone,
+            _ => Identity::Unknown,
+        };
     }
     // SAFETY: proc_pidinfo filled the complete structure.
     let info = unsafe { info.assume_init() };
-    Some((
-        info.pbi_ppid as i32,
-        (info.pbi_start_tvsec, info.pbi_start_tvusec),
-    ))
+    Identity::Live(Facts {
+        parent: info.pbi_ppid as i32,
+        birth: (info.pbi_start_tvsec, info.pbi_start_tvusec),
+        ended: info.pbi_status == libc::SZOMB,
+    })
+}
+
+/// Returns one process's parent and birth identity, or why the platform
+/// could not.
+fn identity(pid: i32) -> Identity<(i32, Birth)> {
+    facts(pid).map(|facts| (facts.parent, facts.birth))
 }
 
 fn children(parent: i32) -> Vec<i32> {
@@ -52,6 +77,50 @@ fn children(parent: i32) -> Vec<i32> {
     }
 }
 
+/// Returns one process's birth identity, when it is alive.
+///
+/// The birth time is what makes a recorded process id trustworthy after the
+/// kernel reuses it; a signal path compares the identity it captured at spawn
+/// with this answer before it signals. A start refuses on `None`: the child
+/// is unreaped at that point, so a session whose leader cannot be named must
+/// not begin.
+pub(super) fn birth(pid: u32) -> Option<Birth> {
+    match identity(pid as i32) {
+        Identity::Live((_, birth)) => Some(birth),
+        Identity::Gone | Identity::Unknown => None,
+    }
+}
+
+/// Whether `pid` is still the process whose birth identity was captured.
+///
+/// `Gone` covers a process id the kernel already handed to another process;
+/// `Unknown` says the platform could not read it, and the caller neither
+/// signals the process nor forgets it.
+pub(super) fn presence(pid: u32, birth: Birth) -> Identity<()> {
+    match identity(pid as i32) {
+        Identity::Live((_, now)) if now == birth => Identity::Live(()),
+        Identity::Live(_) => Identity::Gone,
+        Identity::Gone => Identity::Gone,
+        Identity::Unknown => Identity::Unknown,
+    }
+}
+
+/// Whether this process's own child has ended without being waited for.
+///
+/// A child that has exited stays in the process table until it is reaped, and
+/// libproc reports it either as no process at all or with its state set to
+/// `SZOMB`. Either answer means it ended, and its process id is still
+/// reserved: nothing the kernel starts in the meantime can have that id or
+/// start a process group named after it.
+pub(super) fn exited_unreaped(pid: u32) -> bool {
+    match facts(pid as i32) {
+        Identity::Gone => true,
+        Identity::Live(facts) => facts.ended,
+        // A query that failed says nothing: the caller keeps waiting.
+        Identity::Unknown => false,
+    }
+}
+
 /// The processes observed below one root, with the birth time that makes a
 /// recorded process id trustworthy after the kernel reuses it.
 pub struct Tree {
@@ -69,7 +138,7 @@ impl Tree {
             known: HashMap::new(),
         };
         if root > 0
-            && let Some((_, birth)) = identity(root)
+            && let Identity::Live((_, birth)) = identity(root)
         {
             tree.known.insert(root, birth);
         }
@@ -82,8 +151,9 @@ impl Tree {
     /// A caller with its own cadence (a sandbox sampler, a shell driver) calls
     /// this instead of [`Tree::observe`], which samples only while it waits.
     pub fn sample(&mut self) {
-        self.known
-            .retain(|pid, birth| identity(*pid).is_some_and(|(_, now)| now == *birth));
+        self.known.retain(
+            |pid, birth| matches!(identity(*pid), Identity::Live((_, now)) if now == *birth),
+        );
         let mut pending: Vec<_> = self.known.keys().copied().collect();
         let mut seen = HashSet::new();
         while let Some(pid) = pending.pop() {
@@ -91,11 +161,12 @@ impl Tree {
                 continue;
             }
             let pids = children(pid);
-            if identity(pid).map(|(_, birth)| birth) != self.known.get(&pid).copied() {
+            if !matches!(identity(pid), Identity::Live((_, birth)) if Some(birth) == self.known.get(&pid).copied())
+            {
                 continue;
             }
             for child in pids {
-                if let Some((parent, birth)) = identity(child)
+                if let Identity::Live((parent, birth)) = identity(child)
                     && parent == pid
                 {
                     self.known.insert(child, birth);
@@ -122,7 +193,9 @@ impl Tree {
         for _ in 0..2 {
             self.sample();
             for (&pid, &birth) in &self.known {
-                if pid != self.root && identity(pid).is_some_and(|(_, now)| now == birth) {
+                if pid != self.root
+                    && matches!(identity(pid), Identity::Live((_, now)) if now == birth)
+                {
                     // SAFETY: this positive PID still has the recorded birth time.
                     unsafe { libc::kill(pid, libc::SIGKILL) };
                 }

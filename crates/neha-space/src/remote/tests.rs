@@ -1815,3 +1815,109 @@ async fn a_mid_wake_drain_ends_the_wake_wait() {
     );
     assert!(!worker.has_run_demand(computer));
 }
+
+/// Builds one runtime over a Computer that negotiated `version`.
+fn runtime_at_version(
+    version: u32,
+) -> (RemoteRuntime, Arc<ComputerLink>, mpsc::Receiver<HostFrame>) {
+    let links = ComputerLinks::new();
+    let computer = Id::new();
+    let (frames, outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect_with_version(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        crate::computer_link::ScreenDeclaration::default(),
+        version,
+        None,
+    );
+    let runtime = RemoteRuntime::new(
+        Arc::clone(&link),
+        Id::new(),
+        links.ids(),
+        Duration::from_millis(200),
+    );
+    (runtime, link, outgoing)
+}
+
+#[tokio::test]
+async fn a_process_call_is_refused_by_a_version_thirteen_computer() {
+    // An older Computer would drop the whole channel on a frame it does not
+    // know, so nothing is sent and the refusal says what to do.
+    let (runtime, link, mut outgoing) = runtime_at_version(neha_computer::PROCESS_VERSION - 1);
+    let refused = runtime
+        .process(
+            Id::new(),
+            neha_computer::ProcessCall::List,
+            neha_computer::local::ProcessCursors::default(),
+            || None,
+        )
+        .await;
+    assert_eq!(refused.status, ActionStatus::Failed);
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("channel version")),
+        "{refused:?}"
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "no process frame reaches a Computer that cannot answer it"
+    );
+
+    // The same channel still serves an ordinary action: refusing the process
+    // frames must not have broken the link for everything else.
+    let answered = tokio::spawn(async move {
+        let frame = outgoing.recv().await.expect("the action frame");
+        let HostFrame::Action { id, .. } = frame else {
+            panic!("expected an action, got {frame:?}");
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("ok")),
+                picture: None,
+            },
+        );
+    });
+    let result = runtime
+        .execute(Action::Shell {
+            command: "pwd".to_owned(),
+        })
+        .await;
+    assert_eq!(
+        result.status,
+        ActionStatus::Succeeded,
+        "the old link keeps serving ordinary requests: {result:?}"
+    );
+    answered.await.unwrap();
+
+    // A Computer that speaks the version receives the frame and answers it.
+    let (runtime, link, mut outgoing) = runtime_at_version(neha_computer::PROCESS_VERSION);
+    let answered = tokio::spawn(async move {
+        let frame = outgoing.recv().await.expect("the process frame");
+        let HostFrame::ProcessList { id, .. } = frame else {
+            panic!("expected a process list, got {frame:?}");
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(ToolOutput::full("{}")),
+                picture: None,
+            },
+        );
+    });
+    let listed = runtime
+        .process(
+            Id::new(),
+            neha_computer::ProcessCall::List,
+            neha_computer::local::ProcessCursors::default(),
+            || None,
+        )
+        .await;
+    assert_eq!(listed.status, ActionStatus::Succeeded, "{listed:?}");
+    answered.await.unwrap();
+}

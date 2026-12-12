@@ -20,6 +20,7 @@ use neha_loop::{LoopError, ScreenBatch, SpaceCall, Yield};
 use serde_json::json;
 
 use crate::blobs::Blobs;
+use crate::bot::process_sessions::LaunchSecrets;
 use crate::bot::run::{
     ActionScrubber, McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog, RunRuntime,
 };
@@ -42,6 +43,49 @@ use super::redaction::{
 /// longer decides it the same way.
 const DIRECT_SSH_DECISION_CHANGED: &str =
     "the SSH Computer changed before the action ran; ask again";
+
+/// A pause between a process frame's last awaited preparation and its send.
+///
+/// A test uses it to revoke a Grant, stop the Run, or start a drain while the
+/// frame is ready to leave but not yet sent.
+#[cfg(feature = "test-support")]
+type DispatchPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(feature = "test-support")]
+static PROCESS_DISPATCH_PAUSES: Mutex<Option<HashMap<Id, DispatchPause>>> = Mutex::new(None);
+
+/// Installs a pause before the next process frame leaves; returns (reached, release).
+#[cfg(feature = "test-support")]
+pub(crate) fn pause_process_dispatch_for_test(run: Id) -> DispatchPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    PROCESS_DISPATCH_PAUSES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(run, pause.clone());
+    pause
+}
+
+/// Waits before one process frame leaves, when a test installed a pause.
+#[cfg(feature = "test-support")]
+async fn pause_process_dispatch(run: Id) {
+    let pause = PROCESS_DISPATCH_PAUSES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&run));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// No pause outside a test build.
+#[cfg(not(feature = "test-support"))]
+async fn pause_process_dispatch(_run: Id) {}
 
 /// Wraps a run's runtime so the run token never reaches the Model or the
 /// record, even when a shell command prints its environment.
@@ -199,6 +243,332 @@ impl RedactingRuntime<'_> {
             return withheld_vault_result(result);
         };
         redacted_result(result, &self.scrubbed(&values))
+    }
+
+    /// Serves one managed process call, with the Vault and the withheld tail.
+    ///
+    /// A start is a shell command under the same fence, so it receives the
+    /// Vault entries a shell would, records their use, and is approved as a
+    /// shell. Every answer is scrubbed through the session's withheld tail: a
+    /// byte reaches the Model only once the output that could complete a
+    /// secret with it has arrived too.
+    pub(crate) async fn run_process(
+        &self,
+        target: Option<Id>,
+        call: neha_computer::ProcessCall,
+    ) -> ActionResult {
+        let target = target.unwrap_or(self.computer);
+        if self.is_closed() {
+            return ActionResult::failed("the Space is closed");
+        }
+        // The Computer may have begun to drain since the loop authorized this
+        // call, and the owner may have revoked the grant while a card waited.
+        if let Some(reason) = self.draining_denial(target) {
+            return ActionResult::failed(reason);
+        }
+        if let Some(reason) = self.grant_denial(target) {
+            return ActionResult::failed(reason);
+        }
+        let runtime = match self.runtime_for(target).await {
+            Ok(runtime) => runtime,
+            Err(error) => return ActionResult::failed(error),
+        };
+        // A lazy channel binds here, and the bind may wait for a Worker. The
+        // checks above ran before that wait; the one below runs after it and
+        // immediately before the frame, so a stop, a revocation, a drain, or
+        // the Run's end that landed in between still stops it.
+        if let Err(error) = runtime.bind().await {
+            return ActionResult::failed(error);
+        }
+        // A Computer whose channel predates the process frames would drop the
+        // whole channel on an unknown frame, so the call is refused here.
+        if let Some(version) = match runtime_channel_version(&runtime).await {
+            Ok(version) => version,
+            Err(error) => return ActionResult::failed(error),
+        } && version < neha_computer::PROCESS_VERSION
+        {
+            return ActionResult::failed(format!(
+                "this Computer speaks channel version {version}, which cannot run managed process sessions; update the Computer to channel version {} and reconnect it, then try again",
+                neha_computer::PROCESS_VERSION
+            ));
+        }
+        // One selection decides the environment, the audit, and the scrubber of
+        // this call: the Vault may have changed since the call before it.
+        let selection = match self.vault_selection().await {
+            Ok(selection) => selection,
+            Err(error) => return ActionResult::failed(error),
+        };
+        let starting = matches!(call, neha_computer::ProcessCall::Start { .. });
+        if starting {
+            runtime.set_env(selection.environment.clone());
+            runtime.set_secret_files(selection.secret_files.clone());
+            if let Err(error) = self.audit_vault_use(&selection.entries, target).await {
+                return ActionResult::failed(format!(
+                    "the Vault's use could not be recorded: {error}"
+                ));
+            }
+        } else {
+            // A session already holds what it was given; a later read must not
+            // hand it another Run's credentials.
+            runtime.set_env(Vec::new());
+            runtime.set_secret_files(Vec::new());
+        }
+        // The startup redaction rules are resolved before the process exists:
+        // a session the Space cannot scrub is never started. A failure here
+        // still answers with the neutral withholding result, so the Model
+        // learns nothing about the values involved.
+        let launch = if starting {
+            let Some(values) = self.startup_redaction_values(target, &selection).await else {
+                return withheld_vault_result(ActionResult::failed(String::new()));
+            };
+            Some(std::sync::Arc::new(LaunchSecrets {
+                token: self.secret.clone(),
+                values,
+            }))
+        } else {
+            None
+        };
+        // A read or a stop names the Computer cursors the Space stopped
+        // reading at: the Model counts the bytes it was answered, and the
+        // withheld tail moves that count. The window translates back.
+        let cursors = match &call {
+            neha_computer::ProcessCall::Read { session, .. }
+            | neha_computer::ProcessCall::Stop { session } => {
+                let (stdout, stderr) = self.process_sessions().cursors(target, session);
+                neha_computer::local::ProcessCursors { stdout, stderr }
+            }
+            _ => neha_computer::local::ProcessCursors::default(),
+        };
+        // Register the Run on the target before its start frame leaves. A
+        // failure, a cancellation, or a timeout on that frame may leave a
+        // session the Space never learned a session id for; the Run's end can
+        // still end it by (bot, run) when the Computer was named this early.
+        if starting {
+            self.process_sessions().opening(target, self.run);
+        }
+        // The connection the request travels on. A session's answer is
+        // registered under it, so one that arrives after a replacement
+        // registers nothing under the new connection.
+        let connection = self.connection(target);
+        // The last word before the frame: the Vault selection, the audit, and
+        // the startup rules are all awaited work, and a stop, a revocation, a
+        // drain, or the Run's end can land during any of them. The check runs
+        // after that work, next to the dispatch, so none of them executes.
+        pause_process_dispatch(self.run).await;
+        if let Some(reason) = self.process_refusal(target) {
+            return ActionResult::failed(reason);
+        }
+        // The frame may then wait for room in the channel's queue. The same
+        // check has the last word once the room is there, with nothing
+        // awaiting between it and the queue, so a revocation that lands
+        // during that wait still stops the frame.
+        let result = runtime
+            .process(self.bot, self.run, call.clone(), cursors, || {
+                self.process_refusal(target)
+            })
+            .await;
+        self.finish_process(
+            target,
+            &call,
+            result,
+            &selection,
+            launch,
+            connection.as_deref(),
+        )
+        .await
+    }
+
+    /// Returns the connection a process answer for one Computer travels on.
+    ///
+    /// A Computer with a channel is identified by the connection that carries
+    /// the request; a Computer this Space runs itself has none.
+    fn connection(&self, target: Id) -> Option<String> {
+        let links = self
+            .plane
+            .as_ref()
+            .map(|plane| &plane.links)
+            .or_else(|| self.deps.map(|deps| &deps.plane.links))?;
+        links
+            .link(target)
+            .and_then(|link| link.connection().map(ToOwned::to_owned))
+    }
+
+    /// Returns the Space's managed session registry.
+    fn process_sessions(&self) -> Arc<crate::bot::process_sessions::ProcessSessions> {
+        self.plane
+            .as_ref()
+            .map(|plane| plane.process_sessions())
+            .or_else(|| self.deps.map(|deps| deps.plane.process_sessions()))
+            .unwrap_or_default()
+    }
+
+    /// Scrubs one process answer through its session's withheld tail.
+    ///
+    /// A session's answer is scrubbed with the rules it started under plus the
+    /// target Computer's current rules. When the startup rules cannot be
+    /// named, as after a Space restart, the answer is withheld: a value the
+    /// session still holds could otherwise be printed unscrubbed.
+    async fn finish_process(
+        &self,
+        computer: Id,
+        call: &neha_computer::ProcessCall,
+        result: ActionResult,
+        selection: &VaultSelection,
+        launch: Option<std::sync::Arc<LaunchSecrets>>,
+        connection: Option<&str>,
+    ) -> ActionResult {
+        let windowed = matches!(
+            call,
+            neha_computer::ProcessCall::Start { .. }
+                | neha_computer::ProcessCall::Read { .. }
+                | neha_computer::ProcessCall::Stop { .. }
+        );
+        let launch = if windowed {
+            match call {
+                neha_computer::ProcessCall::Start { .. } => launch,
+                neha_computer::ProcessCall::Read { session, .. }
+                | neha_computer::ProcessCall::Stop { session } => {
+                    match self.process_sessions().launch_secrets(computer, session) {
+                        Some(launch) => Some(launch),
+                        None => return withheld_vault_result(result),
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let Some(values) = redaction_values(
+            self.state,
+            self.store,
+            self.secrets,
+            self.acting,
+            computer,
+            selection,
+        )
+        .await
+        else {
+            return withheld_vault_result(result);
+        };
+        let scrubber = match &launch {
+            Some(launch) => self.process_scrubber(launch, &values),
+            None => self.scrubbed(&values),
+        };
+        let result = if result.status == neha_computer::ActionStatus::Succeeded && windowed {
+            self.window_process_result(computer, call, result, &scrubber, launch, connection)
+        } else {
+            result
+        };
+        redacted_result(result, &scrubber)
+    }
+
+    /// Builds the scrubber one session answer is read through.
+    ///
+    /// The rules the session started under join the target Computer's current
+    /// ones. The startup Bot token is added as a value too: a Run recovery may
+    /// issue a new token, and the old one is still a secret the session holds.
+    fn process_scrubber(&self, launch: &LaunchSecrets, current: &[String]) -> Scrubbed {
+        let mut values = launch.values.clone();
+        values.extend_from_slice(current);
+        if let Some(token) = &launch.token
+            && self.secret.as_deref() != Some(token.as_str())
+        {
+            values.push(token.clone());
+        }
+        self.scrubbed(&values)
+    }
+
+    /// Resolves the redaction rules a session's start pins.
+    ///
+    /// The set is the same one the start's answer is scrubbed with: the
+    /// selection this call delivers plus the historical values the target
+    /// Computer may already hold. `None` means the Space cannot name every
+    /// value, so the start must not happen.
+    async fn startup_redaction_values(
+        &self,
+        computer: Id,
+        selection: &VaultSelection,
+    ) -> Option<Vec<String>> {
+        redaction_values(
+            self.state,
+            self.store,
+            self.secrets,
+            self.acting,
+            computer,
+            selection,
+        )
+        .await
+    }
+
+    /// Applies the session's withheld tail to one successful answer.
+    fn window_process_result(
+        &self,
+        computer: Id,
+        call: &neha_computer::ProcessCall,
+        result: ActionResult,
+        scrubber: &Scrubbed,
+        launch: Option<std::sync::Arc<LaunchSecrets>>,
+        connection: Option<&str>,
+    ) -> ActionResult {
+        let Ok(reply) = serde_json::from_str::<neha_computer::ProcessReply>(&result.output.text)
+        else {
+            // A listing carries no stream output to window.
+            return result;
+        };
+        let sessions = self.process_sessions();
+        if matches!(call, neha_computer::ProcessCall::Start { .. }) {
+            let Some(launch) = launch else {
+                return ActionResult::failed(
+                    "this session's startup rules are missing, so its answer was withheld",
+                );
+            };
+            if !sessions.opened(
+                computer,
+                self.bot,
+                self.run,
+                &reply.session,
+                launch,
+                connection,
+            ) {
+                // The connection that started the session was replaced before
+                // its answer was registered: the Computer ended the session
+                // with that connection, and nothing may be tracked under the
+                // new one.
+                return ActionResult::failed(
+                    "the Computer reconnected before the session's start was answered, so the session is gone; start it again",
+                );
+            }
+        }
+        if reply.exited {
+            sessions.ended(computer, self.run, &reply.session, connection);
+        }
+        // A read names the cursors the Model was last answered at; a start
+        // reads from the beginning and a stop carries none.
+        let expected = match call {
+            neha_computer::ProcessCall::Start { .. } => Some((0, 0)),
+            neha_computer::ProcessCall::Read {
+                stdout_cursor,
+                stderr_cursor,
+                ..
+            } => Some((*stdout_cursor, *stderr_cursor)),
+            _ => None,
+        };
+        let reply = match sessions.windowed(computer, expected, reply, scrubber) {
+            Ok(reply) => reply,
+            Err(message) => return ActionResult::failed(message),
+        };
+        // A stop that left the process running keeps its record: the session
+        // still holds the Computer awake and keeps its read window, so a later
+        // stop or read finds it. Only an ended session gives them up.
+        if matches!(call, neha_computer::ProcessCall::Stop { .. }) && reply.exited {
+            sessions.finished(computer, &reply.session);
+        }
+        match serde_json::to_string(&reply) {
+            Ok(text) => ActionResult::succeeded(ToolOutput::full(text)),
+            Err(error) => {
+                ActionResult::failed(format!("cannot describe the session's output: {error}"))
+            }
+        }
     }
 
     /// Opens the historical values this Computer may still hold.
@@ -737,6 +1107,35 @@ impl RedactingRuntime<'_> {
                     .and_then(|deps| deps.plane.worker_runtime.as_ref())
             })?;
         worker.draining_reason(target)
+    }
+
+    /// Why this Run may no longer send a frame to one Computer.
+    ///
+    /// A lazy Computer bind, a Vault selection, and the audit can each wait;
+    /// any of them may observe a stop, a revocation, a drain, or the Run's end
+    /// that arrived in between. The dispatch path repeats this check after the
+    /// bind and immediately before the frame, so none of those can execute.
+    fn process_refusal(&self, target: Id) -> Option<String> {
+        if self.is_closed() {
+            return Some("the Space is closed".to_owned());
+        }
+        if let Some(reason) = self.draining_denial(target) {
+            return Some(reason);
+        }
+        if let Some(reason) = self.grant_denial(target) {
+            return Some(reason);
+        }
+        // Fail closed: a state lock that cannot be read must stop the frame,
+        // never read as "the Run is still active".
+        let state = match self.state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        match state.runs.get(&self.run) {
+            Some(run) if run.status.is_active() => None,
+            Some(_) => Some("the run is no longer active".to_owned()),
+            None => Some("the run is gone".to_owned()),
+        }
     }
 
     /// Returns the screen generation one action's reply was decided from, when
@@ -1374,6 +1773,9 @@ impl RedactingRuntime<'_> {
             .and_then(|runtime| runtime.with_working_dir(&bot_path))
             .map_err(|error| error.to_string())?
             .with_timeout(self.deps.map(|deps| deps.tool_timeout).unwrap_or_default())
+            // This Computer runs inside the Space, so its sessions are kept
+            // across the Run's actions by the Space's own manager.
+            .with_process_manager(plane.process_sessions().manager(computer))
             .with_env(self.system_env.clone());
             let runtime = Arc::new(RunRuntime::Managed(runtime));
             if let Ok(mut granted) = self.granted.lock() {
@@ -1990,6 +2392,15 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
         action: neha_computer::Action,
     ) -> impl std::future::Future<Output = neha_computer::ActionResult> + Send {
         self.run_action(computer, action)
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn process_on(
+        &self,
+        computer: Option<Id>,
+        call: neha_computer::ProcessCall,
+    ) -> impl std::future::Future<Output = neha_computer::ActionResult> + Send {
+        self.run_process(computer, call)
     }
 
     fn may_finish_silently(&self) -> bool {
@@ -2929,6 +3340,7 @@ mod tests {
             None,
             ScreenDeclaration::default(),
             version,
+            None,
         );
         let runtime = RemoteRuntime::new(
             Arc::clone(&link),
@@ -3253,6 +3665,7 @@ mod tests {
             None,
             ScreenDeclaration::default(),
             neha_computer::channel::SECRET_FILES_VERSION - 1,
+            None,
         );
         let v12_connector = Arc::new(RemoteConnector::new(
             computer,

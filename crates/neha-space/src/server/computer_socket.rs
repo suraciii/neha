@@ -153,6 +153,36 @@ pub(super) struct ScreenQuery {
     session: String,
 }
 
+/// The Computer whose next greeting fails the check its link's publication
+/// is gated on, for a test.
+#[cfg(any(test, feature = "test-support"))]
+static REFUSED_FINAL_CHECKS: Mutex<Option<Id>> = Mutex::new(None);
+
+/// Makes the next connection of one Computer fail the check its link's
+/// publication is gated on, after the greeting itself passed; returns
+/// nothing. A test uses it to show that such a connection takes nothing from
+/// the one it found.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn refuse_next_final_check_for_test(computer: Id) {
+    *REFUSED_FINAL_CHECKS
+        .lock()
+        .expect("refused final checks lock") = Some(computer);
+}
+
+/// Whether one Computer's greeting fails the publication check for a test.
+#[cfg(any(test, feature = "test-support"))]
+fn final_check_refused_for_test(computer: Id) -> bool {
+    let mut next = REFUSED_FINAL_CHECKS
+        .lock()
+        .expect("refused final checks lock");
+    if *next == Some(computer) {
+        *next = None;
+        true
+    } else {
+        false
+    }
+}
+
 /// Copies a Computer's screen to the viewer waiting for it.
 async fn serve_screen_line(
     server: Arc<SpaceServer>,
@@ -263,6 +293,48 @@ fn supported_channel_version(version: u32) -> bool {
 /// dropping a cancellation an accepted peer already understands.
 fn cancel_reaches(version: u32) -> bool {
     version >= CANCEL_VERSION
+}
+
+/// Stamps this Bot's current standing grants on a frame that carries access.
+///
+/// A Run pins its access when it starts, so a folder the owner revoked while
+/// the Run works would still travel in `write_roots` and `read_roots`. Every
+/// frame that opens work on a Local Computer carries the Bot's complete
+/// current lists too, and the daemon separates a standing grant from a one-off
+/// answer with them: only a folder in the current list becomes a lasting
+/// capability. `false` means the Space state cannot answer, so the caller
+/// closes the channel instead of sending a frame the daemon would read as
+/// "every root is standing".
+fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFrame) -> bool {
+    let (bot, access) = match frame {
+        HostFrame::Action { bot, access, .. } | HostFrame::ProcessStart { bot, access, .. } => {
+            (bot, access)
+        }
+        _ => return true,
+    };
+    let Ok(state) = server.state.read() else {
+        return false;
+    };
+    if !state
+        .computers
+        .get(&computer)
+        .is_some_and(|view| view.kind == "local")
+    {
+        return true;
+    }
+    let Ok(bot) = bot.parse::<Id>() else {
+        return false;
+    };
+    // A run may have pinned grants before a revoke or a Bot move. Only this
+    // Bot's current binding can grant folders here.
+    let binding = state.bots.get(&bot).filter(|bot| bot.computer == computer);
+    access.current_grants = Some(binding.map(|bot| bot.grants.clone()).unwrap_or_default());
+    access.current_read_grants = Some(
+        binding
+            .map(|bot| bot.read_grants.clone())
+            .unwrap_or_default(),
+    );
+    true
 }
 
 /// Removes file credentials an adjacent-version Computer cannot receive.
@@ -430,6 +502,7 @@ async fn handle_computer_socket(
                             read_isolation,
                             permissions,
                             origin,
+                            connection,
                         }) => Some((
                             version,
                             named,
@@ -450,6 +523,7 @@ async fn handle_computer_socket(
                                 supports_app_control,
                                 permissions,
                             ),
+                            connection,
                         )),
                         _ => None,
                     }
@@ -461,7 +535,8 @@ async fn handle_computer_socket(
     // A daemon that cannot fence its machine never runs unless the Space
     // operator explicitly opted in to unsandboxed Local Computers. A connection
     // that names another Computer would act as that Computer: both are refused.
-    let Some((version, named, sandbox, access, origin, read_isolation, screen)) = hello else {
+    let Some((version, named, sandbox, access, origin, read_isolation, screen, connection)) = hello
+    else {
         return;
     };
     if !supported_channel_version(version)
@@ -515,6 +590,12 @@ async fn handle_computer_socket(
         },
         None => None,
     };
+    // The connection generation scopes this channel's session ids and its
+    // records in the Space. A greeting from an older daemon carries none; the
+    // Space mints one so the connection is still isolated and replaceable.
+    let generation = connection
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
 
     // A revoke may have deleted the token after the HTTP check and before this
     // Hello passed its checks. The gate makes the final authentication and the
@@ -531,7 +612,12 @@ async fn handle_computer_socket(
         }
         Ok(None) | Err(_) => false,
     };
+    #[cfg(any(test, feature = "test-support"))]
+    let still_allowed = still_allowed && !final_check_refused_for_test(computer);
     if !still_allowed {
+        // Nothing was switched: a greeting that fails here, as one whose token
+        // a revoke deleted after the HTTP check, leaves the previous
+        // connection's sessions, windows, and startup rules as they are.
         return;
     }
 
@@ -554,7 +640,15 @@ async fn handle_computer_socket(
         read_isolation.map(|report| *report),
         screen,
         version,
+        Some(generation.clone()),
     );
+    // The connection generation switches with the published link and under
+    // the gate the final authentication passed: everything the previous
+    // connection left counted is dropped exactly when a new one takes its
+    // place, and not for a greeting that was refused above.
+    server
+        .process_sessions()
+        .connected(computer, generation.clone());
     drop(revoking);
     // When a Computer reconnects, it replaces its old link and this handler
     // must stop: the Space already failed the old link's requests, and two
@@ -733,27 +827,12 @@ async fn handle_computer_socket(
                         if is_action {
                             crate::computer_link::pause_writer(link.computer).await;
                         }
-                        // Every Local Action carries the Bot's complete
-                        // standing grant lists. The daemon separates a
-                        // persistent grant from a one-off answer: only the
-                        // former becomes a shell mount or a lasting
-                        // capability, and an offline revocation is honoured
-                        // because the next action carries the new list.
-                        if let HostFrame::Action { bot, access, .. } = &mut frame {
-                            let Ok(state) = writer_server.state.read() else { break; };
-                            if state.computers.get(&computer).is_some_and(|view| view.kind == "local") {
-                                let Ok(bot) = bot.parse::<Id>() else { break; };
-                                // A run may have pinned grants before a revoke or a Bot move.
-                                // Only this Bot's current binding can grant folders here.
-                                let binding = state.bots.get(&bot)
-                                    .filter(|bot| bot.computer == computer);
-                                access.current_grants = Some(binding
-                                    .map(|bot| bot.grants.clone())
-                                    .unwrap_or_default());
-                                access.current_read_grants = Some(binding
-                                    .map(|bot| bot.read_grants.clone())
-                                    .unwrap_or_default());
-                            }
+                        // Every frame that opens work on a Local Computer
+                        // carries the Bot's complete standing grant lists, so
+                        // a revocation that landed after the Run pinned its
+                        // access is still honoured.
+                        if !stamp_current_grants(&writer_server, computer, &mut frame) {
+                            break;
                         }
                         let Ok(text) = serde_json::to_string(&frame) else { break; };
                         let deadline =
@@ -933,6 +1012,20 @@ async fn handle_computer_socket(
                             .screens
                             .report(&session, computer, crate::screens::ScreenEvent::Stopped);
                     }
+                    // A managed session may end while nothing is reading it.
+                    // The Space stops counting it as active work at once, so it
+                    // cannot keep a Worker awake for the rest of the Run.
+                    Ok(DeviceFrame::ProcessEnded { bot: _, run, session }) => {
+                        let run = run.parse::<Id>().ok();
+                        if let Some(run) = run {
+                            // The report belongs to this connection: one that
+                            // arrives after a replacement is stale and the
+                            // registry ignores it.
+                            server
+                                .process_sessions()
+                                .ended(computer, run, &session, Some(&generation));
+                        }
+                    }
                     Ok(frame) => {
                         if let Some((id, answer)) = computer_link::answer(frame) {
                             link.deliver(id, answer);
@@ -950,7 +1043,14 @@ async fn handle_computer_socket(
         }
     }
 
-    let _ = server.links.disconnect(&link);
+    // The Computer ends every session it started when its channel ends.
+    // Clearing is keyed by generation, not by the Computer: a replaced
+    // connection's records were already dropped when its successor greeted,
+    // and this disconnect must never clear the successor's sessions.
+    server.links.disconnect(&link);
+    server
+        .process_sessions()
+        .disconnected(computer, &generation);
     // A handler that opened a session always settles its own token. The meter
     // ignores a token another connection already replaced, so a replaced link
     // can neither lose its last slice nor close the new session.

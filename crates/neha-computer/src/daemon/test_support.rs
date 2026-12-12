@@ -269,6 +269,7 @@ pub async fn serve_channel(
         &isolation,
         false,
         socket,
+        format!("{:032x}", rand::random::<u128>()),
         runtimes.0,
         Arc::default(),
         false,

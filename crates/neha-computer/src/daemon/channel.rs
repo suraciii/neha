@@ -39,6 +39,27 @@ use super::screen::{
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// Applies the access-control entries a Local Windows Computer keeps for one
+/// frame's grants.
+///
+/// A managed process start opens the same fence an action does, so it
+/// reconciles the same entries before its runtime is built. A Worker's
+/// container is its fence and owns no ACLs; every other platform has none.
+pub(super) fn admit_access_grants(
+    workspace: &std::path::Path,
+    bot: &str,
+    access: &crate::channel::AccessFrame,
+    worker: bool,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    if !worker {
+        crate::resident::reconcile_action_grants(workspace, bot, access)?;
+    }
+    #[cfg(not(windows))]
+    let _ = (workspace, bot, access, worker);
+    Ok(())
+}
+
 /// What one channel's frames run against.
 #[derive(Clone, Copy)]
 pub(super) struct FrameContext<'a> {
@@ -78,6 +99,43 @@ pub(super) struct FrameContext<'a> {
 /// How long a daemon waits for the Space to acknowledge its greeting.
 const HELLO_ACK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Starts the task that turns one channel's session exits into frames.
+///
+/// A natural exit has no request to answer, so it cannot travel as a result.
+/// The task forwards the notice through the same answer queue, which keeps the
+/// channel's byte budget and its back-pressure: a full queue simply waits
+/// instead of dropping the notice.
+fn spawn_exit_notice(
+    answers: mpsc::Sender<(String, usize)>,
+    outbound: Arc<AtomicUsize>,
+    stop: watch::Sender<bool>,
+) -> (
+    mpsc::UnboundedSender<crate::local::SessionEnded>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (ended, mut exits) = mpsc::unbounded_channel::<crate::local::SessionEnded>();
+    let task = tokio::spawn(async move {
+        while let Some(exit) = exits.recv().await {
+            let frame = DeviceFrame::ProcessEnded {
+                bot: exit.bot,
+                run: exit.run,
+                session: exit.session,
+            };
+            match queue_frame(&answers, &outbound, &frame).await {
+                Ok(()) => {}
+                // A notice the byte budget cannot take must not be dropped:
+                // closing the channel ends the sessions and makes the Space
+                // correct their count on disconnect.
+                Err(QueueError::TooLarge) | Err(QueueError::Broken) => {
+                    let _ = stop.send(true);
+                    break;
+                }
+            }
+        }
+    });
+    (ended, task)
+}
+
 /// A reader, writer, or action task panicked. The payload is deliberately not
 /// carried: Supervisor gets a nonzero exit and diagnostics gets the location.
 #[derive(Debug)]
@@ -91,6 +149,37 @@ impl std::fmt::Display for ChannelPanic {
 
 impl std::error::Error for ChannelPanic {}
 
+/// The daemon asked this channel to stop and its writer noticed first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ChannelStopped;
+
+impl std::fmt::Display for ChannelStopped {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the channel writer stopped")
+    }
+}
+
+impl std::error::Error for ChannelStopped {}
+
+/// One or more managed session trees did not confirm their exit.
+///
+/// This is not a lost connection: the channel stopped, and a process this
+/// Computer started may still run. A caller must not reconnect and forget it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct UnconfirmedTrees(pub(super) usize);
+
+impl std::fmt::Display for UnconfirmedTrees {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} managed session trees did not confirm their exit",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnconfirmedTrees {}
+
 /// How many cancelled request ids one channel remembers at once.
 ///
 /// Late cancels for requests that already finished stay bounded so a long-lived
@@ -100,13 +189,13 @@ const MAX_CANCELLED_IDS: usize = CHANNEL_QUEUE * 2;
 /// Coordinates out-of-band `HostFrame::Cancel` notices from the reader task to
 /// the serial action worker task without blocking either side.
 #[derive(Default)]
-struct CancelTracker {
+pub(super) struct CancelTracker {
     ids: Mutex<VecDeque<u64>>,
     notify: Notify,
 }
 
 impl CancelTracker {
-    fn cancel(&self, id: u64) {
+    pub(super) fn cancel(&self, id: u64) {
         let mut ids = self.ids.lock().expect("cancel tracker lock");
         if !ids.contains(&id) {
             if ids.len() >= MAX_CANCELLED_IDS {
@@ -118,7 +207,19 @@ impl CancelTracker {
         self.notify.notify_waiters();
     }
 
-    fn take(&self, id: u64) -> bool {
+    /// Whether one request was cancelled and not yet consumed.
+    pub(super) fn is_cancelled(&self, id: Option<u64>) -> bool {
+        let Some(id) = id else {
+            return false;
+        };
+        self.ids
+            .lock()
+            .expect("cancel tracker lock")
+            .iter()
+            .any(|queued| *queued == id)
+    }
+
+    pub(super) fn take(&self, id: u64) -> bool {
         let mut ids = self.ids.lock().expect("cancel tracker lock");
         let Some(index) = ids.iter().position(|queued| *queued == id) else {
             return false;
@@ -127,7 +228,7 @@ impl CancelTracker {
         true
     }
 
-    async fn wait_for(&self, id: Option<u64>) {
+    pub(super) async fn wait_for(&self, id: Option<u64>) {
         let Some(id) = id else {
             return std::future::pending().await;
         };
@@ -215,6 +316,15 @@ pub fn http_status(
     })
 }
 
+/// Mints the random generation one connection's sessions are scoped by.
+///
+/// A 128-bit random value cannot repeat between two connections of one
+/// Computer, so a replacement can never inherit the old connection's session
+/// ids, and a session id names its connection as well as its Computer.
+fn connection_token() -> String {
+    format!("{:032x}", rand::random::<u128>())
+}
+
 /// Holds the channel to the Space until it closes, then returns the failure.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn connect_and_serve(
@@ -295,6 +405,7 @@ pub(super) async fn connect_and_serve(
     } else {
         read_isolation_report(&config.workspace, hidden, denied, isolation).map(Box::new)
     };
+    let connection = connection_token();
     let hello_frame = DeviceFrame::Hello {
         version: CHANNEL_VERSION,
         computer: config.computer.clone(),
@@ -322,6 +433,7 @@ pub(super) async fn connect_and_serve(
         // keeps the deployment variable for its Bot environment; a Local
         // Computer reports the origin it actually serves.
         origin: (!worker).then(|| config.space_url.clone()),
+        connection: Some(connection.clone()),
     };
     let hello = send(&mut socket, &hello_frame);
     if channel_step(&mut stopped, hello).await?.is_none() {
@@ -349,6 +461,7 @@ pub(super) async fn connect_and_serve(
         isolation,
         worker,
         socket,
+        connection,
         runtimes,
         local_apps,
         local_control,
@@ -425,6 +538,7 @@ pub(super) async fn serve_channel(
     isolation: &ReadIsolation,
     worker: bool,
     socket: Socket,
+    connection: String,
     runtimes: Runtimes,
     local_apps: Arc<LocalApps>,
     local_control: bool,
@@ -434,9 +548,11 @@ pub(super) async fn serve_channel(
     let (sink, stream) = socket.split();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
     let (answers, mut outgoing) = mpsc::channel::<(String, usize)>(CHANNEL_QUEUE);
+    let writer_failed = Arc::new(AtomicBool::new(false));
     let mut writer = tokio::spawn({
         let outbound_bytes = Arc::clone(&outbound_bytes);
         let stop = stop.clone();
+        let writer_failed = Arc::clone(&writer_failed);
         async move {
             let mut sink = sink;
             while let Some((text, size)) = outgoing.recv().await {
@@ -448,6 +564,7 @@ pub(super) async fn serve_channel(
                 )
                 .await;
                 if !matches!(sent, Ok(Ok(()))) {
+                    writer_failed.store(true, Ordering::SeqCst);
                     let _ = stop.send(true);
                     break;
                 }
@@ -475,6 +592,24 @@ pub(super) async fn serve_channel(
     // starts its desktop through it, so the held-desktop bound cannot be
     // exceeded by two starts that both saw room.
     let desktop_starts: Arc<tokio::sync::Mutex<()>> = Arc::new(tokio::sync::Mutex::new(()));
+    // The managed sessions this channel started. They outlive the frames that
+    // started them and end with the channel, like every other command (Law 7).
+    // One channel's session ids carry the Computer and this connection's
+    // generation, so a reconnected daemon never reuses an id the Space still
+    // remembers from the previous connection.
+    let (exit_notices, exit_task) =
+        spawn_exit_notice(answers.clone(), Arc::clone(&outbound_bytes), stop.clone());
+    let process_tasks: Arc<super::process::ProcessTasks> =
+        Arc::new(super::process::ProcessTasks::default());
+    let reader_process_tasks = Arc::clone(&process_tasks);
+    // A session id names its Computer and this connection's random
+    // generation. Two connections of one Computer can never mint the same id,
+    // so a reconnect cannot overwrite a record the Space still holds for the
+    // connection it replaced.
+    let processes: Arc<crate::ProcessManager> = Arc::new(
+        crate::ProcessManager::with_scope(format!("{}-{}", config.computer, connection))
+            .with_exit_notice(exit_notices),
+    );
     let (frames, mut incoming) = mpsc::channel::<(HostFrame, usize)>(CHANNEL_QUEUE);
     let inbound_bytes = Arc::new(AtomicUsize::new(0));
     // The runtime of the action the worker is running, so the worker can stop
@@ -506,8 +641,10 @@ pub(super) async fn serve_channel(
         let screen_isolation = isolation.clone();
         let screen_runtimes = Arc::clone(&runtimes);
         let screen_current = Arc::clone(&current);
+        let process_manager = Arc::clone(&processes);
         let stop = stop.clone();
         let mut stopped = stop.subscribe();
+        let writer_failed = Arc::clone(&writer_failed);
         async move {
             let mut stream = stream;
             let mut probe = None;
@@ -524,9 +661,14 @@ pub(super) async fn serve_channel(
             let result = loop {
                 let message = tokio::select! {
                     biased;
-                    _ = stopped.changed() => break Err(anyhow::anyhow!(
-                        "the channel writer stopped"
-                    )),
+                    _ = stopped.changed() => {
+                        // A writer that really failed ends the channel in
+                        // failure; only a stop this daemon asked for is normal.
+                        if writer_failed.load(Ordering::SeqCst) {
+                            break Err(anyhow::anyhow!("the channel writer failed"));
+                        }
+                        break Err(ChannelStopped.into());
+                    }
                     permissions = async { probe.as_mut().expect("pending probe").await }, if probe.is_some() => {
                         probe = None;
                         if let Err(error) = observe(DeviceFrame::Permissions { permissions }) { break Err(error); }
@@ -546,6 +688,12 @@ pub(super) async fn serve_channel(
                             }
                             Ok(HostFrame::Cancel { id }) => {
                                 cancels.cancel(id);
+                                // A start is not an action the serial worker
+                                // runs: its own task can commit and answer in
+                                // the poll that first sees the tracker. The
+                                // manager takes the Cancel at once, so the
+                                // start's commit and its answer both refuse.
+                                process_manager.cancel_request(id);
                             }
                             Ok(HostFrame::QueryPermissions) if worker => {
                                 if let Err(error) = observe(DeviceFrame::Permissions {
@@ -634,6 +782,35 @@ pub(super) async fn serve_channel(
                                     viewer_departed(&desktops, &controls, &session);
                                     close_screen(&screens, &session);
                                 }
+                            }
+                            // A managed session outlives its frame: every
+                            // process frame gets a task of its own, so a wait
+                            // for output never holds an action behind it.
+                            Ok(
+                                frame @ (HostFrame::ProcessStart { .. }
+                                | HostFrame::ProcessRead { .. }
+                                | HostFrame::ProcessWrite { .. }
+                                | HostFrame::ProcessStop { .. }
+                                | HostFrame::ProcessList { .. }
+                                | HostFrame::ProcessStopRun { .. }),
+                            ) => {
+                                super::process::spawn(
+                                    super::process::ProcessContext {
+                                        config: screen_config.clone(),
+                                        hidden: screen_hidden.clone(),
+                                        denied: screen_denied.clone(),
+                                        isolation: screen_isolation.clone(),
+                                        runtimes: Arc::clone(&screen_runtimes),
+                                        worker,
+                                        processes: Arc::clone(&process_manager),
+                                        answers: answers.clone(),
+                                        outbound_bytes: Arc::clone(&outbound_bytes),
+                                        stop: stop.clone(),
+                                        cancels: Arc::clone(&cancels),
+                                        tasks: Arc::clone(&reader_process_tasks),
+                                    },
+                                    frame,
+                                );
                             }
                             Ok(frame) => {
                                 let size = text.len();
@@ -823,6 +1000,10 @@ pub(super) async fn serve_channel(
         }
     };
     let _ = stop.send(true);
+    // Every process-frame task ends now: a start still waiting for its first
+    // output must not outlive the channel it would answer, and its ticket
+    // then kills the process it made.
+    process_tasks.abort_and_join().await;
     let mut completed_result = Some(completed_result);
     let mut reader_result = if index == 0 {
         completed_result.take()
@@ -842,6 +1023,11 @@ pub(super) async fn serve_channel(
             panic = true;
         }
     }
+    // The exit-notice task holds an answer sender of its own. Stop it first,
+    // or the writer would wait for that sender while the sessions it reports
+    // are still alive; the Space corrects their count on disconnect anyway.
+    exit_task.abort();
+    let _ = exit_task.await;
     // The reader and worker have dropped their senders. Closing the original
     // sender lets the writer observe EOF immediately instead of waiting for
     // its cancellation timeout on every normal channel shutdown.
@@ -854,9 +1040,23 @@ pub(super) async fn serve_channel(
     }
 
     shutdown_screens(&desktops, &screens, &draining, &controls).await;
+    // Every session this channel started ends with it: a Space that left must
+    // not leave a dev server or an interactive CLI running on the machine.
+    let unconfirmed = processes.shutdown_and_wait().await;
+    if unconfirmed > 0 {
+        // The runtime is about to stop scheduling, so a tree this Computer
+        // could not confirm ended is reported instead of silently forgotten.
+        return Err(UnconfirmedTrees(unconfirmed).into());
+    }
 
     if panic {
         return Err(ChannelPanic.into());
+    }
+    // The writer's own failure is the channel's failure even when the stop it
+    // triggered was observed first: the reader may have reported a stop before
+    // the writer task finished, so the flag is read once more here.
+    if writer_failed.load(Ordering::SeqCst) {
+        return Err(anyhow::anyhow!("the channel writer failed"));
     }
     if let Some(result) = reader_result {
         return result;
@@ -1105,6 +1305,18 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         // frame; a repeated acknowledgement needs no work. Cancel is handled
         // out of band by the reader.
         HostFrame::Welcome | HostFrame::Cancel { .. } => DeviceFrame::Pong,
+        // Managed process sessions are answered by their own tasks beside the
+        // reader, so a process frame that reaches the serial worker is a
+        // support question, not an action.
+        HostFrame::ProcessStart { id, .. }
+        | HostFrame::ProcessRead { id, .. }
+        | HostFrame::ProcessWrite { id, .. }
+        | HostFrame::ProcessStop { id, .. }
+        | HostFrame::ProcessList { id, .. } => DeviceFrame::Failed {
+            id,
+            message: "managed process sessions are not supported by this Computer".to_owned(),
+        },
+        HostFrame::ProcessStopRun { .. } => DeviceFrame::Pong,
         HostFrame::Action {
             id,
             bot,
@@ -1117,11 +1329,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             screen_generation,
         } => {
             let activity = ActionUse::start(&bot);
-            #[cfg(windows)]
-            if !worker
-                && let Err(message) =
-                    crate::resident::reconcile_action_grants(&config.workspace, &bot, &access)
-            {
+            if let Err(message) = admit_access_grants(&config.workspace, &bot, &access, worker) {
                 return DeviceFrame::Failed { id, message };
             }
             // A screen action belongs to the daemon, which owns the desktops:
@@ -1387,7 +1595,17 @@ mod tests {
     use crate::{ActionStatus, DeviceFrame, ToolOutput, WirePicture};
     use tokio::sync::mpsc;
 
-    use super::{OUTBOUND_QUEUE_BYTES, PICTURE_NOT_SENT, queue_answer};
+    use super::{OUTBOUND_QUEUE_BYTES, PICTURE_NOT_SENT, connection_token, queue_answer};
+
+    /// Every connection mints its own generation, so two connections of one
+    /// Computer cannot produce the same session id from the same counter.
+    #[test]
+    fn a_connection_generation_never_repeats() {
+        let first = connection_token();
+        let second = connection_token();
+        assert_eq!(first.len(), 32, "a 128-bit value in hex: {first}");
+        assert_ne!(first, second, "two connections share a generation");
+    }
 
     #[cfg(feature = "test-support")]
     #[tokio::test]
@@ -1477,9 +1695,7 @@ mod tests {
     #[tokio::test]
     async fn windows_screen_action_reconciles_grants_after_file_transfers() {
         use crate::channel::AccessFrame;
-        use crate::daemon::test_support::{
-            config, empty_runtimes, execute_frame, execute_frame_with_isolation,
-        };
+        use crate::daemon::test_support::{config, empty_runtimes, execute_frame_with_isolation};
         use crate::screen_driver::ScreenCommand;
         use crate::{HostFrame, WireAction};
         use std::process::Command;

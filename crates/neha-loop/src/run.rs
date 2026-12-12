@@ -844,6 +844,23 @@ pub trait Runtime: ComputerRuntime {
         ComputerRuntime::execute(self, action)
     }
 
+    /// Serves one managed process call on the Computer the Space resolved.
+    ///
+    /// A runtime that reaches real sessions answers here; one that cannot
+    /// refuses in words the Model can act on. The call is recorded like any
+    /// other Computer action, but its frame does not enter the Computer's
+    /// serial action queue: a read may wait for output.
+    fn process_on(
+        &self,
+        computer: Option<neha::id::Id>,
+        call: neha_computer::ProcessCall,
+    ) -> impl Future<Output = ActionResult> + Send {
+        let _ = (computer, call);
+        std::future::ready(ActionResult::failed(
+            "this Computer does not serve managed process sessions",
+        ))
+    }
+
     /// Binds the reply one Model request now begins to the observation the run
     /// holds, for the dispatch of that reply's calls.
     ///
@@ -897,6 +914,7 @@ fn runs_on_computer(call: &Result<tools::Call, String>) -> bool {
     matches!(
         call,
         Ok(tools::Call::Computer(_)
+            | tools::Call::Process(_)
             | tools::Call::Space(tools::SpaceCall::Script { .. } | tools::SpaceCall::ScreenAct(_)))
     )
 }
@@ -1349,6 +1367,9 @@ where
                         picture = runtime.take_picture();
                         result
                     }
+                    (None, false, Ok(tools::Call::Process(process_call))) => {
+                        runtime.process_on(dispatched.computer, process_call).await
+                    }
                     (None, false, Ok(tools::Call::Space(space_call))) => {
                         // A screen_act batch takes its trailing picture through
                         // the same runtime slot a plain screenshot uses; the
@@ -1458,6 +1479,9 @@ where
         Ok(tools::Call::Memory(request)) => recorder.memory(step, &call.recorded, request).await,
         Ok(tools::Call::Computer(_)) => Err(LoopError::Resume(
             "a Computer action was given to the memory recorder".to_owned(),
+        )),
+        Ok(tools::Call::Process(_)) => Err(LoopError::Resume(
+            "a process call was given to the memory recorder".to_owned(),
         )),
         Ok(tools::Call::Space(_)) => Err(LoopError::Resume(
             "a Space tool was given to the memory recorder".to_owned(),

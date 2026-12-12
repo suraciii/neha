@@ -529,8 +529,12 @@ async fn supervise(
             reason = shutdown.wait() => {
                 stop(reason);
                 stop_tx.send_replace(true);
-                while tasks.join_next().await.is_some() {}
-                return Ok(());
+                // Every Space task's answer is kept: a channel that stopped
+                // with a managed tree still running must fail the stop.
+                while let Some(joined) = tasks.join_next().await {
+                    space_outcome(joined, &mut first_error);
+                }
+                return first_error.map_or(Ok(()), Err);
             }
             () = &mut eof => {
                 tracing::info!(
@@ -540,8 +544,12 @@ async fn supervise(
                     "the Local Computer is stopping"
                 );
                 stop_tx.send_replace(true);
-                while tasks.join_next().await.is_some() {}
-                return Ok(());
+                // Every Space task's answer is kept: a channel that stopped
+                // with a managed tree still running must fail the stop.
+                while let Some(joined) = tasks.join_next().await {
+                    space_outcome(joined, &mut first_error);
+                }
+                return first_error.map_or(Ok(()), Err);
             }
             Some(joined) = tasks.join_next() => {
                 let outcome = space_outcome(joined, &mut first_error);
@@ -614,6 +622,11 @@ fn space_outcome(
     match joined {
         Ok(Ok(())) => SpaceOutcome::Stopped,
         Ok(Err(error)) => {
+            // A channel this daemon asked to stop is not a failure; a tree it
+            // could not confirm ended still is.
+            if neha_computer::daemon::stopped_by_request(&error) {
+                return SpaceOutcome::Stopped;
+            }
             let outcome = if refused_credential(&error) {
                 SpaceOutcome::Revoked
             } else {

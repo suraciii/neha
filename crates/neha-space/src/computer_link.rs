@@ -53,6 +53,8 @@ static WRITER_PAUSES: Mutex<Option<HashMap<Id, WriterPause>>> = Mutex::new(None)
 static WRITER_AFTER_FEED_PAUSES: Mutex<Option<HashMap<Id, WriterPause>>> = Mutex::new(None);
 #[cfg(feature = "test-support")]
 static WRITER_AFTER_FEED_STALLS: Mutex<Option<HashMap<Id, Duration>>> = Mutex::new(None);
+#[cfg(feature = "test-support")]
+static BIND_PAUSES: Mutex<Option<HashMap<Id, WriterPause>>> = Mutex::new(None);
 
 /// Installs a pause before the next Action is written; returns (reached, release).
 #[cfg(feature = "test-support")]
@@ -64,6 +66,13 @@ pub(crate) fn pause_writer_for_test(computer: Id) -> WriterPause {
 #[cfg(feature = "test-support")]
 pub(crate) fn pause_writer_after_feed_for_test(computer: Id) -> WriterPause {
     pause_for_test(&WRITER_AFTER_FEED_PAUSES, computer)
+}
+
+/// Installs a pause after a lazy runtime bound this Computer's channel and
+/// before its caller re-checks the Run; returns (reached, release).
+#[cfg(feature = "test-support")]
+pub(crate) fn pause_after_bind_for_test(computer: Id) -> WriterPause {
+    pause_for_test(&BIND_PAUSES, computer)
 }
 
 /// Makes the writer block its thread after buffering an Action, for a
@@ -100,6 +109,12 @@ pub(crate) async fn pause_writer(computer: Id) {
 #[cfg(feature = "test-support")]
 pub(crate) async fn pause_writer_after_feed(computer: Id) {
     wait_for_test(&WRITER_AFTER_FEED_PAUSES, computer).await;
+}
+
+/// Waits after a lazy bind, when a test installed a pause.
+#[cfg(feature = "test-support")]
+pub(crate) async fn pause_after_bind(computer: Id) {
+    wait_for_test(&BIND_PAUSES, computer).await;
 }
 
 /// Blocks this worker thread once the sink has buffered an Action.
@@ -202,6 +217,13 @@ pub struct ComputerLink {
     /// A run uses it to refuse an action that needs a credential the
     /// Computer's protocol cannot deliver, before the Vault use is recorded.
     version: u32,
+    /// The connection generation this channel was greeted under, when its
+    /// daemon named one.
+    ///
+    /// A session's answers belong to the connection that carried the request.
+    /// The Space registers them under that generation, so one that arrives
+    /// after a replacement registers nothing under the new connection.
+    connection: Option<String>,
     /// Screen observations belong to this connection. A replaced channel can
     /// only update its own observations.
     screen: Mutex<ScreenDeclaration>,
@@ -292,6 +314,7 @@ impl ComputerLink {
     fn new(
         computer: Id,
         version: u32,
+        connection: Option<String>,
         frames: mpsc::Sender<HostFrame>,
         mut screen: ScreenDeclaration,
     ) -> Self {
@@ -302,6 +325,7 @@ impl ComputerLink {
         Self {
             computer,
             version,
+            connection,
             screen: Mutex::new(screen),
             local_viewers: AtomicU32::new(0),
             frames,
@@ -321,6 +345,13 @@ impl ComputerLink {
     #[must_use]
     pub fn channel_version(&self) -> u32 {
         self.version
+    }
+
+    /// Returns the connection generation this channel was greeted under, when
+    /// its daemon named one.
+    #[must_use]
+    pub fn connection(&self) -> Option<&str> {
+        self.connection.as_deref()
     }
 
     pub(crate) fn supports_local_viewing(&self) -> bool {
@@ -367,19 +398,25 @@ impl ComputerLink {
             && self.frames.try_send(frame).is_ok()
     }
 
-    /// Sends one control notice that must not be lost, or closes the channel.
+    /// Sends one notice that must not be lost, or closes the channel.
     ///
     /// The writer's queue is bounded, so a Computer that stopped reading can
-    /// refuse the frame. A control notice the Computer never heard would leave
-    /// the Space and the machine disagreeing about a screen; a closed channel
-    /// is better, because the reconnect restates the Space's control state
+    /// refuse the frame. A notice the Computer never heard would leave the
+    /// Space and the machine disagreeing about work it still runs; a closed
+    /// channel is better, because the Computer ends every session it started
+    /// when its channel closes, and the reconnect restates the Space's state
     /// before the machine does any work on it.
-    pub fn notify_control(&self, frame: HostFrame) -> bool {
+    pub fn notify_reliably(&self, frame: HostFrame) -> bool {
         if self.notify(frame) {
             return true;
         }
         self.close();
         false
+    }
+
+    /// Sends one control notice that must not be lost, or closes the channel.
+    pub fn notify_control(&self, frame: HostFrame) -> bool {
+        self.notify_reliably(frame)
     }
 
     /// Runs one action on the Computer and waits for its result.
@@ -492,7 +529,27 @@ impl ComputerLink {
     /// Dropping this future after the frame has been queued cancels the
     /// request on the Computer too, so a timed-out action or a stopped Run
     /// does not hold the Computer's serial action queue behind it.
-    async fn request(&self, id: u64, frame: HostFrame) -> Answer {
+    pub(crate) async fn request(&self, id: u64, frame: HostFrame) -> Answer {
+        self.request_authorized(id, frame, || None).await
+    }
+
+    /// Sends one request once `authorize` has had its last word, and waits
+    /// for the answer that names its id.
+    ///
+    /// A caller that checked an authorization before calling cannot know how
+    /// long the frame then waits for room in the bounded queue. So the room is
+    /// reserved first, `authorize` runs with nothing awaiting between it and
+    /// the queue, and the frame enters at once or not at all: a refusal that
+    /// lands after the wait queues nothing.
+    ///
+    /// Dropping this future after the frame has been queued cancels the
+    /// request on the Computer too, as [`request`](Self::request) does.
+    pub(crate) async fn request_authorized(
+        &self,
+        id: u64,
+        frame: HostFrame,
+        authorize: impl FnOnce() -> Option<String>,
+    ) -> Answer {
         struct RequestGuard<'a> {
             link: &'a ComputerLink,
             id: u64,
@@ -540,15 +597,23 @@ impl ComputerLink {
             return Answer::Gone(OFFLINE.to_owned());
         }
         // The writer's queue is bounded: a Computer that stops reading must
-        // not grow the Space's memory. A frame that cannot enter the queue in
-        // time fails this request and closes the channel, so its run ends
-        // instead of waiting forever.
-        let queued = tokio::time::timeout(FRAME_TIMEOUT, self.frames.send(frame)).await;
-        if !matches!(queued, Ok(Ok(()))) {
+        // not grow the Space's memory. Room that cannot be had in time fails
+        // this request and closes the channel, so its run ends instead of
+        // waiting forever.
+        let room = tokio::time::timeout(FRAME_TIMEOUT, self.frames.clone().reserve_owned()).await;
+        let Ok(Ok(room)) = room else {
             guard.armed = false;
             self.close();
             return Answer::Gone(OFFLINE.to_owned());
+        };
+        // The last word before the frame leaves. Nothing awaits between it
+        // and the queue below, so whatever it refuses cannot execute.
+        if let Some(reason) = authorize() {
+            // Nothing was queued; the guard forgets the request on its way
+            // out.
+            return Answer::Failed(reason);
         }
+        room.send(frame);
         guard.sent = true;
         let answer = match receiver.await {
             Ok(answer) => answer,
@@ -560,6 +625,13 @@ impl ComputerLink {
 
     /// Forgets a request whose caller stopped waiting and tells the Computer
     /// to stop it if the channel is still open.
+    ///
+    /// The notice must arrive. The caller has stopped waiting, so the
+    /// Computer's answer would be dropped, and a request that keeps running
+    /// after that is work nobody is waiting for: an action of a stopped Run,
+    /// or a session whose id the Space never learns. A queue that cannot take
+    /// the notice closes the channel, and the Computer ends everything it
+    /// runs for it when its channel ends.
     pub fn cancel(&self, id: u64) {
         let removed = self
             .pending
@@ -568,7 +640,7 @@ impl ComputerLink {
             .remove(&id)
             .is_some();
         if removed {
-            let _ = self.notify(HostFrame::Cancel { id });
+            self.notify_reliably(HostFrame::Cancel { id });
         }
     }
 
@@ -692,6 +764,7 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
         // these frames to tell a waiting viewer what happened.
         DeviceFrame::ScreenFailed { .. }
         | DeviceFrame::ScreenStopped { .. }
+        | DeviceFrame::ProcessEnded { .. }
         | DeviceFrame::Hello { .. }
         | DeviceFrame::Permissions { .. }
         | DeviceFrame::Pong => None,
@@ -1045,6 +1118,7 @@ impl ComputerLinks {
             read_isolation,
             screen,
             neha_computer::channel::CHANNEL_VERSION,
+            None,
         )
     }
 
@@ -1064,6 +1138,7 @@ impl ComputerLinks {
         read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
         screen: ScreenDeclaration,
         version: u32,
+        connection: Option<String>,
     ) -> Arc<ComputerLink> {
         self.access
             .lock()
@@ -1097,7 +1172,9 @@ impl ComputerLinks {
                     .remove(&computer);
             }
         }
-        let link = Arc::new(ComputerLink::new(computer, version, frames, screen));
+        let link = Arc::new(ComputerLink::new(
+            computer, version, connection, frames, screen,
+        ));
         let replaced = self
             .links
             .lock()
@@ -1231,6 +1308,8 @@ mod tests {
     use neha_computer::{Action, ActionStatus, ToolOutput};
     use tokio::sync::mpsc;
 
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::{
         Answer, ComputerLink, ComputerLinks, FRAME_QUEUE, OFFLINE, ScreenDeclaration, answer,
     };
@@ -1280,6 +1359,7 @@ mod tests {
             None,
             ScreenDeclaration::default(),
             neha_computer::channel::CANCEL_VERSION,
+            None,
         );
         assert_eq!(
             older.channel_version(),
@@ -1583,6 +1663,56 @@ mod tests {
         );
     }
 
+    /// A Run's end tells the Computer to stop its sessions by (bot, run). If
+    /// the bounded queue cannot take that notice, the channel must close: the
+    /// Computer ends every session on disconnect, so the Run cannot outlive
+    /// its Computer's belief about it.
+    #[tokio::test]
+    async fn a_run_end_notice_a_full_queue_cannot_take_closes_the_channel() {
+        let (_links, _computer, link, _outgoing) = connected();
+        for _ in 0..FRAME_QUEUE {
+            assert!(link.notify(super::HostFrame::Ping), "the queue has room");
+        }
+        assert!(
+            !link.notify_reliably(super::HostFrame::ProcessStopRun {
+                bot: Id::new().to_string(),
+                run: Id::new().to_string(),
+            }),
+            "a lost end notice is not reported as sent"
+        );
+        assert!(
+            link.is_closed(),
+            "the channel closes so the Computer ends the sessions it started"
+        );
+    }
+
+    /// A Cancel is not dropped when the queue is full: the caller of that
+    /// request has stopped waiting, so the channel closes and the Computer
+    /// ends the request with everything else it runs for this channel.
+    #[tokio::test]
+    async fn a_cancel_a_full_queue_cannot_take_closes_the_channel() {
+        let (_links, _computer, link, _outgoing) = connected();
+        let waiting = tokio::spawn({
+            let link = Arc::clone(&link);
+            async move {
+                link.read(4, Id::new(), "/etc/hostname", None, &Default::default())
+                    .await
+            }
+        });
+        tokio::task::yield_now().await;
+        // The request's frame holds one place and nobody drains the queue, so
+        // it is full once the pings fill the rest.
+        for _ in 0..FRAME_QUEUE - 1 {
+            assert!(link.notify(super::HostFrame::Ping), "the queue has room");
+        }
+        link.cancel(4);
+        assert!(
+            link.is_closed(),
+            "a Cancel the queue cannot take is not reported as sent"
+        );
+        assert!(matches!(waiting.await.unwrap(), Answer::Gone(_)));
+    }
+
     #[tokio::test]
     async fn a_full_send_queue_fails_requests_and_closes_the_link() {
         let (_links, _computer, link, mut outgoing) = connected();
@@ -1629,5 +1759,67 @@ mod tests {
             queued, FRAME_QUEUE,
             "the send queue never grows past its capacity"
         );
+    }
+
+    /// A request's last check runs again once its frame has room in the
+    /// queue, with nothing awaiting between that check and the queue. A
+    /// refusal after the wait enters nothing.
+    #[tokio::test]
+    async fn an_authorized_request_checks_again_once_it_has_queue_room() {
+        let (_links, _computer, link, mut outgoing) = connected();
+        // Nobody drains the queue, so it is full before the request.
+        for _ in 0..FRAME_QUEUE {
+            assert!(link.notify(super::HostFrame::Ping), "the queue has room");
+        }
+        let allowed = Arc::new(AtomicBool::new(true));
+        let request = tokio::spawn({
+            let link = Arc::clone(&link);
+            let allowed = Arc::clone(&allowed);
+            async move {
+                link.request_authorized(
+                    5,
+                    super::HostFrame::ProcessList {
+                        id: 5,
+                        bot: Id::new().to_string(),
+                        run: Id::new().to_string(),
+                    },
+                    move || (!allowed.load(Ordering::SeqCst)).then(|| "revoked".to_owned()),
+                )
+                .await
+            }
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(
+            link.pending_actions(),
+            1,
+            "the request waits for room in the queue"
+        );
+        // The authorization is withdrawn while the frame has no room.
+        allowed.store(false, Ordering::SeqCst);
+        // One place opens: the waiting request takes it and has its last word.
+        assert!(matches!(outgoing.recv().await, Some(HostFrame::Ping)));
+        // Nothing answers a frame that should not have left: a timeout keeps
+        // a leaked frame from hanging the test.
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), request)
+            .await
+            .expect("the request is refused once it has room")
+            .unwrap();
+        assert!(
+            matches!(answer, Answer::Failed(ref message) if message == "revoked"),
+            "the frame did not leave: {answer:?}"
+        );
+        // The refused frame never entered the queue: only the pings remain.
+        let mut queued = 0;
+        while let Ok(frame) = outgoing.try_recv() {
+            assert_eq!(frame, HostFrame::Ping, "a refused frame is not queued");
+            queued += 1;
+        }
+        assert_eq!(queued, FRAME_QUEUE - 1, "the frame took no place");
+        assert_eq!(
+            link.pending_actions(),
+            0,
+            "the refused request is forgotten"
+        );
+        assert!(!link.is_closed(), "a refusal is not a broken channel");
     }
 }

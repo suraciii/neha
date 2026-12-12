@@ -14,7 +14,7 @@ use tokio::sync::{OnceCell, watch};
 use neha::id::Id;
 use neha_computer::screen_driver::ScreenCommand;
 use neha_computer::{
-    Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, Picture, ToolOutput,
+    Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, HostFrame, Picture, ToolOutput,
 };
 
 use crate::computer_link::{Answer, ComputerLink, ComputerLinks, PictureBytes};
@@ -421,6 +421,21 @@ pub fn action_accepts_vault_delivery(action: &Action) -> bool {
     matches!(action, Action::Shell { .. } | Action::RunScript { .. })
 }
 
+/// Returns why a Computer of one channel version cannot run a process session.
+///
+/// A daemon that predates the process frames would drop the whole channel on
+/// one it does not know, so the Space refuses the call before sending it.
+#[must_use]
+pub(crate) fn process_version_refusal(version: u32) -> Option<String> {
+    if version >= neha_computer::PROCESS_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot run managed process sessions; update the Computer to channel version {} and reconnect it, then try again",
+        neha_computer::PROCESS_VERSION
+    ))
+}
+
 /// A runtime whose work runs on a real Computer.
 pub struct RemoteRuntime {
     /// The first live channel this runtime bound, with its Run demand.
@@ -525,6 +540,22 @@ impl RemoteRuntime {
             })
             .await?;
         Ok(Arc::clone(link))
+    }
+
+    /// Binds this runtime's Computer channel before a caller re-checks the
+    /// Run and its Grant.
+    ///
+    /// A lazy runtime learns its channel only on the first Computer call, so
+    /// a check made before the bind cannot name the machine that will receive
+    /// the frame. A revocation, a drain, or the Run's end that landed while
+    /// the bind waited is honoured by the check that follows.
+    pub(crate) async fn bind(&self) -> Result<(), String> {
+        let link = self.ensure_link().await?;
+        #[cfg(feature = "test-support")]
+        crate::computer_link::pause_after_bind(link.computer).await;
+        #[cfg(not(feature = "test-support"))]
+        let _ = link;
+        Ok(())
     }
 
     /// Returns the channel version the link this runtime sends over
@@ -753,6 +784,117 @@ impl RemoteRuntime {
             };
             self.keep_picture(may_carry_picture, result.status, picture);
             result
+        }
+    }
+}
+
+impl RemoteRuntime {
+    /// Serves one managed process call on this Computer.
+    ///
+    /// A start carries this action's environment and file credentials to the
+    /// Computer, as a shell action does; a later read or stop carries only the
+    /// session identity, because the session already holds what it was given.
+    /// The stop names the Computer cursors the Space stopped reading at, so the
+    /// output still held for the withheld tail reaches the Model.
+    ///
+    /// `authorize` has the last word once the frame has room in the channel's
+    /// queue and before it enters: the room can take a while to come, and an
+    /// authorization checked before that wait may have been withdrawn in it.
+    pub(crate) async fn process(
+        &self,
+        run: Id,
+        call: neha_computer::ProcessCall,
+        cursors: neha_computer::local::ProcessCursors,
+        authorize: impl FnOnce() -> Option<String> + Send,
+    ) -> ActionResult {
+        let id = self.next_id();
+        let bot = self.bot.to_string();
+        let run = run.to_string();
+        let frame = match call {
+            neha_computer::ProcessCall::Start {
+                command,
+                pty,
+                wait_ms,
+            } => HostFrame::ProcessStart {
+                id,
+                bot,
+                run,
+                command,
+                pty,
+                working_dir: self.working_dir.clone(),
+                access: self.access.clone(),
+                env: self.env.lock().map(|env| env.clone()).unwrap_or_default(),
+                secret_files: self
+                    .secret_files
+                    .lock()
+                    .map(|files| files.clone())
+                    .unwrap_or_default(),
+                wait_ms,
+            },
+            neha_computer::ProcessCall::Read {
+                session, wait_ms, ..
+            } => HostFrame::ProcessRead {
+                id,
+                bot,
+                run,
+                session,
+                stdout_cursor: cursors.stdout,
+                stderr_cursor: cursors.stderr,
+                wait_ms,
+            },
+            neha_computer::ProcessCall::Write {
+                session,
+                input,
+                signal,
+            } => HostFrame::ProcessWrite {
+                id,
+                bot,
+                run,
+                session,
+                input,
+                signal,
+            },
+            neha_computer::ProcessCall::Stop { session } => HostFrame::ProcessStop {
+                id,
+                bot,
+                run,
+                session,
+                stdout_cursor: cursors.stdout,
+                stderr_cursor: cursors.stderr,
+            },
+            neha_computer::ProcessCall::List => HostFrame::ProcessList { id, bot, run },
+        };
+        // A lazy runtime binds its channel on the first call, which also holds
+        // the Run's demand against the Worker: a process_start may be the first
+        // thing a Run does on a sleeping Computer.
+        let link = match self.ensure_link().await {
+            Ok(link) => link,
+            Err(message) => return ActionResult::failed(message),
+        };
+        // The gate belongs here, not only at the caller: a lazy runtime has no
+        // negotiated version until this bind, and a frame an older daemon does
+        // not know would drop the whole channel.
+        if let Some(reason) = process_version_refusal(link.channel_version()) {
+            return ActionResult::failed(reason);
+        }
+        let answer =
+            tokio::time::timeout(self.timeout, link.request_authorized(id, frame, authorize)).await;
+        match answer {
+            Ok(Answer::ActionResult { result, .. }) => result,
+            Ok(Answer::Bytes(_)) => {
+                ActionResult::failed("the Computer answered a process call with bytes")
+            }
+            Ok(Answer::Failed(message)) => ActionResult::failed(message),
+            Ok(Answer::Gone(message)) => ActionResult {
+                status: ActionStatus::Unknown,
+                output: ToolOutput::full(message.clone()),
+                error: Some(message),
+            },
+            Err(_) => ActionResult {
+                status: ActionStatus::TimedOut,
+                output: ToolOutput::full("timed out"),
+                error: Some("timed out".to_owned()),
+            },
         }
     }
 }
