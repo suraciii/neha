@@ -27,6 +27,7 @@ Only an owned Bot MAY be Primary Bot (never shared, unreadable to others); owner
 
 - **Toggle & read**: `manage_bots` defaults off (on for initial `Neha`, off for tool-created Bots), toggled only by the owner; tools appear only for the owner, and Skills add no authority. Reads owner's Bot, Computer, Group, Board, Model, Skill, and MCP metadata unasked; MUST NEVER read other Users' Chats, `note`/`user` Memory, Vault values, or MCP secrets.
 - **Writes**: Manages owned Bots (never self-delete), Groups (`Manage`), Boards (`Manage`/owner), and Board routing (`Post`) per [Space management](approvals/product.md#space-management). `manage_bots`, Bot Grants, folder grants, full access, Computer assignment, Skills, and MCP servers remain owner-only.
+- **Cross-Board tools**: `space_list_boards` and `space_read_board` project Board metadata, Task counts with blocked, claimants, Canvas summaries, Tasks, and recent Outputs; never Chats or Memory. `space_create_board`, `space_update_board`, `space_delete_board` (Owner only), and `space_route_to_board` create, change, delete, or route.
 
 ## Picture, instructions, and Computers
 

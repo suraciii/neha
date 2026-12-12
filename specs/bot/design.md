@@ -20,6 +20,7 @@ Owned by bot. Depends on [Computer](../computer/design.md#isolation), [Space](..
 - **In-process loop**: Calls Space `Recorder`, run `Runtime`, and shared domain handlers without a Command surface connection or Run token; Board dispatch admits no other loop. Moving changes only the Home Computer boundary.
 - **Run token**: Authenticates only Computer-side shell CLI HTTP calls ([CLI](../cli/product.md)), scoped per Run attempt to `(Run, Conversation, optional Thread, Acting User)`. Tokens lapse 1 hour after last use and MUST NOT be printed.
 - **Targets & lazy binding**: Optional Computer targets resolve exact ID then unique eligible name (ambiguous refuses naming candidates), verifying Computer Grant conditions before and after Approval. Home and granted Local Computers bind on first Computer tool (Local online only, SSH dials on demand, Hosted never granted).
+- **Cross-Board management**: `space_list_boards` and `space_read_board` project explicit Board fields and never return Chat Messages, Memory, or unreadable Boards. The four write tools hold the management lock, recheck `manages_space`, and call the real Board handlers with deterministic step commands and one recorded composite answer.
 
 ## Built-in tools
 
