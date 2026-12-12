@@ -161,9 +161,10 @@ pub(super) async fn page_sharing(
                 "a Group Page is shared with its Group",
             ));
         }
-        if previous == PageAccess::Board || access == PageAccess::Board {
+        // Board access follows the original source; the caller cannot retarget a Page.
+        if access == PageAccess::Board && state.reads_board(view.chat, owner).is_none() {
             return Err(ApiError::invalid_argument(
-                "a Board Page is shared with its Board",
+                "a Page can be shared only with its source Board",
             ));
         }
         let access = checked_page_access(&state, owner, access.clone())?;

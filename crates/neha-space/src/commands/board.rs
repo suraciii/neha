@@ -7,9 +7,8 @@
 use neha::id::Id;
 use neha::record::{
     Author, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
-    BoardGrantSet, BoardUpdated, EventDraft, EventKind, GroupBoardSet, GroupMemberRef,
-    GroupPrincipal, GroupRole, MAX_BOARD_CANVAS_DOCS, TaskCreated, TaskState, TaskStateChanged,
-    TaskUpdated,
+    BoardGrantSet, BoardUpdated, EventDraft, EventKind, GroupMemberRef, GroupPrincipal, GroupRole,
+    MAX_BOARD_CANVAS_DOCS, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
 };
 use serde_json::json;
 use std::collections::HashSet;
@@ -1637,9 +1636,8 @@ pub(super) async fn board_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    // Serialize with every attach/detach, including a Group created while
-    // this deletion waits. The audience and the detach events must describe
-    // the attachments at the commit.
+    // Serialize with Board management. The reducer clears only references that
+    // still point to this Board, never a replacement made after this read.
     let _attachments = context.locks.board_attachments().await;
     let group_ids = {
         let state = context
@@ -1682,19 +1680,7 @@ pub(super) async fn board_delete(
         };
         (view.owner, groups, members, view.everyone.is_some())
     };
-    let mut drafts = Vec::new();
-    for group in &groups {
-        drafts.push(EventDraft::new(
-            EventKind::GroupBoardSet,
-            Author::User(account.id),
-            serde_json::to_value(GroupBoardSet {
-                group: *group,
-                board: None,
-            })
-            .map_err(json_error)?,
-        ));
-    }
-    drafts.push(EventDraft::new(
+    let deletion = EventDraft::new(
         EventKind::BoardDeleted,
         Author::User(account.id),
         serde_json::to_value(BoardDeleted {
@@ -1705,7 +1691,7 @@ pub(super) async fn board_delete(
             was_public,
         })
         .map_err(json_error)?,
-    ));
+    );
     stop_board_and_append(
         CommandEnvelope {
             context,
@@ -1714,7 +1700,7 @@ pub(super) async fn board_delete(
             fingerprint,
         },
         board,
-        drafts,
+        vec![deletion],
     )
     .await
 }

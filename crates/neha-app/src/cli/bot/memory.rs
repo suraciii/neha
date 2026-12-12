@@ -20,6 +20,9 @@ pub(in crate::cli) enum MemoryCommand {
         /// The Group it applies in; omitted writes the owner's or this User's Chat.
         #[arg(long)]
         group: Option<Id>,
+        /// The Board this entry applies in.
+        #[arg(long, conflicts_with = "group")]
+        board: Option<Id>,
         /// The entry text.
         text: String,
     },
@@ -221,6 +224,7 @@ mod tests {
                                 bot: shown,
                                 kind: neha::memory::MemoryKind::Rule,
                                 group: named,
+                                board: None,
                                 text,
                             }),
                         ..

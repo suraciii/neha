@@ -24,7 +24,7 @@ pub(super) enum RunCommand {
     /// List the Runs the caller acts for.
     #[command(group(
         ArgGroup::new("filter")
-            .args(["bot", "chat", "group"])
+            .args(["bot", "chat", "group", "board"])
             .multiple(false)
     ))]
     List {
@@ -37,6 +37,9 @@ pub(super) enum RunCommand {
         /// Only this Group's Runs.
         #[arg(long)]
         group: Option<Id>,
+        /// Only this Board's Runs.
+        #[arg(long)]
+        board: Option<Id>,
         /// How many Runs to print; 20 by default and at most 50.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=50))]
         limit: Option<u32>,
@@ -80,6 +83,7 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
             bot,
             chat,
             group,
+            board,
             limit,
             json,
         } => {
@@ -87,7 +91,7 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
                 &credential,
                 CommandCall::RunList(RunList {
                     bot,
-                    chat: chat.or(group),
+                    chat: chat.or(group).or(board),
                     thread: None,
                     before_seq: None,
                     limit,
@@ -724,6 +728,7 @@ mod tests {
                         bot: default_bot,
                         chat: default_chat,
                         group: default_group,
+                        board: None,
                         limit,
                         json,
                     },
@@ -751,6 +756,7 @@ mod tests {
                         bot: named_bot,
                         chat: named_chat,
                         group: named_group,
+                        board: None,
                         limit,
                         json,
                     },

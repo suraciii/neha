@@ -29,7 +29,16 @@ async fn task_board_and_grant_cli_round_trip() {
             &home,
             &credential,
             &[
-                "board", "create", "Launch", "--bot", "Scout", "--tag", "ops",
+                "board",
+                "create",
+                "--name",
+                "Launch",
+                "--bot",
+                "Scout",
+                "--claimant",
+                "Scout",
+                "--tag",
+                "ops",
             ],
         ),
         "Created Board ",
@@ -38,9 +47,29 @@ async fn task_board_and_grant_cli_round_trip() {
     .to_owned();
     let listed = run(&home, &credential, &["board", "list"]);
     assert!(listed.contains("Launch"), "{listed}");
-    run(&home, &credential, &["board", "attach", &group, &board]);
+    run(
+        &home,
+        &credential,
+        &["board", "grant", "set", &board, "--everyone", "read"],
+    );
     let shown = run(&home, &credential, &["board", "show", &board]);
-    assert!(shown.contains("Launch"), "{shown}");
+    assert!(
+        shown.contains(&board)
+            && shown.contains("Launch")
+            && shown.contains("archived: false")
+            && shown.contains("everyone: Read"),
+        "{shown}"
+    );
+    let compact = run(&home, &credential, &["board", "show", &board, "--json"]);
+    let details: serde_json::Value = serde_json::from_str(&compact).unwrap();
+    assert_eq!(details["board"], board);
+    assert!(details["documents"].is_array() && details["tasks"].is_object());
+    assert!(details.get("view").is_none());
+    run(
+        &home,
+        &credential,
+        &["board", "revoke", &board, "--everyone"],
+    );
     run(
         &home,
         &credential,
@@ -53,12 +82,12 @@ async fn task_board_and_grant_cli_round_trip() {
         &home,
         &credential,
         &[
-            "task", "create", "--group", &group, "--tag", "ops", "ship it",
+            "task", "create", "--board", &board, "--tag", "ops", "ship it",
         ],
     );
     let task = first_word(&created);
     assert!(created.contains("ready"), "{created}");
-    let tasks = run(&home, &credential, &["task", "list", "--group", &group]);
+    let tasks = run(&home, &credential, &["task", "list", "--board", &board]);
     assert!(tasks.contains(&task), "{tasks}");
     assert!(tasks.contains("ready"), "{tasks}");
     let by_board = run(&home, &credential, &["task", "list", "--board", &board]);
@@ -69,12 +98,63 @@ async fn task_board_and_grant_cli_round_trip() {
         &["task", "update", &task, "--clear-tags"],
     );
     assert!(updated.contains("ready"), "{updated}");
-    let by_board = run(&home, &credential, &["task", "list", "--board", &board]);
-    assert!(!by_board.contains(&task), "{by_board}");
-    let threads = run(&home, &credential, &["group", "threads", &group]);
+    let by_group = run(&home, &credential, &["task", "list", "--group", &group]);
+    assert!(!by_group.contains(&task), "{by_group}");
+    let threads = run(&home, &credential, &["thread", "list", "--board", &board]);
     assert!(threads.contains("ship it"), "{threads}");
     let canceled = run(&home, &credential, &["task", "cancel", &task]);
     assert!(canceled.contains("canceled"), "{canceled}");
+    let opened = run(
+        &home,
+        &credential,
+        &["thread", "open", "--board", &board, "root"],
+    );
+    let root = first_word(&field(&opened, "Thread "));
+    run(
+        &home,
+        &credential,
+        &["thread", "reply", &root, "--board", &board, "follow up"],
+    );
+    let history = run(
+        &home,
+        &credential,
+        &["thread", "read", &root, "--board", &board],
+    );
+    assert!(history.contains("follow up"), "{history}");
+    let opened = run(
+        &home,
+        &credential,
+        &["thread", "open", "--group", &group, "source"],
+    );
+    let source = first_word(&field(&opened, "Thread "));
+    let linked = run(
+        &home,
+        &credential,
+        &["task", "promote", &source, "--board", &board],
+    );
+    assert!(linked.contains("ready"), "{linked}");
+    let file = directory.path().join("notes.md");
+    std::fs::write(&file, "Launch plan").unwrap();
+    run(
+        &home,
+        &credential,
+        &[
+            "board",
+            "canvas",
+            "save",
+            &board,
+            "--file",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        run(&home, &credential, &["board", "canvas", "read", &board]).trim(),
+        "Launch plan"
+    );
+    run(&home, &credential, &["board", "archive", &board]);
+    assert!(run(&home, &credential, &["board", "list", "--archived"]).contains(&board));
+    run(&home, &credential, &["board", "restore", &board]);
+    assert!(run(&home, &credential, &["board", "outputs", &board]).contains("pages"));
 
     drop(server);
 }

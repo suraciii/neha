@@ -22,6 +22,31 @@ use tokio_tungstenite::tungstenite::Message;
 pub(crate) type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// Replay a legacy attachment directly to retain the old scheduling contract
+/// after the attachment command was removed.
+async fn legacy_attachment(
+    running: &Running,
+    group: neha::id::Id,
+    board: neha::id::Id,
+) -> serde_json::Value {
+    use neha::record::{Author, EventDraft, EventKind};
+    let owner = running.test_fields().state.read().unwrap().groups[&group].owner;
+    let draft = EventDraft::new(
+        EventKind::GroupBoardSet,
+        Author::User(owner),
+        serde_json::json!({"group": group, "board": board}),
+    );
+    let result = running
+        .append_for_test(neha_space::AppendRequest::new(
+            neha::id::Id::new(),
+            "legacy-attachment",
+            vec![draft],
+        ))
+        .await
+        .unwrap();
+    result.events[0].data.clone()
+}
+
 /// Starts a Space on a home, waiting while the previous Space still holds it.
 ///
 /// A stop releases the home lock when the last server handle drops; that can

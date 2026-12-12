@@ -1297,15 +1297,7 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
         )
         .await["board"],
     );
-    command(
-        &mut owner_socket,
-        Id::new(),
-        CommandCall::GroupBoardSet {
-            group,
-            board: Some(board),
-        },
-    )
-    .await;
+    crate::legacy_attachment(&running, group, board).await;
 
     // Helper: User B creates a Task claimed by User A's owner_only claimant Bot via the Board.
     // Reads the Run ID from the `claimed` TaskStateChanged event so a fast-completing Task
@@ -3775,15 +3767,7 @@ async fn a_departing_member_releases_the_task_they_own_on_another_users_bot() {
         )
         .await["board"],
     );
-    command(
-        &mut owner_socket,
-        Id::new(),
-        CommandCall::GroupBoardSet {
-            group,
-            board: Some(board),
-        },
-    )
-    .await;
+    crate::legacy_attachment(&running, group, board).await;
 
     let created = command(
         &mut member_socket,
@@ -4008,7 +3992,7 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
 }
 
 /// A Group whose Board claimant is `bot`, which `member` may post to.
-async fn shared_board(owner_socket: &mut Socket, member_id: Id, bot: Id) -> Id {
+async fn shared_board(running: &Running, owner_socket: &mut Socket, member_id: Id, bot: Id) -> Id {
     let group = create_group_with_bot(owner_socket, bot, vec![member_id]).await;
     command(
         owner_socket,
@@ -4035,15 +4019,7 @@ async fn shared_board(owner_socket: &mut Socket, member_id: Id, bot: Id) -> Id {
         )
         .await["board"],
     );
-    command(
-        owner_socket,
-        Id::new(),
-        CommandCall::GroupBoardSet {
-            group,
-            board: Some(board),
-        },
-    )
-    .await;
+    crate::legacy_attachment(running, group, board).await;
     group
 }
 
@@ -4070,7 +4046,7 @@ async fn board_stop_authority_ends_with_the_binding() {
     ])
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut owner_socket, base).await;
-    let group = shared_board(&mut owner_socket, member_id, bot).await;
+    let group = shared_board(&running, &mut owner_socket, member_id, bot).await;
     command(
         &mut owner_socket,
         Id::new(),

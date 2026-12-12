@@ -30,14 +30,7 @@ fn id(value: &Value) -> Id {
 async fn attaching_a_standalone_board_does_not_grant_group_readers_access() {
     let (mut fixture, mut outsider) = group_fixture(&["Scout"], Vec::new()).await;
     let board = id(&command(&mut fixture.owner, create(vec![], vec![])).await["board"]);
-    command(
-        &mut fixture.owner,
-        CommandCall::GroupBoardSet {
-            group: fixture.group,
-            board: Some(board),
-        },
-    )
-    .await;
+    crate::legacy_attachment(&fixture.running, fixture.group, board).await;
     let view = command(&mut fixture.owner, CommandCall::BoardShow { board }).await;
     assert_eq!(view["standalone"], true);
     assert_eq!(view["members"][0]["role"], "manage");

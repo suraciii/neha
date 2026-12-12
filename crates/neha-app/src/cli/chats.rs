@@ -108,6 +108,139 @@ pub(super) enum ChatCommand {
 }
 
 #[derive(Subcommand)]
+pub(super) enum ThreadCommand {
+    /// List the latest Threads in a Group or standalone Board.
+    List {
+        #[arg(required_unless_present = "board", conflicts_with = "board")]
+        group: Option<Id>,
+        #[arg(long)]
+        board: Option<Id>,
+    },
+    /// Start a Thread, optionally addressing one or more Bots.
+    Open {
+        #[arg(long, required_unless_present = "board", conflicts_with = "board")]
+        group: Option<Id>,
+        #[arg(long)]
+        board: Option<Id>,
+        #[arg(long = "bot")]
+        bots: Vec<String>,
+        text: String,
+    },
+    /// Reply to the Root of a Thread.
+    Reply {
+        thread: Id,
+        #[arg(long, conflicts_with = "board")]
+        group: Option<Id>,
+        #[arg(long)]
+        board: Option<Id>,
+        #[arg(long = "bot")]
+        bots: Vec<String>,
+        text: String,
+    },
+    /// Print the Root and all Replies, oldest first.
+    Read {
+        thread: Id,
+        #[arg(long, conflicts_with = "board")]
+        group: Option<Id>,
+        #[arg(long)]
+        board: Option<Id>,
+    },
+}
+
+async fn thread_container(credential: &Credential, explicit: Option<Id>, thread: Id) -> Result<Id> {
+    if let Some(container) = explicit {
+        return Ok(container);
+    }
+    let conversations: Vec<neha_space::state::ConversationView> =
+        client::command_typed(credential, CommandCall::ConversationList).await?;
+    for view in conversations.iter().filter(|view| view.is_threaded()) {
+        let group = view.id();
+        let threads: Vec<ThreadSummary> =
+            client::command_typed(credential, CommandCall::GroupThreadsList { group }).await?;
+        if threads.iter().any(|view| view.thread.id == thread) {
+            return Ok(group);
+        }
+    }
+    bail!("no readable Thread {thread}")
+}
+
+pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
+    let credential = Credential::load()?;
+    let (chat, reply_to, text, bots) = match command {
+        ThreadCommand::List { group, board } => {
+            let group = group.or(board).context("choose a Group or --board")?;
+            let threads: Vec<ThreadSummary> =
+                client::command_typed(&credential, CommandCall::GroupThreadsList { group }).await?;
+            for entry in threads {
+                println!("{}", group_thread_row(&entry));
+            }
+            return Ok(());
+        }
+        ThreadCommand::Read {
+            group,
+            board,
+            thread,
+        } => {
+            let conversation = thread_container(&credential, group.or(board), thread).await?;
+            let messages: Vec<MessageView> = client::command_typed(
+                &credential,
+                CommandCall::ConversationRead {
+                    conversation,
+                    thread: Some(thread),
+                    from: None,
+                },
+            )
+            .await?;
+            for row in group_read_rows(&messages) {
+                println!("{row}");
+            }
+            return Ok(());
+        }
+        ThreadCommand::Open {
+            group,
+            board,
+            text,
+            bots,
+        } => (
+            group.or(board).context("choose --group or --board")?,
+            None,
+            text,
+            bots,
+        ),
+        ThreadCommand::Reply {
+            group,
+            board,
+            thread,
+            text,
+            bots,
+        } => {
+            let conversation = thread_container(&credential, group.or(board), thread).await?;
+            (conversation, Some(thread), text, bots)
+        }
+    };
+    let (_, mentions) = resolve_group_members(&credential, &[], &bots).await?;
+    let result: MessageSendResult = client::command_typed(
+        &credential,
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            reply_to,
+            text,
+            mentions,
+            all_bots: false,
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await?;
+    println!("Thread {}", reply_to.unwrap_or(result.message));
+    report_send_targets(&result);
+    Ok(())
+}
+
+#[derive(Subcommand)]
 pub(super) enum GroupCommand {
     /// Create a Group with User and Bot members.
     Create {
@@ -697,7 +830,7 @@ fn parse_group_subscription(value: &str) -> Result<neha::record::GroupBotSubscri
     }
 }
 
-async fn principal_of(
+pub(super) async fn principal_of(
     credential: &Credential,
     user: Option<&str>,
     bot: Option<&str>,
@@ -717,7 +850,7 @@ async fn principal_of(
             })
         }
         (None, None, true) => Ok(GroupPrincipal::Everyone),
-        _ => bail!("a Group Grant names exactly one --user, --bot, or --everyone"),
+        _ => bail!("a Grant names exactly one --user, --bot, or --everyone"),
     }
 }
 

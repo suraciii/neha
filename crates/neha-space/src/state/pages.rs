@@ -168,8 +168,11 @@ where
     if page.view.access == PageAccess::Group || data.access == PageAccess::Group {
         return Err("a Group Page is shared with its Group".to_owned());
     }
-    if page.view.access == PageAccess::Board || data.access == PageAccess::Board {
-        return Err("a Board Page is shared with its Board".to_owned());
+    if data.access == PageAccess::Board
+        && (state.container_kind(page.view.chat) != Some(ContainerKind::Board)
+            || !state.reads_container(page.view.chat, author))
+    {
+        return Err("a Page can be shared only with its source Board".to_owned());
     }
     data.access.validate().map_err(|error| error.to_string())?;
     if let PageAccess::People { users } = &data.access {

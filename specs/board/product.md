@@ -65,10 +65,3 @@ Posting a Question, Approval (including Space management), Credential, or Contro
 ## Handoffs
 
 [Group](../messaging/group/product.md#who-answers) owns Handoff routing, repeated-Bot paths, and relay budgets for Board Threads. The next Bot acts under the first Bot's Acting User authority and never more ([Bot design](../bot/design.md)), and replay never writes a duplicate Message or Run.
-
-## Gaps
-
-- Standalone solo or shared Boards owning Grants, Canvas, Tasks, Outputs, and Archive state are not yet implemented; Boards currently attach to Groups as tag-filtered schedulers.
-- Multi-document Board Canvas support is not yet implemented; only a single 64 KiB Group Canvas exists today.
-- Board-scoped Outputs views and `PageAccess::Board` are not yet implemented.
-- Archiving and restoring a Board are not yet implemented.

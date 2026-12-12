@@ -53,7 +53,7 @@ Deleting a Bot removes it from the Group, but its Messages stay. The stream show
 
 A removed member loses access to the record at once. Adding that member again restores the same complete history and sends no Notifications for old Messages.
 
-The Group header switches between **Stream**, **Threads**, and **Board**. The browser remembers the choice for each Group. **Board** shows the attached Board's Tasks; [Boards and Tasks](boards.md) covers creating, attaching, filtering, and working on them.
+The Group header switches between **Stream** and **Threads**. The browser remembers the choice for each Group. You can [promote a Root Message to a Board Task](boards.md#create-or-promote-a-task) without changing the Group.
 
 A Bot in the Group works in one Thread by default. It can look up the Group's other Threads and search the Group's history on its own, so ask it to check a related Thread and it fetches that Thread itself.
 

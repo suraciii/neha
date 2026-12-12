@@ -1471,14 +1471,7 @@ async fn a_group_reader_lists_and_shows_its_attached_board() {
     )
     .await;
     let board: Id = serde_json::from_value(created["board"].clone()).unwrap();
-    command(
-        &mut fixture.owner,
-        CommandCall::GroupBoardSet {
-            group: fixture.group,
-            board: Some(board),
-        },
-    )
-    .await;
+    crate::legacy_attachment(&fixture.running, fixture.group, board).await;
 
     let listed = command(
         &mut fixture.member,
@@ -1544,14 +1537,7 @@ async fn deleting_one_board_does_not_detach_a_concurrent_attach() {
         },
     )
     .await;
-    command(
-        &mut fixture.owner,
-        CommandCall::GroupBoardSet {
-            group: fixture.group,
-            board: Some(first),
-        },
-    )
-    .await;
+    crate::legacy_attachment(&fixture.running, fixture.group, first).await;
     command(
         &mut fixture.owner,
         CommandCall::GroupGrantSet {
@@ -1569,13 +1555,7 @@ async fn deleting_one_board_does_not_detach_a_concurrent_attach() {
             &mut fixture.owner,
             CommandCall::BoardDelete { board: first },
         ),
-        command(
-            &mut fixture.member,
-            CommandCall::GroupBoardSet {
-                group: fixture.group,
-                board: Some(second),
-            },
-        ),
+        crate::legacy_attachment(&fixture.running, fixture.group, second),
     );
     assert_eq!(deleted["board"], json!(first));
     assert_eq!(attached["group"], json!(fixture.group));
@@ -1619,14 +1599,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
     )
     .await;
     let board: Id = serde_json::from_value(board["board"].clone()).unwrap();
-    command(
-        &mut fixture.owner,
-        CommandCall::GroupBoardSet {
-            group: fixture.group,
-            board: Some(board),
-        },
-    )
-    .await;
+    crate::legacy_attachment(&fixture.running, fixture.group, board).await;
     let first = command(
         &mut fixture.owner,
         CommandCall::TaskCreate {

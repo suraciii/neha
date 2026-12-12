@@ -1856,15 +1856,30 @@ async fn board_readers_contract(fixture: &Fixture) {
             None,
         )
         .await;
+    // Replay the attachment event to preserve the legacy scheduling contract.
     fixture
-        .command_ok(
-            &base.owner,
-            CommandCall::GroupBoardSet {
-                group: base.group,
-                board: Some(board),
-            },
+        .append(
+            vec![draft(
+                EventKind::GroupBoardSet,
+                Author::User(base.owner.account.id),
+                json!({"group": base.group, "board": board}),
+            )],
+            None,
         )
         .await;
+    let context = fixture.running().command_context();
+    assert!(
+        crate::commands::schedule_container(
+            context.store,
+            context.state,
+            context.locks.groups(),
+            context.runs,
+            base.group
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
     for task in &ready_ids {
         assert!(
             fixture
@@ -3134,6 +3149,46 @@ async fn board_outputs_and_page_access_follow_the_live_board_grants() {
         .command_ok(&base.member, CommandCall::PageShow { page })
         .await;
     assert_eq!(shown["access"], json!({"kind":"board"}));
+    let share = |page, access| CommandCall::PageSharing { page, access };
+    assert!(
+        fixture
+            .command(&base.member, share(page, PageAccess::Space))
+            .await
+            .is_err()
+    );
+    fixture
+        .command_ok(&base.owner, share(page, PageAccess::OwnerOnly))
+        .await;
+    assert!(
+        fixture
+            .command(&base.member, CommandCall::PageShow { page })
+            .await
+            .is_err()
+    );
+    let restored = fixture
+        .command_ok(&base.owner, share(page, PageAccess::Board))
+        .await;
+    assert_eq!(restored["access"], json!({"kind":"board"}));
+    fixture
+        .command_ok(&base.member, CommandCall::PageShow { page })
+        .await;
+    for source in [base.chat, base.group] {
+        let other = Id::new();
+        fixture
+            .append(
+                vec![draft(EventKind::PageCreated, Author::Bot(base.bot), json!({
+            "page": other, "source_chat": source, "owner": owner, "bot": base.bot, "title": "Other",
+        })).acting(owner)],
+                None,
+            )
+            .await;
+        assert!(
+            fixture
+                .command(&base.owner, share(other, PageAccess::Board))
+                .await
+                .is_err()
+        );
+    }
     let path = format!("/api/files/{file}");
     assert_eq!(
         http_get(&fixture, &base.member, &path).await.status(),

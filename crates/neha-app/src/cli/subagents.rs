@@ -19,7 +19,7 @@ pub(super) enum SubagentCommand {
     /// List the Subagents in one Conversation.
     #[command(group(
         ArgGroup::new("conversation")
-            .args(["chat", "bot", "group"])
+            .args(["chat", "bot", "group", "board"])
             .multiple(false)
     ))]
     List {
@@ -33,6 +33,9 @@ pub(super) enum SubagentCommand {
         /// The Group to read instead of a Chat, by name or identifier.
         #[arg(long, value_name = "GROUP")]
         group: Option<String>,
+        /// Only Subagents on this standalone Board.
+        #[arg(long)]
+        board: Option<Id>,
         /// Print the answer as JSON.
         #[arg(long)]
         json: bool,
@@ -59,11 +62,12 @@ pub(super) async fn subagents(command: SubagentCommand) -> Result<()> {
             chat,
             bot,
             group,
+            board,
             json,
         } => {
             // A Subagent is scoped by its Conversation, so a Bot or the
             // Primary Bot default must resolve to one first.
-            if let Some(chat) = conversation(&credential, chat, bot, group).await? {
+            if let Some(chat) = conversation(&credential, chat.or(board), bot, group).await? {
                 let result: SubagentListResult =
                     client::command_typed(&credential, CommandCall::SubagentList { chat }).await?;
                 if json {
@@ -277,6 +281,7 @@ mod tests {
                     chat,
                     bot,
                     group,
+                    board: None,
                     json,
                 },
         } = parse(&["subagent", "list"])

@@ -45,7 +45,7 @@ pub(super) enum ApprovalCommand {
 pub(super) enum QuestionCommand {
     /// List Questions waiting for you.
     ///
-    /// Without --chat or --group, reads every Conversation you can read.
+    /// Without --chat, --group or --board, reads every visible Conversation.
     List {
         /// Only this Chat's Questions.
         #[arg(long, conflicts_with = "group")]
@@ -53,6 +53,9 @@ pub(super) enum QuestionCommand {
         /// Only this Group's Questions.
         #[arg(long)]
         group: Option<Id>,
+        /// Only this Board's Questions.
+        #[arg(long, conflicts_with_all = ["chat", "group"])]
+        board: Option<Id>,
     },
     /// Show one Question and its answer, skip, or expiry state.
     Show {
@@ -292,8 +295,8 @@ pub(super) async fn question_directory(
 pub(super) async fn question(command: QuestionCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        QuestionCommand::List { chat, group } => {
-            let directory = question_directory(&credential, chat, group).await?;
+        QuestionCommand::List { chat, group, board } => {
+            let directory = question_directory(&credential, chat, group.or(board)).await?;
             for view in directory
                 .questions
                 .iter()
@@ -395,11 +398,11 @@ fn question_conversation(conversations: &[ConversationView], chat: Id) -> String
     else {
         return format!("chat {chat}");
     };
-    if let ConversationView::Group(group) = conversation {
-        return format!("group {chat} ({})", escape_text(&group.name));
+    match conversation {
+        ConversationView::Group(group) => format!("group {chat} ({})", escape_text(&group.name)),
+        ConversationView::Board(board) => format!("board {chat} ({})", escape_text(&board.name)),
+        ConversationView::Chat(_) => format!("chat {chat}"),
     }
-
-    format!("chat {chat}")
 }
 
 /// Formats one waiting Question as a single line.

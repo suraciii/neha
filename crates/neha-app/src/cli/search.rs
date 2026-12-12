@@ -19,6 +19,9 @@ pub(super) struct SearchCommand {
     /// Only this Group's Messages and Files.
     #[arg(long, conflicts_with = "chat")]
     group: Option<Id>,
+    /// Only this Board's Messages, Files and Canvas.
+    #[arg(long, conflicts_with_all = ["chat", "group", "bot"])]
+    board: Option<Id>,
     /// Only this Bot's Chat, and the Bot itself.
     #[arg(long)]
     bot: Option<Id>,
@@ -41,6 +44,7 @@ pub(super) async fn run(command: SearchCommand) -> Result<()> {
         query,
         chat,
         group,
+        board,
         bot,
         file,
         since,
@@ -52,7 +56,7 @@ pub(super) async fn run(command: SearchCommand) -> Result<()> {
         &credential,
         CommandCall::Search(Search {
             query,
-            chat: chat.or(group),
+            chat: chat.or(group).or(board),
             bot,
             file,
             since,

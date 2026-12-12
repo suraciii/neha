@@ -870,15 +870,7 @@ async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not
     )
     .await;
     let board_id: Id = serde_json::from_value(board["board"].clone()).unwrap();
-    command(
-        &mut member_ws,
-        Id::new(),
-        CommandCall::GroupBoardSet {
-            group: group_id,
-            board: Some(board_id),
-        },
-    )
-    .await;
+    crate::legacy_attachment(&running, group_id, board_id).await;
     let created_task = command(
         &mut member_ws,
         Id::new(),

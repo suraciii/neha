@@ -244,12 +244,17 @@ enum Top {
         #[command(subcommand)]
         command: chats::GroupCommand,
     },
+    /// List, open, reply to, or read a Thread in a Group or standalone Board.
+    Thread {
+        #[command(subcommand)]
+        command: chats::ThreadCommand,
+    },
     /// Create, inspect, and settle Board Tasks.
     Task {
         #[command(subcommand)]
         command: board::TaskCommand,
     },
-    /// Create and manage Boards.
+    /// Create standalone Boards and manage their Grants, Canvas and Tasks.
     Board {
         #[command(subcommand)]
         command: board::BoardCommand,
@@ -414,6 +419,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Chat { command } => chats::chat(command).await,
         Top::Channel { command } => channel::run(command).await,
         Top::Group { command } => chats::group(command).await,
+        Top::Thread { command } => chats::thread(command).await,
         Top::Task { command } => board::task(command).await,
         Top::Board { command } => board::board(command).await,
         Top::File { command } => chats::file(command).await,
