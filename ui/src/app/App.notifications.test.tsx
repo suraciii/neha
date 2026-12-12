@@ -428,7 +428,7 @@ describe("the Active lease in the client", () => {
         conversation: null,
       }),
     );
-    flush(() => fireEvent.click(element(view, ".library__head button")));
+    flush(() => fireEvent.click(element(view, "[data-plugins-close]")));
     await waitFor(() =>
       expect(space.presenceReports).toContainEqual({ active: true, conversation: "h1" }),
     );

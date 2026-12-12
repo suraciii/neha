@@ -6,7 +6,7 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { ServerToolsRead, SkillDetailRead } from "../model/capabilities";
 import type { ServerOAuthInfo } from "../model/library";
 import { ownedBots } from "../model/selectors";
-import { packageDescription } from "../model/text";
+import { displayPackageDescription } from "../model/text";
 import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
 import SkillScriptView from "./SkillScriptView";
@@ -185,7 +185,9 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           </Show>
           <Show when={view().description}>
             {(description) => (
-              <p class="library__description">{packageDescription(view().name, description())}</p>
+              <p class="library__description">
+                {displayPackageDescription(view().name, description(), view().source)}
+              </p>
             )}
           </Show>
           <div class="package-detail__badges">

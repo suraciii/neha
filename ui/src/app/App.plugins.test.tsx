@@ -87,11 +87,7 @@ describe("Plugins Added and Manual add", () => {
     expect(space.asked).not.toContain("mcp_tools");
     expect(space.asked).not.toContain("skill_detail");
 
-    const manage = [...element(view, '[data-server="s1"]').querySelectorAll("button")].find(
-      (known) => known.textContent?.trim() === "Manage",
-    );
-    if (!manage) throw new Error("no custom server Manage button");
-    click(manage);
+    click(element(view, '[data-server="s1"] .plugin-row__action'));
     await waitFor(() => expect(view.container.querySelector("[data-manage-server]")).toBeTruthy());
     expect(view.container.querySelector("[data-manage-server]")?.textContent).toContain(
       "Connected by",
@@ -158,9 +154,7 @@ describe("Plugins Added and Manual add", () => {
     expect(added.document).toContain("Write one note.");
     expect(added.scripts).toEqual([{ name: "daily.py", content: 'print("daily")' }]);
     await waitFor(() => expect(view.container.querySelector("[data-manual-add]")).toBeNull());
-    expect(element(view, '[data-plugins-tab-button="added"]').getAttribute("aria-pressed")).toBe(
-      "true",
-    );
+    expect(element(view, ".library__head h1").textContent).toBe("Added");
   });
 
   it("edits a custom Skill while keeping its Bot switches and script modes", async () => {
@@ -182,11 +176,7 @@ describe("Plugins Added and Manual add", () => {
     space.bot.skills = ["k1", "k2"];
     const view = renderApp();
     await openAdded(view);
-    const manage = [...element(view, '[data-skill="k2"]').querySelectorAll("button")].find(
-      (known) => known.textContent?.trim() === "Manage",
-    );
-    if (!manage) throw new Error("no custom Skill Manage button");
-    click(manage);
+    click(element(view, '[data-skill="k2"] .plugin-row__action'));
     const edit = button(view, "Edit Skill");
     click(edit);
     await waitFor(() =>
@@ -307,11 +297,7 @@ describe("Plugins Added and Manual add", () => {
     ];
     const view = renderApp();
     await openAdded(view);
-    const manage = [...element(view, '[data-skill="k2"]').querySelectorAll("button")].find(
-      (known) => known.textContent?.trim() === "Manage",
-    );
-    if (!manage) throw new Error("no custom Skill Manage button");
-    click(manage);
+    click(element(view, '[data-skill="k2"] .plugin-row__action'));
     click(button(view, "Edit Skill"));
     await waitFor(() =>
       expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
@@ -372,11 +358,7 @@ describe("Plugins Added and Manual add", () => {
     };
     const view = renderApp();
     await openAdded(view);
-    const manage = [...element(view, '[data-skill="k2"]').querySelectorAll("button")].find(
-      (known) => known.textContent?.trim() === "Manage",
-    );
-    if (!manage) throw new Error("no custom Skill Manage button");
-    click(manage);
+    click(element(view, '[data-skill="k2"] .plugin-row__action'));
     click(button(view, "Edit Skill"));
     await waitFor(() =>
       expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
@@ -405,11 +387,7 @@ describe("Plugins Added and Manual add", () => {
     space.refuse.skill_update = new Error("the Space said no");
     const view = renderApp();
     await openAdded(view);
-    const manage = [...element(view, '[data-skill="k2"]').querySelectorAll("button")].find(
-      (known) => known.textContent?.trim() === "Manage",
-    );
-    if (!manage) throw new Error("no custom Skill Manage button");
-    click(manage);
+    click(element(view, '[data-skill="k2"] .plugin-row__action'));
     click(button(view, "Edit Skill"));
     await waitFor(() =>
       expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
@@ -619,5 +597,26 @@ describe("Plugins Added and Manual add", () => {
     await waitFor(() => expect(space.asked).toContain("mcp_sign_in_status"), { timeout: 4000 });
     await waitFor(() => expect(space.servers.some((server) => server.name === "Docs")).toBe(true));
     await waitFor(() => expect(view.container.querySelector("[data-sign-in-fallback]")).toBeNull());
+  });
+
+  it("keeps the Added summary and offers a retry when a detail read fails", async () => {
+    const view = renderApp();
+    await openPlugins(view);
+    await waitFor(() => expect(view.container.querySelector('[data-package="g1"]')).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector("[data-browse-name]")).toBeTruthy());
+
+    space.refuse.plugin_detail = new Error("detail unavailable");
+    click(element(view, '[data-package="g1"] .plugin-row__action'));
+    await waitFor(() => expect(view.container.querySelector(".banner--error")).toBeTruthy());
+    // The known rows and the path to management stay put.
+    expect(view.container.querySelector('[data-package="g1"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-plugins-tab-button="added"]')).toBeTruthy();
+
+    space.refuse.plugin_detail = undefined;
+    click(element(view, ".banner--error button"));
+    await waitFor(() => expect(view.container.querySelector(".banner--error")).toBeNull());
+    // Try again repeats the failed detail read rather than only refreshing
+    // the list around it.
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
   });
 });

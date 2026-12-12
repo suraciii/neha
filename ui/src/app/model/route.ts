@@ -149,6 +149,10 @@ export function createRoute(deps: RouteDeps) {
   let stopTheme: (() => void) | null = null;
 
   function selectView(next: ShellView) {
+    if (next === "chats" && view() === "plugins" && isMobile() && onPhoneStep()) {
+      history.back();
+      return;
+    }
     if (next === "plugins") setPluginsTab("discover");
     remember({
       chat: openId(),
@@ -299,6 +303,7 @@ export function createRoute(deps: RouteDeps) {
     const entry = screenOf(history.state);
     return (
       (entry.view === "bots" ||
+        entry.view === "plugins" ||
         entry.view === "boards" ||
         entry.view === "all-tasks" ||
         entry.view === "automations" ||

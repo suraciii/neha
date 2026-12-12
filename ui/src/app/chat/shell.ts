@@ -48,19 +48,18 @@ export function createChatShell({
   const showChat = () =>
     !needsSetup() &&
     (chat.activeGroup !== null || (chat.activeChat !== null && chat.bots.length > 0));
-  // One rule for when the Chat surface owns the main area: every other shell
-  // view (Bot details, Plugins, Boards, All Tasks, Automations) replaces it.
-  const chatView = () => view() === "chats";
   const libraryView = () => view() === "plugins";
+  // Plugins covers the conversation. Keep its draft, reading position and
+  // Computer panel mounted even when the directory expands into the main area.
+  const chatView = () => view() === "chats" || libraryView();
   // The Bot details panel is a surface of its own; the Chat behind it is the
   // screen it was opened from. The panel is the surface while the view is the
   // Bot's, its own read or not: a phone shows it alone, loading state included.
   const showManage = () => view() === "bots";
-  const showDetail = () => showChat() || (!chatView() && !libraryView());
+  const showDetail = () => showChat() || !chatView();
   // The setup view fills the main area too, so the roster is the one hidden.
   const showSetup = () => needsSetup() && chatView();
   // The conversation and its wide Computer panel belong to the Chat surface.
-  // A Bot's details panel and every other top-level view take the main area instead.
   const chatSurface = () => showChat() && chatView();
   // The shell's classes: the detail and setup surfaces main's layout gives the
   // main area, plus the library shell a narrow viewport fills with the view and

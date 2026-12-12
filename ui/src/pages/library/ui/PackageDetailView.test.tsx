@@ -358,4 +358,20 @@ describe("PackageDetailView", () => {
     expect(maybeButton(view, "Update")).toBeNull();
     expect(maybeButton(view, "Remove")).toBeNull();
   });
+
+  it("localizes official copy but keeps another source's copy", () => {
+    flush(() => setLocale("zh-CN"));
+    const official = renderPage({
+      package: { ...page, name: "gmail", source: "builtin://official" },
+    });
+    expect(official.view.container.textContent).toContain("整理收件箱");
+
+    const external = renderPage({
+      package: { ...page, name: "gmail", source: "https://example.com/gmail.zip" },
+    });
+    expect(external.view.container.textContent).toContain(
+      "Writes the weekly report from the record.",
+    );
+    expect(external.view.container.textContent).not.toContain("整理收件箱");
+  });
 });

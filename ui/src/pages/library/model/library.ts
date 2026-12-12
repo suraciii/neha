@@ -1133,6 +1133,7 @@ export function createLibrary(deps: LibraryDeps) {
       startSignIn,
       startServerSignIn,
       clearError: () => setLibraryError(null),
+      reloadLibraries: () => refreshLibraries(true),
     },
   };
 }

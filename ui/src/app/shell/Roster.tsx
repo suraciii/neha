@@ -1501,7 +1501,7 @@ export default function Roster(props: RosterProps) {
             aria-current={props.libraryOpen ? "page" : undefined}
             onClick={props.onPlugins}
           >
-            <Icon name="server" size="sm" />
+            <Icon name="grid" size="sm" />
             {t("roster.plugins")}
           </button>
         </nav>

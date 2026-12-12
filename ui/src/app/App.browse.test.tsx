@@ -53,6 +53,12 @@ function rowButton(within: HTMLElement, label: string): HTMLButtonElement {
   return found;
 }
 
+function openRow(within: HTMLElement): HTMLButtonElement {
+  const found = within.querySelector<HTMLButtonElement>("[data-browse-open]");
+  if (!found) throw new Error("no row detail button");
+  return found;
+}
+
 describe("Plugins Discover", () => {
   it("searches the localized description a Chinese reader sees", async () => {
     const view = await boot();
@@ -62,6 +68,35 @@ describe("Plugins Discover", () => {
     expect(view.container.querySelector('[data-browse-name="github"]')).toBeNull();
   });
 
+  it("focuses the search with / and clears it without losing the directory", async () => {
+    const view = await boot();
+    const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
+
+    flush(() => fireEvent.keyDown(document.body, { key: "/" }));
+    expect(document.activeElement).toBe(search);
+
+    type(search, "context7");
+    const clear = view.container.querySelector<HTMLButtonElement>(".browse__clear");
+    if (!clear) throw new Error("no clear-search button");
+    click(clear);
+    expect(search.value).toBe("");
+    expect(document.activeElement).toBe(search);
+    expect(row(view, "context7")).toBeTruthy();
+  });
+
+  it("offers Clear filters when no Discover or Added row matches", async () => {
+    const view = await boot();
+    const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
+
+    type(search, "no-such-plugin");
+    expect(element(view, ".browse__no-match").textContent).toContain(
+      "No plugin matches “no-such-plugin”.",
+    );
+    click(button(view, "Clear filters"));
+    expect(search.value).toBe("");
+    expect(row(view, "context7")).toBeTruthy();
+  });
+
   it("keeps the search, category, and trigger after a preview closes", async () => {
     const view = await boot();
     const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
@@ -69,7 +104,7 @@ describe("Plugins Discover", () => {
     click(button(view, "Tools"));
     expect(row(view, "context7")).toBeTruthy();
 
-    click(rowButton(row(view, "context7"), "context7"));
+    click(openRow(row(view, "context7")));
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
     click(element(view, "[data-plugins-back]"));
 
@@ -96,7 +131,7 @@ describe("Plugins Discover", () => {
     expect(row(view, "reports").textContent).toContain("Update available");
     expect(row(view, "reports").querySelector("button.btn--primary")).toBeNull();
 
-    click(rowButton(row(view, "github"), "github"));
+    click(openRow(row(view, "github")));
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
     expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
       "What it brings",
@@ -104,16 +139,16 @@ describe("Plugins Discover", () => {
     expect(maybeButton(view, "Install")).toBeNull();
   });
 
-  it("keeps a 40px slot with a glyph when the index offers no icon", async () => {
+  it("keeps a 44px slot with a glyph when the index offers no icon", async () => {
     const entry = space.browse.packages.find((known) => known.name === "github");
     if (!entry) throw new Error("no github entry");
     entry.icon = null;
     const view = await boot();
     const card = row(view, "github");
-    expect(card.querySelector(".plugin-row__glyph")).toBeTruthy();
-    expect(card.querySelector(".plugin-row__icon")).toBeNull();
-    // The action shares the card's head with the name; it is not a second row.
-    expect(row(view, "context7").querySelector(".library__actions")).toBeTruthy();
+    expect(card.querySelector(".browse__glyph")).toBeTruthy();
+    expect(card.querySelector(".browse__icon")).toBeNull();
+    // The action shares the row with the name; it is not a second line.
+    expect(row(view, "context7").querySelector(".browse__actions")).toBeTruthy();
   });
 
   it("adds a built-in package in one press and enables it for the only Bot", async () => {
@@ -212,15 +247,14 @@ describe("Plugins Discover", () => {
     });
     const view = await boot();
 
-    const group = element<HTMLElement>(view, '[data-browse-category="communication"]');
-    expect(group.textContent).toContain("Communication");
-    expect(group.querySelector('[data-browse-name="fastmail"]')).toBeTruthy();
+    expect(row(view, "fastmail").getAttribute("data-browse-category")).toBe("communication");
+    expect(row(view, "github").getAttribute("data-browse-category")).toBe("Developer tools");
 
     click(button(view, "Communication"));
     expect(row(view, "fastmail")).toBeTruthy();
     expect(view.container.querySelector('[data-browse-name="github"]')).toBeNull();
 
-    click(rowButton(row(view, "fastmail"), "fastmail"));
+    click(openRow(row(view, "fastmail")));
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
     const detail = view.container.querySelector("[data-package-detail]");
     expect(detail?.textContent).toContain("Inbox Manager");
@@ -253,11 +287,9 @@ describe("Plugins Discover", () => {
     const installedDigest = space.packages.find((pkg) => pkg.plugin === "g1")?.digest;
     click(rowButton(row(view, "reports"), "Update"));
 
-    await waitFor(() => {
-      const text = row(view, "reports").textContent ?? "";
-      expect(text).toContain("1.3.0");
-      expect(text).toContain("Installed");
-    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-browse-name="reports"]')).toBeNull(),
+    );
     expect(maybeButton(view, "Update")).toBeNull();
     expect(space.packages.find((pkg) => pkg.plugin === "g1")?.version).toBe("1.3.0");
     expect(space.frames.find((frame) => frame.name === "plugin_preview_index")?.args).toEqual({
@@ -280,7 +312,7 @@ describe("Plugins Discover", () => {
     try {
       click(rowButton(row(view, "reports"), "Update"));
       await waitFor(() => expect(space.holds.plugin_install_index?.length ?? 0).toBe(0));
-      click(rowButton(row(view, "github"), "github"));
+      click(openRow(row(view, "github")));
       await waitFor(() =>
         expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
           "Works with GitHub",
@@ -301,7 +333,7 @@ describe("Plugins Discover", () => {
 
   it("does not offer Install when an installed index entry opens its preview", async () => {
     const view = await boot();
-    click(rowButton(row(view, "reports"), "reports"));
+    click(openRow(row(view, "reports")));
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
 
     expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
@@ -319,7 +351,7 @@ describe("Plugins Discover", () => {
       "Installed packages could not be confirmed. Try again shortly.",
     );
 
-    click(rowButton(row(view, "reports"), "reports"));
+    click(openRow(row(view, "reports")));
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
     expect(maybeButton(view, "Install")).toBeNull();
     expect(space.asked).not.toContain("plugin_install_index");
@@ -353,8 +385,10 @@ describe("Plugins Discover", () => {
     ];
     record("neha.plugin.installed", { plugin: "g9", name: "search" });
 
-    await waitFor(() => expect(row(view, "search").textContent).toContain("Installed"));
-    expect(row(view, "search").querySelector("button.btn--primary")).toBeNull();
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-browse-name="search"]')).toBeNull(),
+    );
+    expect(view.container.querySelector('[data-package="g9"]')).toBeTruthy();
   });
 
   it("queues a directory refresh when a package event arrives during the first read", async () => {
@@ -488,7 +522,7 @@ describe("Plugins Discover", () => {
       await waitFor(() => expect(space.holds.plugin_detail?.length ?? 0).toBe(0));
 
       click(element(view, "[data-plugins-back]"));
-      click(rowButton(row(view, "github"), "github"));
+      click(openRow(row(view, "github")));
       await waitFor(() =>
         expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
           "Works with GitHub",

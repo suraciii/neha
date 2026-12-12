@@ -1588,7 +1588,7 @@ export default function App() {
                           onNotificationMute={setNotificationMuted}
                         />
                         <FaultBoundary onClose={closeMainSurface}>
-                          <main class="main">
+                          <main class="main" inert={libraryView()}>
                             <BoardsPage
                               section={boardSection}
                               account={account}
@@ -1607,20 +1607,6 @@ export default function App() {
                               bots={chatState.bots}
                               onOpenBot={(bot) => void openBotDetails(bot)}
                               onBack={() => selectView("chats")}
-                            />
-                            <LibraryPage
-                              commands={commands}
-                              section={librarySection}
-                              tab={pluginsTab}
-                              setTab={selectPluginsTab}
-                              account={account}
-                              isAdmin={isAdmin}
-                              bots={() => chatState.bots}
-                              members={chatState.users.length}
-                              setBots={(listed) => updateChat({ bots: listed })}
-                              events={libraryEvents}
-                              openings={libraryOpenings}
-                              onNavigate={(next) => selectView(next)}
                             />
                             <Show when={showManage()}>
                               <BotPanel
@@ -1842,6 +1828,21 @@ export default function App() {
                               )}
                             </Show>
                           </main>
+                          <LibraryPage
+                            commands={commands}
+                            section={librarySection}
+                            tab={pluginsTab}
+                            setTab={selectPluginsTab}
+                            mobile={isMobile()}
+                            account={account}
+                            isAdmin={isAdmin}
+                            bots={() => chatState.bots}
+                            members={chatState.users.length}
+                            setBots={(listed) => updateChat({ bots: listed })}
+                            events={libraryEvents}
+                            openings={libraryOpenings}
+                            onNavigate={selectView}
+                          />
                           <SearchPage
                             commands={commands}
                             account={account}

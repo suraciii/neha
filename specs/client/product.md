@@ -117,8 +117,9 @@ Waiting Card states follow the Record with no client expiry timer; answered Card
 
 Unified view (legacy Integrations/Skills routes redirect here) owned by [Plugin](../plugin/product.md) for role rules.
 
-- **Discover, Added & Manual add**: Discover (default) lists the built-in official index before external indexes (built-in installs directly; external confirms after preview). Added lists installed Plugins, custom MCP servers, and custom Skills; Manual add limits repository/URL installs to Admins.
-- **Connect, enable & details**: Prompts MCP auth only when required; one owned Bot auto-enables with Undo, multiple show per-Bot switches. Homepages allow HTTP(S) only, secrets never display, Update activates only on newer same-source parseable versions, and Remove confirms affected Bots and credentials.
+- **Entry & layout**: Roster opens Plugins over the Chat; **Expand** docks it beside the roster and **Collapse** returns it.
+- **Discover**: Lists the official index before external indexes in a continuous directory; built-in installs directly, external sources confirm after preview. Search covers names, descriptions, keywords, and categories; extra chips fold into **More**.
+- **Added & Manual add**: An Added summary follows Discover with connection state, using Bots, **Sign in**, and **Manage**; a failed detail read keeps it with **Try again**. Added adds search and a Bot filter; Manual add limits repository/URL installs to Admins.
 
 ## Settings
 

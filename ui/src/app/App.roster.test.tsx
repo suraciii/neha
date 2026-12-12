@@ -757,10 +757,11 @@ describe("App roster", () => {
       expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
 
-    // The library's own Back returns to the roster.
-    fireEvent.click(element(view, ".library__head button"));
-    await waitFor(() => expect(element(view, ".roster")).toBeTruthy());
-    await drain();
+    // Escape walks back through management and then dismisses the directory.
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(element(view, '[data-plugins-tab="discover"]')).toBeTruthy());
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(view.container.querySelector(".library-frame")).toBeNull());
   });
 
   it("names the state in the reader's language", async () => {

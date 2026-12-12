@@ -88,7 +88,7 @@ Choose **All types** or **All Bots**, turn the switch off, or clear the search t
 
 The Vault shows MCP server credentials read-only. The section lists each server that holds a credential, with its name, who connected it, whether the server serves the Space or one User, where its credential is held, and whether it is connected.
 
-The Vault never shows an MCP credential's value, and it never replaces or removes one. **Manage in Plugins** opens [Plugins](plugins.md#in-the-browser-client), which connects, replaces, and removes them. [MCP servers](mcp.md#in-the-browser-client) covers the connection.
+The Vault never shows an MCP credential's value, and it never replaces or removes one. **Manage in Plugins** opens [Plugins](plugins.md#in-the-browser-client) on its Added list, which connects, replaces, and removes them. [MCP servers](mcp.md#in-the-browser-client) covers the connection.
 
 A server with no credential is absent from the section; a public server needs none.
 

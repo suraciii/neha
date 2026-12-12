@@ -95,6 +95,26 @@ describe("holdFocusIn", () => {
     }
   });
 
+  it("keeps a details disclosure inside the surface's Tab order", () => {
+    document.body.innerHTML = `
+      <div id="surface">
+        <button id="first">Install</button>
+        <details><summary id="details">Technical details</summary><p>Source and digest</p></details>
+      </div>`;
+    const release = holdFocusIn({
+      panel: () => document.getElementById("surface") ?? undefined,
+      fallback: () => undefined,
+    });
+    try {
+      document.getElementById("details")?.focus();
+      expect(tab()).toBe("first");
+      document.getElementById("first")?.focus();
+      expect(tab(true)).toBe("details");
+    } finally {
+      release();
+    }
+  });
+
   it("resumes the surface underneath when the dialog above closes", () => {
     document.body.innerHTML = `
       <div class="dialog" id="surface"><button id="surface-first">First</button></div>

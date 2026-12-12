@@ -1,0 +1,533 @@
+@layer pages {
+  /* Added is one list in two presentations: a compact overview under Discover
+   and its own management screen. Rows are hairline-separated lines with a 40px
+   mark, one line of text, the genuine state, the Bots that use the item, and a
+   chevron. The whole line is the action. */
+
+  .added {
+    min-width: 0;
+  }
+
+  .added__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    margin-top: var(--sp-6);
+    margin-bottom: var(--sp-2);
+  }
+
+  .added__head h2,
+  .added__group-head h2 {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    letter-spacing: -0.005em;
+  }
+
+  .added__count {
+    display: inline-grid;
+    place-items: center;
+    min-width: 21px;
+    height: 21px;
+    padding: 0 6px;
+    border-radius: var(--r-pill);
+    background: var(--accent-wash);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Manage is a quiet text action with a 40px line; the chevron says it leaves
+   the compact list for the management screen. */
+
+  .added__manage-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: var(--h-ctl-md);
+    margin-right: -6px;
+    padding: 0 6px;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .added__manage-button:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .added__manage-button .icon {
+    color: var(--ink-4);
+  }
+
+  .added__list {
+    display: grid;
+  }
+
+  /* A row is five slots; the stretched action button is a sixth child that
+   covers all of them and keeps the existing .plugin-row__action hook. */
+
+  .added__row {
+    position: relative;
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr) auto auto auto;
+    align-items: center;
+    column-gap: var(--sp-3);
+    min-height: 64px;
+    padding: var(--sp-3) 0;
+  }
+
+  .added__row + .added__row {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .added__row > .added__icon,
+  .added__row > .added__glyph {
+    width: 40px;
+    height: 40px;
+    border-radius: var(--r-md);
+  }
+
+  /* Built-in icons arrive as the approved brand tile, corners and hairline
+   included, so the slot adds no frame of its own. */
+
+  .added__row > .added__icon {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    object-fit: contain;
+  }
+
+  .added__row > .added__glyph {
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--line);
+    background: var(--raised);
+    color: var(--ink-3);
+  }
+
+  .added__copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .added__title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .added__name {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: -0.012em;
+    overflow-wrap: anywhere;
+  }
+
+  .added__update {
+    flex: none;
+  }
+
+  .added__description {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+  }
+
+  .added__status {
+    display: inline-flex;
+    align-items: center;
+    justify-self: end;
+  }
+
+  .added__use {
+    display: inline-flex;
+    align-items: center;
+    justify-self: end;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .added__stack {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .added__stack .bav {
+    --bav-size: 24px;
+    --bav-dot: 5px;
+    --bav-ground: var(--bg);
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--bg);
+  }
+
+  .added__stack .bav + .bav {
+    margin-left: -6px;
+  }
+
+  .added__bots {
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .added__bots--none {
+    color: var(--ink-4);
+  }
+
+  .added__chevron {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    color: var(--ink-4);
+  }
+
+  .added__chevron .icon {
+    display: block;
+    transition: transform 140ms var(--ease-soft);
+  }
+
+  .added__row:has(.plugin-row__action[aria-expanded="true"]) .added__chevron .icon {
+    transform: rotate(90deg);
+  }
+
+  /* A package that needs sign-in keeps one visible action on the line. It
+   opens the details where the connection lives; it sits above the stretched
+   row action so both the button and the rest of the line stay clickable. */
+
+  .added__signin {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    justify-self: end;
+    min-width: 62px;
+    min-height: var(--h-ctl-sm);
+    padding: 0 15px;
+    border-radius: var(--r-pill);
+    background: var(--accent-wash);
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    white-space: nowrap;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .added__signin::after {
+    content: "";
+    position: absolute;
+    inset: -4px 0;
+  }
+
+  .added__signin:hover {
+    background: var(--accent-soft);
+  }
+
+  /* The row action is an invisible hit layer over the whole line. The focus
+   ring outlines the row, and hover tints it through the translucent token. */
+
+  .added__row > .plugin-row__action {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: transparent;
+  }
+
+  .added__row > .plugin-row__action:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .added__row > .plugin-row__action:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+  }
+
+  .added__row > .plugin-row__action:active:not(:disabled) {
+    transform: none;
+  }
+
+  /* A custom server or Skill opens its connection, Bot switches, and removal
+   under its row, aligned with the row's text column. */
+
+  .added__manage {
+    display: grid;
+    gap: var(--sp-4);
+    padding: var(--sp-2) 0 var(--sp-5) 52px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .added__manage > .btn,
+  .added__manage > .link-btn {
+    justify-self: start;
+  }
+
+  .added__manage > .plugin-bots,
+  .added__manage > .plugin-connections,
+  .added__manage > .inline-confirm {
+    max-width: 640px;
+  }
+
+  .added__empty-line {
+    margin-top: var(--sp-4);
+    font-size: var(--text-sm);
+  }
+
+  /* The management screen narrows its own list. The search field mirrors
+   Discover's, and the Bot picker is the one control Discover does not have. */
+
+  .added__toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    margin-top: var(--sp-3);
+  }
+
+  .added__searchbox {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    gap: 8px;
+    min-width: 0;
+    height: var(--h-ctl-md);
+    padding: 0 6px 0 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink-3);
+    transition: border-color 140ms var(--ease-soft);
+  }
+
+  .added__searchbox:hover {
+    border-color: var(--control-line);
+  }
+
+  .added__searchbox:focus-within {
+    border-color: var(--ink);
+  }
+
+  .added__search-icon {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .added__input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    outline: none;
+    appearance: none;
+    background: transparent;
+    color: var(--ink);
+    font-size: var(--text-md);
+  }
+
+  .added__input::placeholder {
+    color: var(--ink-4);
+  }
+
+  .added__input::-webkit-search-cancel-button,
+  .added__input::-webkit-search-decoration {
+    display: none;
+  }
+
+  .added__clear {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--r-pill);
+    color: var(--ink-4);
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .added__clear::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
+
+  .added__clear:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .added__picker {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: none;
+    height: var(--h-ctl-md);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink-3);
+  }
+
+  .added__picker:focus-within {
+    border-color: var(--ink);
+  }
+
+  .added__select {
+    height: 100%;
+    max-width: 180px;
+    padding: 0 36px 0 12px;
+    border: 0;
+    border-radius: inherit;
+    appearance: none;
+    background: transparent;
+    color: var(--ink);
+    font-family: inherit;
+    font-size: var(--text-md);
+    cursor: pointer;
+  }
+
+  .added__select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .added__picker-icon {
+    position: absolute;
+    right: 10px;
+    color: var(--ink-4);
+    pointer-events: none;
+  }
+
+  .added__no-match {
+    display: grid;
+    justify-items: start;
+    gap: var(--sp-3);
+    margin-top: var(--sp-5);
+    padding: var(--sp-5) 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .added__group {
+    margin-top: var(--sp-5);
+  }
+
+  .added__group-head {
+    padding-bottom: var(--sp-2);
+  }
+
+  /* The phone keeps the whole line: the name and state stack beside the mark,
+   while the Bot stack and chevron stay on the right. */
+
+  @media (max-width: 900px) {
+    .added__head {
+      margin-top: var(--sp-5);
+    }
+
+    .added__row {
+      grid-template-columns: 40px minmax(0, 1fr) auto auto;
+      grid-template-areas:
+        "icon copy use chevron"
+        "icon status use chevron";
+      row-gap: 2px;
+      min-height: 68px;
+    }
+
+    .added__row > .added__icon,
+    .added__row > .added__glyph {
+      grid-area: icon;
+      align-self: start;
+    }
+
+    .added__copy {
+      grid-area: copy;
+      align-self: end;
+    }
+
+    .added__description {
+      display: none;
+    }
+
+    .added__status {
+      grid-area: status;
+      justify-self: start;
+      align-self: start;
+    }
+
+    .added__use {
+      grid-area: use;
+      align-self: center;
+    }
+
+    .added__chevron {
+      grid-area: chevron;
+      align-self: center;
+    }
+
+    .added__signin {
+      grid-area: chevron;
+      align-self: center;
+    }
+
+    .added__manage {
+      padding-left: 0;
+    }
+
+    .added__input {
+      font-size: 16px;
+    }
+
+    .added__picker {
+      height: var(--h-ctl-md);
+    }
+  }
+
+  @media (max-width: 560px) {
+    .added__toolbar {
+      flex-wrap: wrap;
+      gap: var(--sp-2);
+    }
+
+    .added__picker {
+      width: 100%;
+    }
+
+    .added__select {
+      width: 100%;
+      max-width: none;
+    }
+  }
+
+  html[lang="zh-CN"] .added__head h2,
+  html[lang="zh-CN"] .added__group-head h2,
+  html[lang="zh-CN"] .added__name {
+    letter-spacing: 0;
+  }
+}
