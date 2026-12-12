@@ -1058,11 +1058,9 @@ fn process_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: PROCESS_START.to_owned(),
-            description: "Start a long-running process or terminal session; the answer names it \
-                          and its first output. Use it for a dev server, build, test suite, or \
-                          interactive CLI; shell is for commands that finish in time. Read, write, \
-                          and stop it with process_read, process_write, and process_stop. It ends \
-                          with its Run."
+            description: "Start a long-running process or terminal session that outlives this \
+                          answer; process_read, process_write, and process_stop steer it. Use \
+                          shell for commands that finish in time. It ends with its Run."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1070,13 +1068,13 @@ fn process_specs() -> Vec<ToolSpec> {
                     "command": {"type": "string", "description": "The command line to run."},
                     "pty": {
                         "type": "boolean",
-                        "description": "Run it on a pseudo-terminal for an interactive CLI; terminal output is one stream. TERM defaults to xterm-256color when no environment entry names one."
+                        "description": "Run on a pseudo-terminal for an interactive CLI; its output is one stream."
                     },
                     "wait_ms": {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": MAX_PROCESS_WAIT_MS,
-                        "description": "How long to wait for the first output before answering, in milliseconds. Defaults to 1000."
+                        "description": "How long to wait for the first output, in milliseconds. Defaults to 1000."
                     }
                 },
                 "required": ["command"],
@@ -1086,31 +1084,30 @@ fn process_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: PROCESS_READ.to_owned(),
             description: format!(
-                "Read a session's output from a cursor, waiting up to {} ms for output or \
-                 its end. Pass the last answer's stdout_cursor and stderr_cursor; only new \
-                 output is answered. A stream's last bytes may be held briefly. An ended \
-                 session answers exited with its code, signal, and last output.",
+                "Read a session's new output from the last answer's stdout_cursor and \
+                 stderr_cursor, waiting up to {} ms for output or its end. A stream's last \
+                 bytes may be held briefly.",
                 MAX_PROCESS_WAIT_MS
             ),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "session_id": {"type": "string", "description": "The session the start answer named."},
+                    "session_id": {"type": "string", "description": "The session to read."},
                     "stdout_cursor": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "The stdout position the last answer returned. Omit to read from the start."
+                        "description": "stdout position from the last answer; omit to read from the start."
                     },
                     "stderr_cursor": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "The stderr position the last answer returned."
+                        "description": "stderr position from the last answer."
                     },
                     "wait_ms": {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": MAX_PROCESS_WAIT_MS,
-                        "description": "How long to wait for output or the end, in milliseconds. Defaults to 1000; 0 answers at once."
+                        "description": "How long to wait for output or the end, in milliseconds. Defaults to 1000."
                     }
                 },
                 "required": ["session_id"],
@@ -1119,11 +1116,9 @@ fn process_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PROCESS_WRITE.to_owned(),
-            description: "Write text into a session, or deliver one signal. input sends text \
-                          such as a line of standard input; signal interrupt stops the \
-                          foreground work as Ctrl-C does, and signal eof closes the input. A \
-                          write on another Computer asks the one-time cross-Computer card; no \
-                          command rule applies."
+            description: "Write text into a session, or send one signal: interrupt stops the \
+                          foreground work as Ctrl-C, and eof closes the input. A text write on \
+                          another Computer asks the one-time pivot card."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1132,7 +1127,7 @@ fn process_specs() -> Vec<ToolSpec> {
                     "input": {
                         "type": "string",
                         "maxLength": MAX_PROCESS_INPUT_BYTES,
-                        "description": "The text to deliver, with a trailing newline when the program reads lines."
+                        "description": "The text to deliver, ending with a newline for a program that reads lines."
                     },
                     "signal": {
                         "type": "string",
@@ -1146,8 +1141,8 @@ fn process_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PROCESS_STOP.to_owned(),
-            description: "Stop a session and its whole process tree. The answer carries the \
-                          session's last output and how it ended."
+            description: "Stop a session and its whole process tree; the answer carries its \
+                          last output and how it ended."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1160,9 +1155,8 @@ fn process_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PROCESS_LIST.to_owned(),
-            description: "List the sessions this Run owns on its Computer, with each command, \
-                          whether it runs on a terminal, whether it ended, and where its next \
-                          read starts."
+            description: "List this Run's sessions with their command, terminal use, exit state, \
+                          and next read position."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -5624,6 +5618,22 @@ mod tests {
     #[test]
     fn the_process_tools_are_offered_and_bounded() {
         let declared = specs();
+        // Every Run pays for these five schemas in its prompt. Keep their
+        // combined wire size small: the descriptions say what the Model needs
+        // and leave the platform detail to the user docs.
+        let cost: usize = declared
+            .iter()
+            .filter(|spec| PROCESS_NAMES.contains(&spec.name.as_str()))
+            .map(|spec| {
+                serde_json::to_string(spec)
+                    .expect("a schema serializes")
+                    .len()
+            })
+            .sum();
+        assert!(
+            cost <= 2_600,
+            "the five process schemas cost {cost} characters"
+        );
         for name in PROCESS_NAMES {
             assert!(
                 declared.iter().any(|spec| spec.name == *name),
