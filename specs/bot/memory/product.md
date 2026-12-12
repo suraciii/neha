@@ -26,4 +26,3 @@ Owned by bot; [design.md](design.md) states replay, boundary, and compaction inv
 ## History lookup
 
 Older Messages summarize out of live context while staying intact in the Record; Bots search and read exact wording and tool outputs unasked. Filtered lookups match Messages in Chat or Group/Board Threads (unfiltered lists recent Messages or Threads), rechecking `Read`, stopping at Run-start sequence, and never reading Vault or another Bot's Memory.
-
