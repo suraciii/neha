@@ -12,6 +12,12 @@ export type {
 } from "./engine";
 export { eraseAvatarEngine } from "./engine";
 export type {
+  CatCoatsPicture,
+  CatEarsPicture,
+  CatMotionState,
+  CatPose,
+  CatRenderOptions,
+  CatSeries,
   DiceArt,
   DiceArtOptions,
   DicePicture,
@@ -23,7 +29,18 @@ export type {
 } from "./engines";
 export {
   AVATAR_ENGINES,
+  botStateToCatMotion,
   botValue,
+  CAT_COATS_IDS,
+  CAT_DURATIONS,
+  CAT_EARS_IDS,
+  CAT_MOTION_STATES,
+  CAT_PEAKS,
+  catAct,
+  catCoatsEngine,
+  catCoatsForName,
+  catEarsEngine,
+  catEarsForName,
   DICE_POSES,
   describePicture,
   diceArt,
@@ -37,10 +54,14 @@ export {
   grokbotGazeForName,
   grokbotShapeForName,
   loadPreferredEngine,
+  mixCatPose,
   nextGrokbotLook,
   randomPicture,
+  renderCatSvg,
+  reshapeCatPath,
   resolvePicture,
   savePreferredEngine,
+  staticCatPose,
 } from "./engines";
 export type { BotColour } from "./palette";
 export {

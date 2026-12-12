@@ -364,7 +364,12 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       tabindex={-1}
     >
       <header class="approval__head">
-        <BotAvatar name={props.botName} picture={props.botPicture} size="sm" />
+        <BotAvatar
+          name={props.botName}
+          picture={props.botPicture}
+          state={outcome() === null ? "waiting" : "idle"}
+          size="sm"
+        />
         <div class="approval__head-text">
           <h2>{headline()}</h2>
           <Show when={targetLine()}>{(line) => <p class="approval__computer">{line()}</p>}</Show>

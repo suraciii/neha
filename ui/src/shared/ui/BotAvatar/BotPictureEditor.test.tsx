@@ -126,13 +126,16 @@ describe("BotPictureEditor", () => {
     expect(Array.from(series).map((b) => b.getAttribute("data-avatar-series"))).toEqual([
       "dice",
       "grokbot",
+      "cat_ears",
+      "cat_coats",
     ]);
 
     const grokbotSeries = series[1];
     if (!grokbotSeries) throw new Error("missing grokbot series button");
     flush(() => fireEvent.click(grokbotSeries));
-    expect(picture().engine).toBe("grokbot");
-    expect(picture().colour).toBe("orange");
+    const afterGrok = picture();
+    expect(afterGrok.engine).toBe("grokbot");
+    expect("colour" in afterGrok ? afterGrok.colour : null).toBe("orange");
     expect(view.container.querySelectorAll("[data-grokbot-shape-option]")).toHaveLength(8);
     expect(view.container.querySelectorAll("[data-grokbot-gaze-option]")).toHaveLength(2);
 
@@ -170,6 +173,42 @@ describe("BotPictureEditor", () => {
     flush(() => fireEvent.click(shuffle));
     expect(status.textContent).toBe("Orange · Look updated");
     expect(status.firstChild).not.toBe(firstNode);
+
+    // Switch to Series A (cat_ears): inherits orange, shows 8 cats, motion preview, and 11 swatches.
+    const catEarsSeries = series[2];
+    const catCoatsSeries = series[3];
+    if (!catEarsSeries || !catCoatsSeries) throw new Error("missing cat series buttons");
+    flush(() => fireEvent.click(catEarsSeries));
+    const afterEars = picture();
+    expect(afterEars.engine).toBe("cat_ears");
+    expect(afterEars.engine === "cat_ears" ? afterEars.colour : null).toBe("orange");
+    expect(view.container.querySelectorAll("[data-cat-option]")).toHaveLength(8);
+    expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
+    const winkOption = view.container.querySelector<HTMLButtonElement>('[data-cat-option="wink"]');
+    const waitingState = view.container.querySelector<HTMLButtonElement>(
+      '[data-cat-state-option="waiting"]',
+    );
+    if (!winkOption || !waitingState) throw new Error("missing cat controls");
+    flush(() => fireEvent.click(winkOption));
+    flush(() => fireEvent.click(waitingState));
+    expect(picture()).toEqual({ engine: "cat_ears", cat: "wink", colour: "orange" });
+    expect(
+      view.container.querySelector(".bpe__preview .bav")?.classList.contains("bav--waiting"),
+    ).toBe(true);
+
+    // Switch to Series B (cat_coats): resets preview state to idle, omits coat swatches.
+    flush(() => fireEvent.click(catCoatsSeries));
+    expect(picture().engine).toBe("cat_coats");
+    expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
+    expect(
+      view.container.querySelector(".bpe__preview .bav")?.classList.contains("bav--idle"),
+    ).toBe(true);
+    const calicoOption = view.container.querySelector<HTMLButtonElement>(
+      '[data-cat-option="calico"]',
+    );
+    if (!calicoOption) throw new Error("missing calico option");
+    flush(() => fireEvent.click(calicoOption));
+    expect(picture()).toEqual({ engine: "cat_coats", cat: "calico" });
   });
 
   it("switches series cleanly, inherits colour, preserves drafts, and never persists before commit", () => {

@@ -245,4 +245,53 @@ describe("Bot pictures", () => {
       "Cyan · Look left",
     );
   });
+
+  it("lets the owner switch an existing Bot to an illustrated Neha Cat without a coat swatch", async () => {
+    space.bot.picture = { engine: "dice", colour: "violet", value: 4 };
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+
+    const changeButton = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>("#bot-tabpanel-info button"),
+    ).find((known) => known.textContent?.trim() === "Change");
+    if (!changeButton) throw new Error("missing Change button");
+    flush(() => fireEvent.click(changeButton));
+
+    const dialog = () => document.querySelector<HTMLElement>(".bpe-dialog");
+    await waitFor(() => expect(dialog()).toBeTruthy());
+
+    const catSeries = dialog()?.querySelector<HTMLButtonElement>(
+      '[data-avatar-series="cat_coats"]',
+    );
+    if (!catSeries) throw new Error("missing cat_coats series option");
+    flush(() => fireEvent.click(catSeries));
+    expect(dialog()?.querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
+
+    const calico = dialog()?.querySelector<HTMLButtonElement>('[data-cat-option="calico"]');
+    if (!calico) throw new Error("missing calico option");
+    flush(() => fireEvent.click(calico));
+
+    const save = Array.from(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+      (known) => known.textContent?.trim() === "Save",
+    );
+    if (!save) throw new Error("missing Save button");
+    flush(() => fireEvent.click(save));
+
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "bot_update")).toEqual([
+        {
+          name: "bot_update",
+          args: { bot: "b1", picture: { engine: "cat_coats", cat: "calico" } },
+        },
+      ]),
+    );
+    await waitFor(() => expect(dialog()).toBeNull());
+    await waitFor(() =>
+      expect(element(view, ".roster__row.is-active .bav").getAttribute("data-avatar-engine")).toBe(
+        "cat_coats",
+      ),
+    );
+    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toBe("Calico");
+  });
 });

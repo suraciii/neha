@@ -96,7 +96,7 @@ The system prompt adds a short management guide only when the Run offers these t
 
 ## The Bot's picture
 
-A Bot's picture selects one built-in avatar engine and that engine's parameters under its `engine` tag. Built-in engines are `dice` (the default: eleven named colours and a 1 through 20 roll) and `grokbot` (eight silhouettes, `up` or `left` gaze, and eleven colours).
+A Bot's picture selects one built-in avatar engine and that engine's parameters under its `engine` tag. Built-in engines are `dice` (the default: eleven colours and a 1–20 roll), `grokbot` (eight silhouettes, `up` or `left` gaze, and eleven colours), `cat_ears` (eight silhouette cats and eleven colours), and `cat_coats` (eight illustrated multi-colour cats).
 
 A create that names a picture validates it against its engine's rules and keeps it with the Bot. A create that names no picture gets a persisted default from the Space using the `dice` engine (a random colour and d20 result), so the picture stays fixed if the Bot is renamed.
 

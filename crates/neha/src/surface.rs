@@ -2358,6 +2358,18 @@ pub enum BotPicture {
         /// The coat colour.
         colour: BotPictureColour,
     },
+    /// Neha Cats Series A: one of eight silhouette cats paired with a coat colour.
+    CatEars {
+        /// Which silhouette cat (A1 through A8).
+        cat: CatEarsId,
+        /// The coat colour.
+        colour: BotPictureColour,
+    },
+    /// Neha Cats Series B: one of eight bespoke multi-colour illustrated cats.
+    CatCoats {
+        /// Which illustrated cat (B1 through B8).
+        cat: CatCoatsId,
+    },
 }
 
 impl BotPicture {
@@ -2372,9 +2384,67 @@ impl BotPicture {
                     Err("a Bot picture's d20 result is 1 through 20")
                 }
             }
-            Self::Grokbot { .. } => Ok(()),
+            Self::Grokbot { .. } | Self::CatEars { .. } | Self::CatCoats { .. } => Ok(()),
         }
     }
+}
+
+/// The eight silhouette cats of Neha Cats Series A (`cat_ears`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "lowercase")]
+pub enum CatEarsId {
+    Listen,
+    Side,
+    Grin,
+    Wink,
+    Perch,
+    Hello,
+    Nap,
+    Wonder,
+}
+
+impl CatEarsId {
+    /// All eight Series A cats in catalogue order (A1 through A8).
+    pub const ALL: [Self; 8] = [
+        Self::Listen,
+        Self::Side,
+        Self::Grin,
+        Self::Wink,
+        Self::Perch,
+        Self::Hello,
+        Self::Nap,
+        Self::Wonder,
+    ];
+}
+
+/// The eight illustrated cats of Neha Cats Series B (`cat_coats`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "lowercase")]
+pub enum CatCoatsId {
+    Calico,
+    Tuxedo,
+    Marmalade,
+    Siamese,
+    Silver,
+    Peach,
+    Butter,
+    Snow,
+}
+
+impl CatCoatsId {
+    /// All eight Series B cats in catalogue order (B1 through B8).
+    pub const ALL: [Self; 8] = [
+        Self::Calico,
+        Self::Tuxedo,
+        Self::Marmalade,
+        Self::Siamese,
+        Self::Silver,
+        Self::Peach,
+        Self::Butter,
+        Self::Snow,
+    ];
 }
 
 /// The eight silhouettes of the Grok Bot avatar engine.

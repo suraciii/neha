@@ -37,10 +37,10 @@ import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
   type AvatarChangeMeta,
+  type BotState as BotAvatarState,
   BotPictureEditor,
   botColour,
   loadPreferredEngine,
-  pictureColour,
   randomPicture,
   savePreferredEngine,
 } from "@/shared/ui/BotAvatar";
@@ -203,6 +203,7 @@ function NewBotForm(props: {
   const freshPicture = () => randomPicture(loadPreferredEngine(), { colour: "violet" });
   const [draftPicture, setDraftPicture] = createSignal<BotPicture>(freshPicture());
   const [colourTouched, setColourTouched] = createSignal(false);
+  const [previewState, setPreviewState] = createSignal<BotAvatarState>("idle");
   // A new Bot works on the owner's Space Computer unless the User gives it one
   // they already hold: a paired Local Computer or their own SSH Computer.
   const [computer, setComputer] = createSignal("");
@@ -223,7 +224,7 @@ function NewBotForm(props: {
   const trimmedName = () => name().trim();
   const previewPicture = (): BotPicture => {
     const base = draftPicture();
-    if (colourTouched() || trimmedName() === "" || pictureColour(base) === null) return base;
+    if (colourTouched() || trimmedName() === "" || !("colour" in base)) return base;
     return { ...base, colour: botColour(trimmedName()) };
   };
   // A new Bot's Home may be any Computer its owner operates: Local or SSH.
@@ -270,6 +271,7 @@ function NewBotForm(props: {
       setComputer("");
       setInstructions("");
       setColourTouched(false);
+      setPreviewState("idle");
       setDraftPicture(freshPicture());
       props.onCreated();
       return;
@@ -291,7 +293,13 @@ function NewBotForm(props: {
     <>
       <div class="create-bot__identity">
         <div class="create-bot__preview">
-          <BotAvatar name={name()} picture={previewPicture()} size="xl" pose="front" />
+          <BotAvatar
+            name={name()}
+            picture={previewPicture()}
+            state={previewState()}
+            size="xl"
+            pose="front"
+          />
         </div>
         <label class="field">
           <span class="field__label">{t("setup.bot.name")}</span>
@@ -331,6 +339,8 @@ function NewBotForm(props: {
         name={trimmedName()}
         picture={previewPicture()}
         disabled={sending()}
+        previewState={previewState()}
+        onPreviewState={setPreviewState}
         onChange={updatePicture}
       />
       <Show when={machines().length > 0}>

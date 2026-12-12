@@ -12,7 +12,7 @@ import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
-import BotAvatar from "@/shared/ui/BotAvatar";
+import BotAvatar, { type BotState as BotAvatarState } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import Popover from "@/shared/ui/Popover";
@@ -469,6 +469,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
       status: projection(),
       waiting: status.failed() ? false : pending(),
     });
+  const avatarState = (): BotAvatarState =>
+    status.failed() ? "blocked" : pending() ? "waiting" : props.busy ? "working" : "idle";
   const screenReady = () =>
     screenAvailable(props.computer, props.bot, props.account.id, props.localComputerId);
   const readOnly = () =>
@@ -535,7 +537,13 @@ export default function ChatHeader(props: ChatHeaderProps) {
                       onClick={props.onBot}
                     >
                       <span class="chat__avatar">
-                        <BotAvatar name={status.title()} size="sm" picture={bot().picture} />
+                        <BotAvatar
+                          name={status.title()}
+                          size="sm"
+                          state={avatarState()}
+                          pose="front"
+                          picture={bot().picture}
+                        />
                       </span>
                       <span class="chat__name-text">{status.title()}</span>
                       <Icon name="chevron-right" size="sm" class="chat__name-chev" />

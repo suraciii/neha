@@ -9,6 +9,7 @@ import BotAvatar from "./BotAvatar";
 import type { AnyAvatarEngine, AvatarChangeMeta } from "./engine";
 import { AVATAR_ENGINES, describePicture, resolvePicture, savePreferredEngine } from "./engines";
 import { pictureColour } from "./palette";
+import type { BotState } from "./types";
 
 export interface BotPictureEditorProps {
   name: string;
@@ -18,6 +19,9 @@ export interface BotPictureEditorProps {
   engines?: readonly AnyAvatarEngine[];
   /** Show an integrated XL live preview and visible summary above the controls. */
   showPreview?: boolean;
+  /** Optional controlled state for live motion previews in external previews. */
+  previewState?: BotState;
+  onPreviewState?: (state: BotState) => void;
   onChange: (picture: BotPicture, meta?: AvatarChangeMeta) => void;
 }
 
@@ -33,6 +37,12 @@ export interface BotPictureEditorProps {
 export function BotPictureEditor(props: BotPictureEditorProps) {
   const engines = () => props.engines ?? AVATAR_ENGINES;
   const resolved = createMemo(() => resolvePicture(props.picture, props.name, engines()));
+  const [localPreviewState, setLocalPreviewState] = createSignal<BotState>("idle");
+  const previewState = () => props.previewState ?? localPreviewState();
+  const updatePreviewState = (next: BotState) => {
+    setLocalPreviewState(next);
+    props.onPreviewState?.(next);
+  };
   const [announcement, setAnnouncement] = createSignal<{
     text: string;
     picture: BotPicture;
@@ -69,6 +79,7 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
     const next = previewFor(engine);
     drafts.set(engine.id, next);
     setAnnouncement(null);
+    updatePreviewState("idle");
     props.onChange(next);
   }
 
@@ -108,6 +119,7 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
           <BotAvatar
             name={props.name}
             picture={resolved().picture}
+            state={previewState()}
             size="xl"
             pose="front"
             engines={engines()}
@@ -159,6 +171,8 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
         picture={resolved().picture}
         name={props.name}
         disabled={props.disabled}
+        previewState={props.showPreview || props.onPreviewState ? previewState() : undefined}
+        onPreviewState={props.showPreview || props.onPreviewState ? updatePreviewState : undefined}
         onChange={handleControlChange}
       />
     </div>

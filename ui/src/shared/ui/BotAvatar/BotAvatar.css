@@ -157,6 +157,20 @@
     overflow: visible;
   }
 
+  /* The Neha Cats engines (Series A silhouettes and Series B illustrated coats).
+   * Rendered in the canonical -25 -30 306 306 motion viewBox so ears and paws
+   * breathe naturally without clipping. */
+
+  .bav__cat {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .bav--xl .bav__cat {
+    overflow: visible;
+  }
+
   /* Shared multi-engine picture editor (BotPictureEditor + BotPictureDialog). */
 
   .bpe {
@@ -292,6 +306,32 @@
     display: block;
     width: 100%;
     height: 100%;
+  }
+
+  .bpe__shape-icon--cat {
+    width: 32px;
+    height: 32px;
+  }
+
+  .bpe__cat-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
+
+  .bpe__cat-states {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .bpe__cat-state-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
   }
 
   .bpe__grokbot-row {

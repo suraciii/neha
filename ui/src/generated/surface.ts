@@ -107,7 +107,19 @@ gaze: GrokbotGaze,
 /**
  * The coat colour.
  */
-colour: BotPictureColour, };
+colour: BotPictureColour, } | { "engine": "cat_ears", 
+/**
+ * Which silhouette cat (A1 through A8).
+ */
+cat: CatEarsId, 
+/**
+ * The coat colour.
+ */
+colour: BotPictureColour, } | { "engine": "cat_coats", 
+/**
+ * Which illustrated cat (B1 through B8).
+ */
+cat: CatCoatsId, };
 
 /**
  * The colours a Bot's picture may use.
@@ -241,6 +253,16 @@ instructions?: string | null,
  * Whether it goes back to having no instructions.
  */
 clear_instructions?: boolean, };
+
+/**
+ * The eight illustrated cats of Neha Cats Series B (`cat_coats`).
+ */
+export type CatCoatsId = "calico" | "tuxedo" | "marmalade" | "siamese" | "silver" | "peach" | "butter" | "snow";
+
+/**
+ * The eight silhouette cats of Neha Cats Series A (`cat_ears`).
+ */
+export type CatEarsId = "listen" | "side" | "grin" | "wink" | "perch" | "hello" | "nap" | "wonder";
 
 /**
  * A frame a client sends.
