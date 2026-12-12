@@ -73,18 +73,25 @@ impl crate::bot::process_sessions::PrefixScrubber for Scrubbed {
     fn scrub_prefix(&self, raw: &str, limit: usize, budget: usize) -> (String, usize) {
         // Every match is replaced with the same marker `scrub_text` writes, so
         // a window and a whole-result scrub agree on the final text. The
-        // budget counts the scrubbed text: a whole match is answered as its
-        // short marker even when the match itself is much longer.
+        // budget counts the scrubbed text and is never exceeded: a whole
+        // match costs only its short marker, plain text stops on a character
+        // boundary, and what does not fit waits for the next read.
         let limit = limit.min(raw.len());
         let mut text = String::new();
         let mut cursor = 0;
+        // Where the plain tail may end: at the safe end, or before a match
+        // that crosses it.
+        let mut stop = limit;
         for (start, end) in self.secrets.match_spans(raw) {
             if start >= limit {
                 break;
             }
             if end > limit {
-                // This match crosses the safe end: the withheld tail may still
-                // complete it, so it waits for a later read.
+                // This match crosses the safe end: the withheld tail may
+                // still complete it, so none of it is answered now. The
+                // answer stops before its first byte, and a later read
+                // answers the whole match once it is known.
+                stop = start;
                 break;
             }
             if start > cursor {
@@ -102,18 +109,10 @@ impl crate::bot::process_sessions::PrefixScrubber for Scrubbed {
                 }
                 cursor = start;
             }
+            // A whole match is one unit: its marker is answered only by a
+            // read whose remaining budget holds all of it.
             let room = budget.saturating_sub(text.len());
             if room < crate::vault::REDACTED.len() {
-                if cursor == 0 && text.is_empty() {
-                    // The other stream spent the shared budget down to less
-                    // than one marker. A marker is short and is not the
-                    // secret: answering it over the cut moves this stream's
-                    // cursor instead of stalling it on every read.
-                    text.push_str(crate::vault::REDACTED);
-                    return (text, end);
-                }
-                // The bytes before the match were answered; the match waits
-                // for the next read.
                 return (text, cursor);
             }
             text.push_str(crate::vault::REDACTED);
@@ -123,10 +122,27 @@ impl crate::bot::process_sessions::PrefixScrubber for Scrubbed {
         if room == 0 {
             return (text, cursor);
         }
-        let tail = &raw[cursor..limit];
+        let tail = &raw[cursor..stop];
         let take = crate::bot::process_sessions::floor_char_boundary(tail, tail.len().min(room));
         text.push_str(&tail[..take]);
         (text, cursor + take)
+    }
+
+    fn trim_point(&self, raw: &str, from: usize) -> usize {
+        // The spans are ordered and disjoint, so the first one that reaches
+        // past the point decides it, and every later one starts at or after
+        // where that one ends.
+        let mut point = crate::bot::process_sessions::floor_char_boundary(raw, from);
+        for (start, end) in self.secrets.match_spans(raw) {
+            if end <= point {
+                continue;
+            }
+            if start >= point {
+                break;
+            }
+            point = end;
+        }
+        point
     }
 }
 
@@ -354,6 +370,7 @@ mod tests {
         MAX_REASONING_BYTES, REASONING_HEAD_BYTES, REASONING_TAIL_BYTES, Scrubbed,
         reasoning_preview, reasoning_row, reasoning_row_with, truncate_reasoning,
     };
+    use crate::bot::process_sessions::{MAX_WITHHELD_BYTES, ProcessSessions};
     use neha::id::Id;
     use neha_computer::{ProcessChunk, ProcessReply};
     use neha_loop::model::ReasoningCapture;
@@ -711,14 +728,120 @@ mod tests {
     #[test]
     fn a_secret_crossing_the_answer_end_is_held_back() {
         let scrubber = Scrubbed::new(None, &["supersecretvalue".to_owned()]);
+        let raw = "hello supersecretvalue";
+        // The limit is the safe end: the withheld tail could still complete
+        // the match, so no byte of it is answered now.
         let (text, covered) = crate::bot::process_sessions::PrefixScrubber::scrub_prefix(
             &scrubber,
-            "hello supersecretvalue",
-            "hello supersecretvalue".len(),
-            8,
+            raw,
+            "hello super".len(),
+            raw.len(),
         );
         assert_eq!(text, "hello ");
         assert_eq!(covered, 6, "the answer stops before the match's first byte");
+        // A whole match whose marker the budget cannot hold waits too.
+        let (text, covered) = crate::bot::process_sessions::PrefixScrubber::scrub_prefix(
+            &scrubber,
+            raw,
+            raw.len(),
+            8,
+        );
+        assert_eq!(text, "hello ");
+        assert_eq!(covered, 6, "the match waits for a read with room");
+        // Inside the safe end and the budget, the match is its marker.
+        let (text, covered) = crate::bot::process_sessions::PrefixScrubber::scrub_prefix(
+            &scrubber,
+            raw,
+            raw.len(),
+            raw.len(),
+        );
+        assert_eq!(text, "hello [redacted]");
+        assert_eq!(covered, raw.len());
+    }
+
+    /// The exact counter-example of the cross-boundary leak: the secret
+    /// `abcdefa` ends in its own first letter, so a live session withholds
+    /// that one byte and the complete match crosses the safe end. No read may
+    /// answer the six bytes before it, before or after the exit.
+    #[test]
+    fn a_complete_match_over_the_withheld_tail_waits_for_the_tail() {
+        let secret = "abcdefa";
+        let scrubber = Scrubbed::new(None, &[secret.to_owned()]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        // The session lives, and the first read delivered exactly the secret.
+        let first = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply_at(0, 7, secret, false, false, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(
+            first.stdout.text, "",
+            "nothing of the match that crosses the safe end is answered"
+        );
+        assert_eq!(first.stdout.next_cursor, 0, "the read covers no byte");
+        assert!(!first.stdout.at_end, "the tail is still withheld");
+        // The exit ends the stream, so the whole match is known at last.
+        let last = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply_at(7, 7, "", true, true, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(last.stdout.text, "[redacted]");
+        assert!(last.stdout.at_end);
+        let answered = format!("{}{}", first.stdout.text, last.stdout.text);
+        for half in ["abcdef", "abc", "defa", secret] {
+            assert!(
+                !answered.contains(half),
+                "no read answers part of the secret: {half:?} in {answered:?}"
+            );
+            // The record keeps the answers the Model read, so it carries no
+            // part either.
+            for reply in [&first, &last] {
+                let recorded = serde_json::to_string(reply).expect("a recorded answer");
+                assert!(!recorded.contains(half), "the record carries {half:?}");
+            }
+        }
+    }
+
+    /// Two secrets that share a letter: the first ends where the second
+    /// begins, so the one withheld byte makes the first secret's complete
+    /// match cross the safe end.
+    #[test]
+    fn a_match_that_ends_in_another_secrets_prefix_waits_whole() {
+        let scrubber = Scrubbed::new(None, &["abcd".to_owned(), "defg".to_owned()]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        let first = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply_at(0, 4, "abcd", false, false, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(
+            first.stdout.text, "",
+            "the beginning of the match is not answered as plain text"
+        );
+        assert_eq!(first.stdout.next_cursor, 0);
+        // The rest completes the second secret, and both answer as one match.
+        let second = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply_at(4, 7, "efg", false, false, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(second.stdout.text, "[redacted]");
+        assert_eq!(second.stdout.next_cursor, 7);
     }
 
     /// A process that ended may still have pages of unread output: only the
@@ -1064,23 +1187,144 @@ mod tests {
         assert_eq!(answered, expected_text, "every match is answered once");
     }
 
-    /// A shared budget can leave the second stream less room than one marker.
-    /// The marker still moves that stream's cursor; the answer never stalls at
-    /// the same byte.
+    /// The budget is shared strictly: a match the second stream has no room
+    /// for is not answered over the budget. It waits for the next read, which
+    /// then answers it whole.
     #[test]
-    fn a_marker_over_the_shared_budget_still_advances_the_other_stream() {
+    fn a_marker_the_shared_budget_cannot_hold_waits_for_the_next_read() {
         let scrubber = Scrubbed::new(None, &["secret".to_owned()]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = ProcessSessions::default();
         let computer = Id::new();
-        let mut reply = reply_at(0, 16_380, &"a".repeat(16_384), false, true, 0);
+        let mut reply = reply_at(0, 16_384, &"a".repeat(16_384), false, true, 0);
         reply.stderr = reply_at(0, 6, "secret", false, true, 0).stdout;
         let window = sessions
             .windowed(computer, Some((0, 0)), reply, &scrubber)
             .expect("the window answers");
-        assert_eq!(window.stderr.text, "[redacted]");
+        assert_eq!(window.stdout.text.len(), 16_384, "stdout spends the budget");
         assert_eq!(
-            window.stderr.next_cursor, 6,
-            "the stderr match is consumed even when the shared budget ran out"
+            window.stderr.text, "",
+            "a marker the answer has no room for is not sent over the budget"
+        );
+        assert_eq!(
+            window.stderr.next_cursor, 0,
+            "nothing of stderr was answered"
+        );
+        assert!(
+            !window.stderr.at_end,
+            "the Space still holds stderr's output for the next read"
+        );
+        assert!(
+            window.stdout.text.len() + window.stderr.text.len()
+                <= neha_computer::local::MAX_PROCESS_READ_BYTES,
+            "the whole answer stays within the shared budget"
+        );
+        // The next read has the budget to itself and answers the match whole.
+        let mut reply = reply_at(16_384, 16_384, "", false, true, 0);
+        reply.stderr = reply_at(6, 6, "", false, true, 0).stdout;
+        let window = sessions
+            .windowed(computer, Some((16_384, 0)), reply, &scrubber)
+            .expect("the window answers");
+        assert_eq!(window.stderr.text, "[redacted]");
+        assert_eq!(window.stderr.next_cursor, 6);
+        assert!(window.stderr.at_end);
+    }
+
+    /// Two bytes of budget cannot hold a three-byte character. The stream
+    /// answers nothing rather than half a character or a failed assertion, and
+    /// the next read answers the whole character.
+    #[test]
+    fn a_budget_too_small_for_the_next_character_waits_for_the_next_read() {
+        let scrubber = Scrubbed::new(None, &[]);
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let mut reply = reply_at(0, 16_382, &"a".repeat(16_382), false, true, 0);
+        reply.stderr = reply_at(0, 3, "界", false, true, 0).stdout;
+        let window = sessions
+            .windowed(computer, Some((0, 0)), reply, &scrubber)
+            .expect("the window answers");
+        assert_eq!(window.stderr.text, "", "no partial character is answered");
+        assert_eq!(window.stderr.next_cursor, 0);
+        let mut reply = reply_at(16_382, 16_382, "", false, true, 0);
+        reply.stderr = reply_at(3, 3, "", false, true, 0).stdout;
+        let window = sessions
+            .windowed(computer, Some((16_382, 0)), reply, &scrubber)
+            .expect("the window answers");
+        assert_eq!(window.stderr.text, "界");
+        assert_eq!(window.stderr.next_cursor, 3);
+        assert!(window.stderr.at_end);
+    }
+
+    /// A window that outgrew its bound is trimmed before a whole match, and
+    /// the cut is reported as lost: cutting inside a secret would answer its
+    /// remainder as plain text.
+    #[test]
+    fn an_overgrown_window_never_cuts_a_secret_in_two() {
+        let scrubber = Scrubbed::new(None, &["supersecretvalue".to_owned()]);
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        // The window outgrows its bound by 18 bytes, so a cut at the bound
+        // itself would land eight bytes inside the secret.
+        let secret = "supersecretvalue";
+        let kept = "b".repeat(MAX_WITHHELD_BYTES - 8);
+        let text = format!("{}{secret}{kept}", "a".repeat(10));
+        let mut reply = reply_at(0, 0, "", false, true, 0);
+        reply.stderr = ProcessChunk {
+            cursor: 0,
+            next_cursor: text.len() as u64,
+            text,
+            lost_bytes: 0,
+            at_end: true,
+        };
+        let lost = (10 + secret.len()) as u64;
+        let total = reply.stderr.next_cursor;
+        let window = sessions
+            .windowed(computer, Some((0, 0)), reply, &scrubber)
+            .expect("the window answers");
+        assert_eq!(
+            window.stderr.text,
+            "b".repeat(16_384),
+            "the cut answers nothing of the secret"
+        );
+        assert_eq!(
+            window.stderr.lost_bytes, lost,
+            "the cut is reported as lost"
+        );
+        assert_eq!(
+            window.stderr.cursor, lost,
+            "the answer starts after the cut"
+        );
+        assert_eq!(window.stderr.next_cursor, lost + 16_384);
+        // The rest of the kept output follows, and no later read reports the
+        // cut a second time.
+        let mut answered = window.stderr.text.clone();
+        let mut model = window.stderr.next_cursor;
+        let mut at_end = window.stderr.at_end;
+        let mut reads = 1;
+        while !at_end {
+            reads += 1;
+            assert!(reads < 40, "the reads reach the end");
+            let mut reply = reply_at(0, 0, "", false, true, 0);
+            reply.stderr = ProcessChunk {
+                cursor: total,
+                next_cursor: total,
+                text: String::new(),
+                lost_bytes: 0,
+                at_end: true,
+            };
+            let window = sessions
+                .windowed(computer, Some((0, model)), reply, &scrubber)
+                .expect("the window answers");
+            assert_eq!(window.stderr.cursor, model);
+            assert_eq!(window.stderr.lost_bytes, 0);
+            at_end = window.stderr.at_end;
+            model = window.stderr.next_cursor;
+            answered.push_str(&window.stderr.text);
+        }
+        assert_eq!(answered, kept, "the cut answers nothing of the secret");
+        assert_eq!(
+            model,
+            lost + kept.len() as u64,
+            "every kept byte is answered"
         );
     }
 
