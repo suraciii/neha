@@ -342,20 +342,48 @@ impl Channels {
     /// before a delivery or an API answer keeps the cache from claiming active
     /// after the poller retired the token.
     pub(crate) async fn refresh_connection(&self, id: Id) -> Result<(), crate::store::StoreError> {
+        // Serialize with a confirmation: a row read before a new token must not
+        // roll the cache back to the old generation.
+        let _lifecycle = self.lifecycle.lock().await;
         let row = self.store.channel_connection(id).await?;
-        if let Ok(mut state) = self.state.write() {
-            match row {
-                Some(row) if ChannelStatus::parse(&row.status) != ChannelStatus::Disabled => {
-                    if let Some(updated) = state.connections.get_mut(&id) {
-                        updated.status = ChannelStatus::parse(&row.status);
-                        updated.last_error = row.last_error;
-                        updated.paused_until = row.paused_until;
-                        updated.token_generation = row.token_generation;
-                    }
+        let cached_generation = self
+            .connection(id)
+            .map(|connection| connection.token_generation);
+        if let Some(row) = row.as_ref()
+            && ChannelStatus::parse(&row.status) != ChannelStatus::Disabled
+            && cached_generation == Some(row.token_generation)
+        {
+            // The token column is not refreshed here. Only a same-generation
+            // row may patch narrow fields; a new generation needs its sealed
+            // token loaded, or an old token would be paired with a new one.
+            if let Ok(mut state) = self.state.write()
+                && let Some(updated) = state.connections.get_mut(&id)
+            {
+                updated.status = ChannelStatus::parse(&row.status);
+                updated.last_error = row.last_error.clone();
+                updated.paused_until = row.paused_until;
+            }
+            return Ok(());
+        }
+        match row {
+            Some(row) if ChannelStatus::parse(&row.status) != ChannelStatus::Disabled => {
+                let token = self
+                    .secrets
+                    .get_named_secret(&secret_name(id))
+                    .await
+                    .ok()
+                    .flatten();
+                let mut fresh = ChannelConnection::from_stored(row);
+                fresh.token = token;
+                if let Ok(mut state) = self.state.write() {
+                    state.connections.insert(id, fresh);
                 }
-                _ => {
+            }
+            _ => {
+                if let Ok(mut state) = self.state.write() {
                     state.connections.remove(&id);
                 }
+                self.forget_typing_ticket(id);
             }
         }
         Ok(())
@@ -535,7 +563,12 @@ impl Channels {
             )),
             neha_channel::QrStatus::Confirmed(credentials) => {
                 let connection = self
-                    .store_confirmed(user, pending.target_bot.or(default_bot), credentials)
+                    .store_confirmed(
+                        user,
+                        Some(auth_id),
+                        pending.target_bot.or(default_bot),
+                        credentials,
+                    )
                     .await?;
                 self.forget_auth(auth_id);
                 Ok(PolledAuth {
@@ -549,6 +582,7 @@ impl Channels {
     async fn store_confirmed(
         &self,
         user: Id,
+        auth_id: Option<Id>,
         target_bot: Option<Id>,
         credentials: neha_channel::WeixinCredentials,
     ) -> Result<ChannelConnection, ApiError> {
@@ -575,6 +609,19 @@ impl Channels {
         .map_err(channel_error)?;
 
         let _lifecycle = self.lifecycle.lock().await;
+        // A disconnect or lifecycle end may have removed this login while the
+        // phone was confirming it. Do not resurrect a cancelled scan.
+        if let Some(auth_id) = auth_id {
+            let still_pending = self
+                .state
+                .read()
+                .ok()
+                .and_then(|state| state.pending.get(&auth_id).map(|pending| pending.user))
+                == Some(user);
+            if !still_pending {
+                return Err(ApiError::unavailable("the WeChat login was cancelled"));
+            }
+        }
         // A reconnect reuses the row its unique key already holds. The cached
         // copy is authoritative while this process is open; when a lifecycle
         // end removed the cache but left a historical row (an older build's
@@ -703,6 +750,9 @@ impl Channels {
     /// Ends one User's connection and removes every credential it holds.
     pub(crate) async fn disconnect(&self, user: Id) -> Result<(), ApiError> {
         let _lifecycle = self.lifecycle.lock().await;
+        if let Ok(mut state) = self.state.write() {
+            state.pending.retain(|_, pending| pending.user != user);
+        }
         let Some(connection) = self.connection_for(user) else {
             return Ok(());
         };
@@ -720,6 +770,9 @@ impl Channels {
     /// Ends every connection of one Account after a freeze or departure.
     pub async fn disable_user(&self, user: Id) -> Result<Vec<Id>, ApiError> {
         let _lifecycle = self.lifecycle.lock().await;
+        if let Ok(mut state) = self.state.write() {
+            state.pending.retain(|_, pending| pending.user != user);
+        }
         // A lifecycle end removes the connection row, its sealed token, and
         // its auxiliary rows in one transaction. A `disabled` row would keep
         // the unique key and make the next scan fail, and would reload as
@@ -1266,7 +1319,7 @@ mod tests {
         // A scan after a lifecycle end reuses the row instead of colliding on
         // the unique key, and clears the stale poller lease.
         let connection = channels
-            .store_confirmed(user, None, credentials())
+            .store_confirmed(user, None, None, credentials())
             .await
             .expect("a reconnect never collides with the unique key");
         assert_eq!(connection.id, historical.id);
@@ -1282,7 +1335,7 @@ mod tests {
 
         // A second scan keeps the same row and bumps the generation again.
         let again = channels
-            .store_confirmed(user, None, credentials())
+            .store_confirmed(user, None, None, credentials())
             .await
             .unwrap();
         assert_eq!(again.id, historical.id);

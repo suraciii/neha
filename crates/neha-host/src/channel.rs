@@ -558,6 +558,18 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                 timeout_ms = suggested.max(DEFAULT_LONGPOLL_MS) + LONGPOLL_SLACK_MS;
                 let mut delivered = true;
                 for message in updates.messages {
+                    // Do not start another message after a stop or a fence.
+                    if *cancel.borrow() {
+                        return;
+                    }
+                    let Some(hosting) = spec.hosting.upgrade() else {
+                        return;
+                    };
+                    let fenced = hosting.cluster_fenced_or_draining();
+                    drop(hosting);
+                    if fenced {
+                        return;
+                    }
                     // A page may take longer than the lease to deliver (media,
                     // a cold wake); renew before each message so no other Pod
                     // can claim the connection mid-page.
@@ -626,6 +638,7 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                     tokio::pin!(route);
                     let mut renew = tokio::time::interval(CLAIM_INTERVAL);
                     let mut stop_after = false;
+                    let mut route_started = false;
                     let routed = loop {
                         tokio::select! {
                             _ = cancel.changed() => {
@@ -645,21 +658,32 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                                     }
                                 }
                             }
-                            routed = &mut route => break Some(routed),
+                            routed = async {
+                                route_started = true;
+                                (&mut route).await
+                            } => break Some(routed),
                         }
                     };
                     let routed = match routed {
                         Some(routed) => routed,
+                        None if !route_started => {
+                            // The route future was never polled, so the Owner
+                            // saw no request; its receipt can be removed.
+                            let _ = spec
+                                .offline
+                                .unmark_inbound(spec.connection, &inbound.message_id)
+                                .await;
+                            return;
+                        }
                         None => {
                             match tokio::time::timeout(Duration::from_millis(1_500), &mut route)
                                 .await
                             {
                                 Ok(routed) => routed,
                                 Err(_) => {
-                                    // The process is stopping and the route did not
-                                    // settle inside the stop grace. Keeping the
-                                    // receipt avoids replaying an action that may
-                                    // have committed.
+                                    // A started route may have committed at the
+                                    // Owner; keep the receipt rather than risk a
+                                    // second dynamic decision.
                                     tracing::warn!(
                                         target: "neha::channel",
                                         event = "channel.manager.route_unsettled",
@@ -721,6 +745,9 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                                     error = %error,
                                     "a channel message was refused permanently and dropped"
                                 );
+                                if stop_after {
+                                    return;
+                                }
                                 continue;
                             } else if route_outcome_unknown(&error) {
                                 tracing::warn!(

@@ -662,6 +662,11 @@ async fn deliver_finished_result(
     let Some(connection) = server.channels.connection(connection_id) else {
         return;
     };
+    // The refresh may have observed a target change made while the earlier
+    // lookup was in flight. Re-check the refreshed row, not the stale one.
+    if origin.is_none() && connection.target_bot_id != Some(run.bot) {
+        return;
+    }
     let suppressed = server
         .presence
         .suppresses(run.acting, NoticeKind::Result, run.chat);
@@ -1076,6 +1081,9 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
     let Some(connection) = server.channels.connection(connection_id) else {
         return;
     };
+    if origin.is_none() && connection.target_bot_id != Some(bot) {
+        return;
+    }
     let muted = server.state.read().ok().is_some_and(|state| {
         state.notification_muted(acting, NotificationScope::Bot { bot }, Some(bot))
     });
@@ -1131,10 +1139,7 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
         // A Question, Credential, or takeover card cannot be answered safely
         // against another Bot's target; send the User to the client instead of
         // inviting a reply the channel would route elsewhere.
-        format!(
-            "{}有一条待处理请求，请在 Neha 客户端查看并回答。",
-            cross_bot_prefix(bot_display_name(server, bot).as_deref())
-        )
+        format!("有一条待处理请求，请在 Neha 客户端查看并回答。")
     } else {
         waiting_text(&card)
     };
@@ -1241,7 +1246,18 @@ fn waiting_total(server: &SpaceServer, chat: Id) -> usize {
             .values()
             .filter(|view| view.chat == chat && view.pending())
             .count();
-        approvals + questions + vault
+        let takeover = state
+            .runs
+            .values()
+            .filter(|view| {
+                view.chat == chat
+                    && view
+                        .waiting
+                        .as_ref()
+                        .is_some_and(|waiting| waiting.reason == RunWaitReason::Takeover)
+            })
+            .count();
+        approvals + questions + vault + takeover
     })
 }
 
