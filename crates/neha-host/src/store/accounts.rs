@@ -22,7 +22,7 @@ use super::{
 };
 
 /// The explicit column list every `HostAccount` read expects.
-const SELECT_ACCOUNTS: &str = "SELECT id, email, username, display_name, password_hash, \
+pub(super) const SELECT_ACCOUNTS: &str = "SELECT id, email, username, display_name, password_hash, \
      is_operator, space_quota, status, email_verified, created_at FROM host_accounts ";
 
 /// Serializes per-Account mutations on PostgreSQL (no-op on SQLite under `BEGIN IMMEDIATE`).
@@ -90,6 +90,40 @@ pub(super) async fn verify_code_tx(
         .bind(&id);
     exec.execute(spend).await?;
     Ok(true)
+}
+
+/// Links one external identity to the Account a registration just created.
+///
+/// The insert runs inside the transaction that creates the Account, so a
+/// registration through an identity provider either links the identity or
+/// creates nothing.
+pub(super) async fn link_registered_identity(
+    exec: &mut DbExec<'_>,
+    account: Id,
+    identity: Option<(&str, &str)>,
+    email: Option<&str>,
+    now: i64,
+) -> Result<(), HostError> {
+    let Some((provider_id, subject)) = identity else {
+        return Ok(());
+    };
+    let mut link = exec.sql();
+    link.insert_unscoped("host_account_identities")
+        .col("id", Id::new())
+        .col("account_id", account)
+        .col("provider_id", provider_id)
+        .col("subject", subject)
+        .col("email", email)
+        .col("created_at", now)
+        .finish();
+    exec.execute(link).await.map_err(|error| {
+        if is_unique_violation(&error) {
+            HostError::IdentityTaken
+        } else {
+            error.into()
+        }
+    })?;
+    Ok(())
 }
 
 impl HostStore {
@@ -1270,11 +1304,15 @@ impl HostStore {
         session_hash: &[u8; 32],
         email_code: Option<&str>,
         require_code: bool,
+        identity: Option<(&str, &str)>,
     ) -> Result<HostAccount, HostError> {
         Self::validate_signup(email, display_name)?;
         let email = normalize_email(email)?;
         let display_name = display_name.trim();
         let token_hash = hash_token(token);
+        // The address is verified when an Email code proved it or when an
+        // identity provider did; the row and the answer share one value.
+        let email_verified_row = require_code || identity.is_some();
         let id = Id::new();
         let mut tx = self.begin_write().await?;
         let now = Timestamp::now().as_microseconds();
@@ -1318,7 +1356,10 @@ impl HostStore {
                 .col("password_hash", password_hash)
                 .col("is_operator", 0_i64)
                 .col("space_quota", i64::from(quota))
-                .col_flag("email_verified", require_code)
+                // An identity provider proved this address, so the Account that
+                // joins through one starts verified even though no Email code was
+                // mailed.
+                .col_flag("email_verified", email_verified_row)
                 .col("created_at", now)
                 .finish();
             exec.execute(insert_account).await.map_err(|error| {
@@ -1328,6 +1369,7 @@ impl HostStore {
                     error.into()
                 }
             })?;
+            link_registered_identity(&mut exec, id, identity, Some(&email), now).await?;
             let mut consume = exec.sql();
             consume
                 .push("UPDATE account_invitations SET used_at = ")
@@ -1362,7 +1404,7 @@ impl HostStore {
             id,
             email: Some(email),
             username: None,
-            email_verified: require_code,
+            email_verified: email_verified_row,
             display_name: display_name.to_owned(),
             is_operator: false,
             space_quota: quota,

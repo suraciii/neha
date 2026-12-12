@@ -239,6 +239,7 @@ const host: Record<HostKey, string> = {
   "host.join.create": "创建账号",
   "host.join.creating": "正在创建账号…",
   "host.join.current": "已登录：{email}",
+  "host.join.external_hint": "该部署通过外部身份登录。请选择你的身份提供方以接受此邀请。",
   "host.join.hint": "此邀请可提高部署账号的 Space 配额。",
   "host.join.login_hint": "使用已有部署账号登录以接受此邀请。",
   "host.join.login_switch": "已有账号？登录",

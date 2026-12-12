@@ -915,11 +915,11 @@ For a single Space, the command MUST write the source identity to `state/postgre
 
 After replay, the command MUST rebuild `space_next_wakeups` from the projected Automations, queued Automation Runs, and pending expiries. A Space with no due work MUST have no row.
 
-The target MUST be Space 40/min40 or expanded Space 39/min39 with the schema 37, schema 38, and schema 40 objects. The Host dimension MUST be fresh Host 12/min12, expanded Host 11/min11 with the Host schema 12 objects, or expanded Host 10/min10 with both the Host schema 11 and 12 objects. Any other matrix MUST be refused before row migration.
+The target MUST be Space 40/min40 or expanded Space 39/min39 with the schema 37, schema 38, and schema 40 objects. The Host dimension MUST be fresh Host 13/min13, expanded Host 12/min12 with the Host schema 13 objects, or expanded Host 11/min11 with both the Host schema 12 and 13 objects. Any other matrix MUST be refused before row migration.
 
 If the source Host contains any confirmed Authenticator, the target Host MUST
-be fresh 12/12. Dry-run, migration, and resume MUST refuse an expanded Host
-10/10 or 11/11 target before any target write, so an older Host binary cannot
+be fresh 13/13. Dry-run, migration, and resume MUST refuse an expanded Host
+11/11 or 12/12 target before any target write, so an older Host binary cannot
 serve the copied seed with password-only sign-in.
 
 The command MUST preserve the accepted Host physical version and minimum reader. Each Space's `meta.min_reader_version` MUST match the target Space matrix.

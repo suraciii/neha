@@ -63,6 +63,8 @@ const deployment: DeploymentConfig = {
   domain: "neha.test",
   origin: window.location.origin,
   email_verification: false,
+  password_login: true,
+  external_providers: [],
   account: null,
 };
 const bot: Bot = {

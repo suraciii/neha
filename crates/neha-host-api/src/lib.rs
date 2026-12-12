@@ -28,13 +28,13 @@ pub use routes::{
     AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
     CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
-    EmailChangeResponse, HostMe, HostSpaceMemberView, HostSpaceMembersResponse,
-    InvitationsResponse, MailTestResponse, SessionView, SpaceInvitationComplete,
-    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
+    EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
+    HostSpaceMembersResponse, InvitationsResponse, MailTestResponse, SessionView,
+    SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use store::{
-    HostAccount, HostDeploymentConfig, HostInvitation, HostSpace, HostSpaceCreditGrant,
-    HostSpaceInvitation, HostSpaceInvitationSummary, SpaceInvitationStatus,
+    HostAccount, HostDeploymentConfig, HostIdentity, HostInvitation, HostSpace,
+    HostSpaceCreditGrant, HostSpaceInvitation, HostSpaceInvitationSummary, SpaceInvitationStatus,
 };
 
 /// Who may register a new Account on a Deployment.

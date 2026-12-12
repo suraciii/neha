@@ -13,7 +13,7 @@ use neha_space::db::DbRow;
 
 use crate::store::{
     HostAccount, HostAuthenticator, HostComputeUsageRow, HostDeploymentConfig,
-    HostDeploymentUsageRow, HostError, HostInvitation, HostModelRecord, HostPasskey,
+    HostDeploymentUsageRow, HostError, HostIdentity, HostInvitation, HostModelRecord, HostPasskey,
     HostProviderRecord, HostSession, HostSpace, HostSpaceCreditGrant, HostSpaceCreditRecord,
     HostSpaceInvitation, HostSpaceMember,
 };
@@ -28,6 +28,17 @@ pub(crate) fn account_from_row(row: &DbRow) -> Result<HostAccount, sqlx::Error> 
         is_operator: row.get_flag("is_operator")?,
         space_quota: u32::try_from(row.get_i64("space_quota")?).unwrap_or(0),
         status: row.get_str("status")?,
+        created_at: row.get_i64("created_at")?,
+    })
+}
+
+pub(crate) fn identity_from_row(row: &DbRow) -> Result<HostIdentity, sqlx::Error> {
+    Ok(HostIdentity {
+        id: row.get_id("id")?,
+        account_id: row.get_id("account_id")?,
+        provider_id: row.get_str("provider_id")?,
+        subject: row.get_str("subject")?,
+        email: row.get_opt_str("email")?,
         created_at: row.get_i64("created_at")?,
     })
 }

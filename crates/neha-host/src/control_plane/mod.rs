@@ -14,7 +14,7 @@ use std::sync::Arc;
 use neha::id::Id;
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use neha_space::config::{AddressMode, DeploymentPolicy, Storage};
+use neha_space::config::{AddressMode, AuthConfig, DeploymentPolicy, Storage};
 use neha_space::identity::{MAX_DISPLAY_NAME_CHARS, SessionClient};
 use neha_space::proxy::ProxyConfig;
 use neha_space::space_backend::{SpaceBackend, SpaceBackendError};
@@ -23,6 +23,7 @@ pub mod address;
 pub(crate) mod connect;
 pub(crate) mod credits;
 pub(crate) mod directory;
+pub(crate) mod external;
 pub(crate) mod identity;
 pub(crate) mod key;
 pub(crate) mod mail;
@@ -53,6 +54,8 @@ pub(in crate::control_plane) use providers::{
 use seam::SpaceControl;
 #[allow(unused_imports)]
 pub(in crate::control_plane) use security::HostLogin;
+
+pub(crate) use external::{ExternalCallback, ExternalStart, ExternalStep};
 
 #[cfg(test)]
 mod tests;
@@ -97,6 +100,11 @@ pub(crate) struct ControlPlane {
     pub(crate) key: [u8; 32],
     /// Sign-in budget, email-code, and WebAuthn state.
     pub(crate) auth_state: Arc<dyn AuthStateBackend>,
+    /// The sign-in methods this deployment offers, from `[auth]`.
+    pub(crate) auth: AuthConfig,
+    /// The transport external sign-in uses, present only when `auth` names a
+    /// provider, so a deployment without one keeps no outbound client.
+    pub(crate) external: Option<crate::oauth::ExternalSignIn>,
     /// The deployment's Passkey configuration for its canonical origin.
     pub(crate) passkeys: Option<crate::auth::passkey::Passkeys>,
     /// The Passkey configuration for the external HTTPS origin a Local Space

@@ -12,6 +12,7 @@ pub(crate) mod channel;
 pub(crate) mod control_plane;
 #[cfg(feature = "postgres")]
 pub mod migrate;
+mod oauth;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 pub(crate) mod runtime;
@@ -74,7 +75,7 @@ pub mod deployment {
 }
 
 /// The Control Plane Host schema version this build writes.
-pub const HOST_SCHEMA_VERSION: i64 = 12;
+pub const HOST_SCHEMA_VERSION: i64 = 13;
 
 pub use auth::passkey::MAX_PASSKEYS;
 pub use auth::password::MIN_PASSWORD_BYTES;

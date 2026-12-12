@@ -2314,6 +2314,7 @@ impl HostStore {
         session_hash: &[u8; 32],
         email_code: Option<&str>,
         require_code: bool,
+        identity: Option<(&str, &str)>,
     ) -> Result<(HostAccount, HostSession, Id), HostError> {
         self.register_space_account_with_identity(
             token,
@@ -2324,6 +2325,7 @@ impl HostStore {
             session_hash,
             email_code,
             require_code,
+            identity,
         )
         .await
     }
@@ -2347,6 +2349,7 @@ impl HostStore {
             session_hash,
             None,
             false,
+            None,
         )
         .await
     }
@@ -2362,6 +2365,7 @@ impl HostStore {
         session_hash: &[u8; 32],
         email_code: Option<&str>,
         require_code: bool,
+        identity: Option<(&str, &str)>,
     ) -> Result<(HostAccount, HostSession, Id), HostError> {
         let email = email.map(normalize_email).transpose()?;
         let username = username.map(normalize_username).transpose()?;
@@ -2372,6 +2376,9 @@ impl HostStore {
         }
         let display_name = display_name.trim();
         let token_hash = hash_token(token);
+        // The address is verified when an Email code proved it or when an
+        // identity provider did; the row and the answer share one value.
+        let email_verified_row = require_code || identity.is_some();
         let id = Id::new();
         let session_id = Id::new();
         let mut tx = self.begin_write().await?;
@@ -2454,7 +2461,10 @@ impl HostStore {
                 .col("password_hash", password_hash)
                 .col("is_operator", 0_i64)
                 .col("space_quota", 0_i64)
-                .col_flag("email_verified", require_code)
+                // An identity provider proved this address, so the Account that
+                // joins through one starts verified even though no Email code was
+                // mailed.
+                .col_flag("email_verified", email_verified_row)
                 .col("created_at", now)
                 .finish();
             if let Err(error) = exec.execute(insert_account).await {
@@ -2467,6 +2477,14 @@ impl HostStore {
                 }
                 return Err(error.into());
             }
+            super::accounts::link_registered_identity(
+                &mut exec,
+                id,
+                identity,
+                email.as_deref(),
+                now,
+            )
+            .await?;
             let subject = self.subject_for(invitation.space_id, id);
             let mut insert_member = exec.sql();
             insert_member
@@ -2522,7 +2540,7 @@ impl HostStore {
                     id,
                     email,
                     username,
-                    email_verified: require_code,
+                    email_verified: email_verified_row,
                     display_name: display_name.to_owned(),
                     is_operator: false,
                     space_quota: 0,

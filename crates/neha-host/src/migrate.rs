@@ -31,13 +31,14 @@ use neha_space::migration::{
 use neha_space::postgres;
 use neha_space::schema::SCHEMA_VERSION;
 
-/// Host tables a stopped older v12 source may predate.
+/// Host tables a stopped older source may predate.
 ///
-/// The Host schema version stays 12 while its security and billing tables grew
-/// idempotently, so a source database written before Hosted Compute exists has
-/// no `host_deployment_compute_usage`. The target starts it empty instead of
-/// refusing the migration.
-const OPTIONAL_HOST_SOURCE_TABLES: [&str; 1] = ["host_deployment_compute_usage"];
+/// A source database written before Hosted Compute exists has no
+/// `host_deployment_compute_usage`, and one written before external sign-in
+/// exists has no `host_account_identities`. The target starts each empty
+/// instead of refusing the migration.
+const OPTIONAL_HOST_SOURCE_TABLES: [&str; 2] =
+    ["host_deployment_compute_usage", "host_account_identities"];
 
 /// Migrates a stopped SQLite Home or deployment into PostgreSQL.
 ///
@@ -502,7 +503,9 @@ fn space_directories(root: &Path) -> Result<BTreeMap<Id, PathBuf>, MigrationErro
 impl SourceHost {
     async fn load(path: &Path) -> Result<Self, MigrationError> {
         let mut connection = open_sqlite(path).await?;
-        verify_source_version(&mut connection, HOST_SCHEMA_VERSION, "Host", false).await?;
+        // A stopped source from the previous Host schema is the ordinary
+        // case: its security, billing, and sign-in tables were added in place.
+        verify_source_version(&mut connection, HOST_SCHEMA_VERSION, "Host", true).await?;
         let tables = list_tables(&mut connection).await?;
         for table in HOST_SHARED_TABLES {
             if OPTIONAL_HOST_SOURCE_TABLES.contains(&table) && !tables.contains(table) {
@@ -583,7 +586,7 @@ async fn build_host_plans(
     let mut plans = Vec::new();
     for table in HOST_SHARED_TABLES {
         let Some(source_table_columns) = source_columns.get(table) else {
-            // A stopped older v12 source predates this optional table; the
+            // A stopped older source predates this optional table; the
             // target starts it empty and nothing is copied.
             continue;
         };
@@ -622,10 +625,10 @@ async fn verify_target_versions(
     let (space_version, space_minimum, space_supported) =
         verify_target_space_version(connection).await?;
     let (host_version, host_minimum) = read_target_version(connection, "host_schema").await?;
-    let host_v11_ready = host_version == HOST_SCHEMA_VERSION
-        || crate::postgres::host_v11_schema_present(connection).await?;
+    let host_previous_ready = host_version == HOST_SCHEMA_VERSION
+        || crate::postgres::host_v12_schema_present(connection).await?;
     let host_schema_ready =
-        host_v11_ready && crate::postgres::host_v12_schema_present(connection).await?;
+        host_previous_ready && crate::postgres::host_v13_schema_present(connection).await?;
     let host_supported = host_schema_ready
         && ((host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION))
             || (host_version == HOST_SCHEMA_VERSION - 1
@@ -634,7 +637,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 40 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 11 and 12 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 40 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 12 and 13 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,

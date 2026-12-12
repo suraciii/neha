@@ -21,6 +21,7 @@ use thiserror::Error;
 
 mod accounts;
 mod billing;
+mod identities;
 mod rows;
 pub(crate) mod schema;
 mod security;
@@ -320,11 +321,14 @@ pub enum HostError {
     /// A credit revocation exceeded the Space's remaining balance.
     #[error("cannot revoke more than the Space's remaining credit")]
     InsufficientCredit,
+    /// The external identity already signs in another Account.
+    #[error("that external account is already linked to another Account")]
+    IdentityTaken,
 }
 
 pub use neha_host_api::store::{
-    HostAccount, HostDeploymentConfig, HostInvitation, HostSpace, HostSpaceCreditGrant,
-    HostSpaceInvitation, HostSpaceInvitationSummary, SpaceInvitationStatus,
+    HostAccount, HostDeploymentConfig, HostIdentity, HostInvitation, HostSpace,
+    HostSpaceCreditGrant, HostSpaceInvitation, HostSpaceInvitationSummary, SpaceInvitationStatus,
 };
 
 pub(crate) trait HostDeploymentConfigExt: Sized {

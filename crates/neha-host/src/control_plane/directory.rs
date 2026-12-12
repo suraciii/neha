@@ -732,6 +732,7 @@ impl ControlPlane {
                         &session_hash,
                         code,
                         require_code,
+                        None,
                     )
                     .await?
             }

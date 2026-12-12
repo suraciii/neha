@@ -130,10 +130,11 @@ mod plugin_index_alias_tests {
 
 pub use blobs::{Blobs, BlobsError};
 pub use config::{
-    AddressMode, Config, ConfigError, DeploymentMode, DeploymentPolicy, PrivateRoots, S3Storage,
-    SecurityPolicy, SpaceConfig, Storage, UxMode, default_space_quota_from_env,
-    outbound_allowlist_from_env, outbound_proxy_from_env, private_endpoints_override_from_env,
-    validate_startup_config, validate_startup_config_with_resources,
+    AddressMode, AuthConfig, Config, ConfigError, DeploymentMode, DeploymentPolicy,
+    ExternalProvider, ExternalProviderKind, PrivateRoots, S3Storage, SecurityPolicy, SpaceConfig,
+    Storage, UxMode, default_space_quota_from_env, deployment_auth, outbound_allowlist_from_env,
+    outbound_proxy_from_env, private_endpoints_override_from_env, validate_startup_config,
+    validate_startup_config_with_resources,
 };
 pub use deployment::invalidate_restored_credentials;
 pub use home::{

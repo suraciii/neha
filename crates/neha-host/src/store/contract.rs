@@ -314,6 +314,7 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             &[7_u8; 32],
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -1855,6 +1856,7 @@ async fn operator_claim_invitations_and_email_lifecycle_contract<F: ContractFixt
             &[19; 32],
             Some(&invite_code),
             true,
+            None,
         )
         .await,
         Err(HostError::EmailTaken)
@@ -3042,6 +3044,7 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
             &[42; 32],
             Some(&reg_code),
             true,
+            None,
         )
         .await
         .is_err()
@@ -3075,6 +3078,7 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
             &[43; 32],
             Some(&reg_code),
             true,
+            None,
         )
         .await
         .unwrap();

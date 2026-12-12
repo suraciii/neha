@@ -795,6 +795,7 @@ impl ControlPlane {
                 &session_hash,
                 code,
                 require_code,
+                None,
             )
             .await?;
         Ok((account, session_token))

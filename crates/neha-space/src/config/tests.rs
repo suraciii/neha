@@ -4,8 +4,9 @@ use std::time::Duration;
 use neha::id::Id;
 
 use super::{
-    ApprovalsConfig, Config, ConfigError, DeploymentPolicy, PluginsConfig, S3Storage, Storage,
-    StorageSettings, deployment_storage_lookup, host_config_storage,
+    ApprovalsConfig, AuthConfig, Config, ConfigError, DeploymentPolicy, ExternalProvider,
+    ExternalProviderKind, PluginsConfig, S3Storage, Storage, StorageSettings,
+    deployment_storage_lookup, host_config_storage,
 };
 use crate::home::Home;
 
@@ -1258,4 +1259,785 @@ fn a_trailing_slash_is_trimmed_from_a_plugins_index() {
             "https://index.example.com"
         ]
     );
+}
+
+/// Writes a deployment root configuration and returns its temporary root.
+fn auth_root(document: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("config.toml"), document).unwrap();
+
+    root
+}
+
+/// Reads the deployment sign-in configuration with an injected environment.
+fn auth_with(root: &Path, values: &[(&str, &str)]) -> Result<AuthConfig, ConfigError> {
+    super::deployment_auth_lookup_with(root, env_lookup(values))
+}
+
+/// One valid Google provider block with the given id and secret variable.
+fn google_provider(id: &str, secret_env: &str) -> String {
+    format!(
+        "[[auth.providers]]\nid = \"{id}\"\nkind = \"google\"\nclient_id = \"google-client\"\nclient_secret_env = \"{secret_env}\"\n"
+    )
+}
+
+/// One provider as an already-validated configuration would hold it.
+fn sample_provider(id: &str, kind: ExternalProviderKind, display_name: &str) -> ExternalProvider {
+    ExternalProvider {
+        id: id.to_owned(),
+        kind,
+        display_name: display_name.to_owned(),
+        client_id: "client".to_owned(),
+        client_secret: "secret".to_owned(),
+        issuer: None,
+        tenant: None,
+        scopes: vec!["openid".to_owned()],
+        allowed_email_domains: Vec::new(),
+        allow_sign_up: None,
+        trust_unverified_email: false,
+    }
+}
+
+#[test]
+fn an_absent_auth_section_keeps_password_login_and_offers_no_provider() {
+    let root = auth_root("# the deployment root\n");
+
+    let auth = auth_with(root.path(), &[]).unwrap();
+
+    assert_eq!(auth, AuthConfig::default());
+    assert!(auth.password_login);
+    assert!(auth.providers.is_empty());
+    assert!(auth.provider("google").is_none());
+}
+
+#[test]
+fn the_four_provider_kinds_parse_with_their_fields_and_default_scopes() {
+    let document = r#"
+[auth]
+password_login = true
+
+[[auth.providers]]
+id = "google"
+kind = "google"
+client_id = "google-client"
+client_secret_env = "NEHA_AUTH_GOOGLE_SECRET"
+
+[[auth.providers]]
+id = "github"
+kind = "github"
+client_id = "github-client"
+client_secret_env = "NEHA_AUTH_GITHUB_SECRET"
+
+[[auth.providers]]
+id = "microsoft"
+kind = "microsoft"
+tenant = "contoso.onmicrosoft.com"
+client_id = "microsoft-client"
+client_secret_env = "NEHA_AUTH_MICROSOFT_SECRET"
+
+[[auth.providers]]
+id = "corp-okta"
+kind = "oidc"
+display_name = "Acme SSO"
+issuer = "https://acme.okta.com/oauth2/default"
+client_id = "okta-client"
+client_secret_env = "NEHA_AUTH_OKTA_SECRET"
+allowed_email_domains = ["Acme.COM", "acme.com", "mail.acme.com"]
+allow_sign_up = true
+trust_unverified_email = true
+"#;
+    let root = auth_root(document);
+    let secrets = [
+        ("NEHA_AUTH_GOOGLE_SECRET", "google-secret"),
+        ("NEHA_AUTH_GITHUB_SECRET", "github-secret"),
+        ("NEHA_AUTH_MICROSOFT_SECRET", "microsoft-secret"),
+        ("NEHA_AUTH_OKTA_SECRET", "okta-secret"),
+    ];
+
+    let auth = auth_with(root.path(), &secrets).unwrap();
+
+    assert!(auth.password_login);
+    assert_eq!(auth.providers.len(), 4);
+
+    let google = auth.provider("google").unwrap();
+    assert_eq!(google.kind, ExternalProviderKind::Google);
+    assert_eq!(google.display_name, "Google");
+    assert_eq!(google.client_id, "google-client");
+    assert_eq!(google.client_secret, "google-secret");
+    assert_eq!(google.scopes, ["openid", "email", "profile"]);
+    assert_eq!(google.issuer, None);
+    assert_eq!(google.tenant, None);
+    assert_eq!(google.allow_sign_up, None);
+    assert!(!google.trust_unverified_email);
+    assert!(google.allowed_email_domains.is_empty());
+
+    let github = auth.provider("github").unwrap();
+    assert_eq!(github.kind, ExternalProviderKind::GitHub);
+    assert_eq!(github.display_name, "GitHub");
+    assert_eq!(github.client_secret, "github-secret");
+    assert_eq!(github.scopes, ["read:user", "user:email"]);
+
+    let microsoft = auth.provider("microsoft").unwrap();
+    assert_eq!(microsoft.kind, ExternalProviderKind::Microsoft);
+    assert_eq!(microsoft.display_name, "Microsoft");
+    assert_eq!(microsoft.tenant.as_deref(), Some("contoso.onmicrosoft.com"));
+    assert_eq!(microsoft.scopes, ["openid", "email", "profile"]);
+
+    let oidc = auth.provider("corp-okta").unwrap();
+    assert_eq!(oidc.kind, ExternalProviderKind::Oidc);
+    assert_eq!(oidc.display_name, "Acme SSO");
+    assert_eq!(
+        oidc.issuer.as_deref(),
+        Some("https://acme.okta.com/oauth2/default")
+    );
+    assert_eq!(oidc.tenant, None);
+    assert_eq!(oidc.scopes, ["openid", "email", "profile"]);
+    assert_eq!(oidc.allowed_email_domains, ["acme.com", "mail.acme.com"]);
+    assert_eq!(oidc.allow_sign_up, Some(true));
+    assert!(oidc.trust_unverified_email);
+    assert_eq!(oidc.client_secret, "okta-secret");
+}
+
+#[test]
+fn a_microsoft_tenant_defaults_to_common() {
+    let document = "[auth]\n[[auth.providers]]\nid = \"microsoft\"\nkind = \"microsoft\"\nclient_id = \"microsoft-client\"\nclient_secret_env = \"NEHA_AUTH_MICROSOFT_SECRET\"\n";
+    let root = auth_root(document);
+
+    let auth = auth_with(
+        root.path(),
+        &[("NEHA_AUTH_MICROSOFT_SECRET", "microsoft-secret")],
+    )
+    .unwrap();
+
+    assert_eq!(
+        auth.provider("microsoft").unwrap().tenant.as_deref(),
+        Some("common")
+    );
+}
+
+#[test]
+fn a_microsoft_tenant_accepts_a_multitenant_token_or_an_identifier() {
+    for tenant in [
+        "common",
+        "organizations",
+        "consumers",
+        "72f988bf-86f1-41af-91ab-2d7cd011db47",
+        "contoso.onmicrosoft.com",
+    ] {
+        let document = format!(
+            "[auth]\n[[auth.providers]]\nid = \"microsoft\"\nkind = \"microsoft\"\ntenant = \"{tenant}\"\nclient_id = \"microsoft-client\"\nclient_secret_env = \"NEHA_AUTH_MICROSOFT_SECRET\"\n"
+        );
+        let root = auth_root(&document);
+
+        let auth = auth_with(
+            root.path(),
+            &[("NEHA_AUTH_MICROSOFT_SECRET", "microsoft-secret")],
+        )
+        .unwrap();
+
+        assert_eq!(
+            auth.provider("microsoft").unwrap().tenant.as_deref(),
+            Some(tenant),
+            "{tenant}"
+        );
+    }
+}
+
+#[test]
+fn a_provider_id_must_be_a_short_lowercase_hyphenated_word() {
+    let too_long = "a".repeat(33);
+    for id in [
+        "",
+        "Google",
+        "has space",
+        "-leading",
+        "trailing-",
+        "under_score",
+        "dot.id",
+        too_long.as_str(),
+    ] {
+        let root = auth_root(&format!(
+            "[auth]\n{}",
+            google_provider(id, "NEHA_AUTH_GOOGLE_SECRET")
+        ));
+
+        let error = auth_with(root.path(), &[("NEHA_AUTH_GOOGLE_SECRET", "secret")]).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Invalid(_)), "{id:?}: {error}");
+        assert!(
+            error.to_string().contains("auth.providers[0].id"),
+            "{id:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn two_providers_cannot_share_an_id() {
+    let document = format!(
+        "[auth]\n{}{}",
+        google_provider("google", "NEHA_AUTH_FIRST_SECRET"),
+        google_provider("google", "NEHA_AUTH_SECOND_SECRET")
+    );
+    let root = auth_root(&document);
+
+    let error = auth_with(
+        root.path(),
+        &[
+            ("NEHA_AUTH_FIRST_SECRET", "first"),
+            ("NEHA_AUTH_SECOND_SECRET", "second"),
+        ],
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("auth.providers"), "{error}");
+    assert!(error.to_string().contains("google"), "{error}");
+    assert!(error.to_string().contains("more than once"), "{error}");
+}
+
+#[test]
+fn an_oidc_provider_requires_an_issuer_and_a_display_name() {
+    let document = "[auth]\n[[auth.providers]]\nid = \"corp-okta\"\nkind = \"oidc\"\nclient_id = \"okta-client\"\nclient_secret_env = \"NEHA_AUTH_OKTA_SECRET\"\n";
+    let root = auth_root(document);
+
+    let error = auth_with(root.path(), &[("NEHA_AUTH_OKTA_SECRET", "okta-secret")]).unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("auth.providers[0].display_name is required"),
+        "{error}"
+    );
+
+    let document = "[auth]\n[[auth.providers]]\nid = \"corp-okta\"\nkind = \"oidc\"\ndisplay_name = \"Acme SSO\"\nclient_id = \"okta-client\"\nclient_secret_env = \"NEHA_AUTH_OKTA_SECRET\"\n";
+    let root = auth_root(document);
+
+    let error = auth_with(root.path(), &[("NEHA_AUTH_OKTA_SECRET", "okta-secret")]).unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("auth.providers[0].issuer is required"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_issuer_must_be_https_without_a_query_fragment_or_credential() {
+    for issuer in [
+        "http://acme.example.com/oauth2",
+        "https://acme.example.com/oauth2?audience=1",
+        "https://acme.example.com/oauth2#section",
+        "https://user:pass@acme.example.com/oauth2",
+        "acme.example.com/oauth2",
+        "",
+    ] {
+        let document = format!(
+            "[auth]\n[[auth.providers]]\nid = \"corp-okta\"\nkind = \"oidc\"\ndisplay_name = \"Acme SSO\"\nissuer = \"{issuer}\"\nclient_id = \"okta-client\"\nclient_secret_env = \"NEHA_AUTH_OKTA_SECRET\"\n"
+        );
+        let root = auth_root(&document);
+
+        let error =
+            auth_with(root.path(), &[("NEHA_AUTH_OKTA_SECRET", "okta-secret")]).unwrap_err();
+
+        assert!(
+            matches!(error, ConfigError::Invalid(_)),
+            "{issuer:?}: {error}"
+        );
+        assert!(
+            error.to_string().contains("auth.providers[0].issuer"),
+            "{issuer:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_loopback_issuer_may_use_http_for_a_local_provider() {
+    let document = "[auth]\n[[auth.providers]]\nid = \"corp-idp\"\nkind = \"oidc\"\ndisplay_name = \"Local IdP\"\nissuer = \"http://127.0.0.1:8099/oauth2\"\nclient_id = \"idp-client\"\nclient_secret_env = \"NEHA_AUTH_IDP_SECRET\"\n";
+    let root = auth_root(document);
+
+    let auth = auth_with(root.path(), &[("NEHA_AUTH_IDP_SECRET", "idp-secret")]).unwrap();
+
+    assert_eq!(
+        auth.provider("corp-idp").unwrap().issuer.as_deref(),
+        Some("http://127.0.0.1:8099/oauth2")
+    );
+}
+
+#[test]
+fn a_preset_provider_cannot_carry_an_issuer() {
+    let document = "[auth]\n[[auth.providers]]\nid = \"google\"\nkind = \"google\"\nissuer = \"https://accounts.google.com\"\nclient_id = \"google-client\"\nclient_secret_env = \"NEHA_AUTH_GOOGLE_SECRET\"\n";
+    let root = auth_root(document);
+
+    let error =
+        auth_with(root.path(), &[("NEHA_AUTH_GOOGLE_SECRET", "google-secret")]).unwrap_err();
+
+    assert!(
+        error.to_string().contains("auth.providers[0].issuer"),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("only allowed when kind"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_oidc_provider_cannot_carry_a_microsoft_tenant() {
+    let document = "[auth]\n[[auth.providers]]\nid = \"corp-okta\"\nkind = \"oidc\"\ndisplay_name = \"Acme SSO\"\nissuer = \"https://acme.okta.com/oauth2/default\"\ntenant = \"common\"\nclient_id = \"okta-client\"\nclient_secret_env = \"NEHA_AUTH_OKTA_SECRET\"\n";
+    let root = auth_root(document);
+
+    let error = auth_with(root.path(), &[("NEHA_AUTH_OKTA_SECRET", "okta-secret")]).unwrap_err();
+
+    assert!(
+        error.to_string().contains("auth.providers[0].tenant"),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("only allowed when kind"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_tenant_with_a_path_or_space_is_refused() {
+    for tenant in [
+        "../etc",
+        "a/b",
+        "..",
+        "bad tenant",
+        ".tenant",
+        "tenant.",
+        "a..b",
+    ] {
+        let document = format!(
+            "[auth]\n[[auth.providers]]\nid = \"microsoft\"\nkind = \"microsoft\"\ntenant = \"{tenant}\"\nclient_id = \"microsoft-client\"\nclient_secret_env = \"NEHA_AUTH_MICROSOFT_SECRET\"\n"
+        );
+        let root = auth_root(&document);
+
+        let error = auth_with(
+            root.path(),
+            &[("NEHA_AUTH_MICROSOFT_SECRET", "microsoft-secret")],
+        )
+        .unwrap_err();
+
+        assert!(
+            matches!(error, ConfigError::Invalid(_)),
+            "{tenant:?}: {error}"
+        );
+        assert!(
+            error.to_string().contains("auth.providers[0].tenant"),
+            "{tenant:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_provider_requires_a_secret_environment_variable_name() {
+    let document = "[auth]\n[[auth.providers]]\nid = \"google\"\nkind = \"google\"\nclient_id = \"google-client\"\n";
+    let root = auth_root(document);
+
+    let error = auth_with(root.path(), &[]).unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("auth.providers[0].client_secret_env is required"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_secret_environment_variable_must_be_set() {
+    let root = auth_root(&format!(
+        "[auth]\n{}",
+        google_provider("google", "NEHA_AUTH_GOOGLE_SECRET")
+    ));
+
+    let error = auth_with(root.path(), &[]).unwrap_err();
+
+    assert!(
+        error.to_string().contains(
+            "auth.providers[0].client_secret_env names `NEHA_AUTH_GOOGLE_SECRET`, which is not set"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_empty_or_control_secret_names_its_variable_without_echoing_the_value() {
+    let root = auth_root(&format!(
+        "[auth]\n{}",
+        google_provider("google", "NEHA_AUTH_GOOGLE_SECRET")
+    ));
+
+    let empty = auth_with(root.path(), &[("NEHA_AUTH_GOOGLE_SECRET", "")]).unwrap_err();
+    assert!(
+        empty
+            .to_string()
+            .contains("names `NEHA_AUTH_GOOGLE_SECRET`, whose value is empty"),
+        "{empty}"
+    );
+
+    let control = auth_with(
+        root.path(),
+        &[("NEHA_AUTH_GOOGLE_SECRET", "top-secret\nvalue")],
+    )
+    .unwrap_err();
+    let message = control.to_string();
+    assert!(message.contains("NEHA_AUTH_GOOGLE_SECRET"), "{message}");
+    assert!(message.contains("control character"), "{message}");
+    assert!(!message.contains("top-secret"), "{message}");
+}
+
+#[test]
+fn an_environment_lookup_error_is_propagated() {
+    let root = auth_root(&format!(
+        "[auth]\n{}",
+        google_provider("google", "NEHA_AUTH_GOOGLE_SECRET")
+    ));
+
+    let error = super::deployment_auth_lookup_with(root.path(), |name| {
+        Err(ConfigError::Invalid(format!("{name} must be valid UTF-8")))
+    })
+    .unwrap_err();
+
+    assert!(
+        error.to_string().contains("NEHA_AUTH_GOOGLE_SECRET"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_client_id_must_be_non_empty_without_control_characters() {
+    // The TOML escape reaches the parser as a control character.
+    for client_id in ["", "bad\\u0001"] {
+        let document = format!(
+            "[auth]\n[[auth.providers]]\nid = \"google\"\nkind = \"google\"\nclient_id = \"{client_id}\"\nclient_secret_env = \"NEHA_AUTH_GOOGLE_SECRET\"\n"
+        );
+        let root = auth_root(&document);
+
+        let error =
+            auth_with(root.path(), &[("NEHA_AUTH_GOOGLE_SECRET", "google-secret")]).unwrap_err();
+
+        assert!(
+            error.to_string().contains("auth.providers[0].client_id"),
+            "{client_id:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_allowed_email_domain_must_be_a_domain_and_is_deduplicated() {
+    for domain in [
+        "acme",
+        "@acme.com",
+        "ac me.com",
+        "acme..com",
+        "-acme.com",
+        "acme.com.",
+        "acme.com/path",
+    ] {
+        let document = format!(
+            "[auth]\n[[auth.providers]]\nid = \"corp-okta\"\nkind = \"oidc\"\ndisplay_name = \"Acme SSO\"\nissuer = \"https://acme.okta.com/oauth2/default\"\nclient_id = \"okta-client\"\nclient_secret_env = \"NEHA_AUTH_OKTA_SECRET\"\nallowed_email_domains = [\"{domain}\"]\n"
+        );
+        let root = auth_root(&document);
+
+        let error =
+            auth_with(root.path(), &[("NEHA_AUTH_OKTA_SECRET", "okta-secret")]).unwrap_err();
+
+        assert!(
+            matches!(error, ConfigError::Invalid(_)),
+            "{domain:?}: {error}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("auth.providers[0].allowed_email_domains[0]"),
+            "{domain:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn disabling_password_login_requires_at_least_one_provider() {
+    let root = auth_root("[auth]\npassword_login = false\n");
+
+    let error = auth_with(root.path(), &[]).unwrap_err();
+
+    assert!(
+        error.to_string().contains(
+            "auth.password_login is false, so at least one auth.providers entry is required"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn disabling_password_login_with_a_provider_is_accepted() {
+    let root = auth_root(&format!(
+        "[auth]\npassword_login = false\n{}",
+        google_provider("google", "NEHA_AUTH_GOOGLE_SECRET")
+    ));
+
+    let auth = auth_with(root.path(), &[("NEHA_AUTH_GOOGLE_SECRET", "google-secret")]).unwrap();
+
+    assert!(!auth.password_login);
+    assert_eq!(auth.providers.len(), 1);
+}
+
+#[test]
+fn explicit_scopes_must_be_a_non_empty_list_of_short_whitespace_free_tokens() {
+    for scopes in [
+        "[]".to_owned(),
+        "[\"has space\"]".to_owned(),
+        "[\"tab\\there\"]".to_owned(),
+        "[\"\"]".to_owned(),
+        format!("[\"{}\"]", "a".repeat(129)),
+    ] {
+        let document = format!(
+            "[auth]\n[[auth.providers]]\nid = \"corp-okta\"\nkind = \"oidc\"\ndisplay_name = \"Acme SSO\"\nissuer = \"https://acme.okta.com/oauth2/default\"\nclient_id = \"okta-client\"\nclient_secret_env = \"NEHA_AUTH_OKTA_SECRET\"\nscopes = {scopes}\n"
+        );
+        let root = auth_root(&document);
+
+        let error =
+            auth_with(root.path(), &[("NEHA_AUTH_OKTA_SECRET", "okta-secret")]).unwrap_err();
+
+        assert!(
+            matches!(error, ConfigError::Invalid(_)),
+            "{scopes}: {error}"
+        );
+        assert!(
+            error.to_string().contains("auth.providers[0].scopes"),
+            "{scopes}: {error}"
+        );
+    }
+}
+
+#[test]
+fn explicit_scopes_replace_the_default_set() {
+    let document = "[auth]\n[[auth.providers]]\nid = \"corp-okta\"\nkind = \"oidc\"\ndisplay_name = \"Acme SSO\"\nissuer = \"https://acme.okta.com/oauth2/default\"\nclient_id = \"okta-client\"\nclient_secret_env = \"NEHA_AUTH_OKTA_SECRET\"\nscopes = [\"openid\", \"groups\"]\n";
+    let root = auth_root(document);
+
+    let auth = auth_with(root.path(), &[("NEHA_AUTH_OKTA_SECRET", "okta-secret")]).unwrap();
+
+    assert_eq!(
+        auth.provider("corp-okta").unwrap().scopes,
+        ["openid", "groups"]
+    );
+}
+
+#[test]
+fn trust_unverified_email_belongs_to_a_custom_provider_only() {
+    let document = "[auth]\n[[auth.providers]]\nid = \"google\"\nkind = \"google\"\nclient_id = \"google-client\"\nclient_secret_env = \"NEHA_AUTH_GOOGLE_SECRET\"\ntrust_unverified_email = true\n";
+    let root = auth_root(document);
+
+    let error =
+        auth_with(root.path(), &[("NEHA_AUTH_GOOGLE_SECRET", "google-secret")]).unwrap_err();
+
+    assert!(
+        error
+            .to_string()
+            .contains("auth.providers[0].trust_unverified_email"),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("only allowed when kind = \"oidc\""),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_unknown_auth_key_is_refused() {
+    let root = auth_root("[auth]\npassword_logins = false\n");
+
+    let error = auth_with(root.path(), &[]).unwrap_err();
+
+    assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
+    assert!(error.to_string().contains("password_logins"), "{error}");
+}
+
+#[test]
+fn an_unknown_provider_key_is_refused() {
+    let document = "[auth]\n[[auth.providers]]\nid = \"google\"\nkind = \"google\"\ndisplay_nam = \"Google\"\nclient_id = \"google-client\"\nclient_secret_env = \"NEHA_AUTH_GOOGLE_SECRET\"\n";
+    let root = auth_root(document);
+
+    let error =
+        auth_with(root.path(), &[("NEHA_AUTH_GOOGLE_SECRET", "google-secret")]).unwrap_err();
+
+    assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
+    assert!(error.to_string().contains("display_nam"), "{error}");
+}
+
+#[test]
+fn the_host_auth_section_wins_over_the_root_one() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.toml"),
+        format!(
+            "[auth]\n{}",
+            google_provider("root-google", "NEHA_AUTH_ROOT_SECRET")
+        ),
+    )
+    .unwrap();
+    write_host_config(
+        root.path(),
+        &format!(
+            "[auth]\n{}",
+            google_provider("host-google", "NEHA_AUTH_HOST_SECRET")
+        ),
+    );
+
+    let auth = auth_with(
+        root.path(),
+        &[
+            ("NEHA_AUTH_ROOT_SECRET", "root-secret"),
+            ("NEHA_AUTH_HOST_SECRET", "host-secret"),
+        ],
+    )
+    .unwrap();
+
+    assert!(auth.provider("host-google").is_some());
+    assert!(auth.provider("root-google").is_none());
+}
+
+#[test]
+fn a_host_file_without_an_auth_section_falls_back_to_the_root_one() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.toml"),
+        format!(
+            "[auth]\n{}",
+            google_provider("root-google", "NEHA_AUTH_ROOT_SECRET")
+        ),
+    )
+    .unwrap();
+    write_host_config(root.path(), "[storage]\nbackend = \"local\"\n");
+
+    let auth = auth_with(root.path(), &[("NEHA_AUTH_ROOT_SECRET", "root-secret")]).unwrap();
+
+    assert!(auth.provider("root-google").is_some());
+    assert_eq!(auth.providers.len(), 1);
+}
+
+#[test]
+fn a_debug_dump_redacts_the_client_secret() {
+    let root = auth_root(&format!(
+        "[auth]\n{}",
+        google_provider("google", "NEHA_AUTH_GOOGLE_SECRET")
+    ));
+    let auth = auth_with(
+        root.path(),
+        &[("NEHA_AUTH_GOOGLE_SECRET", "super-secret-value")],
+    )
+    .unwrap();
+
+    let provider = format!("{:?}", auth.provider("google").unwrap());
+    assert!(provider.contains("<redacted>"), "{provider}");
+    assert!(!provider.contains("super-secret-value"), "{provider}");
+    assert!(provider.contains("google"), "{provider}");
+
+    let config = format!("{auth:?}");
+    assert!(!config.contains("super-secret-value"), "{config}");
+}
+
+#[test]
+fn a_local_deployment_refuses_configured_external_sign_in() {
+    let root = auth_root(&format!(
+        "[auth]\n{}",
+        google_provider("google", "NEHA_AUTH_GOOGLE_SECRET")
+    ));
+    let auth = auth_with(root.path(), &[("NEHA_AUTH_GOOGLE_SECRET", "google-secret")]).unwrap();
+
+    assert!(auth.validate_for(super::DeploymentMode::Standalone).is_ok());
+    assert!(auth.validate_for(super::DeploymentMode::Cluster).is_ok());
+
+    let error = auth.validate_for(super::DeploymentMode::Local).unwrap_err();
+    assert!(
+        error.to_string().contains(
+            "a Local deployment does not offer external sign-in; the [auth] section belongs to a Hosted deployment"
+        ),
+        "{error}"
+    );
+
+    assert!(
+        AuthConfig::default()
+            .validate_for(super::DeploymentMode::Local)
+            .is_ok()
+    );
+    let disabled = AuthConfig {
+        password_login: false,
+        providers: Vec::new(),
+    };
+    assert!(disabled.validate_for(super::DeploymentMode::Local).is_err());
+}
+
+#[test]
+fn a_provider_callback_address_ignores_a_trailing_slash_on_the_origin() {
+    let provider = sample_provider("corp-okta", ExternalProviderKind::Oidc, "Acme SSO");
+
+    assert_eq!(
+        provider.redirect_uri("https://neha.example.com"),
+        "https://neha.example.com/api/host/oauth/corp-okta/callback"
+    );
+    assert_eq!(
+        provider.redirect_uri("https://neha.example.com/"),
+        "https://neha.example.com/api/host/oauth/corp-okta/callback"
+    );
+    assert_eq!(
+        provider.redirect_uri("https://neha.example.com///"),
+        "https://neha.example.com/api/host/oauth/corp-okta/callback"
+    );
+}
+
+#[test]
+fn a_preset_brand_name_stands_in_for_an_omitted_display_name() {
+    for (kind, brand) in [
+        (ExternalProviderKind::Google, "Google"),
+        (ExternalProviderKind::GitHub, "GitHub"),
+        (ExternalProviderKind::Microsoft, "Microsoft"),
+    ] {
+        let provider = sample_provider("preset", kind, "");
+        assert_eq!(provider.brand_display_name(), brand);
+    }
+
+    let oidc = sample_provider("corp-okta", ExternalProviderKind::Oidc, "Acme SSO");
+    assert_eq!(oidc.brand_display_name(), "Acme SSO");
+}
+
+#[test]
+fn a_provider_allow_sign_up_overrides_the_deployment_registration_mode() {
+    let auth = AuthConfig::default();
+    let mut provider = sample_provider("corp-okta", ExternalProviderKind::Oidc, "Acme SSO");
+
+    assert!(auth.allows_sign_up(&provider, true));
+    assert!(!auth.allows_sign_up(&provider, false));
+
+    provider.allow_sign_up = Some(true);
+    assert!(auth.allows_sign_up(&provider, false));
+
+    provider.allow_sign_up = Some(false);
+    assert!(!auth.allows_sign_up(&provider, true));
+}
+
+#[test]
+fn a_space_config_tolerates_the_deployment_auth_section() {
+    // A Cluster deployment copies its root config.toml into every Space home,
+    // so the Space parser must accept the deployment-wide section it ignores.
+    let document = r#"
+[auth]
+password_login = true
+
+[[auth.providers]]
+id = "google"
+kind = "google"
+client_id = "google-client"
+client_secret_env = "NEHA_AUTH_GOOGLE_SECRET"
+"#;
+    let (_dir, home) = home_with(document);
+
+    let config = load_without_env(&home).unwrap();
+
+    assert!(config.mcp.oauth_clients.is_empty());
 }

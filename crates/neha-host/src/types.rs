@@ -541,6 +541,18 @@ pub enum HostingError {
     /// An authentication answer did not verify.
     #[error("{0}")]
     Unauthorized(&'static str),
+    /// The deployment admits no password sign-in.
+    #[error("this deployment signs Users in through an external provider")]
+    PasswordLoginDisabled,
+    /// The deployment offers no external sign-in at all.
+    #[error("this deployment offers no external sign-in")]
+    ExternalSignInUnavailable,
+    /// The identity provider did not confirm an address this deployment admits.
+    #[error("{0}")]
+    ExternalRefused(&'static str),
+    /// The requested external identity belongs to another Account.
+    #[error("that external account is already linked to another Account")]
+    IdentityTaken,
 }
 
 /// A hash an unknown email is checked against, so the answer takes the same

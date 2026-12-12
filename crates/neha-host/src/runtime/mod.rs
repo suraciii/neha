@@ -961,6 +961,8 @@ impl DeploymentRuntime {
         } else {
             0
         };
+        let auth = neha_space::config::AuthConfig::default();
+        let external_sign_in = crate::oauth::ExternalSignIn::new(&auth, policy.security.clone());
         let key = [7; 32];
         store.set_subject_key(key);
         let hosting = Arc::new(Self {
@@ -973,6 +975,8 @@ impl DeploymentRuntime {
                 space_backend: Arc::new(SqliteSpaceBackend::new(PathBuf::new())),
                 key,
                 auth_state,
+                auth,
+                external: external_sign_in,
                 passkeys,
                 external_passkeys,
                 authenticators,
@@ -1061,8 +1065,15 @@ impl DeploymentRuntime {
     ) -> Result<RunningHosting, HostingError> {
         let deployment = neha_space::config::DeploymentMode::from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?;
-        Self::start_with_role_for_deployment(config, listener, role, deployment, private_roots)
-            .await
+        Self::start_with_role_for_deployment(
+            config,
+            listener,
+            role,
+            deployment,
+            private_roots,
+            None,
+        )
+        .await
     }
 
     /// Starts a real Hosting listener with an explicit policy for tests.
@@ -1078,6 +1089,27 @@ impl DeploymentRuntime {
             Role::All,
             deployment,
             neha_space::config::PrivateRoots::default(),
+            None,
+        )
+        .await
+    }
+
+    /// Starts a real Hosting listener that offers the given external sign-in
+    /// providers instead of reading them from the deployment root.
+    #[cfg(test)]
+    pub(crate) async fn start_for_test_with_auth(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+        auth: neha_space::config::AuthConfig,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_with_role_for_deployment(
+            config,
+            listener,
+            Role::All,
+            deployment,
+            neha_space::config::PrivateRoots::default(),
+            Some(auth),
         )
         .await
     }
@@ -1088,6 +1120,7 @@ impl DeploymentRuntime {
         role: Role,
         deployment: neha_space::config::DeploymentMode,
         private_roots: neha_space::config::PrivateRoots,
+        auth: Option<neha_space::config::AuthConfig>,
     ) -> Result<RunningHosting, HostingError> {
         reject_legacy_home(&config.root)?;
         let origin = reqwest::Url::parse(config.origin.trim_end_matches('/'))
@@ -1205,6 +1238,27 @@ impl DeploymentRuntime {
         .with_outbound_allowlist(outbound_allowlist)
         .with_private_endpoints(private_endpoints_override)
         .with_outbound_proxy(outbound_proxy);
+        // A Local deployment never offers external sign-in, and a Hosted one
+        // reads its providers once at start, so a malformed entry fails here
+        // rather than on the first sign-in attempt.
+        // A Space Pod serves no root sign-in page and is never given the
+        // identity-provider secrets, so it reads no `[auth]` section at all.
+        let auth = if role == Role::Space {
+            neha_space::config::AuthConfig::default()
+        } else {
+            match auth {
+                Some(auth) => auth,
+                None => neha_space::config::deployment_auth(&config.root)
+                    .map_err(|error| HostingError::Message(error.to_string()))?,
+            }
+        };
+        auth.validate_for(deployment)
+            .map_err(|error| HostingError::Message(error.to_string()))?;
+        let external_sign_in = if role == Role::Space {
+            None
+        } else {
+            crate::oauth::ExternalSignIn::new(&auth, policy.security.clone())
+        };
         validate_cluster_single_origin_origin(deployment, config.multi_space, &origin)?;
         let max_spaces = if config.multi_space {
             max_spaces
@@ -1317,6 +1371,8 @@ impl DeploymentRuntime {
                 space_backend,
                 key,
                 auth_state,
+                auth,
+                external: external_sign_in,
                 passkeys,
                 external_passkeys,
                 authenticators,
@@ -1551,6 +1607,8 @@ impl DeploymentRuntime {
             },
         )?);
         let workers_disabled = neha_space::workers::workers_disabled_from_env();
+        let auth = neha_space::config::AuthConfig::default();
+        let external_sign_in = crate::oauth::ExternalSignIn::new(&auth, policy.security.clone());
         let auth_state = auth_state::postgres(pool.clone());
         let passkeys = security::passkeys(&config.origin, Arc::clone(&auth_state), "host");
         let external_passkeys = config.external_origin.as_deref().and_then(|origin| {
@@ -1575,6 +1633,8 @@ impl DeploymentRuntime {
                 space_backend,
                 key: host_key,
                 auth_state,
+                auth,
+                external: external_sign_in,
                 passkeys,
                 external_passkeys,
                 authenticators,

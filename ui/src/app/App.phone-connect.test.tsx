@@ -29,6 +29,8 @@ const config: DeploymentConfig = {
   domain: "space.test",
   origin: "https://space.test",
   email_verification: false,
+  password_login: true,
+  external_providers: [],
   deployment_mode: "local",
   connect_enabled: true,
   external_origin: "https://phone.space.test",

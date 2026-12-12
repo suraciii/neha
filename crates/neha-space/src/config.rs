@@ -166,6 +166,152 @@ impl DeploymentMode {
     }
 }
 
+/// The sign-in methods one deployment offers, from `[auth]`.
+///
+/// External sign-in belongs to a Hosted deployment: a Local deployment keeps
+/// its local account and refuses the section. A provider's `client_secret` is
+/// read from the environment variable it names at load time, so the file never
+/// holds the value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthConfig {
+    /// Whether the deployment accepts a password sign-in.
+    pub password_login: bool,
+    /// The external providers, in the order the sign-in page shows them.
+    pub providers: Vec<ExternalProvider>,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            password_login: true,
+            providers: Vec::new(),
+        }
+    }
+}
+
+/// The authorization protocol an external provider speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExternalProviderKind {
+    /// Google's OpenID Connect endpoints.
+    Google,
+    /// GitHub's OAuth 2.0 endpoints.
+    GitHub,
+    /// Microsoft Entra ID.
+    Microsoft,
+    /// Any standard OpenID Connect provider.
+    Oidc,
+}
+
+/// One external sign-in provider a deployment offers.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExternalProvider {
+    /// The identifier in the sign-in route and the callback address.
+    pub id: String,
+    /// The protocol endpoints the provider speaks.
+    pub kind: ExternalProviderKind,
+    /// The label the sign-in page shows; a preset defaults to its brand.
+    pub display_name: String,
+    /// The public client identifier the provider issued.
+    pub client_id: String,
+    /// The confidential client's secret, read from `client_secret_env`.
+    pub client_secret: String,
+    /// The OpenID Connect issuer; present only for `kind = "oidc"`.
+    pub issuer: Option<String>,
+    /// The Microsoft Entra ID tenant; present only for `kind = "microsoft"`.
+    pub tenant: Option<String>,
+    /// The scopes the authorization request asks for.
+    pub scopes: Vec<String>,
+    /// The email domains this provider admits; empty admits every domain.
+    pub allowed_email_domains: Vec<String>,
+    /// Whether this provider creates an account; absent follows the
+    /// deployment's registration mode.
+    pub allow_sign_up: Option<bool>,
+    /// Whether this OpenID Connect provider admits an identity whose
+    /// `email_verified` claim is absent or false.
+    pub trust_unverified_email: bool,
+}
+
+impl std::fmt::Debug for ExternalProvider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A configuration printed for a log must not print its secret: the
+        // deployment's environment variable is the only place the value lives
+        // outside the token request.
+        formatter
+            .debug_struct("ExternalProvider")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("display_name", &self.display_name)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"<redacted>")
+            .field("issuer", &self.issuer)
+            .field("tenant", &self.tenant)
+            .field("scopes", &self.scopes)
+            .field("allowed_email_domains", &self.allowed_email_domains)
+            .field("allow_sign_up", &self.allow_sign_up)
+            .field("trust_unverified_email", &self.trust_unverified_email)
+            .finish()
+    }
+}
+
+impl ExternalProvider {
+    /// Returns the callback address this provider redirects to.
+    #[must_use]
+    pub fn redirect_uri(&self, origin: &str) -> String {
+        format!(
+            "{}/api/host/oauth/{}/callback",
+            origin.trim_end_matches('/'),
+            self.id
+        )
+    }
+
+    /// Returns the name the sign-in page shows for this provider.
+    ///
+    /// A preset may omit `display_name`; the brand name is its default.
+    #[must_use]
+    pub fn brand_display_name(&self) -> &str {
+        if !self.display_name.is_empty() {
+            return &self.display_name;
+        }
+        match self.kind {
+            ExternalProviderKind::Google => "Google",
+            ExternalProviderKind::GitHub => "GitHub",
+            ExternalProviderKind::Microsoft => "Microsoft",
+            ExternalProviderKind::Oidc => &self.display_name,
+        }
+    }
+}
+
+impl AuthConfig {
+    /// Returns the provider with this identifier.
+    #[must_use]
+    pub fn provider(&self, id: &str) -> Option<&ExternalProvider> {
+        self.providers.iter().find(|provider| provider.id == id)
+    }
+
+    /// Returns whether this provider may create an account at sign-in.
+    ///
+    /// A provider's `allow_sign_up` wins; an absent value follows the
+    /// deployment's registration mode.
+    #[must_use]
+    pub fn allows_sign_up(&self, provider: &ExternalProvider, deployment_open: bool) -> bool {
+        provider.allow_sign_up.unwrap_or(deployment_open)
+    }
+
+    /// Refuses external sign-in on a deployment that cannot offer it.
+    pub fn validate_for(&self, deployment: DeploymentMode) -> Result<(), ConfigError> {
+        if deployment != DeploymentMode::Local || (self.password_login && self.providers.is_empty())
+        {
+            return Ok(());
+        }
+
+        Err(ConfigError::Invalid(
+            "a Local deployment does not offer external sign-in; the [auth] section belongs to a Hosted deployment"
+                .to_owned(),
+        ))
+    }
+}
+
 /// The address one deployment gives its only Space when it hosts one.
 pub const DEFAULT_SPACE_ADDRESS: &str = "default";
 
@@ -907,19 +1053,30 @@ fn storage_env_value(
     }
 }
 
-/// Reads the optional `<root>/host/config.toml` deployment store.
+/// Reads the optional `<root>/host/config.toml` deployment document.
 ///
-/// The file may contain only a `[storage]` section. An absent file returns
-/// `None`; a present file without that section selects the local store.
-pub fn host_config_storage(root: &Path) -> Result<Option<Storage>, ConfigError> {
+/// An absent file returns `None`. The file holds deployment-wide sections
+/// only, so it is strict about keys.
+fn host_config_document(root: &Path) -> Result<Option<HostConfigDocument>, ConfigError> {
     let path = root.join("host").join(CONFIG_FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(ConfigError::Read { path, source }),
     };
-    let document: HostConfigDocument =
-        toml::from_str(&text).map_err(|source| parse_failure(&path, &text, source))?;
+    toml::from_str(&text)
+        .map(Some)
+        .map_err(|source| parse_failure(&path, &text, source))
+}
+
+/// Reads the optional `<root>/host/config.toml` deployment store.
+///
+/// An absent file returns `None`; a present file without a `[storage]` section
+/// selects the local store.
+pub fn host_config_storage(root: &Path) -> Result<Option<Storage>, ConfigError> {
+    let Some(document) = host_config_document(root)? else {
+        return Ok(None);
+    };
 
     Ok(Some(document.storage.unwrap_or_default().into_storage()?))
 }
@@ -950,21 +1107,55 @@ fn deployment_storage_lookup(
     Ok(Storage::Local)
 }
 
-/// Reads only the storage section of the legacy root configuration.
+/// Reads the optional legacy root `<root>/config.toml` document.
 ///
-/// Other top-level sections in the root file do not select the deployment
-/// store; each hosted Space reads its own `<home>/config.toml` for them.
-fn root_config_storage(root: &Path) -> Result<Option<Storage>, ConfigError> {
+/// A Cluster deployment may keep deployment-wide sections here. Other
+/// top-level sections belong to the hosted Spaces and are ignored here.
+fn root_config_document(root: &Path) -> Result<Option<RootConfigDocument>, ConfigError> {
     let path = root.join(CONFIG_FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(ConfigError::Read { path, source }),
     };
-    let document: RootConfigDocument =
-        toml::from_str(&text).map_err(|source| parse_failure(&path, &text, source))?;
+    toml::from_str(&text)
+        .map(Some)
+        .map_err(|source| parse_failure(&path, &text, source))
+}
+
+/// Reads only the storage section of the legacy root configuration.
+///
+/// Other top-level sections in the root file do not select the deployment
+/// store; each hosted Space reads its own `<home>/config.toml` for them.
+fn root_config_storage(root: &Path) -> Result<Option<Storage>, ConfigError> {
+    let Some(document) = root_config_document(root)? else {
+        return Ok(None);
+    };
 
     Ok(Some(document.storage.into_storage()?))
+}
+
+/// Reads the deployment-wide sign-in configuration.
+///
+/// The `[auth]` section of `<root>/host/config.toml` wins. A host file without
+/// that section falls back to `<root>/config.toml`, and neither file declaring
+/// one keeps the default: password sign-in with no external provider.
+pub fn deployment_auth(root: &Path) -> Result<AuthConfig, ConfigError> {
+    deployment_auth_lookup_with(root, |name| storage_env_value(name, std::env::var(name)))
+}
+
+fn deployment_auth_lookup_with(
+    root: &Path,
+    from_env: impl Fn(&str) -> Result<Option<String>, ConfigError>,
+) -> Result<AuthConfig, ConfigError> {
+    if let Some(auth) = host_config_document(root)?.and_then(|document| document.auth) {
+        return auth.into_auth(from_env);
+    }
+    if let Some(auth) = root_config_document(root)?.and_then(|document| document.auth) {
+        return auth.into_auth(from_env);
+    }
+
+    Ok(AuthConfig::default())
 }
 
 /// Where the bytes of Files are stored.
@@ -1058,6 +1249,12 @@ struct Document {
     limits: LimitsSettings,
     #[serde(default)]
     mcp: McpSettings,
+    /// Parsed so a Cluster deployment can keep its deployment-wide `[auth]`
+    /// section in the root `config.toml` it copies into every Space home; a
+    /// Space itself never reads sign-in configuration.
+    #[serde(default)]
+    #[allow(dead_code)]
+    auth: Option<AuthSettings>,
 }
 
 /// The `[mcp]` section.
@@ -1175,19 +1372,351 @@ impl McpSettings {
     }
 }
 
-/// The optional host configuration; only deployment storage belongs here.
+/// The `[auth]` section.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthSettings {
+    #[serde(default)]
+    password_login: Option<bool>,
+    #[serde(default)]
+    providers: Vec<ExternalProviderSettings>,
+}
+
+/// One `[[auth.providers]]` entry.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExternalProviderSettings {
+    id: String,
+    kind: ExternalProviderKind,
+    display_name: Option<String>,
+    client_id: String,
+    client_secret_env: Option<String>,
+    issuer: Option<String>,
+    tenant: Option<String>,
+    scopes: Option<Vec<String>>,
+    #[serde(default)]
+    allowed_email_domains: Vec<String>,
+    allow_sign_up: Option<bool>,
+    #[serde(default)]
+    trust_unverified_email: bool,
+}
+
+impl AuthSettings {
+    /// Resolves the deployment's sign-in configuration, reading each secret
+    /// from the environment variable the entry names.
+    fn into_auth(
+        self,
+        from_env: impl Fn(&str) -> Result<Option<String>, ConfigError>,
+    ) -> Result<AuthConfig, ConfigError> {
+        let password_login = self.password_login.unwrap_or(true);
+        if !password_login && self.providers.is_empty() {
+            return Err(ConfigError::Invalid(
+                "auth.password_login is false, so at least one auth.providers entry is required"
+                    .to_owned(),
+            ));
+        }
+        let mut providers = Vec::with_capacity(self.providers.len());
+        let mut ids = std::collections::HashSet::with_capacity(self.providers.len());
+        for (index, entry) in self.providers.into_iter().enumerate() {
+            let provider = entry.into_provider(index, &from_env)?;
+            if !ids.insert(provider.id.clone()) {
+                return Err(ConfigError::Invalid(format!(
+                    "auth.providers names `{}` more than once",
+                    provider.id
+                )));
+            }
+            providers.push(provider);
+        }
+
+        Ok(AuthConfig {
+            password_login,
+            providers,
+        })
+    }
+}
+
+impl ExternalProviderSettings {
+    fn into_provider(
+        self,
+        index: usize,
+        from_env: &impl Fn(&str) -> Result<Option<String>, ConfigError>,
+    ) -> Result<ExternalProvider, ConfigError> {
+        let id = self.id.trim().to_owned();
+        if !valid_provider_id(&id) {
+            return Err(ConfigError::Invalid(format!(
+                "auth.providers[{index}].id is 1 to 32 characters of lowercase letters, digits, or hyphens"
+            )));
+        }
+        let kind = self.kind;
+        let display_name = provider_display_name(index, kind, self.display_name)?;
+        let issuer = provider_issuer(index, kind, self.issuer)?;
+        let tenant = provider_tenant(index, kind, self.tenant)?;
+        // An identity without a verified email may only be trusted where the
+        // Operator said so; a preset speaks a protocol whose claims are known.
+        if self.trust_unverified_email && kind != ExternalProviderKind::Oidc {
+            return Err(ConfigError::Invalid(format!(
+                "auth.providers[{index}].trust_unverified_email is only allowed when kind = \"oidc\""
+            )));
+        }
+        let client_id = self.client_id.trim().to_owned();
+        if client_id.is_empty() || client_id.chars().any(char::is_control) {
+            return Err(ConfigError::Invalid(format!(
+                "auth.providers[{index}].client_id is a non-empty value without control characters"
+            )));
+        }
+        let client_secret = provider_secret(index, self.client_secret_env.as_deref(), from_env)?;
+        let scopes = provider_scopes(index, kind, self.scopes)?;
+        let allowed_email_domains = provider_email_domains(index, &self.allowed_email_domains)?;
+
+        Ok(ExternalProvider {
+            id,
+            kind,
+            display_name,
+            client_id,
+            client_secret,
+            issuer,
+            tenant,
+            scopes,
+            allowed_email_domains,
+            allow_sign_up: self.allow_sign_up,
+            trust_unverified_email: self.trust_unverified_email,
+        })
+    }
+}
+
+/// Returns the display name, defaulting a preset to its brand.
+fn provider_display_name(
+    index: usize,
+    kind: ExternalProviderKind,
+    display_name: Option<String>,
+) -> Result<String, ConfigError> {
+    let Some(display_name) = display_name else {
+        return match kind {
+            ExternalProviderKind::Google => Ok("Google".to_owned()),
+            ExternalProviderKind::GitHub => Ok("GitHub".to_owned()),
+            ExternalProviderKind::Microsoft => Ok("Microsoft".to_owned()),
+            ExternalProviderKind::Oidc => Err(ConfigError::Invalid(format!(
+                "auth.providers[{index}].display_name is required when kind = \"oidc\""
+            ))),
+        };
+    };
+    let display_name = display_name.trim();
+    if !(1..=64).contains(&display_name.chars().count())
+        || display_name.chars().any(char::is_control)
+    {
+        return Err(ConfigError::Invalid(format!(
+            "auth.providers[{index}].display_name is 1 to 64 characters without control characters"
+        )));
+    }
+
+    Ok(display_name.to_owned())
+}
+
+/// Returns the issuer, which only an OpenID Connect provider carries.
+fn provider_issuer(
+    index: usize,
+    kind: ExternalProviderKind,
+    issuer: Option<String>,
+) -> Result<Option<String>, ConfigError> {
+    if kind != ExternalProviderKind::Oidc {
+        return match issuer {
+            None => Ok(None),
+            Some(_) => Err(ConfigError::Invalid(format!(
+                "auth.providers[{index}].issuer is only allowed when kind = \"oidc\""
+            ))),
+        };
+    }
+    let Some(issuer) = issuer else {
+        return Err(ConfigError::Invalid(format!(
+            "auth.providers[{index}].issuer is required when kind = \"oidc\""
+        )));
+    };
+    let issuer = issuer.trim().to_owned();
+    if !valid_issuer(&issuer) {
+        return Err(ConfigError::Invalid(format!(
+            "auth.providers[{index}].issuer is an https address, or http on a loopback address, without a query, fragment, or credentials"
+        )));
+    }
+
+    Ok(Some(issuer))
+}
+
+/// Returns the Microsoft tenant, which only an Entra ID provider carries.
+fn provider_tenant(
+    index: usize,
+    kind: ExternalProviderKind,
+    tenant: Option<String>,
+) -> Result<Option<String>, ConfigError> {
+    if kind != ExternalProviderKind::Microsoft {
+        return match tenant {
+            None => Ok(None),
+            Some(_) => Err(ConfigError::Invalid(format!(
+                "auth.providers[{index}].tenant is only allowed when kind = \"microsoft\""
+            ))),
+        };
+    }
+    let tenant = tenant
+        .as_deref()
+        .map(str::trim)
+        .filter(|tenant| !tenant.is_empty())
+        .unwrap_or("common")
+        .to_owned();
+    if !valid_tenant(&tenant) {
+        return Err(ConfigError::Invalid(format!(
+            "auth.providers[{index}].tenant is `common`, `organizations`, `consumers`, or a tenant id of letters, digits, hyphens, and dots"
+        )));
+    }
+
+    Ok(Some(tenant))
+}
+
+/// Returns the client secret, which only the named environment variable holds.
+fn provider_secret(
+    index: usize,
+    name: Option<&str>,
+    from_env: &impl Fn(&str) -> Result<Option<String>, ConfigError>,
+) -> Result<String, ConfigError> {
+    let name = name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| {
+            ConfigError::Invalid(format!(
+                "auth.providers[{index}].client_secret_env is required"
+            ))
+        })?;
+    match from_env(name)? {
+        None => Err(ConfigError::Invalid(format!(
+            "auth.providers[{index}].client_secret_env names `{name}`, which is not set"
+        ))),
+        Some(secret) if secret.is_empty() || secret.chars().any(char::is_control) => {
+            Err(ConfigError::Invalid(format!(
+                "auth.providers[{index}].client_secret_env names `{name}`, whose value is empty or carries a control character"
+            )))
+        }
+        Some(secret) => Ok(secret),
+    }
+}
+
+/// Returns the authorization scopes, defaulting to the protocol's standard set.
+fn provider_scopes(
+    index: usize,
+    kind: ExternalProviderKind,
+    scopes: Option<Vec<String>>,
+) -> Result<Vec<String>, ConfigError> {
+    let Some(scopes) = scopes else {
+        return Ok(match kind {
+            ExternalProviderKind::GitHub => vec!["read:user".to_owned(), "user:email".to_owned()],
+            ExternalProviderKind::Google
+            | ExternalProviderKind::Microsoft
+            | ExternalProviderKind::Oidc => {
+                vec![
+                    "openid".to_owned(),
+                    "email".to_owned(),
+                    "profile".to_owned(),
+                ]
+            }
+        });
+    };
+    if scopes.is_empty() {
+        return Err(ConfigError::Invalid(format!(
+            "auth.providers[{index}].scopes must name at least one scope"
+        )));
+    }
+    for (scope_index, scope) in scopes.iter().enumerate() {
+        if !(1..=128).contains(&scope.len())
+            || scope
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(ConfigError::Invalid(format!(
+                "auth.providers[{index}].scopes[{scope_index}] is 1 to 128 bytes without whitespace"
+            )));
+        }
+    }
+
+    Ok(scopes)
+}
+
+/// Returns the admitted email domains, normalized to lowercase and deduplicated.
+fn provider_email_domains(index: usize, domains: &[String]) -> Result<Vec<String>, ConfigError> {
+    let mut allowed = Vec::with_capacity(domains.len());
+    let mut seen = std::collections::HashSet::with_capacity(domains.len());
+    for (domain_index, domain) in domains.iter().enumerate() {
+        let domain = domain.to_ascii_lowercase();
+        if !valid_email_domain(&domain) {
+            return Err(ConfigError::Invalid(format!(
+                "auth.providers[{index}].allowed_email_domains[{domain_index}] is a domain with at least one dot, without spaces or an @"
+            )));
+        }
+        if seen.insert(domain.clone()) {
+            allowed.push(domain);
+        }
+    }
+
+    Ok(allowed)
+}
+
+/// Whether a provider id is lowercase letters, digits, and inner hyphens.
+fn valid_provider_id(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// Whether an issuer is a base HTTPS (or loopback HTTP) address.
+///
+/// The query and fragment are refused because an issuer names an identity, not
+/// a resource; userinfo would put a credential in the configuration.
+fn valid_issuer(issuer: &str) -> bool {
+    !issuer.contains('?') && neha::record::McpServerAdded::valid_url(issuer)
+}
+
+/// Whether a tenant is an Entra ID multi-tenant token or a tenant identifier.
+fn valid_tenant(tenant: &str) -> bool {
+    (1..=128).contains(&tenant.len())
+        && !tenant.starts_with('.')
+        && !tenant.ends_with('.')
+        && !tenant.contains("..")
+        && tenant
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))
+}
+
+/// Whether a domain admits an email address.
+fn valid_email_domain(domain: &str) -> bool {
+    if domain.is_empty() || domain.len() > 253 || !domain.contains('.') {
+        return false;
+    }
+    domain.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    })
+}
+
+/// The optional host configuration; deployment-wide sections belong here.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HostConfigDocument {
     #[serde(default)]
     storage: Option<StorageSettings>,
+    #[serde(default)]
+    auth: Option<AuthSettings>,
 }
 
-/// The legacy root configuration; only its storage section selects a store.
+/// The legacy root configuration; its storage section selects the store.
 #[derive(Debug, Default, Deserialize)]
 struct RootConfigDocument {
     #[serde(default)]
     storage: StorageSettings,
+    #[serde(default)]
+    auth: Option<AuthSettings>,
 }
 
 /// The `[plugins]` section.

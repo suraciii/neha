@@ -1,6 +1,6 @@
 //! Canonical SQLite Control Plane schema and authoritative Host table catalog.
 //!
-//! All 22 Control Plane business tables and 15 indexes use identical names and
+//! All 23 Control Plane business tables and 16 indexes use identical names and
 //! column contracts across SQLite and PostgreSQL.
 
 use std::path::Path;
@@ -11,12 +11,12 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 
 use super::{DATABASE_FILE, HostError, SCHEMA_VERSION};
 
-/// The 22 shared Control Plane tables present in both SQLite and PostgreSQL.
+/// The 23 shared Control Plane tables present in both SQLite and PostgreSQL.
 ///
 /// Used as the single authoritative catalog by offline SQLite-to-PostgreSQL
 /// migration (`migrate.rs`) and dual-backend schema parity/contract tests.
 #[cfg(any(feature = "postgres", test))]
-pub(crate) const HOST_SHARED_TABLES: [&str; 22] = [
+pub(crate) const HOST_SHARED_TABLES: [&str; 23] = [
     "host_accounts",
     "host_sessions",
     "host_spaces",
@@ -39,10 +39,11 @@ pub(crate) const HOST_SHARED_TABLES: [&str; 22] = [
     "host_space_credit_grants",
     "host_deployment_usage",
     "host_deployment_compute_usage",
+    "host_account_identities",
 ];
 
 /// Canonical SQLite schema baseline matching PostgreSQL `HOST_SCHEMA` + `HOST_V12_DIRECTORY_INDEXES`.
-const SQLITE_HOST_SCHEMA: [&str; 37] = [
+const SQLITE_HOST_SCHEMA: [&str; 39] = [
     "CREATE TABLE IF NOT EXISTS host_accounts (\
         id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
@@ -177,6 +178,12 @@ const SQLITE_HOST_SCHEMA: [&str; 37] = [
      ON host_deployment_compute_usage(space_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_created \
      ON host_deployment_compute_usage(created_at DESC)",
+    "CREATE TABLE IF NOT EXISTS host_account_identities (\
+        id TEXT PRIMARY KEY, account_id TEXT NOT NULL, provider_id TEXT NOT NULL, \
+        subject TEXT NOT NULL, email TEXT, created_at INTEGER NOT NULL, \
+        UNIQUE (provider_id, subject))",
+    "CREATE INDEX IF NOT EXISTS host_account_identities_account \
+     ON host_account_identities(account_id)",
 ];
 
 /// Opens and initializes the SQLite Control Plane database under `root/host`.
@@ -249,15 +256,18 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
             "the Host database is newer than this build".to_owned(),
         ));
     }
-    if version > 0 && version < SCHEMA_VERSION {
+    if version > 0 && version < SCHEMA_VERSION && !unified_layout_present(&mut tx).await? {
+        // A database written before the unified Host layout keeps its own
+        // table names. Creating the new layout beside it would leave the real
+        // rows invisible, so it is refused instead of half-upgraded.
         return Err(HostError::Invalid(format!(
-            "unsupported Host SQLite schema version {version}; expected {SCHEMA_VERSION}"
+            "unsupported Host SQLite schema version {version}; expected {SCHEMA_VERSION} in the unified layout"
         )));
     }
     for statement in SQLITE_HOST_SCHEMA {
         sqlx::query(statement).execute(&mut *tx).await?;
     }
-    if version == 0 {
+    if version != SCHEMA_VERSION {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "PRAGMA user_version = {SCHEMA_VERSION}"
         )))
@@ -266,6 +276,26 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// Whether this database already uses the unified `host_*` table names.
+///
+/// One earlier build wrote the same Host data under `accounts`, `sessions`,
+/// and their siblings. Both layouts at the same `user_version` mean the shape
+/// says which build wrote the file, so an in-place upgrade may only proceed on
+/// the unified one.
+async fn unified_layout_present(tx: &mut sqlx::SqliteConnection) -> Result<bool, HostError> {
+    let unified: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'host_accounts'",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let legacy: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'accounts'",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(unified.is_some() && legacy.is_none())
 }
 
 /// One column from a SQLite table snapshot: `(name, type, not_null, pk_order)`.
@@ -436,6 +466,131 @@ mod tests {
             before,
             "a refused recovery never writes the database"
         );
+    }
+
+    #[tokio::test]
+    async fn a_unified_v12_host_database_upgrades_in_place_and_keeps_its_rows() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let host = directory.path().join("host");
+        std::fs::create_dir_all(&host).expect("a host directory");
+        let database = host.join(DATABASE_FILE);
+        let options = SqliteConnectOptions::new()
+            .filename(&database)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("the previous baseline");
+        // The previous build wrote the unified layout without the identity
+        // tables, under the next-lower version.
+        for statement in super::SQLITE_HOST_SCHEMA {
+            if statement.contains("host_account_identities") {
+                continue;
+            }
+            sqlx::query(statement)
+                .execute(&pool)
+                .await
+                .expect("the previous baseline schema");
+        }
+        sqlx::query("INSERT INTO host_accounts (id, email, display_name, password_hash, is_operator, space_quota, status, email_verified, created_at) VALUES ('account-1', 'kept@example.com', 'Kept', 'hash', 0, 1, 'active', 1, 1)")
+            .execute(&pool)
+            .await
+            .expect("a kept Account");
+        sqlx::query("INSERT INTO host_sessions (id, token_hash, account_id, kind, name, created_at, last_seen) VALUES ('session-1', X'00', 'account-1', 'browser', '', 1, 1)")
+            .execute(&pool)
+            .await
+            .expect("a kept Session");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            SCHEMA_VERSION - 1
+        )))
+        .execute(&pool)
+        .await
+        .expect("the previous version");
+        pool.close().await;
+
+        for _ in 0..2 {
+            let upgraded = open_sqlite(directory.path())
+                .await
+                .expect("the upgraded database");
+            let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_accounts")
+                .fetch_one(&upgraded)
+                .await
+                .expect("the kept Accounts");
+            let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_sessions")
+                .fetch_one(&upgraded)
+                .await
+                .expect("the kept Sessions");
+            let identities: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM host_account_identities")
+                    .fetch_one(&upgraded)
+                    .await
+                    .expect("the identity table");
+            let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+                .fetch_one(&upgraded)
+                .await
+                .expect("the upgraded version");
+            assert_eq!(accounts, 1);
+            assert_eq!(sessions, 1);
+            assert_eq!(identities, 0);
+            assert_eq!(version, SCHEMA_VERSION);
+            upgraded.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_legacy_layout_host_database_is_refused_without_the_unified_tables() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let host = directory.path().join("host");
+        std::fs::create_dir_all(&host).expect("a host directory");
+        let options = SqliteConnectOptions::new()
+            .filename(host.join(DATABASE_FILE))
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("an old database");
+        sqlx::query("CREATE TABLE accounts (id TEXT PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .expect("the legacy accounts table");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            SCHEMA_VERSION - 1
+        )))
+        .execute(&pool)
+        .await
+        .expect("the same version as the unified layout");
+        pool.close().await;
+
+        let refused = open_sqlite(directory.path()).await;
+        assert!(matches!(
+            refused,
+            Err(HostError::Invalid(message)) if message.contains("unified layout")
+        ));
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(host.join(DATABASE_FILE))
+                    .create_if_missing(false),
+            )
+            .await
+            .expect("the refused database");
+        let unified: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'host_accounts'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .expect("the table catalog");
+        assert!(
+            unified.is_none(),
+            "a refused database keeps no half-created layout"
+        );
+        pool.close().await;
     }
 
     #[tokio::test]

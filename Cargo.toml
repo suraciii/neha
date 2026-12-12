@@ -38,6 +38,7 @@ flate2 = "1"
 futures-util = "0.3"
 hmac = "0.13"
 http-body-util = "0.1"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
 json-subscriber = { version = "0.3.1", features = ["tracing-log"] }
 # Native SMTP delivery next to the HTTP JSON gateway. The defaults would pull

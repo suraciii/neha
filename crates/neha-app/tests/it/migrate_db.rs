@@ -2553,7 +2553,7 @@ async fn a_host_and_two_spaces_migrate_together() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn confirmed_host_authenticator_requires_a_fresh_host_twelve_target() {
+async fn confirmed_host_authenticator_requires_a_fresh_host_target() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("deployment");
     let host = HostStore::open(&root).await.unwrap();
@@ -2582,7 +2582,7 @@ async fn confirmed_host_authenticator_requires_a_fresh_host_twelve_target() {
     .unwrap();
     source.close().await.unwrap();
 
-    for version in [11, 10] {
+    for version in [HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 2] {
         let Some(target) = PgTarget::new().await else {
             return;
         };
@@ -2595,12 +2595,11 @@ async fn confirmed_host_authenticator_requires_a_fresh_host_twelve_target() {
         for (dry_run, resume) in [(true, false), (false, false), (false, true)] {
             let refused = migrate(&target, &root, dry_run, resume, &[]);
             assert!(!refused.status.success());
-            assert!(
-                stderr(&refused)
-                    .contains("confirmed Host Authenticators require a fresh Host 12/12 target"),
-                "{}",
-                stderr(&refused)
+            let expected = format!(
+                "confirmed Host Authenticators require a fresh Host \
+                 {HOST_SCHEMA_VERSION}/{HOST_SCHEMA_VERSION} target"
             );
+            assert!(stderr(&refused).contains(&expected), "{}", stderr(&refused));
             let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_accounts")
                 .fetch_one(&target.admin)
                 .await

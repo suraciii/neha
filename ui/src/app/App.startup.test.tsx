@@ -62,6 +62,8 @@ const config: DeploymentConfig = {
   domain: "neha.test",
   origin: window.location.origin,
   email_verification: false,
+  password_login: true,
+  external_providers: [],
   account: null,
 };
 
@@ -113,6 +115,33 @@ describe("App startup", () => {
     expect(space.asked).not.toContain("preference_list");
     expect(location.pathname).toBe("/device");
     expect(location.search).toBe("?code=ABCD-2345");
+  });
+
+  it("carries the device approval page through an external sign-in", async () => {
+    history.replaceState({}, "", "/device?code=ABCD-2345");
+    vi.mocked(api.deploymentConfig).mockResolvedValue({
+      ...config,
+      external_providers: [{ id: "google", kind: "google", display_name: "Google" }],
+    });
+    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = render(() => <App />);
+
+    await waitFor(() => expect(location.pathname).toBe("/login"));
+    expect(new URLSearchParams(location.search).get("return_to")).toBe("/device?code=ABCD-2345");
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Continue with Google" })).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ),
+    );
+
+    // The provider round trip lands on the approval page, not the workspace.
+    expect(assign).toHaveBeenCalledWith(
+      `${window.location.origin}/api/host/oauth/google/start?return_to=%2Fdevice%3Fcode%3DABCD-2345`,
+    );
   });
 
   it("keeps a signed-out device entry on /device without a code", async () => {
