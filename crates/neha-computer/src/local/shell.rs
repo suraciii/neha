@@ -477,7 +477,7 @@ impl LocalRuntime {
         #[cfg(windows)]
         let mut temporary_script = None;
         // The action's file credentials, written once where its shell can read
-        // them: a private directory bound into a bubblewrap sandbox, the
+        // them: sealed anonymous files bound into a bubblewrap sandbox, the
         // fence's own scratch directory, or a host directory.
         let secret_entries = self
             .secret_files

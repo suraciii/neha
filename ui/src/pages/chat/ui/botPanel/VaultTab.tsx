@@ -23,8 +23,8 @@ interface VaultTabProps {
   // page owns no record subscription, so the tab reads when it opens and again
   // after each write it makes.
   commands: Commands;
-  // The Bot whose page is open. Its owner's Vault entries decide what it may
-  // use, and the tab writes only the entries the reader owns.
+  // The Bot whose page is open. The signed-in reader's Vault entries decide
+  // what it may use for them, and the tab writes only the entries they own.
   bot: Accessor<Bot>;
   // How many Vault changes the page has heard since it opened, when the page
   // supplies the counter. A grant or revocation made elsewhere moves it, so the
@@ -475,7 +475,9 @@ export default function VaultTab(props: VaultTabProps) {
             <h3 class="bot-section__sub">{t("vault.panel.granted")}</h3>
             <Show
               when={allowed().length > 0}
-              fallback={<p class="rows__empty">{t("vault.field.bots.none")}</p>}
+              fallback={
+                <p class="rows__empty">{t("vault.panel.empty", { name: props.bot().name })}</p>
+              }
             >
               <div class="rows">
                 <For each={allowed()}>
