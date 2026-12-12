@@ -479,6 +479,9 @@ export function createRoute(deps: RouteDeps) {
       void chat().openBotChat(bot);
       return true;
     }
+    // A Board opens in a Board surface this client does not have yet, so the
+    // result stays on screen instead of opening as a Chat or Group.
+    if (kind === "board") return false;
     const found = chatState.chats.find((known) => known.id === result.place);
     const group = chatState.groups.find((known) => known.id === result.place);
     if (group && (kind === "group" || kind === "message" || kind === "file" || kind === "canvas")) {

@@ -719,11 +719,13 @@ fn final_message_draft(
         let viewed = state.runs.get(&run);
         let standing =
             viewed.is_some_and(|run| run.origin == neha::record::RunOrigin::StandingWork);
-        let mentions = if state.groups.contains_key(&chat) && !standing {
-            resolve_message_mentions(&state, chat, text)?
-        } else {
-            Vec::new()
-        };
+        // Board replies address the Thread's members just like Group replies.
+        let mentions =
+            if crate::state::StateAccess::is_threaded_container(&*state, chat) && !standing {
+                resolve_message_mentions(&state, chat, text)?
+            } else {
+                Vec::new()
+            };
         let automation = viewed.and_then(|run| state.automation_of(run));
         (mentions, automation)
     };
@@ -2290,10 +2292,8 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         .with_thinking(pending.thinking)
         .with_observe_before_input(observe_before_input)
         .with_allow_silent(allow_silent)
-        .with_allow_empty(matches!(
-            &pending.chat,
-            crate::state::ConversationView::Group(_)
-        ))
+        // A Thread may already have a visible answer from a tool.
+        .with_allow_empty(pending.chat.is_threaded())
         .with_continuation(continuation.take());
         if let Some(resume) = resume.take() {
             // A resumed step's calls come from the record; the loop continues

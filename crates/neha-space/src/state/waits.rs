@@ -1007,7 +1007,8 @@ impl State {
         if run.acting != account {
             return Some(TakeoverRefusal::Acting);
         }
-        if self.groups.contains_key(&run.chat) {
+        // Board takeover requests require the same live Grants as the Run.
+        if crate::state::StateAccess::is_threaded_container(self, run.chat) {
             if !self.can_act_in_conversation(run.chat, run.bot, account) {
                 return Some(TakeoverRefusal::Unreachable);
             }

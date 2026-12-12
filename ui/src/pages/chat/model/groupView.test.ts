@@ -12,20 +12,22 @@ beforeEach(() => {
 });
 
 describe("Group view preference", () => {
-  it("defaults to Stream and round-trips Threads, Board, and Canvas per Group", () => {
+  it("defaults to Stream and round-trips Threads and Canvas per Group", () => {
     expect(readGroupView("g1")).toBe("stream");
     writeGroupView("g1", "threads");
-    writeGroupView("g2", "board");
-    writeGroupView("g3", "canvas");
+    writeGroupView("g2", "canvas");
     expect(readGroupView("g1")).toBe("threads");
-    expect(readGroupView("g2")).toBe("board");
-    expect(readGroupView("g3")).toBe("canvas");
+    expect(readGroupView("g2")).toBe("canvas");
     expect(readGroupView("g4")).toBe("stream");
   });
 
   it("ignores an unrecognized stored view", () => {
     localStorage.setItem("neha.group_view.g1", "unknown");
     expect(readGroupView("g1")).toBe("stream");
+    // A Group's removed Board view falls back to Stream rather than reopening
+    // a surface this build no longer has.
+    localStorage.setItem("neha.group_view.g2", "board");
+    expect(readGroupView("g2")).toBe("stream");
   });
 });
 

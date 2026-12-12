@@ -20,7 +20,10 @@ use serde_json::json;
 
 use crate::bot::run::action::HistoryScope;
 use crate::bot::run::journal::RunLog;
-use crate::state::{CanvasView, State};
+use crate::state::{CanvasView, ContainerKind, State, StateAccess};
+
+// The existing single-document tools use the Board's default document.
+const OVERVIEW: &str = "Overview";
 
 /// Answers one Canvas tool call from the record.
 pub(crate) async fn answer(
@@ -99,14 +102,15 @@ async fn edit(
     }
 
     let at = log.expiry().clock().now();
-    let (scope, plan) = {
+    let (scope, kind, plan) = {
         let state = log
             .state()
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         let scope = HistoryScope::for_run(&state, log.run)?;
         let plan = plan_edit(&state, &scope, request, at);
-        (scope, plan)
+        let kind = state.container_kind(scope.chat);
+        (scope, kind, plan)
     };
     match plan {
         EditPlan::Write {
@@ -114,17 +118,29 @@ async fn edit(
             content,
             answer,
         } => {
-            let data = json!({
-                "group": scope.chat,
-                "revision": revision,
-                "content": content,
-            });
+            // The two containers share optimistic editing but own distinct records.
+            let (kind, data) = match kind {
+                Some(ContainerKind::Group) => (
+                    EventKind::GroupCanvasSaved,
+                    json!({
+                        "group": scope.chat, "revision": revision, "content": content,
+                    }),
+                ),
+                Some(ContainerKind::Board) => (
+                    EventKind::BoardCanvasSaved,
+                    json!({
+                        "board": scope.chat, "doc": OVERVIEW, "revision": revision, "content": content,
+                    }),
+                ),
+                Some(ContainerKind::Chat) | None => {
+                    return Err(LoopError::Record(
+                        "a Canvas needs a threaded container".to_owned(),
+                    ));
+                }
+            };
             let recorded = answered(log, step, call, &answer)?;
-            log.append_at(
-                vec![log.bot_draft(EventKind::GroupCanvasSaved, data), recorded],
-                at,
-            )
-            .await?;
+            log.append_at(vec![log.bot_draft(kind, data), recorded], at)
+                .await?;
             Ok(ToolOutput::full(answer))
         }
         EditPlan::Answer(answer) => {
@@ -167,6 +183,24 @@ enum EditPlan {
     Answer(String),
 }
 
+/// Project only the selected Board document into the existing Canvas tool shape.
+fn current_canvas(state: &State, chat: neha::id::Id) -> Option<CanvasView> {
+    match state.container_kind(chat)? {
+        ContainerKind::Chat => None,
+        ContainerKind::Group => state.groups.get(&chat)?.canvas.clone(),
+        ContainerKind::Board => {
+            let canvas = state.board_canvas(chat)?;
+            let doc = &canvas.docs[canvas.document_index(OVERVIEW)?];
+            Some(CanvasView {
+                revision: doc.revision,
+                content: doc.content.clone(),
+                updated_at: doc.updated_at,
+                updated_by: doc.updated_by,
+            })
+        }
+    }
+}
+
 /// States the Canvas a reader may see, or the refusal that closes the Group.
 fn read_answer(state: &State, scope: &HistoryScope) -> String {
     if !scope.group {
@@ -175,10 +209,8 @@ fn read_answer(state: &State, scope: &HistoryScope) -> String {
     if !still_reads(state, scope) {
         return group_refusal();
     }
-    let canvas = state
-        .groups
-        .get(&scope.chat)
-        .and_then(|group| group.canvas.as_ref());
+    let current = current_canvas(state, scope.chat);
+    let canvas = current.as_ref();
     let answer = ReadAnswer {
         revision: canvas.map_or(0, |canvas| canvas.revision),
         content: canvas.map_or("", |canvas| canvas.content.as_str()),
@@ -201,19 +233,27 @@ fn plan_edit(
     if !scope.group {
         return EditPlan::Answer(chat_refusal());
     }
-    let Some(group) = state.groups.get(&scope.chat) else {
-        return EditPlan::Answer(group_refusal());
+    let allowed = match state.container_kind(scope.chat) {
+        Some(ContainerKind::Board) => {
+            state.can_save_board_canvas(scope.chat, Author::Bot(scope.bot), Some(scope.acting))
+        }
+        Some(ContainerKind::Group) => {
+            state.can_act_in_conversation(scope.chat, scope.bot, scope.acting)
+        }
+        Some(ContainerKind::Chat) | None => return EditPlan::Answer(group_refusal()),
     };
-    // A Bot edits a Group only through a Post member's Run: both the acting
-    // User and the Bot must still hold their place.
-    if !state
-        .group_role(scope.chat, scope.acting)
-        .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
-        || state.bot_role(scope.chat, scope.bot).is_none()
-    {
+    if !allowed {
         return EditPlan::Answer(forbidden_refusal());
     }
-    let current = group.canvas.as_ref();
+    let canvas = current_canvas(state, scope.chat);
+    let current = canvas.as_ref();
+    if current.is_none()
+        && state
+            .board_canvas(scope.chat)
+            .is_some_and(|view| view.docs.len() >= neha::record::MAX_BOARD_CANVAS_DOCS)
+    {
+        return EditPlan::Answer(invalid_refusal("the Board has reached its document limit"));
+    }
     let revision = current.map_or(0, |canvas| canvas.revision);
     if request.expected_revision != revision {
         return EditPlan::Answer(conflict_refusal(current));
@@ -247,7 +287,9 @@ fn plan_edit(
     if content.contains('\0') {
         return EditPlan::Answer(invalid_refusal("a Canvas cannot contain NUL"));
     }
-    let next = revision + 1;
+    let Some(next) = revision.checked_add(1) else {
+        return EditPlan::Answer(invalid_refusal("the Canvas revision is exhausted"));
+    };
     let answer = json!(EditAnswer {
         revision: next,
         updated_at: at,
@@ -264,8 +306,8 @@ fn plan_edit(
 
 /// Whether the acting User and the Bot still read the Group.
 fn still_reads(state: &State, scope: &HistoryScope) -> bool {
-    state.reads_group(scope.chat, scope.acting).is_some()
-        && state.bot_role(scope.chat, scope.bot).is_some()
+    state.reads_container(scope.chat, scope.acting)
+        && state.bot_container_role(scope.chat, scope.bot).is_some()
 }
 
 /// The answer a Canvas call reads when the Run works in a Chat.

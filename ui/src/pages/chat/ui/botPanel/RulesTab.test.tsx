@@ -49,6 +49,7 @@ interface TabOptions {
   computers?: Computer[];
   hosted?: boolean;
   tool?: string;
+  memories?: MemoryList;
   addRule?: (computer?: string | null) => void | Promise<void>;
 }
 
@@ -59,7 +60,7 @@ function renderTab(rules: Rule[], options: TabOptions = {}) {
       computers={() => options.computers ?? [home]}
       isOwner={() => true}
       rules={() => rules}
-      memories={() => memories}
+      memories={() => options.memories ?? memories}
       hosted={() => options.hosted ?? false}
       busy={() => false}
       effect={() => "ask"}
@@ -103,6 +104,34 @@ describe("RulesTab tool names", () => {
     expect(options).toContain("Shell command");
     expect(options).toContain("Read file");
     expect(options).not.toContain("shell");
+  });
+});
+
+describe("RulesTab memory scopes", () => {
+  it("names a Board-scoped entry as a Board instead of a Group", () => {
+    const boardMemory = {
+      entries: [
+        {
+          memory: "m1",
+          kind: "note",
+          scope: "board",
+          scope_id: "bd1234567890",
+          author: "u1",
+          author_bot: false,
+          source: "r1",
+          source_kind: "run",
+          size: 12,
+          readable: true,
+          removable: false,
+          text: "Short statuses work best here.",
+        },
+      ],
+      used: { note: 12 },
+      limits: { note: 1024 },
+    } as unknown as MemoryList;
+    const view = renderTab([], { memories: boardMemory });
+    expect(view.container.textContent).toContain("Notes · Board (bd123456)");
+    expect(view.container.textContent).toContain("Board");
   });
 });
 

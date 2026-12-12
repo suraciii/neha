@@ -1389,6 +1389,7 @@ function sameNotificationScope(left: NotificationScope, right: NotificationScope
   if (left.kind !== right.kind) return false;
   if (left.kind === "bot" && right.kind === "bot") return left.bot === right.bot;
   if (left.kind === "group" && right.kind === "group") return left.group === right.group;
+  if (left.kind === "board" && right.kind === "board") return left.board === right.board;
   return true;
 }
 
@@ -1502,7 +1503,14 @@ export const space = {
   threadReadDelay: null as null | (() => Promise<void>),
   groupLeaves: [] as string[],
   groupDeletes: [] as string[],
-  boardCreates: [] as { name: string; claimants: string[]; tags: string[] }[],
+  boardCreates: [] as {
+    name: string;
+    users: string[];
+    bots: string[];
+    claimants: string[];
+    tags: string[];
+    public: boolean;
+  }[],
   boardUpdates: [] as {
     board: string;
     name?: string | null;
@@ -1510,7 +1518,6 @@ export const space = {
     tags?: string[] | null;
   }[],
   boardDeletes: [] as string[],
-  groupBoardSets: [] as { group: string; board?: string | null }[],
   taskCreates: [] as {
     group: string;
     text: string;
@@ -2761,7 +2768,6 @@ export class FakeCommands {
       case "group_grant_set":
       case "group_bot_subscribe":
       case "group_grant_revoke":
-      case "group_board_set":
       case "group_threads_list":
         return groupCommand(space, account, emit, refuseCommand, groupRole, name, args);
       case "notification_list":
@@ -5343,6 +5349,12 @@ export class FakeCommands {
         type UnsupportedCommandName =
           | "group_threads_list"
           | "group_canvas_save"
+          | "board_grant_set"
+          | "board_grant_revoke"
+          | "board_archive"
+          | "board_canvas_read"
+          | "board_canvas_save"
+          | "board_outputs"
           | "computer_add"
           | "computer_grant_add"
           | "computer_grant_remove"

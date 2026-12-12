@@ -583,7 +583,8 @@ fn build_run_usage_meter(
         // its stable Space identity.
         None => (deps.plane.space_id.parse::<Id>().ok(), None),
     };
-    let is_group = matches!(pending.chat, crate::state::ConversationView::Group(_));
+    // Both kinds of Thread use the shared Conversation billing category.
+    let is_group = pending.chat.is_threaded();
     let mut meter = crate::billing::RunUsageMeter::new(
         deps.plane.store.record().clone(),
         deps.plane.expiry.clock(),
@@ -1059,10 +1060,11 @@ pub(crate) async fn offered_tools(
         },
     )
     .await;
+    // Thread history, Tasks and handoffs are available on Boards too.
     let in_group = chat.is_some_and(|chat| {
         state
             .read()
-            .is_ok_and(|state| state.groups.contains_key(&chat))
+            .is_ok_and(|state| crate::state::StateAccess::is_threaded_container(&*state, chat))
     });
     if !in_group {
         offered.tools.retain(|tool| {

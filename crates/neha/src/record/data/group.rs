@@ -84,6 +84,21 @@ pub enum GroupPrincipal {
 }
 
 impl GroupPrincipal {
+    /// Checks the role a principal can hold in a Group or Board.
+    pub(super) fn validate_role(self, role: GroupRole) -> Result<(), EventDataError> {
+        let allowed = match self {
+            Self::User { .. } => true,
+            Self::Bot { .. } => role == GroupRole::Post,
+            Self::Everyone => role != GroupRole::Manage,
+        };
+        if !allowed {
+            return Err(EventDataError::Data(
+                "a Bot holds Post and everyone holds Read or Post".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Returns the Group member this principal names, when it names one.
     #[must_use]
     pub const fn as_member(self) -> Option<GroupMemberRef> {
@@ -136,18 +151,7 @@ pub struct GroupGrantSet {
 impl GroupGrantSet {
     /// Checks the role the principal may hold.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        let allowed = match self.principal {
-            GroupPrincipal::User { .. } => true,
-            GroupPrincipal::Bot { .. } => self.role == GroupRole::Post,
-            GroupPrincipal::Everyone => self.role != GroupRole::Manage,
-        };
-        if !allowed {
-            return Err(EventDataError::Data(
-                "a Bot holds Post and everyone holds Read or Post".to_owned(),
-            ));
-        }
-
-        Ok(())
+        self.principal.validate_role(self.role)
     }
 }
 

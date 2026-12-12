@@ -3,19 +3,19 @@
 /**
  * One Account's projected Membership in this Space.
  */
-export type Account = { 
+export type Account = {
 /**
  * The Space-local Account identifier.
  */
-id: string, 
+id: string,
 /**
  * The Membership's display name.
  */
-display_name: string, 
+display_name: string,
 /**
  * Whether the Membership administers the Space.
  */
-is_admin: boolean, 
+is_admin: boolean,
 /**
  * The role the Membership holds in this Space.
  */

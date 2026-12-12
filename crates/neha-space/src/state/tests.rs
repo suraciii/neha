@@ -69,7 +69,7 @@ mod settings;
 mod standing;
 mod wakeup;
 
-fn event(kind: EventKind, author: Author, data: serde_json::Value, seq: i64) -> Event {
+pub(super) fn event(kind: EventKind, author: Author, data: serde_json::Value, seq: i64) -> Event {
     let acting = match author {
         Author::Bot(_) => Some(Id::new()),
         Author::User(_) => None,
@@ -109,7 +109,7 @@ fn chat_created(chat: Id, owner: Id, bot: Id) -> serde_json::Value {
     serde_json::json!({"chat": chat, "owner": owner, "bot": bot})
 }
 
-fn a_user(state: &mut State, id: Id, seq: i64) {
+pub(super) fn a_user(state: &mut State, id: Id, seq: i64) {
     state
         .apply(&event(
             EventKind::UserJoined,
@@ -121,7 +121,7 @@ fn a_user(state: &mut State, id: Id, seq: i64) {
 }
 
 /// Adds a Computer and a Bot its owner may use, and returns the Bot.
-fn a_bot(state: &mut State, owner: Id, seq: i64) -> Id {
+pub(super) fn a_bot(state: &mut State, owner: Id, seq: i64) -> Id {
     let computer = Id::new();
     let bot = Id::new();
     state
@@ -179,7 +179,7 @@ fn compaction(chat: Id, bot: Id, up_to_seq: i64, summary: &str) -> serde_json::V
 }
 
 /// Builds a Bot and its Chat so a run has a place to be queued.
-fn bot_chat(state: &mut State, owner: Id, bot: Id, chat: Id, computer: Id) {
+pub(super) fn bot_chat(state: &mut State, owner: Id, bot: Id, chat: Id, computer: Id) {
     let user = Author::User(owner);
     state
         .apply(&event(

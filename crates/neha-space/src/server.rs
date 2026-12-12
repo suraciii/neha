@@ -2316,6 +2316,65 @@ pub mod test_support {
         Arc::clone(&running.server)
     }
 
+    /// Seeds one active channel connection targeting one Bot.
+    ///
+    /// A Bot deletion test checks that its retry still revokes the connection;
+    /// a real QR login would need the external service.
+    pub async fn seed_channel_target_for_test(
+        running: &super::Running,
+        user: neha::id::Id,
+        bot: neha::id::Id,
+    ) -> neha::id::Id {
+        let id = neha::id::Id::new();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        let row = crate::store::StoredChannelConnection {
+            id,
+            user_id: user,
+            channel_kind: "weixin".to_owned(),
+            target_bot_id: Some(bot),
+            external_bot_id: "bot@external.example".to_owned(),
+            external_user_id: "user@external.example".to_owned(),
+            base_url: "http://127.0.0.1:1".to_owned(),
+            sync_cursor: String::new(),
+            last_context_token: String::new(),
+            last_inbound_at: Some(now),
+            sync_mode: "smart".to_owned(),
+            status: "active".to_owned(),
+            token_generation: 1,
+            paused_until: None,
+            last_error: None,
+            poller_pod_id: None,
+            poller_lease_until: None,
+            created_at: now,
+            updated_at: now,
+        };
+        running
+            .server
+            .store
+            .record()
+            .save_channel_connection(row)
+            .await
+            .expect("the channel connection fixture is stored");
+        id
+    }
+
+    /// Returns whether one seeded channel connection still exists.
+    pub async fn channel_target_exists_for_test(
+        running: &super::Running,
+        id: neha::id::Id,
+    ) -> bool {
+        running
+            .server
+            .store
+            .record()
+            .channel_connections()
+            .await
+            .is_ok_and(|rows| rows.iter().any(|row| row.id == id))
+    }
+
     /// Installs a pause after a run stood aside and before its wait is
     /// recorded; returns (reached, release).
     pub fn pause_wait_before_record_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {

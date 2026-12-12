@@ -77,6 +77,8 @@ pub enum PageAccess {
     Space,
     /// Every Group member who can read the Group may read it.
     Group,
+    /// Every User who can read the source Board may read it.
+    Board,
 }
 
 impl PageAccess {
@@ -90,9 +92,8 @@ impl PageAccess {
             Self::OwnerOnly => false,
             Self::People { users } => users.contains(&account),
             Self::Space => true,
-            // Group membership is projected by the Space, which knows the
-            // Page's source Group.
-            Self::Group => false,
+            // The Space projects Grants for the source container.
+            Self::Group | Self::Board => false,
         }
     }
 

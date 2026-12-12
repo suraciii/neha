@@ -56,6 +56,16 @@ where
                 return Err("a group entry belongs to an existing Group".to_owned());
             }
         }
+        MemoryScope::Board => {
+            let board = data
+                .scope_id
+                .ok_or("a Board memory entry names its Board")?;
+            if state.container_kind(board) != Some(ContainerKind::Board)
+                || !state.can_act_in_conversation(board, data.bot, data.acting)
+            {
+                return Err("a Board memory entry requires Post and a Bot Grant".to_owned());
+            }
+        }
     }
     if state.memories().any(|entry| entry.memory == data.memory) {
         return Err("a memory entry is recorded once".to_owned());
@@ -285,6 +295,9 @@ impl State {
             MemoryScope::Group => entry
                 .scope_id
                 .is_some_and(|group| self.user_in_group(group, viewer)),
+            MemoryScope::Board => entry
+                .scope_id
+                .is_some_and(|board| self.reads_board(board, viewer).is_some()),
         }
     }
 }

@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use access::{
     Lookup, ReadSet, StateAccess, StateCollections, optional, present, required,
 };
+pub(crate) use container::{ContainerKind, HasGrants};
 pub(crate) use history::HistoryChange;
 pub(crate) use history::HistoryKey;
 pub use history::{HistoryCollection, HistoryIntoIter, HistoryIter};
@@ -116,6 +117,7 @@ mod bots;
 mod chats;
 pub(crate) use chats::format_message_text;
 mod computers;
+mod container;
 mod groups;
 mod history;
 mod mcp;
@@ -821,6 +823,9 @@ pub struct State {
     pub tasks: BTreeMap<Id, TaskView>,
     /// The Boards, by identifier.
     pub boards: BTreeMap<Id, BoardView>,
+    /// Canvas documents, kept separately from the Board list.
+    #[serde(default)]
+    pub(crate) board_canvas: BTreeMap<Id, BoardCanvasView>,
     /// Recorded notification mutes, by User and scope.
     pub notification_mutes: HashMap<(Id, NotificationScope), bool>,
     /// How each User's Messages behave while a Run is in flight, when the
@@ -1182,11 +1187,15 @@ impl State {
                 .unwrap_or(false)
     }
 
-    /// Returns whether an Account may read a Chat or Group.
+    /// Returns whether an Account may read a Conversation.
     #[must_use]
     pub fn reads_conversation(&self, conversation: Id, account: Id) -> bool {
-        self.reads_chat(conversation, account).is_some()
-            || self.reads_group(conversation, account).is_some()
+        match self.container_kind(conversation) {
+            Some(ContainerKind::Chat) => self.reads_chat(conversation, account).is_some(),
+            Some(ContainerKind::Group) => self.reads_group(conversation, account).is_some(),
+            Some(ContainerKind::Board) => self.reads_container(conversation, account),
+            None => false,
+        }
     }
 
     /// Returns whether a User may start work for a Bot in a Conversation.
@@ -1225,14 +1234,39 @@ impl State {
 
     /// Returns whether `account` may read `board`.
     ///
-    /// A Board is readable by its owner, an Admin, or a reader of a Group it is
-    /// attached to: the Group's Board view names it and its Tasks.
+    /// Only legacy attached Boards allow an Admin or a Group reader to read
+    /// without a Grant on the Board itself.
     pub(crate) fn board_readable(&self, board: &BoardView, account: Id, administers: bool) -> bool {
+        if board.standalone {
+            return board.grants().can_read(account);
+        }
         board.owner == account
             || administers
             || self.groups.values().any(|group| {
                 group.board_id == Some(board.board) && self.reads_group(group.id, account).is_some()
             })
+    }
+
+    /// Returns the standalone Board the account may read, including its archive.
+    pub(crate) fn reads_board(&self, id: Id, account: Id) -> Option<&BoardView> {
+        self.boards
+            .get(&id)
+            .filter(|board| board.standalone && board.grants().can_read(account))
+    }
+
+    /// Bot addressing and handoff inspect the roster of the Thread's own container.
+    pub(crate) fn threaded_members(&self, id: Id) -> Option<(&[GroupMemberView], bool)> {
+        match self.container_kind(id)? {
+            ContainerKind::Group => self
+                .groups
+                .get(&id)
+                .map(|group| (group.members.as_slice(), group.public())),
+            ContainerKind::Board => self
+                .boards
+                .get(&id)
+                .map(|board| (board.members.as_slice(), board.everyone.is_some())),
+            ContainerKind::Chat => None,
+        }
     }
 
     fn page_audience_readable(
@@ -1244,6 +1278,7 @@ impl State {
     ) -> bool {
         access.allows(owner, account)
             || (*access == PageAccess::Group && self.user_in_group(chat, account))
+            || (*access == PageAccess::Board && self.reads_board(chat, account).is_some())
     }
 
     /// Returns whether `account` may stop a Run with this identity.
@@ -1277,7 +1312,7 @@ impl State {
                 return true;
             }
             if self
-                .group_role(chat, account)
+                .container_role(chat, account)
                 .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
             {
                 return true;
@@ -1622,6 +1657,14 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::TaskStateChanged(data) => board::apply_state_changed(state, event, data)?,
             EventData::BoardCreated(data) => board::apply_board_created(state, event, data)?,
             EventData::BoardUpdated(data) => board::apply_board_updated(state, event, data)?,
+            EventData::BoardGrantSet(data) => board::apply_board_grant_set(state, event, data)?,
+            EventData::BoardGrantRevoked(data) => {
+                board::apply_board_grant_revoked(state, event, data)?
+            }
+            EventData::BoardArchived(data) => board::apply_board_archived(state, event, data)?,
+            EventData::BoardCanvasSaved(data) => {
+                board::apply_board_canvas_saved(state, event, data)?
+            }
             EventData::BoardDeleted(data) => board::apply_board_deleted(state, event, data)?,
             EventData::NotificationMuted(data) => {
                 let Author::User(author) = event.author else {

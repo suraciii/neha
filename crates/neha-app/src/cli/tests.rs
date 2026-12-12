@@ -562,20 +562,21 @@ fn the_question_commands_parse() {
         Top::Question {
             command: QuestionCommand::List {
                 chat: None,
-                group: None
+                group: None,
+                board: None,
             }
         }
     ));
     assert!(matches!(
         parse(&["question", "list", "--chat", &chat.to_string()]),
         Top::Question {
-            command: QuestionCommand::List { chat: Some(shown), group: None }
+            command: QuestionCommand::List { chat: Some(shown), group: None, board: None }
         } if shown == chat
     ));
     assert!(matches!(
         parse(&["question", "list", "--group", &group.to_string()]),
         Top::Question {
-            command: QuestionCommand::List { chat: None, group: Some(shown) }
+            command: QuestionCommand::List { chat: None, group: Some(shown), board: None }
         } if shown == group
     ));
     assert!(

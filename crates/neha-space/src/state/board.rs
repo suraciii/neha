@@ -2,11 +2,25 @@
 
 use neha::id::Id;
 use neha::record::{
-    BoardCreated, BoardDeleted, BoardUpdated, Event, GroupBoardSet, TaskCreated, TaskState,
-    TaskStateChanged, TaskUpdated,
+    Author, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
+    BoardGrantSet, BoardUpdated, Event, GroupBoardSet, GroupMemberRef, GroupPrincipal, GroupRole,
+    MAX_BOARD_CANVAS_DOCS, NotificationScope, TaskCreated, TaskState, TaskStateChanged,
+    TaskUpdated,
+};
+use std::collections::HashSet;
+
+use super::{
+    BoardCanvasDoc, BoardCanvasView, BoardView, GroupMemberView, HasGrants, State, StateAccess,
+    TaskView, required,
 };
 
-use super::{BoardView, State, StateAccess, TaskView, required};
+impl State {
+    /// Returns the Board's Canvas once a document has been saved.
+    #[must_use]
+    pub fn board_canvas(&self, board: Id) -> Option<&BoardCanvasView> {
+        self.board_canvas.get(&board)
+    }
+}
 
 /// Whether every dependency of one Task is complete.
 fn ready<S: StateAccess>(state: &S, task: &TaskView) -> bool {
@@ -73,7 +87,7 @@ pub(super) fn apply_created<S>(
 where
     S: StateAccess,
 {
-    if state.group(&data.group).is_none() {
+    if !state.is_threaded_container(data.group) {
         return Err("a Task belongs to a known Group".to_owned());
     }
     if state.task(&data.task).is_some() {
@@ -262,6 +276,19 @@ where
     if state.board(&data.board).is_some() {
         return Err("a Board is created once".to_owned());
     }
+    let mut members = Vec::new();
+    if data.standalone {
+        if event.author != Author::User(data.owner) {
+            return Err("a Board's creator is its Owner".to_owned());
+        }
+        members.push(GroupMemberView {
+            member: GroupMemberRef::User { id: data.owner },
+            added_by: None,
+            role: GroupRole::Manage,
+            subscription: None,
+        });
+        state.create_group_threads(data.board);
+    }
     state.insert_board(
         data.board,
         BoardView {
@@ -271,6 +298,11 @@ where
             claimants: data.claimants,
             tags: data.tags,
             created: event.at,
+            standalone: data.standalone,
+            members,
+            everyone: None,
+            archived: false,
+            canvas_present: data.standalone.then_some(false),
         },
     );
     Ok(())
@@ -300,15 +332,237 @@ where
     Ok(())
 }
 
+/// Only a manager of a standalone Board may change its Grants or archive it.
+fn board_manager<S: StateAccess>(state: &S, event: &Event, id: Id) -> Result<Id, String> {
+    let Author::User(actor) = event.author else {
+        return Err("a Board is managed by a User".to_owned());
+    };
+    let board = state
+        .board(&id)
+        .filter(|board| board.standalone)
+        .ok_or("a standalone Board must exist")?;
+    if state.user(&actor).is_none() || !board.grants().can_manage(actor) {
+        return Err("only a Board manager changes its Grants or archive state".to_owned());
+    }
+    Ok(actor)
+}
+
+/// Applies one `neha.board.grant_set` event.
+pub(super) fn apply_board_grant_set<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: BoardGrantSet,
+) -> Result<(), String> {
+    let actor = board_manager(state, event, data.board)?;
+    data.validate().map_err(|error| error.to_string())?;
+    match data.principal {
+        GroupPrincipal::User { id } if state.user(&id).is_none() => {
+            return Err("a Board User must exist".to_owned());
+        }
+        GroupPrincipal::Bot { id } if state.can_use_bot(id, actor).is_none() => {
+            return Err("a Board Bot needs its adder's Bot Access".to_owned());
+        }
+        _ => {}
+    }
+    let board = state
+        .board_mut(&data.board)
+        .expect("the manager's Board exists");
+    let Some(member) = data.principal.as_member() else {
+        board.everyone = Some(data.role);
+        return Ok(());
+    };
+    if member == (GroupMemberRef::User { id: board.owner }) {
+        return Err("the Board Owner's role is implicit".to_owned());
+    }
+    if let Some(grant) = board
+        .members
+        .iter_mut()
+        .find(|grant| grant.member == member)
+    {
+        grant.role = data.role;
+    } else {
+        board.members.push(GroupMemberView {
+            member,
+            added_by: Some(actor),
+            role: data.role,
+            subscription: None,
+        });
+    }
+    Ok(())
+}
+
+/// Applies one `neha.board.grant_revoked` event.
+pub(super) fn apply_board_grant_revoked<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: BoardGrantRevoked,
+) -> Result<(), String> {
+    if let GroupPrincipal::Bot { id } = data.principal {
+        // A Bot's own owner (and the manager who added it) may remove it, as
+        // in a Group: a departure must not depend on a Board manager being
+        // present when the Bot is deleted.
+        let board = state
+            .board(&data.board)
+            .filter(|board| board.standalone)
+            .ok_or("a standalone Board must exist")?;
+        board_bot_revocation(state, event, board, id)?;
+    } else {
+        board_manager(state, event, data.board)?;
+    }
+    let board = state
+        .board_mut(&data.board)
+        .expect("the manager's Board exists");
+    if let Some(member) = data.principal.as_member() {
+        if member == (GroupMemberRef::User { id: board.owner }) {
+            return Err("the Board Owner's role is implicit".to_owned());
+        }
+        let index = board
+            .members
+            .iter()
+            .position(|grant| grant.member == member)
+            .ok_or("a revoked Board member holds a Grant")?;
+        board.members.remove(index);
+    } else {
+        board
+            .everyone
+            .take()
+            .ok_or("everyone holds no Board Grant")?;
+    }
+    Ok(())
+}
+
+/// Whether one User may remove one Bot's Grant from a standalone Board.
+fn board_bot_revocation<S: StateAccess>(
+    state: &S,
+    event: &Event,
+    board: &BoardView,
+    bot: Id,
+) -> Result<(), String> {
+    let Author::User(actor) = event.author else {
+        return Err("a Board Grant is revoked by a User".to_owned());
+    };
+    if state.user(&actor).is_none() {
+        return Err("a Board Grant's author must exist".to_owned());
+    }
+    let removed = board
+        .members
+        .iter()
+        .find(|grant| grant.member == GroupMemberRef::Bot { id: bot });
+    if board.grants().can_manage(actor)
+        || state.bot(&bot).is_some_and(|view| view.owner == actor)
+        || removed.and_then(|grant| grant.added_by) == Some(actor)
+    {
+        Ok(())
+    } else {
+        Err("this User cannot revoke the Board Bot".to_owned())
+    }
+}
+
+/// Applies one `neha.board.archived` event, including restoration.
+pub(super) fn apply_board_archived<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: BoardArchived,
+) -> Result<(), String> {
+    board_manager(state, event, data.board)?;
+    state
+        .board_mut(&data.board)
+        .expect("the manager's Board exists")
+        .archived = data.archived;
+    Ok(())
+}
+
+/// Saves the next revision of one document, retaining its original spelling
+/// and its place in the Canvas. Validate before creating an empty entry.
+pub(super) fn apply_board_canvas_saved<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: BoardCanvasSaved,
+) -> Result<(), String> {
+    if !state.can_save_board_canvas(data.board, event.author, event.acting) {
+        return Err("only a Board writer saves an active Board's Canvas".to_owned());
+    }
+    let name = data.doc.trim();
+    let canvas = state.board_canvas_view(&data.board);
+    let docs = canvas.map_or(&[][..], |canvas| canvas.docs.as_slice());
+    let index = canvas.and_then(|canvas| canvas.document_index(name));
+    if let Some(index) = index {
+        if docs[index].revision.checked_add(1) != Some(data.revision) {
+            return Err("a Board Canvas save must advance the document by one revision".to_owned());
+        }
+        let doc = &mut state.board_canvas_entry(data.board).docs[index];
+        doc.revision = data.revision;
+        doc.content = data.content;
+        doc.updated_at = event.at;
+        doc.updated_by = event.author;
+    } else {
+        if data.revision != 1 {
+            return Err("a Board Canvas document starts at revision one".to_owned());
+        }
+        if docs.len() >= MAX_BOARD_CANVAS_DOCS {
+            return Err("a Board Canvas has reached its document limit".to_owned());
+        }
+        let first = docs.is_empty();
+        state
+            .board_canvas_entry(data.board)
+            .docs
+            .push(BoardCanvasDoc {
+                doc: name.to_owned(),
+                revision: data.revision,
+                content: data.content,
+                updated_at: event.at,
+                updated_by: event.author,
+            });
+        if first {
+            state
+                .board_mut(&data.board)
+                .expect("the manager's Board exists")
+                .canvas_present = Some(true);
+        }
+    }
+    Ok(())
+}
+
 /// Applies one `neha.board.deleted` event.
 pub(super) fn apply_board_deleted<S>(
     state: &mut S,
-    _event: &Event,
+    event: &Event,
     data: BoardDeleted,
 ) -> Result<(), String>
 where
     S: StateAccess,
 {
+    // Legacy deletion also clears references to an already absent Board.
+    if let Some(board) = state.board(&data.board).filter(|board| board.standalone) {
+        if event.author != Author::User(board.owner)
+            || data.owner.is_some_and(|id| id != board.owner)
+        {
+            return Err("only the Board Owner deletes a Board".to_owned());
+        }
+        if data.members != board.grants().user_ids() || data.was_public != board.everyone.is_some()
+        {
+            return Err("a deleted Board names its former readers".to_owned());
+        }
+        if state
+            .chat_runs_index(&data.board)
+            .is_some_and(|runs| !runs.working.is_empty() || !runs.waiting.is_empty())
+        {
+            return Err("a deleted Board has no active Runs".to_owned());
+        }
+        let chats = HashSet::from([data.board]);
+        state
+            .remove_messages_in_chats(&chats, event.seq)
+            .map_err(|error| error.to_string())?;
+        state
+            .remove_files_in_chats(&chats, event.seq)
+            .map_err(|error| error.to_string())?;
+        state.remove_group_threads(data.board);
+        state.remove_chat_runs(&data.board);
+        state.remove_board_canvas(&data.board);
+    }
+    state.retain_notification_mutes(|(_, scope), _| {
+        *scope != (NotificationScope::Board { board: data.board })
+    });
     state.remove_board(&data.board);
     state.update_groups_where(
         |_, group| group.board_id == Some(data.board),
@@ -426,7 +680,286 @@ fn settle_historical_run_finished<S: StateAccess>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neha::record::RunStatus;
+    use crate::state::Projection as _;
+    use crate::state::tests::{a_bot, a_user, event};
+    use neha::record::{EventKind, RunStatus};
+    use serde_json::json;
+
+    #[test]
+    fn board_canvas_saves_advance_only_the_named_document() {
+        let mut state = State::default();
+        let (owner, board) = (Id::new(), Id::new());
+        a_user(&mut state, owner, 1);
+        let author = Author::User(owner);
+        state
+            .apply(&event(
+                EventKind::BoardCreated,
+                author,
+                json!({
+                    "board": board, "owner": owner, "name": "Team", "standalone": true,
+                    "claimants": [], "tags": [],
+                }),
+                3,
+            ))
+            .unwrap();
+        let save = |actor, id, doc: &str, revision: u64, content: &str, seq| {
+            event(
+                EventKind::BoardCanvasSaved,
+                Author::User(actor),
+                json!({
+                    "board": id, "doc": doc, "revision": revision, "content": content,
+                }),
+                seq,
+            )
+        };
+        for rejected in [
+            save(owner, Id::new(), "Overview", 1, "unknown", 5),
+            save(owner, board, "Overview", 2, "gap", 5),
+        ] {
+            assert!(state.apply(&rejected).is_err());
+        }
+        assert_eq!(state.boards[&board].canvas_present, Some(false));
+        assert!(state.board_canvas(board).is_none());
+        state
+            .apply(&save(owner, board, " Overview ", 1, "first", 5))
+            .unwrap();
+        assert_eq!(state.boards[&board].canvas_present, Some(true));
+        for revision in [1, 3] {
+            assert!(
+                state
+                    .apply(&save(owner, board, "overview", revision, "invalid", 6))
+                    .is_err()
+            );
+        }
+        assert_eq!(state.board_canvas(board).unwrap().docs[0].content, "first");
+        for number in 1..MAX_BOARD_CANVAS_DOCS {
+            state
+                .apply(&save(
+                    owner,
+                    board,
+                    &format!("Doc {number}"),
+                    1,
+                    "body",
+                    5 + number as i64,
+                ))
+                .unwrap();
+        }
+        assert!(
+            state
+                .apply(&save(owner, board, "Overflow", 1, "", 21))
+                .is_err()
+        );
+        let mut update = save(owner, board, "overview", 2, "second", 21);
+        update.at = neha::time::Timestamp::from_microseconds(500).unwrap();
+        state.apply(&update).unwrap();
+        let docs = &state.board_canvas(board).unwrap().docs;
+        assert_eq!(docs.len(), 16);
+        assert_eq!(docs[0].doc, "Overview");
+        assert_eq!(docs[0].revision, 2);
+        assert_eq!(docs[0].content, "second");
+        assert_eq!(docs[0].updated_at, update.at);
+        assert_eq!(docs[1].revision, 1);
+    }
+
+    #[test]
+    fn board_canvas_bot_saves_require_the_bot_grant_and_a_writing_acting_user() {
+        let mut state = State::default();
+        let (owner, writer, board) = (Id::new(), Id::new(), Id::new());
+        a_user(&mut state, owner, 1);
+        a_user(&mut state, writer, 2);
+        let bot = a_bot(&mut state, owner, 3);
+        let author = Author::User(owner);
+        state
+            .apply(&event(
+                EventKind::BoardCreated,
+                author,
+                json!({
+                    "board": board, "owner": owner, "name": "Team", "standalone": true,
+                    "claimants": [], "tags": [],
+                }),
+                5,
+            ))
+            .unwrap();
+        let save = |user, revision| {
+            let mut edit = event(
+                EventKind::BoardCanvasSaved,
+                Author::Bot(bot),
+                json!({
+                    "board": board, "doc": "Overview", "revision": revision, "content": "Plan",
+                }),
+                8,
+            );
+            edit.acting = Some(user);
+            edit
+        };
+        assert!(
+            state.apply(&save(owner, 1)).is_err(),
+            "the Bot needs a Board Grant"
+        );
+        for (seq, kind, id, role) in [(6, "user", writer, "read"), (7, "bot", bot, "post")] {
+            state
+                .apply(&event(
+                    EventKind::BoardGrantSet,
+                    author,
+                    json!({
+                        "board": board, "principal": {"kind":kind, "id": id}, "role": role,
+                    }),
+                    seq,
+                ))
+                .unwrap();
+        }
+        assert!(
+            state.apply(&save(writer, 1)).is_err(),
+            "the acting User must be able to post"
+        );
+        state
+            .apply(&event(
+                EventKind::BoardGrantSet,
+                author,
+                json!({
+                    "board": board, "principal": {"kind": "user", "id": writer}, "role": "post",
+                }),
+                9,
+            ))
+            .unwrap();
+        state.apply(&save(writer, 1)).unwrap();
+        assert_eq!(
+            state.board_canvas(board).unwrap().docs[0].updated_by,
+            Author::Bot(bot)
+        );
+        state.apply(&save(owner, 2)).unwrap();
+        assert_eq!(state.board_canvas(board).unwrap().docs[0].revision, 2);
+    }
+
+    #[test]
+    fn a_post_writer_saves_the_board_canvas() {
+        let mut state = State::default();
+        let (owner, writer, reader, board) = (Id::new(), Id::new(), Id::new(), Id::new());
+        for (id, seq) in [(owner, 1), (writer, 2), (reader, 3)] {
+            a_user(&mut state, id, seq);
+        }
+        let author = Author::User(owner);
+        state
+            .apply(&event(
+                EventKind::BoardCreated,
+                author,
+                json!({
+                    "board": board, "owner": owner, "name": "Team", "standalone": true,
+                    "claimants": [], "tags": [],
+                }),
+                4,
+            ))
+            .unwrap();
+        for (seq, id, role) in [(5, writer, "post"), (6, reader, "read")] {
+            state
+                .apply(&event(
+                    EventKind::BoardGrantSet,
+                    author,
+                    json!({
+                        "board": board, "principal": {"kind": "user", "id": id}, "role": role,
+                    }),
+                    seq,
+                ))
+                .unwrap();
+        }
+        let save = |actor, revision, seq| {
+            event(
+                EventKind::BoardCanvasSaved,
+                Author::User(actor),
+                json!({
+                    "board": board, "doc": "Overview", "revision": revision, "content": "Plan",
+                }),
+                seq,
+            )
+        };
+        assert!(
+            state.apply(&save(reader, 1, 7)).is_err(),
+            "a read-only User cannot save the Canvas"
+        );
+        state.apply(&save(writer, 1, 7)).unwrap();
+        assert_eq!(
+            state.board_canvas(board).unwrap().docs[0].updated_by,
+            Author::User(writer),
+            "the Post User's save names that User"
+        );
+        state.apply(&save(writer, 2, 8)).unwrap();
+        assert_eq!(state.board_canvas(board).unwrap().docs[0].revision, 2);
+    }
+
+    #[test]
+    fn board_grants_reject_invalid_principals_and_owner_changes() {
+        let mut state = State::default();
+        let (owner, stranger, board) = (Id::new(), Id::new(), Id::new());
+        a_user(&mut state, owner, 1);
+        a_user(&mut state, stranger, 2);
+        let bot = a_bot(&mut state, owner, 3);
+        let author = Author::User(owner);
+        state
+            .apply(&event(
+                EventKind::BoardCreated,
+                author,
+                json!({
+                    "board": board, "owner": owner, "standalone": true, "name": "Team",
+                    "claimants": [], "tags": [],
+                }),
+                5,
+            ))
+            .unwrap();
+        let owner_grant = json!({"kind": "user", "id": owner});
+        let before = state.boards[&board].clone();
+        for (principal, role) in [
+            (owner_grant.clone(), "post"),
+            (json!({"kind":"user", "id": Id::new()}), "post"),
+            (json!({"kind":"bot", "id": bot}), "read"),
+            (json!({"kind":"bot", "id": bot}), "manage"),
+            (json!({"kind":"bot", "id": Id::new()}), "post"),
+            (json!({"kind":"everyone"}), "manage"),
+        ] {
+            assert!(
+                state
+                    .apply(&event(
+                        EventKind::BoardGrantSet,
+                        author,
+                        json!({
+                            "board": board, "principal": principal, "role": role,
+                        }),
+                        6
+                    ))
+                    .is_err()
+            );
+        }
+        assert!(
+            state
+                .apply(&event(
+                    EventKind::BoardGrantRevoked,
+                    author,
+                    json!({
+                        "board": board, "principal": owner_grant,
+                    }),
+                    6
+                ))
+                .is_err()
+        );
+        let everyone = json!({"kind": "everyone"});
+        for (kind, mut data) in [
+            (
+                EventKind::BoardGrantSet,
+                json!({"principal": everyone, "role": "read"}),
+            ),
+            (EventKind::BoardGrantRevoked, json!({"principal": everyone})),
+            (EventKind::BoardArchived, json!({"archived": true})),
+        ] {
+            data["board"] = json!(board);
+            assert!(
+                state
+                    .apply(&event(kind, Author::User(stranger), data.clone(), 6))
+                    .is_err()
+            );
+            data["board"] = json!(Id::new());
+            assert!(state.apply(&event(kind, author, data, 6)).is_err());
+        }
+        assert_eq!(state.boards[&board], before);
+    }
 
     fn claimed_task(state: &mut State, run: Id) {
         let task = Id::new();
@@ -484,5 +1017,156 @@ mod tests {
         let task = state.tasks.values().next().expect("the Task");
         assert_eq!(task.state, TaskState::Completed);
         assert_eq!(task.active_run, None);
+    }
+
+    #[test]
+    fn a_leaving_board_owner_leaves_the_board_manageable() {
+        let mut state = State::default();
+        let space_owner = Id::new();
+        let leaving = Id::new();
+        let heir = Id::new();
+        let early = Id::new();
+        let board = Id::new();
+        let empty_board = Id::new();
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(space_owner),
+                json!({"display_name": "Owner", "is_admin": true}),
+                1,
+            ))
+            .unwrap();
+        for (id, seq) in [(leaving, 2), (heir, 3), (early, 4)] {
+            a_user(&mut state, id, seq);
+        }
+        state
+            .apply(&event(
+                EventKind::BoardCreated,
+                Author::User(leaving),
+                json!({
+                    "board": board, "owner": leaving, "name": "Launch", "standalone": true,
+                    "claimants": [], "tags": [],
+                }),
+                5,
+            ))
+            .unwrap();
+        for (id, role, seq) in [(heir, "manage", 6), (early, "post", 7)] {
+            state
+                .apply(&event(
+                    EventKind::BoardGrantSet,
+                    Author::User(leaving),
+                    json!({
+                        "board": board, "principal": {"kind": "user", "id": id}, "role": role,
+                    }),
+                    seq,
+                ))
+                .unwrap();
+        }
+        // A Board with no remaining member falls back to the Space Owner and
+        // stays instead of being deleted with its Owner.
+        state
+            .apply(&event(
+                EventKind::BoardCreated,
+                Author::User(leaving),
+                json!({
+                    "board": empty_board, "owner": leaving, "name": "Solo", "standalone": true,
+                    "claimants": [], "tags": [],
+                }),
+                8,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::UserRemoved,
+                Author::User(leaving),
+                json!({"user": leaving, "owner": space_owner}),
+                9,
+            ))
+            .unwrap();
+
+        let inherited = &state.boards[&board];
+        assert_eq!(inherited.owner, heir, "the earliest manager succeeds");
+        assert!(
+            !inherited
+                .members
+                .iter()
+                .any(|grant| grant.member == GroupMemberRef::User { id: leaving }),
+            "the departing User loses every Board Grant"
+        );
+        assert_eq!(
+            state.container_role(board, heir),
+            Some(GroupRole::Manage),
+            "the successor manages the Board"
+        );
+        assert_eq!(state.boards[&empty_board].owner, space_owner);
+        assert!(
+            state.boards.contains_key(&empty_board),
+            "a Board is never deleted with its Owner"
+        );
+        assert_eq!(
+            state.container_role(board, space_owner),
+            None,
+            "the Space Owner gains no Grant on a Board they were not given"
+        );
+    }
+
+    #[test]
+    fn a_leaving_plain_board_member_loses_its_grant_without_changing_the_owner() {
+        let mut state = State::default();
+        let space_owner = Id::new();
+        let owner = Id::new();
+        let leaving = Id::new();
+        let board = Id::new();
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(space_owner),
+                json!({"display_name": "Owner", "is_admin": true}),
+                1,
+            ))
+            .unwrap();
+        a_user(&mut state, owner, 2);
+        a_user(&mut state, leaving, 3);
+        state
+            .apply(&event(
+                EventKind::BoardCreated,
+                Author::User(owner),
+                json!({
+                    "board": board, "owner": owner, "name": "Launch", "standalone": true,
+                    "claimants": [], "tags": [],
+                }),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::BoardGrantSet,
+                Author::User(owner),
+                json!({
+                    "board": board, "principal": {"kind": "user", "id": leaving}, "role": "post",
+                }),
+                5,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::UserRemoved,
+                Author::User(leaving),
+                json!({"user": leaving, "owner": space_owner}),
+                6,
+            ))
+            .unwrap();
+        assert_eq!(state.boards[&board].owner, owner);
+        assert!(
+            !state.boards[&board]
+                .members
+                .iter()
+                .any(|grant| grant.member == GroupMemberRef::User { id: leaving })
+        );
+        assert_eq!(
+            state.container_role(board, owner),
+            Some(GroupRole::Manage),
+            "the Board stays manageable by its Owner"
+        );
     }
 }

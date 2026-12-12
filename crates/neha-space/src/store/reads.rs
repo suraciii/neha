@@ -1722,7 +1722,8 @@ async fn read_push_notifications(
         let mut q = exec.sql();
         q.push(
             "SELECT r.run_id, r.chat_id, r.thread_id, r.bot_id, r.acting_id, \
-             r.message_id, r.origin, r.quiet, r.subagent, r.reply_id, \
+             r.message_id, r.origin, r.quiet, r.subagent, r.subagent_parent, \
+             r.reply_id, \
              m.reply_to_id AS source_reply_to_id \
              FROM proj_runs r LEFT JOIN proj_messages m ON ",
         )

@@ -76,6 +76,19 @@ pub(crate) async fn memory_save(
             .can_use_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
         match scope {
+            MemoryScope::Board => {
+                let board = scope_id
+                    .ok_or_else(|| ApiError::invalid_argument("a Board entry names its Board"))?;
+                state
+                    .reads_board(board, account.id)
+                    .ok_or_else(|| ApiError::not_found("no such Board"))?;
+                if !state.can_act_in_conversation(board, bot, account.id) {
+                    return Err(ApiError::forbidden(
+                        "Board memory needs Post and a Bot Grant on an active Board",
+                    ));
+                }
+                (bot_view.clone(), scope, Some(board))
+            }
             MemoryScope::Owner => {
                 if account.id != bot_view.owner {
                     return Err(ApiError::forbidden(

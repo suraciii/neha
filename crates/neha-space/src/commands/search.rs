@@ -9,7 +9,7 @@ use neha::id::Id;
 use neha::surface::{Search, SearchGroup, SearchKind, SearchResult, SearchResults};
 
 use crate::error::ApiError;
-use crate::state::{BotView, State};
+use crate::state::{BotView, State, StateAccess};
 
 use super::{CommandContext, store_error};
 
@@ -76,6 +76,7 @@ pub(super) async fn search(
             .values()
             .map(|chat| chat.id)
             .chain(state.groups.values().map(|group| group.id))
+            .chain(state.boards.keys().copied())
             .filter(|chat| readable_chat(&state, viewer, arguments, *chat))
             .collect::<Vec<_>>();
         chats.sort_unstable();
@@ -262,6 +263,65 @@ pub(super) async fn search(
         }
     }
 
+    if !arguments.file && scoped_bot.is_none() {
+        let mut matches = Vec::new();
+        for id in state.boards.keys() {
+            if arguments.chat.is_some_and(|chat| chat != *id) {
+                continue;
+            }
+            let Some(board) = state.reads_board(*id, viewer) else {
+                continue;
+            };
+            if in_range(board.created)
+                && crate::search::fold_search_text(&board.name).contains(&needle)
+            {
+                matches.push(SearchResult {
+                    id: *id,
+                    place: Some(*id),
+                    message: None,
+                    title: Some(board.name.clone()),
+                    snippet: None,
+                    author: None,
+                    acting: None,
+                    at: Some(board.created),
+                });
+            }
+            for doc in state
+                .board_canvas(*id)
+                .into_iter()
+                .flat_map(|view| &view.docs)
+            {
+                if !in_range(doc.updated_at) {
+                    continue;
+                }
+                let snippet = search_snippet(&doc.content, &needle);
+                if snippet.is_some() || crate::search::fold_search_text(&doc.doc).contains(&needle)
+                {
+                    matches.push(SearchResult {
+                        id: *id,
+                        place: Some(*id),
+                        message: None,
+                        title: Some(format!("{} / {}", board.name, doc.doc)),
+                        snippet,
+                        author: Some(doc.updated_by),
+                        acting: None,
+                        at: Some(doc.updated_at),
+                    });
+                }
+            }
+        }
+        if !matches.is_empty() {
+            matches.sort_by_key(|row| (std::cmp::Reverse(row.at), row.id));
+            let more = matches.len() > limit;
+            matches.truncate(limit);
+            groups.push(SearchGroup {
+                kind: SearchKind::Board,
+                results: matches,
+                more,
+            });
+        }
+    }
+
     // A Group's Canvas is part of its record: a reader finds the words in the
     // live document too. A File narrowing names Messages and Files alone, and
     // a Bot narrowing names that Bot, so neither reads a Canvas.
@@ -325,7 +385,7 @@ pub(super) async fn search(
 
 /// The historical Conversation read law, including retained private Chats.
 fn readable_chat(state: &State, viewer: Id, arguments: &Search, chat: Id) -> bool {
-    if state.owned_chat(chat, viewer).is_none() && state.reads_group(chat, viewer).is_none() {
+    if !state.reads_container(chat, viewer) {
         return false;
     }
     if let Some(named) = arguments.chat

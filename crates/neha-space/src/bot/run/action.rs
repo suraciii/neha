@@ -81,7 +81,8 @@ impl HistoryScope {
             chat: view.chat,
             bot: view.bot,
             acting: view.acting,
-            group: state.groups.contains_key(&view.chat),
+            // Board tools query the Run's Thread, never the whole Chat history.
+            group: crate::state::StateAccess::is_threaded_container(state, view.chat),
             cutoff: view.started.unwrap_or(view.seq),
         })
     }
@@ -190,8 +191,8 @@ fn access(
     if scope.group {
         // Both the acting User and the Bot must still read the Group: a Run
         // that outlives either membership must fail closed.
-        if state.reads_group(scope.chat, scope.acting).is_none()
-            || state.bot_role(scope.chat, scope.bot).is_none()
+        if !crate::state::StateAccess::reads_container(state, scope.chat, scope.acting)
+            || crate::state::StateAccess::bot_container_role(state, scope.chat, scope.bot).is_none()
         {
             return Err(group_refusal());
         }

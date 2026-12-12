@@ -53,12 +53,22 @@ pub(super) enum PageCommand {
         /// Share with these Users, besides the owner.
         #[arg(long, num_args = 1..)]
         people: Vec<Id>,
+        /// Share with readers of the Board the Page was created in.
+        #[arg(long, conflicts_with_all = ["space", "people"])]
+        board: Option<Id>,
     },
     /// Delete a Page; only its owner may.
     Delete {
         /// The Page.
         page: Id,
     },
+}
+
+fn source_board_access(source: Id, board: Id) -> Result<PageAccess> {
+    if source != board {
+        bail!("a Page can be shared only with its source Board");
+    }
+    Ok(PageAccess::Board)
 }
 
 pub(super) async fn run(command: PageCommand) -> Result<()> {
@@ -110,8 +120,13 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
             page,
             space,
             people,
+            board,
         } => {
-            let access = if space {
+            let access = if let Some(board) = board {
+                let view: PageView =
+                    client::command_typed(&credential, CommandCall::PageShow { page }).await?;
+                source_board_access(view.chat, board)?
+            } else if space {
                 PageAccess::Space
             } else if people.is_empty() {
                 PageAccess::OwnerOnly
@@ -131,4 +146,19 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_board_share_never_retargets_the_page_to_another_board() {
+        let board = Id::new();
+        assert_eq!(
+            source_board_access(board, board).unwrap(),
+            PageAccess::Board
+        );
+        assert!(source_board_access(board, Id::new()).is_err());
+    }
 }

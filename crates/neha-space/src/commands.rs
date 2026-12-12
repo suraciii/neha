@@ -59,7 +59,7 @@ use crate::error::ApiError;
 use crate::secrets::Secrets;
 use crate::server::PairingAttempts;
 use crate::state::{
-    BotView, ComputerView, ModelView, ProviderView, RuleView, SharedRuntime, State,
+    BotView, ComputerView, ModelView, ProviderView, RuleView, SharedRuntime, State, StateAccess,
 };
 use crate::store::{CommandRecord, ProjectedStore, Store};
 use crate::workers::WorkerRuntime;
@@ -69,7 +69,7 @@ pub(crate) use crate::commit::{
     append_confirming, append_request, append_with_secrets, append_with_vault, apply, store_error,
 };
 pub(crate) use board::{
-    BoardRun, BoardWrite, create_from_bot, list_from_bot, schedule_group, settle_from_bot,
+    BoardRun, BoardWrite, create_from_bot, list_from_bot, schedule_container, settle_from_bot,
 };
 
 use neha_computer::LocalRuntime;
@@ -809,6 +809,7 @@ async fn execute_inner(
         }
         CommandCall::TaskPromote {
             message,
+            board,
             assignee,
             tags,
             needs,
@@ -821,6 +822,7 @@ async fn execute_inner(
                     fingerprint,
                 },
                 message,
+                board,
                 assignee,
                 tags,
                 needs,
@@ -861,20 +863,97 @@ async fn execute_inner(
         }
         CommandCall::BoardCreate {
             name,
+            users,
+            bots,
             claimants,
             tags,
+            public,
         } => {
             board::board_create(
-                context,
-                account,
-                command_id,
-                fingerprint,
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
                 name,
+                users,
+                bots,
                 claimants,
                 tags,
+                public,
             )
             .await
         }
+        CommandCall::BoardGrantSet {
+            board,
+            principal,
+            role,
+        } => {
+            board::board_grant(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                board,
+                principal,
+                Some(role),
+            )
+            .await
+        }
+        CommandCall::BoardGrantRevoke { board, principal } => {
+            board::board_grant(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                board,
+                principal,
+                None,
+            )
+            .await
+        }
+        CommandCall::BoardArchive { board, archived } => {
+            board::board_archive(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                board,
+                archived,
+            )
+            .await
+        }
+        CommandCall::BoardCanvasRead { board, doc } => {
+            board::board_canvas_read(context, account, board, doc)
+        }
+        CommandCall::BoardCanvasSave {
+            board,
+            doc,
+            expected_revision,
+            content,
+        } => {
+            board::board_canvas_save(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                board,
+                doc,
+                expected_revision,
+                content,
+            )
+            .await
+        }
+        CommandCall::BoardOutputs { board } => page::board_outputs(context, account, board).await,
         CommandCall::BoardUpdate {
             board,
             name,
@@ -898,11 +977,8 @@ async fn execute_inner(
         CommandCall::BoardDelete { board } => {
             board::board_delete(context, account, command_id, fingerprint, board).await
         }
-        CommandCall::BoardList => board::board_list(context, account),
+        CommandCall::BoardList { archived } => board::board_list(context, account, archived),
         CommandCall::BoardShow { board } => board::board_show(context, account, board),
-        CommandCall::GroupBoardSet { group, board } => {
-            board::group_board_set(context, account, command_id, fingerprint, group, board).await
-        }
         CommandCall::GroupCanvasSave {
             group,
             expected_revision,
@@ -987,15 +1063,18 @@ async fn execute_inner(
                 );
             }
             if let Some(group) = chat {
-                if state.groups.contains_key(&group) {
-                    state
-                        .reads_group(group, account.id)
-                        .ok_or_else(|| ApiError::not_found("no such Group"))?;
+                if state.is_threaded_container(group) {
                     shown.extend(approval_cards_in(state, group, account.id)?);
                 }
             } else {
                 for id in &state.group_order {
                     if state.reads_group(*id, account.id).is_some() {
+                        shown.extend(approval_cards_in(state, *id, account.id)?);
+                    }
+                }
+                // Board Runs may need the same approval as a Group Run.
+                for id in state.boards.keys() {
+                    if state.reads_board(*id, account.id).is_some() {
                         shown.extend(approval_cards_in(state, *id, account.id)?);
                     }
                 }
@@ -1035,9 +1114,7 @@ async fn execute_inner(
                     .state
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
-                if state.owned_chat(conversation, account.id).is_none()
-                    && state.reads_group(conversation, account.id).is_none()
-                {
+                if !state.reads_container(conversation, account.id) {
                     return Err(ApiError::not_found("no such Conversation"));
                 }
             }
@@ -1706,7 +1783,8 @@ pub(crate) async fn bot_page_save(
     };
     let (page, version, title, message) = {
         let current = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        if current.groups.contains_key(&token.chat) {
+        // Both threaded containers require a live Grant when publishing a Page.
+        if crate::state::StateAccess::is_threaded_container(&*current, token.chat) {
             if !current.can_act_in_conversation(token.chat, token.bot, token.acting) {
                 return Err(ApiError::forbidden(
                     "the Bot and acting User cannot post in the Group",
@@ -2937,6 +3015,11 @@ pub mod test_support {
         std::sync::Arc<tokio::sync::Notify>,
     ) {
         crate::bot::commands::runs::pause_run_show_after_snapshot_for_test(run)
+    }
+
+    /// Makes the next scheduling pass of one Board fail, for a retry test.
+    pub fn fail_board_schedule_for_test(board: Id) {
+        super::board::fail_board_schedule_for_test(board);
     }
 
     /// Pauses one RunStop after its SQL identity read and before its Hot read.

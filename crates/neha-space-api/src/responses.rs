@@ -127,11 +127,16 @@ macro_rules! with_command_results {
             "task_cancel" => $crate::responses::TaskStateResult,
             "task_reopen" => $crate::responses::TaskStateResult,
             "board_create" => $crate::responses::BoardResult,
+            "board_grant_set" => $crate::responses::BoardResult,
+            "board_grant_revoke" => $crate::responses::BoardResult,
+            "board_archive" => $crate::responses::BoardResult,
+            "board_canvas_read" => $crate::responses::BoardCanvasReadResult,
+            "board_canvas_save" => $crate::state::BoardCanvasDoc,
+            "board_outputs" => $crate::responses::BoardOutputsResult,
             "board_update" => $crate::responses::BoardResult,
             "board_delete" => $crate::responses::BoardResult,
             "board_list" => ::std::vec::Vec<$crate::state::BoardView>,
             "board_show" => $crate::state::BoardView,
-            "group_board_set" => $crate::responses::GroupBoardSetResult,
             "group_canvas_save" => $crate::responses::GroupCanvasSaveResult,
             "chat_open" => $crate::responses::ChatOpenResult,
             "file_list" => ::std::vec::Vec<::neha::surface::FileSummary>,
@@ -592,6 +597,13 @@ pub struct BotDeleteResult {
     pub deleted: bool,
     /// The User whose command it was.
     pub user: Id,
+    /// The standalone Boards whose scheduling the deletion repeated.
+    ///
+    /// A retry replays this recorded set instead of scanning every Board. The
+    /// field is additive and clients may ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub boards: Option<Vec<Id>>,
 }
 
 /// The Group a `group_create` made.
@@ -735,14 +747,39 @@ pub struct BoardResult {
     pub board: Id,
 }
 
-/// The Board a Group now shows.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// Pages and Files produced in one Board.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
-pub struct GroupBoardSetResult {
-    /// The Group.
-    pub group: Id,
-    /// The Board it shows, or null when it shows none.
-    pub board: Option<Id>,
+pub struct BoardOutputsResult {
+    /// The Pages the reader can open.
+    pub pages: Vec<neha::surface::PageSummary>,
+    /// The Files in this Board.
+    pub files: Vec<neha::surface::FileSummary>,
+}
+
+/// The information a Canvas lists without sending document contents.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BoardCanvasSummary {
+    /// The document's original name.
+    pub doc: String,
+    /// The current revision.
+    pub revision: u64,
+    /// When it was saved.
+    pub updated_at: Timestamp,
+    /// Who saved it.
+    pub updated_by: neha::record::Author,
+}
+
+/// One selected document or all document summaries, in creation order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(untagged)]
+pub enum BoardCanvasReadResult {
+    /// The named document.
+    Document(crate::state::BoardCanvasDoc),
+    /// Metadata without document contents.
+    Summaries(Vec<BoardCanvasSummary>),
 }
 
 /// The Canvas a save recorded.
@@ -1064,7 +1101,7 @@ pub enum AttentionKind {
     Takeover,
 }
 
-/// Whether a waiting request sits in a Chat or a Group.
+/// Which container holds a waiting request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 #[serde(rename_all = "snake_case")]
@@ -1073,6 +1110,8 @@ pub enum AttentionConversationKind {
     Chat,
     /// A Group.
     Group,
+    /// A standalone Board.
+    Board,
 }
 
 /// One request that waits for the caller.
@@ -3560,17 +3599,19 @@ mod tests {
                     result_type("board_delete").expect("the map answers board_delete");
                     "board_delete"
                 }
-                CommandCall::BoardList => {
+                CommandCall::BoardGrantSet { .. } => "board_grant_set",
+                CommandCall::BoardGrantRevoke { .. } => "board_grant_revoke",
+                CommandCall::BoardArchive { .. } => "board_archive",
+                CommandCall::BoardCanvasRead { .. } => "board_canvas_read",
+                CommandCall::BoardCanvasSave { .. } => "board_canvas_save",
+                CommandCall::BoardOutputs { .. } => "board_outputs",
+                CommandCall::BoardList { .. } => {
                     result_type("board_list").expect("the map answers board_list");
                     "board_list"
                 }
                 CommandCall::BoardShow { .. } => {
                     result_type("board_show").expect("the map answers board_show");
                     "board_show"
-                }
-                CommandCall::GroupBoardSet { .. } => {
-                    result_type("group_board_set").expect("the map answers group_board_set");
-                    "group_board_set"
                 }
                 CommandCall::GroupCanvasSave { .. } => {
                     result_type("group_canvas_save").expect("the map answers group_canvas_save");
@@ -3922,7 +3963,7 @@ mod tests {
             (&CommandCall::ChatList, "chat_list"),
             (&CommandCall::ConversationList, "conversation_list"),
             (&CommandCall::GroupList, "group_list"),
-            (&CommandCall::BoardList, "board_list"),
+            (&CommandCall::BoardList { archived: false }, "board_list"),
             (&CommandCall::AttentionList, "attention_list"),
             (&CommandCall::McpList, "mcp_list"),
             (&CommandCall::PluginList, "plugin_list"),
@@ -4294,5 +4335,24 @@ mod tests {
         // A Subagent that has not started keeps the key: `neha subagent show
         // --json` must not silently drop what the wire states.
         assert_eq!(serde_json::to_value(&answer).unwrap(), wire);
+    }
+
+    #[test]
+    fn a_bot_delete_result_declares_the_boards_it_replayed() {
+        let (bot, user, board) = (Id::new(), Id::new(), Id::new());
+        let wire = json!({
+            "bot": bot,
+            "deleted": true,
+            "user": user,
+            "boards": [board],
+        });
+        let answer: BotDeleteResult =
+            serde_json::from_value(wire.clone()).expect("the recorded Boards read");
+        assert_eq!(answer.boards, Some(vec![board]));
+        validate_declared("bot_delete", &wire);
+        // A record from before the field existed still replays.
+        let old = json!({"bot": bot, "deleted": true, "user": user});
+        let answer: BotDeleteResult = serde_json::from_value(old).expect("an older answer reads");
+        assert_eq!(answer.boards, None);
     }
 }

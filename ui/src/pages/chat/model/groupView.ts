@@ -1,10 +1,10 @@
 import { createSignal } from "solid-js";
 
-export type GroupView = "stream" | "threads" | "board" | "canvas";
+export type GroupView = "stream" | "threads" | "canvas";
 
-// The three views that share the conversation surface. Canvas is the fourth
-// view, but on a wide viewport it opens beside one of these rather than
-// replacing it, so the client remembers both.
+// The views that share the conversation surface. Canvas is a view of its own,
+// but on a wide viewport it opens beside one of these rather than replacing it,
+// so the client remembers both.
 export type GroupMainView = Exclude<GroupView, "canvas">;
 
 /** A view another surface asked one Group to show. */
@@ -37,7 +37,7 @@ function keyFor(group: string): string {
 export function readGroupView(group: string): GroupView {
   try {
     const stored = localStorage.getItem(keyFor(group));
-    return stored === "threads" || stored === "board" || stored === "canvas" ? stored : "stream";
+    return stored === "threads" || stored === "canvas" ? stored : "stream";
   } catch {
     return "stream";
   }

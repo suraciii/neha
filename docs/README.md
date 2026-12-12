@@ -13,7 +13,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Diagnostics](diagnostics.md) — read the structured logs, raise the level, and find the report a failed start leaves.
 - [Share a Space with other people](users.md) — the Space Owner, Admin, and Member roles, Space invitations, and who administers the Space.
 - [Chat in a Group](groups.md) — shared history, member management, mentions, replies, parallel Bots, and Group Approvals.
-- [Boards and Tasks](boards.md) — gather Group work on Boards, create and promote Tasks, filter by tags or assignee, and follow each Task's Thread.
+- [Boards and Tasks](boards.md) — start a solo or shared Board, assign work to Bots, and follow each Task's Thread.
 - [Serve a Space on a domain](deploying.md) — put a TLS proxy in front, install the client on a phone, and keep the listener on loopback.
 - [Reach a Local Space from a phone or another computer](remote-access.md) — add an external HTTPS origin, run a TLS proxy, and connect a phone by scanning its QR code.
 - [Host many Spaces on one deployment](multi-space.md) — turn on the root domain, create Your Spaces, and keep each Space's data apart.

@@ -1,74 +1,80 @@
 # Boards and Tasks
 
-A Board gathers Tasks from the Groups attached to it. A Task is a Card on a Group Thread Root: the Root holds the request, and its Thread is the work log. A Board grants no access; you see only Tasks in Groups you can read.
+A Board is a standalone place for Tasks, Threads, Markdown documents, Pages, and Files. You can start with just your own Bots and invite people later. A Board has its own Grants. Reading a Group does not give anyone access to a Board.
 
-This guide follows [Chat in a Group](groups.md). The product contracts are [Board](../specs/board/product.md) and [Client](../specs/client/product.md#boards).
-
-## Open a Board
-
-The roster offers **Boards** and **All Tasks** below the Chats and Groups.
-
-- **Boards** lists Boards you own and Boards attached to Groups you can read. Board owners manage a Board's name, claimant Bots, and tag filters; Group managers attach or detach the Board used by their Group and read the Tasks they can access.
-- **All Tasks** lists every Task you can read across Boards, grouped by state.
-- A Group header's **Board** view shows the Tasks on that Group's attached Board.
-
-Select a Task to open its Group `ThreadView`. The Thread keeps the Root, replies, Files, Approvals, Questions, and Bot work together.
-
-Board and Task lists group work as `Waiting`, `Ready`, `Claimed`, `Blocked`, `Completed`, `Failed`, and `Canceled`. Tag chips narrow the list in this browser. The assignee picker narrows it further without changing the Board.
+Use the CLI and Space together at [protocol version 31](building.md). The examples below use `BOARD`, `TASK`, and `THREAD` for the identifiers the CLI prints.
 
 ## Create a Board
 
-In **Boards**, choose **New Board**.
+```sh
+neha board create --name Launch --bot Scout --claimant Scout
+neha board list
+neha board show "$BOARD"
+```
 
-| Field | What it controls |
-| --- | --- |
-| Board name | The name shown in the roster surface and Board list |
-| Claimant Bots | The built-in Bots the Board may schedule for unassigned ready Tasks |
-| Tag filter | Empty shows every Task in attached Groups; otherwise a Task needs at least one matching tag |
+`--bot Scout` lets Scout participate. `--claimant Scout` also makes it a candidate for ready Tasks. A worker needs both. Repeat either option for more Bots. Use `--tag ops` to schedule only unassigned Tasks with a matching label; an assigned Task runs only on its assignee. Without tag filters, every label matches.
 
-The User who creates a Board manages it. Claimants gain no authority beyond their Group `Post` Grant and what the Bot's owner and Computer already allow.
+## Share a Board
 
-## Attach a Group
+```sh
+neha board grant set "$BOARD" --user Ada post
+neha board grant set "$BOARD" --everyone read
+neha board grant list "$BOARD"
+neha board revoke "$BOARD" --everyone
+```
 
-A Group has at most one Board. In a Board's **Attached Groups** section, choose a Group you can manage. Attaching another Board replaces the Group's previous choice.
+`read` lets someone read the Board. `post` adds Messages and Tasks and saves Canvas documents. `manage` also lets a person change Grants and archive or restore the Board. The Owner always has `manage`. A Bot can hold only `post`. Everyone can hold `read` or `post`.
 
-**Detach** removes that Group's Board. The Tasks stay in their Group Threads; they leave the Board because the Group is no longer attached.
-
-In the Group's **Board** view, a User with Group `Manage` can also choose **Detach Board** directly. This works even when another User owns the attached Board.
-
-A User with Group `Manage` attaches or detaches. A Group manager can see and choose a Board already attached to a Group they can read, even when another User owns it, but only the Board owner edits its name, claimants, and tags. Deleting a Board detaches every Group that used it and deletes no Task.
+At creation, `--user Ada` grants Ada `post` and `--public` gives all Space Users `read`. A Board with a Personal Model Bot must stay private. Remove that Bot from the Board's Grants and claimant list or choose a shared Model before inviting others.
 
 ## Create or promote a Task
 
-In a Group Stream, a Root offers **Create Task** and **Promote to Task** when you have Group `Post`.
+```sh
+neha task create --board "$BOARD" --tag ops "Prepare the release notes"
+neha task list --board "$BOARD"
+neha task show "$TASK"
+neha task promote "$GROUP_ROOT" --board "$BOARD"
+```
 
-- **Create Task** opens a form with the Root's text. Edit it to create a new Task Root.
-- **Promote to Task** turns the existing Root into a Task without changing its text.
+A new Task starts a Thread. Give it `--needs` for each prerequisite. It waits until all prerequisites are complete. An assigned Task runs only on its assignee. An unassigned Task waits for an eligible claimant to become idle.
 
-The Group Board view also offers **New Task** for a new Root.
+Promotion copies the text of a Group Root Message into a new Board Thread and keeps a reference to the source. The Group is unchanged. The new Thread and its replies follow the Board's Grants.
 
-The form accepts an optional assignee Bot member with `Post`, comma-separated tags, and dependency Tasks. Editing an assigned Task offers **Unassigned** to clear the assignee. A Task with an incomplete need is `Waiting`; when every need is complete, it becomes `Ready`.
+## Follow the work
 
-When a Task's needs have completed, its Bot receives each prerequisite's Task and Thread id with the Thread title. It reads the prerequisite's replies with the Group read tool when it needs them.
+```sh
+neha thread list --board "$BOARD"
+neha thread open --board "$BOARD" --bot Scout "Check the release date"
+neha thread reply --board "$BOARD" "$THREAD" "Use the Friday build"
+neha thread read --board "$BOARD" "$THREAD"
+neha run list --board "$BOARD"
+neha subagent list --board "$BOARD"
+neha question list --board "$BOARD"
+```
 
-## Work on a Task
+A Task stays claimed while its Bot or its Subagents are working. A Question or Approval can block the Task until someone answers. `neha task cancel "$TASK"` stops the work, including active Subagents. `neha task reopen "$TASK"` returns a completed or failed Task to ready.
 
-The Task Card shows the state, owner, assignee, tags, needs, and bound Run. Open the Card's Thread to read the work log or reply.
+## Canvas and outputs
 
-| Action | Who can use it |
-| --- | --- |
-| Change tags, needs, or assignee | The Task owner or a User with Group `Manage` |
-| Cancel | The Task owner or a User with Group `Manage` |
-| Reopen a completed Task | The Task owner |
+```sh
+neha board canvas save "$BOARD" --doc Overview --file plan.md --expected-revision 0
+neha board canvas read "$BOARD" --list
+neha board canvas read "$BOARD" --doc Overview
+neha board outputs "$BOARD"
+neha search release --board "$BOARD"
+neha page share "$PAGE" --board "$BOARD"
+```
 
-A canceled Task stays canceled. A read-only Group member can read Task Cards and Board lists but receives no Task mutation or Group Board attachment controls.
+Each document has a separate revision. Start at zero for a new document. If another writer saves first, read the latest revision and retry your edit. Names are case-insensitive, and the first spelling is kept. A Board holds up to 16 documents of 64 KiB each.
 
-Assigning a ready Task addresses the chosen Bot in the Task's Thread through the existing command. The Board schedules only built-in claimant Bots, and an assigned Task runs only on its assignee. Writing a Message does not claim a Task.
+Outputs lists the Pages and Files you can read. A Page created in a Board initially follows its Grants. As the Page owner, you can make it private with `neha page share "$PAGE"` and later share it again with its original Board. You cannot use this command to move a Page to another Board.
 
-A Task's Bot may spawn Subagents to work in parallel. While any of them still runs or awaits delivery, the Task stays `Claimed` and keeps its bound Run; the last delivered result settles the Task. Stopping, canceling, failing, or releasing the Task stops its active Subagents, and deleting the Bot releases the Task it claimed.
+## Archive or delete
 
-## Blocked work
+```sh
+neha board archive "$BOARD"
+neha board list --archived
+neha board restore "$BOARD"
+```
 
-A claimed Task becomes `Blocked` when its Run waits for a person through a Question or Approval, or when a Subagent that Run spawned posts an Approval. The same Run stays bound while it waits, and a Subagent's Approval never becomes the Task's bound Run. A User with Group `Post` or `Manage` can answer; a read-only member can read the request but cannot answer it.
-
-An answer or Allow resumes the bound Run. A Deny rejects that one action and the Run continues, so the Task keeps its binding. Stop clears the binding and returns the Task to `Ready`; Cancel ends the bound Run and cancels the Task.
+Archiving stops current Runs and pauses scheduling. You can still read and search the Board. The Owner or a `manage` member can still change its Grants or name, and restore it. Only the Owner may delete a Board with `neha board delete "$BOARD"`.

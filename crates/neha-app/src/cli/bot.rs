@@ -870,9 +870,14 @@ async fn memory(
             bot,
             kind,
             group,
+            board,
             text,
         }) => {
-            let (scope, scope_id) = memory_target(credential, bot, group).await?;
+            let (scope, scope_id) = if let Some(board) = board {
+                (MemoryScope::Board, Some(board))
+            } else {
+                memory_target(credential, bot, group).await?
+            };
             let result: MemorySaveResult = client::command_typed(
                 credential,
                 CommandCall::MemorySave {

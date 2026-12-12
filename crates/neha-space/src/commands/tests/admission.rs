@@ -11,17 +11,17 @@ fn the_command_spec_classifies_every_variant_once() {
     // prove an arm was not duplicated or dropped without updating this pin.
     assert_eq!(
         super::super::admission::SPEC_READ_ARMS,
-        61,
-        "the read set, including the two corrected reads"
+        63,
+        "reads include Board Canvas documents and outputs"
     );
     assert_eq!(
         super::super::admission::SPEC_WRITE_ARMS,
-        106,
+        109,
         "every other command is a write"
     );
     assert_eq!(
         super::super::admission::SPEC_ARMS,
-        167,
+        172,
         "CommandCall's variant count"
     );
 }

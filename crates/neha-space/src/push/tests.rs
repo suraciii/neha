@@ -5,7 +5,10 @@ use neha::time::Timestamp;
 use super::*;
 use crate::home::Home;
 use crate::secrets::Secrets;
-use crate::state::{BotView, ChatView, RunView};
+use crate::state::{
+    BoardView, BotView, ChatView, GroupMemberView, GroupView, MessageView, RunView, TaskView,
+    UserView,
+};
 
 const P256DH: &str =
     "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
@@ -227,6 +230,17 @@ fn push_requests_skip_batches_that_cannot_notify() {
     mentioned.author = Author::Bot(bot);
     let request = push_request(&[mentioned]);
     assert_eq!(request.messages, vec![message]);
+    assert_eq!(request.bots, vec![bot]);
+
+    // A Task transition names its Bot through the event's author; the notice
+    // reads that Bot's current name from the projection.
+    let mut transition = event(
+        EventKind::TaskStateChanged,
+        Id::new(),
+        serde_json::json!({"task": Id::new(), "state": "completed", "by": user}),
+    );
+    transition.author = Author::Bot(bot);
+    let request = push_request(&[transition]);
     assert_eq!(request.bots, vec![bot]);
 }
 
@@ -2106,4 +2120,491 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
     server.runs.shutdown().await;
     server.store.drain().await;
     server.store.checkpoint().await.unwrap();
+}
+
+/// A standalone Board, its Task Root, and a Run that claimed the Task.
+fn board_state() -> (State, Id, Id, Id, Id, Id) {
+    let (mut state, owner, bot, _chat, run) = state();
+    state.chats.clear();
+    state.messages = crate::state::HistoryCollection::default();
+    let board = Id::new();
+    let root = Id::new();
+    state.boards.insert(
+        board,
+        BoardView {
+            board,
+            owner,
+            name: "Launch".to_owned(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            created: Timestamp::UNIX_EPOCH,
+            standalone: true,
+            members: vec![GroupMemberView {
+                member: neha::record::GroupMemberRef::User { id: owner },
+                added_by: None,
+                role: neha::record::GroupRole::Manage,
+                subscription: None,
+            }],
+            everyone: None,
+            archived: false,
+            canvas_present: Some(false),
+        },
+    );
+    state
+        .messages
+        .push(board_message(root, board, Author::User(owner), Vec::new()));
+    let run_view = state.runs.get_mut(&run).unwrap();
+    run_view.chat = board;
+    run_view.message = root;
+    run_view.origin = neha::record::RunOrigin::BoardTask;
+    run_view.reply = None;
+    let task = Id::new();
+    state.tasks.insert(
+        task,
+        TaskView {
+            task,
+            group: board,
+            root_message: root,
+            thread: root,
+            owner,
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state: neha::record::TaskState::Completed,
+            active_run: None,
+            claimed_by: None,
+            created: Timestamp::UNIX_EPOCH,
+            changed_seq: Seq::ZERO,
+        },
+    );
+    (state, owner, bot, board, run, root)
+}
+
+/// A legacy Group Task whose Root addresses the Bot that claims it.
+fn group_task_state() -> (State, Id, Id, Id, Id, Id, Id) {
+    let (mut state, owner, bot, _chat, run) = state();
+    state.chats.clear();
+    state.messages = crate::state::HistoryCollection::default();
+    let group = Id::new();
+    let root = Id::new();
+    state.groups.insert(
+        group,
+        GroupView {
+            id: group,
+            owner,
+            name: "Team".to_owned(),
+            created: Timestamp::UNIX_EPOCH,
+            members: vec![
+                GroupMemberView {
+                    member: neha::record::GroupMemberRef::User { id: owner },
+                    added_by: None,
+                    role: neha::record::GroupRole::Manage,
+                    subscription: None,
+                },
+                GroupMemberView {
+                    member: neha::record::GroupMemberRef::Bot { id: bot },
+                    added_by: Some(owner),
+                    role: neha::record::GroupRole::Post,
+                    subscription: None,
+                },
+            ],
+            everyone: None,
+            status: crate::state::ChatStatus::Idle,
+            active_runs: Vec::new(),
+            deleted_bots: Vec::new(),
+            board_id: None,
+            background: None,
+            canvas: None,
+            canvas_present: None,
+        },
+    );
+    state
+        .messages
+        .push(board_message(root, group, Author::User(owner), vec![bot]));
+    let run_view = state.runs.get_mut(&run).unwrap();
+    run_view.chat = group;
+    run_view.message = root;
+    run_view.origin = neha::record::RunOrigin::BoardTask;
+    run_view.reply = None;
+    let task = Id::new();
+    state.tasks.insert(
+        task,
+        TaskView {
+            task,
+            group,
+            root_message: root,
+            thread: root,
+            owner,
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state: neha::record::TaskState::Completed,
+            active_run: None,
+            claimed_by: None,
+            created: Timestamp::UNIX_EPOCH,
+            changed_seq: Seq::ZERO,
+        },
+    );
+    (state, owner, bot, group, run, root, task)
+}
+
+fn board_message(id: Id, board: Id, author: Author, mentions: Vec<Id>) -> MessageView {
+    MessageView {
+        id,
+        chat: board,
+        author,
+        acting: None,
+        text: "work".to_owned(),
+        file: None,
+        card: None,
+        at: Timestamp::UNIX_EPOCH,
+        seq: Seq::ZERO,
+        run: None,
+        runs: Vec::new(),
+        mentions,
+        all_bots: false,
+        thread_id: Some(id),
+        reply_to: None,
+        handoff: None,
+        compacted: Some(false),
+        compacted_summary: None,
+        run_summary: None,
+        automation: None,
+        app_context: Vec::new(),
+    }
+}
+
+/// One Task transition recorded by a Bot acting for the Task's owner.
+fn task_event(bot: Id, acting: Id, task: Id, state: &str) -> Event {
+    let mut event = event(
+        EventKind::TaskStateChanged,
+        acting,
+        serde_json::json!({"task": task, "state": state, "by": acting}),
+    );
+    event.author = Author::Bot(bot);
+    event
+}
+
+#[tokio::test]
+async fn a_board_task_result_notifies_its_owner_without_an_addressing_message() {
+    let (mut state, owner, bot, board, _run, _root) = board_state();
+    let task = *state.tasks.keys().next().expect("the Task");
+    let (_directory, push) = push().await;
+    let completed = task_event(bot, owner, task, "completed");
+    let notices = push.notices(&completed, &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].scope, NotificationScope::Board { board });
+    assert_eq!(notices[0].kind, "finished");
+    assert!(notices[0].url.contains(&format!("chat={board}")));
+
+    let failed = task_event(bot, owner, task, "failed");
+    let notices = push.notices(&failed, &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].kind, "failed");
+
+    // A Board Mute silences the result, and the notice follows the Board Grant
+    // rather than the Bot's usability.
+    state
+        .notification_mutes
+        .insert((owner, NotificationScope::Board { board }), true);
+    assert!(push.notices(&completed, &state).is_empty());
+}
+
+#[tokio::test]
+async fn a_board_task_reports_one_completion_across_its_claim_and_delivery_runs() {
+    let (mut state, owner, bot, _board, claim, _root) = board_state();
+    let task = *state.tasks.keys().next().expect("the Task");
+    let delivery = Id::new();
+    let mut delivery_view = state.runs[&claim].clone();
+    delivery_view.id = delivery;
+    delivery_view.origin = neha::record::RunOrigin::SubagentDelivery;
+    // A Board Task delivery continues the claim's binding Run.
+    delivery_view.subagent_parent = Some(claim);
+    state.runs.insert(delivery, delivery_view);
+    let (_directory, push) = push().await;
+    let claim_end = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({
+            "run": claim,
+            "status": "succeeded",
+            "subagents_pending": true,
+        }),
+    );
+    let delivery_end = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({
+            "run": delivery,
+            "status": "succeeded",
+            "subagents_pending": false,
+        }),
+    );
+    let completed = task_event(bot, owner, task, "completed");
+    let notices = push.notices_for(&[claim_end, delivery_end, completed], &state);
+    assert_eq!(notices.len(), 1, "one claim reports one completion");
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "finished");
+}
+
+#[tokio::test]
+async fn a_board_task_completion_survives_a_reopen_in_the_same_batch() {
+    let (mut state, owner, bot, _board, run, _root) = board_state();
+    let task = *state.tasks.keys().next().expect("the Task");
+    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Ready;
+    let (_directory, push) = push().await;
+    let finished = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+    );
+    let completed = task_event(bot, owner, task, "completed");
+    let mut reopened = event(
+        EventKind::TaskStateChanged,
+        owner,
+        serde_json::json!({"task": task, "state": "ready", "by": owner}),
+    );
+    reopened.author = Author::User(owner);
+    reopened.acting = None;
+    let notices = push.notices_for(&[finished, completed, reopened], &state);
+    assert_eq!(
+        notices.len(),
+        1,
+        "the completion event earns its notice before the reopen"
+    );
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "finished");
+}
+
+#[tokio::test]
+async fn a_released_board_task_sends_no_result_notice() {
+    let (mut state, owner, bot, _board, run, _root) = board_state();
+    let task = *state.tasks.keys().next().expect("the Task");
+    // `task_release` returns the Task to ready while its Run keeps working and
+    // later finishes normally.
+    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Ready;
+    let (_directory, push) = push().await;
+    let finished = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+    );
+    let released = task_event(bot, owner, task, "ready");
+    assert!(
+        push.notices_for(&[finished, released], &state).is_empty(),
+        "a released Task has not completed"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_board_task_notifies_with_the_failed_kind() {
+    let (mut state, owner, bot, _board, run, _root) = board_state();
+    let task = *state.tasks.keys().next().expect("the Task");
+    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Failed;
+    let (_directory, push) = push().await;
+    // The Run can finish successfully after failing its Task.
+    let finished = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+    );
+    let failed = task_event(bot, owner, task, "failed");
+    let notices = push.notices_for(&[finished, failed], &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "failed");
+}
+
+#[tokio::test]
+async fn a_delivery_budget_failure_notifies_the_task_owner() {
+    let (mut state, owner, bot, _board, _run, _root) = board_state();
+    let task = *state.tasks.keys().next().expect("the Task");
+    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Failed;
+    let (_directory, push) = push().await;
+    // The budget failure records no RunFinished at all.
+    let failed = task_event(bot, owner, task, "failed");
+    let notices = push.notices(&failed, &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "failed");
+}
+
+#[tokio::test]
+async fn a_legacy_group_task_release_sends_no_result_notice() {
+    let (mut state, owner, bot, _group, run, _root, task) = group_task_state();
+    // `task_release` returns the Task to ready while its Run keeps working.
+    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Ready;
+    let (_directory, push) = push().await;
+    let finished = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+    );
+    let released = task_event(bot, owner, task, "ready");
+    assert!(
+        push.notices_for(&[finished, released], &state).is_empty(),
+        "a released Group Task is not complete even though its Root addressed the Bot"
+    );
+}
+
+#[tokio::test]
+async fn a_legacy_group_task_failure_is_the_only_notice_and_says_failed() {
+    let (mut state, owner, bot, _group, run, _root, task) = group_task_state();
+    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Failed;
+    let (_directory, push) = push().await;
+    // The Bot fails its Task and then finishes its turn successfully.
+    let finished = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+    );
+    let failed = task_event(bot, owner, task, "failed");
+    let notices = push.notices_for(&[finished, failed], &state);
+    assert_eq!(notices.len(), 1, "a failed Task has one notice");
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "failed");
+}
+
+#[tokio::test]
+async fn a_legacy_group_tasks_claim_and_delivery_runs_report_one_completion() {
+    let (mut state, owner, bot, _group, claim, _root, task) = group_task_state();
+    let delivery = Id::new();
+    let mut delivery_view = state.runs[&claim].clone();
+    delivery_view.id = delivery;
+    delivery_view.origin = neha::record::RunOrigin::SubagentDelivery;
+    // A Board Task delivery continues the claim's binding Run.
+    delivery_view.subagent_parent = Some(claim);
+    state.runs.insert(delivery, delivery_view);
+    let (_directory, push) = push().await;
+    let claim_end = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({
+            "run": claim,
+            "status": "succeeded",
+            "subagents_pending": true,
+        }),
+    );
+    let delivery_end = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({
+            "run": delivery,
+            "status": "succeeded",
+            "subagents_pending": false,
+        }),
+    );
+    let completed = task_event(bot, owner, task, "completed");
+    let notices = push.notices_for(&[claim_end, delivery_end, completed], &state);
+    assert_eq!(
+        notices.len(),
+        1,
+        "the Task transition is the only completion notice"
+    );
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "finished");
+}
+
+#[tokio::test]
+async fn a_task_root_keeps_the_group_notice_for_ordinary_runs_and_deliveries() {
+    let (_directory, push) = push().await;
+    for (origin, parent) in [
+        (neha::record::RunOrigin::User, None),
+        (neha::record::RunOrigin::SubagentDelivery, None),
+    ] {
+        let (mut state, owner, _bot, group, base, _root, _task) = group_task_state();
+        let run = Id::new();
+        let mut view = state.runs[&base].clone();
+        view.id = run;
+        view.origin = origin;
+        // An ordinary Group delivery continues no Board Task claim.
+        view.subagent_parent = parent;
+        state.runs.insert(run, view);
+        let finished = event(
+            EventKind::RunFinished,
+            owner,
+            serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+        );
+        let notices = push.notices(&finished, &state);
+        assert_eq!(
+            notices.len(),
+            1,
+            "an ordinary {origin:?} Run on a Task Root keeps the Group notice"
+        );
+        assert_eq!(notices[0].account, owner);
+        assert_eq!(notices[0].scope, NotificationScope::Group { group });
+    }
+}
+
+#[tokio::test]
+async fn a_board_address_reaches_its_grantees_and_everyone_but_not_outsiders() {
+    let (mut state, owner, _bot, board, _run, _root) = board_state();
+    let member = Id::new();
+    let stranger = Id::new();
+    for id in [member, stranger] {
+        state.users.insert(
+            id,
+            UserView {
+                id,
+                display_name: "Eve".to_owned(),
+                role: neha::role::Role::Member,
+                authenticator: false,
+            },
+        );
+    }
+    state
+        .boards
+        .get_mut(&board)
+        .unwrap()
+        .members
+        .push(GroupMemberView {
+            member: neha::record::GroupMemberRef::User { id: member },
+            added_by: Some(owner),
+            role: neha::record::GroupRole::Post,
+            subscription: None,
+        });
+    let (_directory, push) = push().await;
+    let addressed_id = Id::new();
+    state.messages.push(board_message(
+        addressed_id,
+        board,
+        Author::User(owner),
+        vec![member, stranger],
+    ));
+    let mut addressed = event(
+        EventKind::MessageAdded,
+        owner,
+        serde_json::json!({
+            "message": addressed_id,
+            "chat": board,
+            "text": "@Eve look",
+            "mentions": [member, stranger],
+        }),
+    );
+    addressed.author = Author::User(owner);
+    addressed.acting = None;
+    let notices = push.notices(&addressed, &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, member);
+    assert_eq!(notices[0].scope, NotificationScope::Board { board });
+    assert_eq!(notices[0].kind, "message");
+
+    // An Everyone Board addresses every Space Member.
+    state.boards.get_mut(&board).unwrap().everyone = Some(neha::record::GroupRole::Read);
+    let notices = push.notices(&addressed, &state);
+    let mut accounts = notices
+        .iter()
+        .map(|notice| notice.account)
+        .collect::<Vec<_>>();
+    accounts.sort_unstable();
+    assert_eq!(accounts, vec![member, stranger]);
+
+    // A Board Mute silences the address too.
+    state
+        .notification_mutes
+        .insert((member, NotificationScope::Board { board }), true);
+    let notices = push.notices(&addressed, &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, stranger);
 }

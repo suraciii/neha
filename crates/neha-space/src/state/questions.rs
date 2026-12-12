@@ -102,9 +102,10 @@ where
     if question.run != data.run {
         return Err("a decided Question must name its run".to_owned());
     }
-    let answered = if state.group(&question.chat).is_some() {
+    // Board questions stay in the originating Thread, like Group questions.
+    let answered = if state.is_threaded_container(question.chat) {
         state
-            .group_role(question.chat, data.user)
+            .container_role(question.chat, data.user)
             .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
     } else {
         question.acting == data.user
@@ -316,9 +317,9 @@ impl State {
         question: &QuestionView,
         account: Id,
     ) -> Option<QuestionRefusal> {
-        if self.groups.contains_key(&question.chat) {
+        if self.is_threaded_container(question.chat) {
             if !self
-                .group_role(question.chat, account)
+                .container_role(question.chat, account)
                 .is_some_and(|role| role.includes(GroupRole::Post))
             {
                 return Some(QuestionRefusal::Writer);

@@ -15,8 +15,8 @@ use crate::commit::{
 };
 use crate::state::{
     ApprovalView, BoardView, BotView, ChatView, CompactionView, FileView, GroupView, MessageView,
-    PageRecord, QuestionView, RunView, StandingWorkFireView, State, TaskView, ThreadView, UserView,
-    VaultRequestView,
+    PageAcl, PageRecord, QuestionView, RunView, StandingWorkFireView, State, TaskView, ThreadView,
+    UserView, VaultRequestView,
 };
 use crate::store::{ApprovalRouting, PageRouting, Routing, RunRouting, TaskRouting};
 
@@ -601,8 +601,13 @@ fn reference_rule(kind: EventKind) -> Kind {
         EventKind::TaskCreated | EventKind::TaskUpdated | EventKind::TaskStateChanged => {
             Kind::TaskReaders
         }
-        EventKind::BoardCreated | EventKind::BoardUpdated => Kind::BoardReaders,
-        EventKind::BoardDeleted => Kind::BoardDeletion,
+        EventKind::BoardUpdated => Kind::BoardReaders,
+        EventKind::BoardCreated
+        | EventKind::BoardGrantSet
+        | EventKind::BoardGrantRevoked
+        | EventKind::BoardArchived
+        | EventKind::BoardCanvasSaved
+        | EventKind::BoardDeleted => Kind::BoardAccess,
         EventKind::MessageAdded | EventKind::FileAdded | EventKind::ChatCompacted => {
             Kind::ConversationStream
         }
@@ -683,7 +688,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 116);
+    assert_eq!(EventKind::ALL.len(), 120);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }
@@ -1529,6 +1534,72 @@ fn a_page_event_follows_page_access_not_the_chat() {
 }
 
 #[test]
+fn a_page_access_change_reaches_the_source_board_reader() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let reader = Id::new();
+    let board = Id::new();
+    let page = Id::new();
+    let board_view: BoardView = serde_json::from_value(json!({
+        "board": board,
+        "owner": owner,
+        "name": "Launch",
+        "standalone": true,
+        "claimants": [],
+        "tags": [],
+        "created": Timestamp::UNIX_EPOCH,
+        "members": [{"member": {"kind": "user", "id": reader}, "role": "post"}],
+    }))
+    .unwrap();
+    state.boards.insert(board, board_view);
+    state.page_acls.insert(
+        page,
+        PageAcl {
+            owner,
+            access: PageAccess::Board,
+            source_chat: board,
+            bot: Id::new(),
+            read_only: false,
+        },
+    );
+    let context = AudienceContext::FullState(&state);
+    let left = event(
+        EventKind::PageAccessChanged,
+        Author::User(owner),
+        json!({
+            "page": page,
+            "previous": {"kind": "board"},
+            "access": {"kind": "owner_only"},
+        }),
+    );
+    let view = Visibility::for_events(&context, reader, std::slice::from_ref(&left));
+    assert!(
+        visible_to(reader, &left, &view),
+        "the Board reader learns the Page left the Board"
+    );
+    let stranger = Id::new();
+    let view = Visibility::for_events(&context, stranger, std::slice::from_ref(&left));
+    assert!(
+        !visible_to(stranger, &left, &view),
+        "a private Page's departure stays with its audience"
+    );
+    let shared = event(
+        EventKind::PageAccessChanged,
+        Author::User(owner),
+        json!({
+            "page": page,
+            "previous": {"kind": "owner_only"},
+            "access": {"kind": "board"},
+        }),
+    );
+    let view = Visibility::for_events(&context, reader, std::slice::from_ref(&shared));
+    assert!(
+        visible_to(reader, &shared, &view),
+        "the Board reader learns the Page joined the Board"
+    );
+}
+
+#[test]
 fn a_revoked_reader_reads_no_chat_or_run_access() {
     let account = Id::new();
     let bot = Id::new();
@@ -1643,6 +1714,118 @@ fn a_bot_picture_update_reaches_users_with_only_the_picture() {
 }
 
 #[test]
+fn only_board_readers_and_revoked_principals_receive_board_access_changes() {
+    let mut fixture = fixture();
+    let board = fixture.state.boards.get_mut(&fixture.board).unwrap();
+    board.standalone = true;
+    board.owner = fixture.stranger;
+    board.members.push(
+        serde_json::from_value(json!({
+            "member": {"kind": "user", "id": fixture.member}, "role": "post",
+        }))
+        .unwrap(),
+    );
+    let context = AudienceContext::FullState(&fixture.state);
+    for kind in [
+        EventKind::BoardCreated,
+        EventKind::BoardUpdated,
+        EventKind::BoardArchived,
+        EventKind::BoardCanvasSaved,
+    ] {
+        let change = event(
+            kind,
+            Author::User(fixture.stranger),
+            json!({"board": fixture.board}),
+        );
+        let audience = candidate_accounts(&change, &context);
+        assert!(candidates(fixture.member, &audience));
+        assert!(!candidates(fixture.admin, &audience));
+        assert!(
+            full_projection(
+                &fixture.state,
+                fixture.member,
+                change.clone(),
+                &HashSet::new()
+            )
+            .is_some()
+        );
+        assert!(full_projection(&fixture.state, fixture.admin, change, &HashSet::new()).is_none());
+    }
+    let mut revoked = event(
+        EventKind::BoardGrantRevoked,
+        Author::User(fixture.stranger),
+        json!({
+            "board": fixture.board, "principal": {"kind": "user", "id": fixture.owner},
+        }),
+    );
+    assert!(candidates(
+        fixture.owner,
+        &candidate_accounts(&revoked, &context)
+    ));
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.owner,
+            revoked.clone(),
+            &HashSet::new()
+        )
+        .is_some()
+    );
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.admin,
+            revoked.clone(),
+            &HashSet::new()
+        )
+        .is_none()
+    );
+    revoked.data["principal"] = json!({"kind": "everyone"});
+    assert_eq!(candidate_accounts(&revoked, &context), Audience::Everyone);
+    assert!(full_projection(&fixture.state, fixture.admin, revoked, &HashSet::new()).is_some());
+}
+
+#[test]
+fn board_deletion_uses_its_recorded_readers_before_redacting_the_snapshot() {
+    let mut fixture = fixture();
+    fixture.state.boards.remove(&fixture.board);
+    let context = AudienceContext::FullState(&fixture.state);
+    let mut deleted = event(
+        EventKind::BoardDeleted,
+        Author::User(fixture.stranger),
+        json!({
+            "board": fixture.board, "owner": fixture.stranger, "groups": [fixture.group],
+            "members": [fixture.member, fixture.stranger], "was_public": false,
+        }),
+    );
+    let audience = candidate_accounts(&deleted, &context);
+    for account in [fixture.stranger, fixture.member] {
+        assert!(candidates(account, &audience));
+        let projected =
+            full_projection(&fixture.state, account, deleted.clone(), &HashSet::new()).unwrap();
+        assert_eq!(projected.data, json!({"board": fixture.board}));
+    }
+    for account in [fixture.owner, fixture.admin] {
+        assert!(!candidates(account, &audience));
+        assert!(
+            full_projection(&fixture.state, account, deleted.clone(), &HashSet::new()).is_none()
+        );
+    }
+    deleted.data["was_public"] = json!(true);
+    assert_eq!(candidate_accounts(&deleted, &context), Audience::Everyone);
+    for account in [
+        fixture.admin,
+        fixture.member,
+        fixture.stranger,
+        fixture.owner,
+    ] {
+        assert!(
+            full_projection(&fixture.state, account, deleted.clone(), &HashSet::new()).is_some()
+        );
+    }
+}
+
+#[test]
 fn an_old_board_deletion_reaches_its_author_and_admins() {
     let fixture = fixture();
     let deleted = event(
@@ -1674,23 +1857,19 @@ fn an_old_board_deletion_reaches_its_author_and_admins() {
     );
     assert!(full_projection(&fixture.state, fixture.stranger, deleted, &HashSet::new()).is_none());
 
-    let projected = full_projection(
-        &fixture.state,
-        fixture.member,
-        event(
-            EventKind::BoardDeleted,
-            Author::User(fixture.admin),
-            json!({
-                "board": fixture.board,
-                "owner": fixture.admin,
-                "groups": [fixture.group],
-            }),
-        ),
-        &HashSet::new(),
-    )
-    .expect("an attached Group reader receives the deletion");
-    assert!(projected.data.get("owner").is_none());
-    assert!(projected.data.get("groups").is_none());
+    let legacy = event(
+        EventKind::BoardDeleted,
+        Author::User(fixture.owner),
+        json!({
+            "board": fixture.board, "owner": fixture.owner, "groups": [fixture.group],
+            "members": [], "was_public": false,
+        }),
+    );
+    for account in [fixture.admin, fixture.member] {
+        let projected =
+            full_projection(&fixture.state, account, legacy.clone(), &HashSet::new()).unwrap();
+        assert_eq!(projected.data, json!({"board": fixture.board}));
+    }
 }
 
 #[test]
@@ -1837,6 +2016,12 @@ fn the_acl_invalidation_kinds_are_the_audience_ones() {
         EventKind::GroupGrantSet,
         EventKind::GroupGrantRevoked,
         EventKind::GroupDeleted,
+        EventKind::BoardCreated,
+        EventKind::BoardGrantSet,
+        EventKind::BoardGrantRevoked,
+        EventKind::BoardArchived,
+        EventKind::BoardCanvasSaved,
+        EventKind::BoardDeleted,
         EventKind::BotDeleted,
         EventKind::PageAccessChanged,
         EventKind::PageDeleted,
@@ -1844,7 +2029,7 @@ fn the_acl_invalidation_kinds_are_the_audience_ones() {
         EventKind::PageArchived,
         EventKind::UserRemoved,
     ];
-    assert_eq!(changing.len(), 13);
+    assert_eq!(changing.len(), 19);
     for kind in EventKind::ALL {
         assert_eq!(changes_audience(*kind), changing.contains(kind), "{kind:?}");
     }

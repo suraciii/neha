@@ -53,6 +53,9 @@ fn row(item: &AttentionItem) -> String {
         neha_space::commands::responses::AttentionConversationKind::Group => {
             format!("group {}", item.conversation)
         }
+        neha_space::commands::responses::AttentionConversationKind::Board => {
+            format!("board {}", item.conversation)
+        }
     };
     let expiry = item
         .expires_at

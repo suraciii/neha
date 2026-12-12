@@ -32,11 +32,7 @@ function groupEventChangesTasks(kind: string): boolean {
 }
 
 function isTaskBoardEvent(kind: string): boolean {
-  return (
-    kind.startsWith("neha.task.") ||
-    kind.startsWith("neha.board.") ||
-    kind === "neha.group.board_set"
-  );
+  return kind.startsWith("neha.task.") || kind.startsWith("neha.board.");
 }
 
 // Membership events are authority events. The owner is implicit in created;
@@ -55,23 +51,6 @@ function applyGroupEvent(host: GroupEventHost, event: RecordEvent): boolean {
       const id = event.data.group;
       host.forgetGroup(id);
       if (host.read().activeGroup?.id === id) host.backToList();
-      return true;
-    }
-    case "neha.group.board_set": {
-      const data = event.data;
-      const id = data.group;
-      const current = host.read().groups.find((group) => group.id === id);
-      if (!current) {
-        host.refreshGroups();
-        return true;
-      }
-      const group = { ...current };
-      if (data.board !== undefined) group.board_id = data.board;
-      else delete group.board_id;
-      host.write(
-        host.read().groups.map((known) => (known.id === id ? group : known)),
-        host.read().activeGroup?.id === id ? group : undefined,
-      );
       return true;
     }
     case "neha.group.canvas_saved": {
@@ -172,31 +151,9 @@ function applyGroupEvent(host: GroupEventHost, event: RecordEvent): boolean {
   }
 }
 
-function applyTaskBoardEvent(host: GroupEventHost, event: RecordEvent): void {
-  host.taskChanged();
-  if (event.kind === "neha.group.board_set") {
-    applyGroupEvent(host, event);
-    return;
-  }
-  if (event.kind === "neha.board.deleted") {
-    const board = event.data.board;
-    const nextGroups = host.read().groups.map((group) => {
-      if (group.board_id !== board) return group;
-      const next = { ...group };
-      delete next.board_id;
-      return next;
-    });
-    const activeGroup = host.read().activeGroup;
-    const nextActive = activeGroup
-      ? nextGroups.find((group) => group.id === activeGroup.id)
-      : undefined;
-    host.write(nextGroups, nextActive);
-  }
-}
-
 export function applyGroupBoardEvent(host: GroupEventHost, event: RecordEvent): boolean {
   if (isTaskBoardEvent(event.kind)) {
-    applyTaskBoardEvent(host, event);
+    host.taskChanged();
     return true;
   }
   if (!isGroupFoldEvent(event.kind)) return false;

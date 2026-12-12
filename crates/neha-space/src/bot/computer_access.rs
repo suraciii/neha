@@ -91,7 +91,8 @@ pub(crate) fn resolve_run_computer_use(
     if !state.has_computer_grant(target, bot.id) {
         return Err(ComputerUseError::NotGranted);
     }
-    if run.origin != RunOrigin::User || state.groups.contains_key(&run.chat) {
+    // Cross-Computer access belongs only to a private Chat, never a Board Thread.
+    if run.origin != RunOrigin::User || !state.chats.contains_key(&run.chat) {
         return Err(ComputerUseError::RequiresPrivateAttendedChat);
     }
     Ok(ComputerUseKind::Granted)
@@ -111,7 +112,7 @@ pub(crate) fn home_computer(run: &RunView, bot: &BotView) -> Id {
 pub(crate) fn eligible_granted_computers(state: &State, run: &RunView, bot: &BotView) -> Vec<Id> {
     if run.acting != bot.owner
         || run.origin != RunOrigin::User
-        || state.groups.contains_key(&run.chat)
+        || !state.chats.contains_key(&run.chat)
     {
         return Vec::new();
     }

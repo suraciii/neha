@@ -23,19 +23,19 @@ use std::collections::BTreeMap;
 use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 30;
+pub const PROTOCOL_VERSION: u16 = 31;
 
 /// The oldest protocol version this build still accepts.
 ///
 /// It names the oldest reader whose decoder accepts everything this build
 /// sends. A release advances it when it removes a field, changes one's
 /// meaning, or adds a closed-enum value an earlier reader cannot decode;
-/// version 30 added the closed `SshAction` approval reason, so this build
-/// serves `30..=30`.
+/// version 31 adds standalone Board commands and closed Board event and
+/// view variants. This build serves `31..=31`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
-pub const MIN_PROTOCOL_VERSION: u16 = 30;
+pub const MIN_PROTOCOL_VERSION: u16 = 31;
 
 /// Whether `version` falls inside the inclusive protocol window `min..=max`.
 ///
@@ -582,9 +582,9 @@ pub enum CommandCall {
         /// How it answers new Messages.
         subscription: GroupBotSubscription,
     },
-    /// Lists a Group's Threads, most recently active first.
+    /// Lists a container's Threads, most recently active first.
     GroupThreadsList {
-        /// The Group.
+        /// The Group or standalone Board.
         group: Id,
     },
     /// Adds a User or Bot to a Group.
@@ -611,9 +611,9 @@ pub enum CommandCall {
         /// The Group.
         group: Id,
     },
-    /// Creates a Task in a Group, with a new root Message.
+    /// Creates a Task in a threaded container, with a new root Message.
     TaskCreate {
-        /// The Group.
+        /// The Group or standalone Board.
         group: Id,
         /// The Task's first Message.
         text: String,
@@ -627,7 +627,7 @@ pub enum CommandCall {
         #[serde(default)]
         needs: Vec<Id>,
     },
-    /// Turns an existing root Message into a Task.
+    /// Promotes a root Message into a Task in place or on another Board.
     TaskPromote {
         /// The root Message.
         message: Id,
@@ -640,6 +640,9 @@ pub enum CommandCall {
         /// Tasks that must complete first.
         #[serde(default)]
         needs: Vec<Id>,
+        /// The destination Board. Omit to keep the Task in the original Group.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<Id>,
     },
     /// Changes a Task's assignee, labels, or dependencies.
     TaskUpdate {
@@ -660,7 +663,7 @@ pub enum CommandCall {
     },
     /// Lists Tasks in a Group or Board.
     TaskList {
-        /// The Group, when the list is its Board.
+        /// A threaded container, when listing its own Tasks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group: Option<Id>,
         /// The Board, when a Board owns the list.
@@ -686,12 +689,68 @@ pub enum CommandCall {
     BoardCreate {
         /// Its name.
         name: String,
+        /// Users who may post.
+        #[serde(default)]
+        users: Vec<Id>,
+        /// Bots granted access to the Board.
+        #[serde(default)]
+        bots: Vec<Id>,
         /// The Bots that may claim its Tasks.
         #[serde(default)]
         claimants: Vec<Id>,
         /// The labels its Tasks match.
         #[serde(default)]
         tags: Vec<String>,
+        /// Whether every User in the Space may read the Board.
+        #[serde(default)]
+        public: bool,
+    },
+    /// Sets one principal's Board Grant.
+    BoardGrantSet {
+        /// The Board.
+        board: Id,
+        /// The recipient.
+        principal: GroupPrincipal,
+        /// The granted role.
+        role: GroupRole,
+    },
+    /// Removes one Board Grant.
+    BoardGrantRevoke {
+        /// The Board.
+        board: Id,
+        /// The recipient.
+        principal: GroupPrincipal,
+    },
+    /// Archives or restores a Board.
+    BoardArchive {
+        /// The Board.
+        board: Id,
+        /// True to archive, false to restore.
+        archived: bool,
+    },
+    /// Lists documents or reads one document on a Board's Canvas.
+    BoardCanvasRead {
+        /// The Board.
+        board: Id,
+        /// The document name. Omit for metadata only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        doc: Option<String>,
+    },
+    /// Saves one named Canvas document.
+    BoardCanvasSave {
+        /// The Board.
+        board: Id,
+        /// The document name.
+        doc: String,
+        /// The revision the caller read, or zero for a new document.
+        expected_revision: u64,
+        /// The new Markdown.
+        content: String,
+    },
+    /// Lists readable Pages and Files produced in a Board.
+    BoardOutputs {
+        /// The Board.
+        board: Id,
     },
     /// Changes a Board.
     BoardUpdate {
@@ -713,19 +772,15 @@ pub enum CommandCall {
         board: Id,
     },
     /// Lists the caller's Boards.
-    BoardList,
+    BoardList {
+        /// Select archived Boards instead of active Boards.
+        #[serde(default)]
+        archived: bool,
+    },
     /// Shows one Board.
     BoardShow {
         /// The Board.
         board: Id,
-    },
-    /// Chooses the Board a Group's Tasks use.
-    GroupBoardSet {
-        /// The Group.
-        group: Id,
-        /// The Board, or none.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        board: Option<Id>,
     },
     /// Saves a Group's shared Markdown Canvas.
     ///
@@ -3066,7 +3121,9 @@ pub enum SearchKind {
     Bot,
     /// A Group, matched by its name.
     Group,
-    /// A Group's Canvas, matched by its content.
+    /// A Board, matched by its name.
+    Board,
+    /// A Group or Board Canvas, matched by its content.
     Canvas,
 }
 

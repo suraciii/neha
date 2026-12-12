@@ -10,7 +10,7 @@ use neha::record::{Author, EventDraft, EventKind, MemoryAdded};
 use neha_loop::tools::MemoryCall;
 use serde_json::{Value, json};
 
-use crate::state::{MemoryView, State};
+use crate::state::{ContainerKind, MemoryView, State, StateAccess};
 
 /// The bytes each kind of one Bot's memory uses, keyed by kind.
 pub(crate) fn memory_used_json(
@@ -123,7 +123,7 @@ pub(crate) fn memory_applies(
     match entry.scope {
         MemoryScope::Owner => !group && acting == owner,
         MemoryScope::User => !group && entry.scope_id == Some(chat) && entry.acting == acting,
-        MemoryScope::Group => group && entry.scope_id == Some(chat),
+        MemoryScope::Group | MemoryScope::Board => group && entry.scope_id == Some(chat),
     }
 }
 
@@ -134,7 +134,9 @@ pub(crate) fn conversation_scope(
     chat: Id,
     owner: Id,
 ) -> (MemoryScope, Option<Id>) {
-    if state.groups.contains_key(&chat) {
+    if state.container_kind(chat) == Some(ContainerKind::Board) {
+        (MemoryScope::Board, Some(chat))
+    } else if state.groups.contains_key(&chat) {
         (MemoryScope::Group, Some(chat))
     } else if acting == owner {
         (MemoryScope::Owner, None)
@@ -150,8 +152,8 @@ pub(crate) fn conversation_scope(
 /// Chat touches only that Chat's private entries. The owner's own Chat keeps
 /// the owner's audit ability to clear an entry of any scope by id.
 fn may_touch_memory(entry: &MemoryView, state: &State, acting: Id, chat: Id, owner: Id) -> bool {
-    if state.groups.contains_key(&chat) {
-        entry.scope == MemoryScope::Group && entry.scope_id == Some(chat)
+    if state.is_threaded_container(chat) {
+        (entry.scope, entry.scope_id) == conversation_scope(state, acting, chat, owner)
     } else if acting == owner {
         true
     } else {
@@ -316,7 +318,14 @@ pub(crate) fn plan_remember(
     // The conversation decides the scope: the owner's own Chat writes owner
     // entries, and another User's Chat writes that User's own entries. A
     // caller cannot pick a scope the conversation does not give.
-    let allowed = if state.groups.contains_key(&chat) {
+    let allowed = if state.container_kind(chat) == Some(ContainerKind::Board) {
+        if !state.can_act_in_conversation(chat, bot, acting) {
+            return MemoryWrite::Nothing(
+                "the memory write changed nothing: Board access is required".to_owned(),
+            );
+        }
+        MemoryScope::Board
+    } else if state.groups.contains_key(&chat) {
         if !state
             .group_role(chat, acting)
             .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
@@ -354,6 +363,10 @@ pub(crate) fn plan_remember(
             }
             MemoryScope::Group => {
                 "the memory write changed nothing: omit scope or use \"group\" in a Group"
+                    .to_owned()
+            }
+            MemoryScope::Board => {
+                "the memory write changed nothing: omit scope or use \"board\" in a Board"
                     .to_owned()
             }
         });
@@ -666,7 +679,7 @@ pub(crate) fn list_memories_output(
     chat: Id,
     owner: Id,
 ) -> String {
-    let group = state.groups.contains_key(&chat);
+    let group = state.is_threaded_container(chat);
     let entries: Vec<Value> = state
         .active_memories_of(bot)
         .into_iter()

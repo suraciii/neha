@@ -18,6 +18,7 @@ use neha_space::{Home, Running};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+mod boards;
 mod groups;
 mod handoffs;
 mod roles;

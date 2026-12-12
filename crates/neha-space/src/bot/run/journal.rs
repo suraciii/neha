@@ -137,12 +137,11 @@ const HANDOFF_NOTE: &str =
 /// A member whose Bot the state does not hold cannot be named, so it is
 /// absent: every refusal then lists only Bots the Group can resolve.
 fn group_bot_members(state: &State, chat: Id) -> Result<Vec<(Id, String)>, LoopError> {
-    let group = state
-        .groups
-        .get(&chat)
+    // Handoff targets belong to this Thread's container, including a Board.
+    let (members, _) = state
+        .threaded_members(chat)
         .ok_or_else(|| LoopError::Record("this Run is not in a Group".to_owned()))?;
-    Ok(group
-        .members
+    Ok(members
         .iter()
         .filter_map(|member| match member.member {
             neha::record::GroupMemberRef::Bot { id } => {
@@ -2945,7 +2944,8 @@ impl Recorder for RunRecorder<'_> {
                 .get(&self.log.run)
                 .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
             let cutoff = run.started.unwrap_or(run.seq);
-            let group = state.groups.contains_key(&run.chat);
+            // Board compaction must stay within the same Thread.
+            let group = crate::state::StateAccess::is_threaded_container(&*state, run.chat);
             let thread = state.run_thread_id(run);
             (run.chat, run.bot, thread, cutoff, group)
         };
@@ -3074,8 +3074,8 @@ pub(crate) fn deliveries_in_thread(
                 Some(hot) => hot.clone(),
                 None => {
                     if !state.bots.contains_key(&candidate.bot)
-                        || (!state.chats.contains_key(&candidate.chat)
-                            && !state.groups.contains_key(&candidate.chat))
+                        || crate::state::StateAccess::container_kind(&*state, candidate.chat)
+                            .is_none()
                     {
                         return None;
                     }
@@ -3387,8 +3387,8 @@ impl RunRecorder<'_> {
             // not: another member may read or steer what the Bot is about to
             // change, so its routine organization asks even when the owner is
             // the acting User.
-            let private_chat =
-                state.chats.contains_key(&run.chat) && !state.groups.contains_key(&run.chat);
+            let private_chat = crate::state::StateAccess::container_kind(&*state, run.chat)
+                == Some(crate::state::ContainerKind::Chat);
             // Minimal prompts skips routine organization only where a person
             // is watching: an attended private Chat. A Group Run keeps its
             // SpaceManagement cards, so a Group Bot cannot quietly create or

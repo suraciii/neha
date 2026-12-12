@@ -149,6 +149,73 @@ fn a_notification_mute_is_written_only_by_the_user_it_names() {
 }
 
 #[test]
+fn a_board_mute_accepts_only_its_tagged_scope() {
+    use super::NotificationScope;
+    use serde_json::json;
+
+    let board = Id::new();
+    let scope = NotificationScope::Board { board };
+    let wire = json!({"kind": "board", "board": board});
+    assert_eq!(serde_json::to_value(scope).unwrap(), wire);
+    assert_eq!(
+        serde_json::from_value::<NotificationScope>(wire).unwrap(),
+        scope
+    );
+    for malformed in [
+        json!({"kind": "board"}),
+        json!({"scope": "board", "board": board}),
+        json!({"kind": "board", "group": board}),
+        json!({"kind": "board", "board": board, "extra": 1}),
+    ] {
+        assert!(serde_json::from_value::<NotificationScope>(malformed).is_err());
+    }
+}
+
+#[test]
+fn board_canvas_saves_bound_the_revision_name_and_utf8_content() {
+    use super::{MAX_BOARD_CANVAS_BYTES, MAX_BOARD_CANVAS_DOC_NAME_BYTES};
+    use serde_json::json;
+
+    let kind = EventKind::BoardCanvasSaved;
+    assert_eq!(kind.class(), EventClass::Authority);
+    let board = Id::new();
+    let save = |doc: &str, revision: u64, content: &str| {
+        kind.decode(&json!({"board": board, "doc": doc, "revision": revision, "content": content}))
+    };
+    let name = "a".repeat(MAX_BOARD_CANVAS_DOC_NAME_BYTES);
+    let content = "é".repeat(MAX_BOARD_CANVAS_BYTES / 2);
+    assert!(save(&format!(" {name} "), 1, &content).is_ok());
+    assert!(save(&name, 1, &format!("{content}x")).is_err());
+    assert!(save("overview", 1, "text\0").is_err());
+    assert!(save("overview", 0, "").is_err());
+    for invalid in ["", "  ", "\tNotes", "a\0b", "a\nb", &format!("{name}é")] {
+        assert!(save(invalid, 1, "").is_err());
+    }
+}
+
+#[test]
+fn task_promotion_references_round_trip_and_old_tasks_keep_their_shape() {
+    use super::TaskCreated;
+    use serde_json::json;
+
+    let mut data = json!({
+        "task": Id::new(), "group": Id::new(), "root_message": Id::new(),
+        "owner": Id::new(), "tags": [], "needs": [], "state": "ready",
+    });
+    let old: TaskCreated = serde_json::from_value(data.clone()).unwrap();
+    assert_eq!((old.source_group, old.source_message), (None, None));
+    assert_eq!(serde_json::to_value(old).unwrap(), data);
+
+    let (group, message) = (Id::new(), Id::new());
+    data["source_group"] = json!(group);
+    data["source_message"] = json!(message);
+    let promoted: TaskCreated = serde_json::from_value(data.clone()).unwrap();
+    assert_eq!(promoted.source_group, Some(group));
+    assert_eq!(promoted.source_message, Some(message));
+    assert_eq!(serde_json::to_value(promoted).unwrap(), data);
+}
+
+#[test]
 fn wire_names_round_trip() {
     // The wire name is the only spelling a record carries, so every kind this
     // version knows must parse back and serialize to that same name.
@@ -2003,7 +2070,7 @@ fn memory_added(kind: MemoryKind, scope: MemoryScope, author_bot: bool) -> Memor
         scope,
         scope_id: match scope {
             MemoryScope::Owner => None,
-            MemoryScope::User | MemoryScope::Group => Some(Id::new()),
+            MemoryScope::User | MemoryScope::Group | MemoryScope::Board => Some(Id::new()),
         },
         author: if author_bot { bot } else { acting },
         author_bot,

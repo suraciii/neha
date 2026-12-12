@@ -117,12 +117,15 @@ function boardFixture(overrides: Partial<BoardView> = {}): BoardView {
     claimants: ["b1", "b2"],
     tags: [],
     created: "2026-01-01T00:00:00.000Z",
+    standalone: true,
+    members: [],
+    archived: false,
     ...overrides,
   };
 }
 
 async function openGroup(
-  options: { group?: Group; messages?: Message[]; tasks?: TaskView[]; boards?: BoardView[] } = {},
+  options: { group?: Group; messages?: Message[]; tasks?: TaskView[] } = {},
 ): Promise<View> {
   const messages = options.messages ?? [];
   space.extraBots = [space.otherBot];
@@ -130,7 +133,6 @@ async function openGroup(
   space.groupMessages = messages;
   space.groupThreads = messages.map(summaryFixture);
   space.tasks = options.tasks ?? [];
-  space.boards = options.boards ?? [];
   const view = await openChat();
   flush(() => fireEvent.click(rosterRow(view, space.groups[0]?.name ?? "Launch")));
   await waitFor(() =>
@@ -156,57 +158,6 @@ function taskRows(view: View): HTMLElement[] {
 }
 
 describe("App Tasks and Boards", () => {
-  it("groups the Group Board by state, filters tags and assignee, and opens a Thread", async () => {
-    const messages = [
-      messageFixture("m1", "Design brief"),
-      messageFixture("m2", "Ops task"),
-      messageFixture("m3", "Wrap up"),
-    ];
-    const tasks = [
-      taskFixture("t1", "m1", "ready", { assignee: "b1", tags: ["design"] }),
-      taskFixture("t2", "m2", "waiting", { assignee: "b2", tags: ["ops"] }),
-      taskFixture("t3", "m3", "completed", { tags: ["design"] }),
-    ];
-    const view = await openGroup({
-      group: groupFixture({ board_id: "board1" }),
-      messages,
-      tasks,
-      boards: [boardFixture()],
-    });
-    flush(() => fireEvent.click(element(view, "#group-view-board")));
-    await waitFor(() => expect(taskRows(view)).toHaveLength(3));
-    expect(element(view, ".group-board__name").textContent).toBe("Launch Board");
-    expect(element(view, ".group-board").textContent).toContain("Ready");
-    expect(element(view, ".group-board").textContent).toContain("Waiting");
-    expect(element(view, ".group-board").textContent).toContain("Completed");
-
-    flush(() => fireEvent.click(button(view, "design")));
-    expect(taskRows(view).map((row) => row.textContent)).toEqual([
-      expect.stringContaining("Design brief"),
-      expect.stringContaining("Wrap up"),
-    ]);
-    const reads = space.asked.filter((name) => name === "task_list").length;
-    flush(() =>
-      fireEvent.change(element<HTMLSelectElement>(view, ".task-list__assignee select"), {
-        target: { value: "b1" },
-      }),
-    );
-    expect(taskRows(view)).toHaveLength(1);
-    expect(taskRows(view)[0]?.textContent).toContain("Design brief");
-    await drain();
-    expect(space.asked.filter((name) => name === "task_list")).toHaveLength(reads);
-
-    flush(() => fireEvent.click(button(view, "All tags")));
-    expect(button(view, "All tags").getAttribute("aria-pressed")).toBe("true");
-    flush(() =>
-      fireEvent.change(element<HTMLSelectElement>(view, ".task-list__assignee select"), {
-        target: { value: "any" },
-      }),
-    );
-    flush(() => fireEvent.click(element(view, '[aria-label="Open Task: Ops task"]')));
-    await waitFor(() => expect(element(view, ".thread-view h2").textContent).toBe("Ops task"));
-  });
-
   it("creates a Task from root text and promotes an existing root without changing it", async () => {
     const root = messageFixture("m1", "Original root text");
     const view = await openGroup({ messages: [root] });
@@ -333,7 +284,7 @@ describe("App Tasks and Boards", () => {
     );
   });
 
-  it("shows read-only Tasks and Boards without mutation controls", async () => {
+  it("shows read-only Tasks without mutation controls", async () => {
     const group = groupFixture({
       owner: "u2",
       members: [
@@ -357,16 +308,9 @@ describe("App Tasks and Boards", () => {
     // The turn's bar exists, but a read-only reader gets no Task action in it.
     const turnActions = element(view, '[data-message="m2"] .chat__turn-actions');
     expect(turnActions.textContent).toBe("Reply");
-    flush(() => fireEvent.click(element(view, "#group-view-board")));
-    await waitFor(() =>
-      expect(element(view, ".group-board").textContent).toContain("This Group has no Board"),
-    );
-    expect(view.container.querySelector(".group-board__actions")).toBeNull();
-    expect(view.container.querySelector(".group-board__actions button")).toBeNull();
-    expect(view.container.querySelector(".group-board__head")).toBeNull();
   });
 
-  it("creates, attaches, updates, detaches, and deletes a Board", async () => {
+  it("creates, updates, and deletes a Board", async () => {
     space.groups = [groupFixture()];
     space.extraBots = [space.otherBot];
     const view = await openChat();
@@ -404,29 +348,16 @@ describe("App Tasks and Boards", () => {
     await waitFor(() => expect(space.boardCreates).toHaveLength(1));
     expect(space.boardCreates[0]).toEqual({
       name: "Delivery",
+      users: [],
+      bots: ["b2"],
       claimants: ["b2"],
       tags: ["design", "launch"],
+      public: false,
     });
     await waitFor(() =>
       expect(element(view, ".boards-page__board-row").textContent).toContain("Delivery"),
     );
     expect(document.activeElement).toBe(button(view, "New Board"));
-    flush(() =>
-      fireEvent.change(element<HTMLSelectElement>(view, ".boards-page__attach select"), {
-        target: { value: "g1" },
-      }),
-    );
-    expect(space.groupBoardSets).toEqual([]);
-    expect(button(view, "Attach").disabled).toBe(false);
-    flush(() => fireEvent.click(button(view, "Attach")));
-    await waitFor(() =>
-      expect(space.groupBoardSets).toContainEqual({ group: "g1", board: "board1" }),
-    );
-    await waitFor(() =>
-      expect(element(view, ".boards-page__groups").textContent).toContain("Launch"),
-    );
-    flush(() => fireEvent.click(button(view, "Detach")));
-    await waitFor(() => expect(space.groupBoardSets).toContainEqual({ group: "g1", board: null }));
 
     await waitFor(() => expect(button(view, "Edit Board")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Edit Board")));
@@ -527,43 +458,11 @@ describe("App Tasks and Boards", () => {
       taskFixture("t1", "m1", "ready"),
       taskFixture("t2", "m2", "blocked", { group: "g2", thread: "m2" }),
     ];
-    space.boards = [boardFixture(), boardFixture({ board: "board2", name: "Second Board" })];
-    space.groups[0]!.board_id = "board1";
-    space.groups[1]!.board_id = "board2";
     const view = await openChat();
     flush(() => fireEvent.click(footButton(view, "All Tasks")));
     await waitFor(() => expect(taskRows(view)).toHaveLength(2));
     expect(element(view, ".boards-page").textContent).toContain("First task");
     expect(element(view, ".boards-page").textContent).toContain("Second task");
-    flush(() => fireEvent.click(element(view, '[aria-label="Open Task: Second task"]')));
-    await waitFor(() =>
-      expect(element(view, ".chat__name--group").textContent).toContain("Second"),
-    );
-    await waitFor(() => expect(element(view, ".thread-view h2").textContent).toBe("Second task"));
-  });
-
-  it("opens a Task from another attached Group with that Task's Group and Thread", async () => {
-    const first = groupFixture({ board_id: "board1" });
-    const second = groupFixture({ id: "g2", name: "Second", board_id: "board1" });
-    space.groups = [first, second];
-    space.groupMessages = [
-      messageFixture("m1", "First task"),
-      messageFixture("m2", "Second task", "g2"),
-    ];
-    space.groupThreads = space.groupMessages.map(summaryFixture);
-    space.tasks = [
-      taskFixture("t1", "m1", "ready"),
-      taskFixture("t2", "m2", "blocked", { group: "g2", thread: "m2" }),
-    ];
-    space.boards = [boardFixture()];
-    const view = await openChat();
-    flush(() => fireEvent.click(rosterRow(view, "Launch")));
-    await waitFor(() =>
-      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
-    );
-    flush(() => fireEvent.click(element(view, "#group-view-board")));
-    await waitFor(() => expect(taskRows(view)).toHaveLength(2));
-    expect(element(view, ".group-board").textContent).toContain("Second task");
     flush(() => fireEvent.click(element(view, '[aria-label="Open Task: Second task"]')));
     await waitFor(() =>
       expect(element(view, ".chat__name--group").textContent).toContain("Second"),
@@ -632,30 +531,6 @@ describe("App Tasks and Boards", () => {
     const empty = element(view, ".boards-page__empty");
     expect(empty.textContent).toContain("Tasks you can read in your Groups appear here.");
     expect(empty.querySelector("button")).toBeNull();
-  });
-
-  it("lets a non-admin Group manager detach a Board owned by someone else", async () => {
-    space.account.is_admin = false;
-    space.account.role = "member";
-    const group = groupFixture({
-      owner: "u2",
-      board_id: "board1",
-      members: [
-        { member: { kind: "user", id: "u1" }, role: "manage" },
-        { member: { kind: "user", id: "u2" }, role: "manage" },
-      ],
-    });
-    const view = await openGroup({
-      group,
-      boards: [boardFixture({ owner: "u2" })],
-    });
-    flush(() => fireEvent.click(element(view, "#group-view-board")));
-    await waitFor(() => expect(element(view, ".group-board")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Detach Board")));
-    await waitFor(() => expect(space.groupBoardSets).toContainEqual({ group: "g1", board: null }));
-    await waitFor(() =>
-      expect(element(view, ".group-board").textContent).toContain("This Group has no Board"),
-    );
   });
 
   it("reassigns a Task and does not post an assignment Message for a tags-only edit", async () => {
@@ -731,20 +606,5 @@ describe("App Tasks and Boards", () => {
     await waitFor(() =>
       expect(element(view, '[data-task="t1"]').textContent).toContain("No needs"),
     );
-  });
-
-  it("shows the Group Board error and keeps a no-board empty state", async () => {
-    space.refuse.task_list = new ProtocolError("not_found", "Board unavailable");
-    const view = await openGroup({
-      group: groupFixture({ board_id: "board1" }),
-      messages: [messageFixture("m1", "Task")],
-      tasks: [taskFixture("t1", "m1", "ready")],
-      boards: [boardFixture()],
-    });
-    flush(() => fireEvent.click(element(view, "#group-view-board")));
-    await waitFor(() => expect(element(view, ".group-board [role=alert]")).toBeTruthy());
-    space.refuse.task_list = undefined;
-    flush(() => fireEvent.click(button(view, "Try again")));
-    await waitFor(() => expect(taskRows(view)).toHaveLength(1));
   });
 });

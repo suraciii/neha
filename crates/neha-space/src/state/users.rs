@@ -144,6 +144,49 @@ where
         }
     }
 
+    // A standalone Board keeps its own Grants. The departing User loses every
+    // Grant; an Owner is succeeded by the earliest remaining User manager,
+    // then the earliest remaining User, and finally the Space Owner. A Board
+    // is never deleted with its Owner.
+    let boards = state
+        .board_entries()
+        .filter(|(_, board)| board.standalone)
+        .map(|(board, _)| *board)
+        .collect::<Vec<_>>();
+    for board in boards {
+        let Some(view) = state.board_mut(&board) else {
+            continue;
+        };
+        view.members
+            .retain(|grant| grant.member != GroupMemberRef::User { id: user });
+        if view.owner != user {
+            continue;
+        }
+        let successor = view
+            .members
+            .iter()
+            .find_map(|grant| match grant.member {
+                GroupMemberRef::User { id } if grant.role == GroupRole::Manage => Some(id),
+                _ => None,
+            })
+            .or_else(|| {
+                view.members.iter().find_map(|grant| match grant.member {
+                    GroupMemberRef::User { id } => Some(id),
+                    _ => None,
+                })
+            })
+            .unwrap_or(data.owner);
+        view.owner = successor;
+        if successor != data.owner
+            && let Some(grant) = view
+                .members
+                .iter_mut()
+                .find(|grant| grant.member == GroupMemberRef::User { id: successor })
+        {
+            grant.role = GroupRole::Manage;
+        }
+    }
+
     // The leave orchestration already revoked Local credentials and deleted
     // Hosted Computers. Their durable rows leave the roster with the User.
     let computers = state

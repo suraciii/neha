@@ -136,7 +136,8 @@ impl StandingBaselineRequest {
 impl HistoryRequest {
     /// Captures the read scope from the active Run and its recorded replies.
     pub(crate) fn for_run(run: &RunView, state: &State) -> Self {
-        let group = state.groups.contains_key(&run.chat);
+        // Scope SQL history to the Run's Thread on Boards and Groups alike.
+        let group = crate::state::StateAccess::is_threaded_container(state, run.chat);
         let thread = state.run_thread_id(run);
         let replies = state.run_replies(run.id);
         let mut message_ids: Vec<Id> = replies
@@ -986,6 +987,11 @@ pub(crate) struct PushRun {
     pub(crate) origin: RunOrigin,
     pub(crate) quiet: bool,
     pub(crate) subagent: Option<Id>,
+    /// The Run a delivery continues, when this Run is a Subagent delivery.
+    ///
+    /// Only a Board Task delivery names its binding claim Run; an ordinary
+    /// Group or Chat delivery carries none.
+    pub(crate) subagent_parent: Option<Id>,
     pub(crate) reply: Option<Id>,
 }
 
@@ -2439,6 +2445,7 @@ impl PushRun {
             origin: scalar(origin)?,
             quiet: boolean(row.get_int("quiet")?)?,
             subagent: optional_id(row.get_opt_str("subagent")?)?,
+            subagent_parent: optional_id(row.get_opt_str("subagent_parent")?)?,
             reply: optional_id(row.get_opt_str("reply_id")?)?,
         })
     }

@@ -8,7 +8,6 @@ import {
   untrack,
 } from "solid-js";
 import type {
-  BoardView,
   ComputerCapability,
   Message,
   ProviderScope,
@@ -28,7 +27,6 @@ import {
 } from "@/shared/lib/modelPresentation";
 import { formatMicroUsd } from "@/shared/lib/usage";
 import { createMediaQuery } from "@/shared/lib/viewport";
-import GroupBoard from "@/shared/ui/GroupBoard";
 import GroupCanvas from "@/shared/ui/GroupCanvas";
 import Icon from "@/shared/ui/Icon";
 import TaskFormSheet, { type TaskFormResult } from "@/shared/ui/TaskFormSheet";
@@ -132,14 +130,7 @@ export default function ChatView(props: ChatViewProps) {
   const [summariesLoading, setSummariesLoading] = createSignal(false);
   const [summariesError, setSummariesError] = createSignal<string | null>(null);
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
-  const [boardTasks, setBoardTasks] = createSignal<TaskView[]>([]);
-  const [boardTitles, setBoardTitles] = createSignal<Record<string, string>>({});
-  const [boardName, setBoardName] = createSignal<string | null>(null);
   const [tasksError, setTasksError] = createSignal<string | null>(null);
-  const [boardTasksError, setBoardTasksError] = createSignal<string | null>(null);
-  const [boardTasksLoading, setBoardTasksLoading] = createSignal(false);
-  const [detachingBoard, setDetachingBoard] = createSignal(false);
-  const [boardActionError, setBoardActionError] = createSignal<string | null>(null);
   const [taskForm, setTaskForm] = createSignal<TaskForm | null>(null);
   // A deep link may name a reply the Stream otherwise keeps inside its Thread.
   // Hold its id locally after the route clears its focus so the row stays put.
@@ -151,7 +142,6 @@ export default function ChatView(props: ChatViewProps) {
   let quotaGeneration = 0;
   let summaryGeneration = 0;
   let taskGeneration = 0;
-  let boardTaskGeneration = 0;
   const groupNotifications = createNotificationMuteToggle({
     muted: () =>
       props.group !== null &&
@@ -293,42 +283,6 @@ export default function ChatView(props: ChatViewProps) {
     }
   }
 
-  async function loadBoardTasks(board: string) {
-    const current = ++boardTaskGeneration;
-    setBoardTasksLoading(true);
-    setBoardTasksError(null);
-    try {
-      const [answer, shown] = await Promise.all([
-        props.commands.command("task_list", { board }),
-        props.commands.command("board_show", { board }).catch(() => null as BoardView | null),
-      ]);
-      if (current !== boardTaskGeneration) return;
-      setBoardName(shown?.name ?? null);
-      const rows = Array.isArray(answer) ? answer : [];
-      setBoardTasks(rows);
-      const groups = [...new Set(rows.map((task) => task.group))];
-      const titles = await Promise.all(
-        groups.map(async (group) => {
-          try {
-            const summaries = await props.commands.command("group_threads_list", {
-              group,
-            });
-            return summaries.map((summary) => [summary.thread.id, summary.thread.preview] as const);
-          } catch {
-            return [] as readonly (readonly [string, string])[];
-          }
-        }),
-      );
-      if (current !== boardTaskGeneration) return;
-      setBoardTitles(Object.fromEntries(titles.flat()));
-    } catch (reason) {
-      if (current !== boardTaskGeneration) return;
-      setBoardTasksError(messageFor(reason));
-    } finally {
-      if (current === boardTaskGeneration) setBoardTasksLoading(false);
-    }
-  }
-
   // The Group the view's own controls were reset for. A refresh replaces the
   // Group object without the reader leaving it, so an open Thread must survive
   // the new object: only a different Group resets the view.
@@ -349,7 +303,7 @@ export default function ChatView(props: ChatViewProps) {
         const stored = requested ?? (group ? readGroupView(group) : "stream");
         if (asked !== null) clearGroupViewRequest();
         // Canvas is a view of its own, but a wide window still needs one of
-        // the three conversation views beside it; a stored Canvas opens over
+        // the conversation views beside it; a stored Canvas opens over
         // Stream until the reader picks another.
         if (stored === "canvas") {
           setMainGroupView("stream");
@@ -361,9 +315,6 @@ export default function ChatView(props: ChatViewProps) {
         setPinnedMessage(null);
         setSummaries([]);
         setTasks([]);
-        setBoardTasks([]);
-        setBoardTitles({});
-        setBoardActionError(null);
         setTaskForm(null);
       }
       // A deep link records the Thread it opens in history after the Group
@@ -421,25 +372,10 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   createEffect(
-    () =>
-      [
-        props.group?.id,
-        props.group?.board_id,
-        props.messages.at(-1)?.id,
-        props.taskEvents,
-      ] as const,
-    ([group, board]) => {
+    () => [props.group?.id, props.messages.at(-1)?.id, props.taskEvents] as const,
+    ([group]) => {
       if (!group) return;
       void loadTasks(group);
-      if (board) void loadBoardTasks(board);
-      else {
-        boardTaskGeneration += 1;
-        setBoardTasks([]);
-        setBoardTitles({});
-        setBoardName(null);
-        setBoardTasksLoading(false);
-        setBoardTasksError(null);
-      }
     },
   );
   createEffect(
@@ -939,7 +875,6 @@ export default function ChatView(props: ChatViewProps) {
           if (props.group) {
             void loadTasks(props.group.id);
             void loadThreads(props.group.id);
-            if (props.group.board_id) void loadBoardTasks(props.group.board_id);
           }
         }}
       />
@@ -959,23 +894,8 @@ export default function ChatView(props: ChatViewProps) {
     if (props.group) {
       void loadTasks(props.group.id);
       void loadThreads(props.group.id);
-      if (props.group.board_id) void loadBoardTasks(props.group.board_id);
     }
     if (result.message !== "") openThread(result.message);
-  }
-
-  async function detachBoard() {
-    const group = props.group;
-    if (!group?.board_id || detachingBoard()) return;
-    setDetachingBoard(true);
-    setBoardActionError(null);
-    try {
-      await props.commands.command("group_board_set", { group: group.id, board: null });
-    } catch (reason) {
-      setBoardActionError(messageFor(reason));
-    } finally {
-      setDetachingBoard(false);
-    }
   }
 
   function restoreRecordedOverlay(conversationId: string, retiring: boolean) {
@@ -1086,53 +1006,15 @@ export default function ChatView(props: ChatViewProps) {
         <Show
           when={props.group && shownGroupView() === "threads" ? props.group : null}
           fallback={
-            <Show
-              when={props.group && shownGroupView() === "board" ? props.group : null}
-              fallback={
-                <Show when={props.group} fallback={<div class="chat__view">{streamContent()}</div>}>
-                  <div
-                    class="chat__view"
-                    id={props.retiring ? undefined : "group-stream-panel"}
-                    role="tabpanel"
-                    aria-labelledby={props.retiring ? undefined : "group-view-stream"}
-                  >
-                    {streamContent()}
-                  </div>
-                </Show>
-              }
-            >
-              {(group) => (
-                <div
-                  class="chat__view"
-                  id={props.retiring ? undefined : "group-board-panel"}
-                  role="tabpanel"
-                  aria-labelledby={props.retiring ? undefined : "group-view-board"}
-                >
-                  <GroupBoard
-                    group={group()}
-                    account={props.account}
-                    boardName={boardName() ?? undefined}
-                    tasks={boardTasks()}
-                    titles={boardTitles()}
-                    users={props.users}
-                    bots={props.bots ?? []}
-                    loading={boardTasksLoading()}
-                    error={boardTasksError()}
-                    onRetry={() => {
-                      const board = group().board_id;
-                      if (board) void loadBoardTasks(board);
-                    }}
-                    onOpen={(task) =>
-                      props.onOpenTask ? props.onOpenTask(task) : openThread(task.thread)
-                    }
-                    onNewTask={() => setTaskForm({ mode: "create" })}
-                    onManageBoards={() => props.onOpenBoards?.()}
-                    onDetach={() => void detachBoard()}
-                    detaching={detachingBoard()}
-                    detachError={boardActionError()}
-                  />
-                </div>
-              )}
+            <Show when={props.group} fallback={<div class="chat__view">{streamContent()}</div>}>
+              <div
+                class="chat__view"
+                id={props.retiring ? undefined : "group-stream-panel"}
+                role="tabpanel"
+                aria-labelledby={props.retiring ? undefined : "group-view-stream"}
+              >
+                {streamContent()}
+              </div>
             </Show>
           }
         >
@@ -1160,7 +1042,7 @@ export default function ChatView(props: ChatViewProps) {
         {/* The composer follows the conversation view beside the Canvas: a
             wide window keeps Stream or Threads usable while the Canvas is
             open, while a narrow Canvas hides the whole conversation column. */}
-        <Show when={shownGroupView() !== "board" && (groupView() !== "canvas" || canvasWide())}>
+        <Show when={groupView() !== "canvas" || canvasWide()}>
           <Show
             when={unavailable()}
             fallback={
@@ -1224,7 +1106,6 @@ export default function ChatView(props: ChatViewProps) {
                   if (props.group) {
                     void loadTasks(props.group.id);
                     void loadThreads(props.group.id);
-                    if (props.group.board_id) void loadBoardTasks(props.group.board_id);
                   }
                 }}
                 onClose={closeThread}

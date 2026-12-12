@@ -36,7 +36,7 @@ use neha::vault::VaultTemplate;
 use serde_json::Value;
 
 use crate::commit::CommitRoutingMeta;
-use crate::state::State;
+use crate::state::{HasGrants, State};
 use crate::store::{Routing, RoutingIds};
 
 /// Where Hot State no longer has the facts an event names.
@@ -222,8 +222,8 @@ pub(crate) enum Kind {
     TaskReaders,
     /// Readers of the named Board read it.
     BoardReaders,
-    /// A Board deletion follows the audience recorded in the event.
-    BoardDeletion,
+    /// Board lifecycle and Grant changes can invalidate a reader's access.
+    BoardAccess,
     /// A Message or File follows its Conversation's stream.
     ConversationStream,
     /// An Approval follows its Conversation, redacted for non-actors.
@@ -294,8 +294,13 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         EventKind::TaskCreated | EventKind::TaskUpdated | EventKind::TaskStateChanged => {
             Kind::TaskReaders
         }
-        EventKind::BoardCreated | EventKind::BoardUpdated => Kind::BoardReaders,
-        EventKind::BoardDeleted => Kind::BoardDeletion,
+        EventKind::BoardUpdated => Kind::BoardReaders,
+        EventKind::BoardCreated
+        | EventKind::BoardGrantSet
+        | EventKind::BoardGrantRevoked
+        | EventKind::BoardArchived
+        | EventKind::BoardCanvasSaved
+        | EventKind::BoardDeleted => Kind::BoardAccess,
         // The compacted span belongs to its Conversation: every Chat or Group
         // Thread reader with the compaction capability receives it.
         EventKind::MessageAdded | EventKind::FileAdded | EventKind::ChatCompacted => {
@@ -391,6 +396,7 @@ pub(crate) fn changes_audience(kind: EventKind) -> bool {
         Kind::GroupMembership
             | Kind::GroupDeletion
             | Kind::GroupGrant
+            | Kind::BoardAccess
             | Kind::PageSharing
             | Kind::PageDeletion
             | Kind::PageTransfer
@@ -440,11 +446,20 @@ pub(crate) struct Visibility {
     pub(crate) approval_runs: HashMap<Id, Id>,
     /// The Pages the account may read.
     pub(crate) readable_pages: HashSet<Id>,
+    /// The source Chat, Group, or Board of each Page a page event names.
+    ///
+    /// A Page shared with a Group or Board follows that container's audience;
+    /// an access change must reach the readers of both the old and the new
+    /// source container.
+    pub(crate) page_sources: HashMap<Id, Id>,
     /// The Group that holds each Task.
     pub(crate) task_groups: HashMap<Id, Id>,
-    /// The Boards the account may read: its own, an admin's, or one attached
-    /// to a Group it can read.
+    /// Boards the account may see, including legacy attached Boards.
     pub(crate) readable_boards: HashSet<Id>,
+    /// Only standalone Boards have Conversation and Task streams.
+    pub(crate) known_boards: HashSet<Id>,
+    pub(crate) posting_boards: HashSet<Id>,
+    pub(crate) board_bots: HashSet<(Id, Id)>,
     /// Whether `readable_chats` and `readable_runs` are the projection's answer
     /// rather than a test hook's role-only filter.
     pub(crate) readable_chats_known: bool,
@@ -706,10 +721,7 @@ impl Visibility {
             if let Some(title) = facts.title {
                 view.run_subagent_titles.insert(run, title);
             }
-            if facts.acting == account
-                && (state.reads_chat(facts.chat, account).is_some()
-                    || state.reads_group(facts.chat, account).is_some())
-            {
+            if facts.acting == account && state.reads_conversation(facts.chat, account) {
                 view.readable_runs.insert(run);
             }
         }
@@ -725,6 +737,12 @@ impl Visibility {
         for page in pages {
             if state.page_readable(page, account) {
                 view.readable_pages.insert(page);
+            }
+            if let Some(acl) = state.page_acls.get(&page) {
+                view.page_sources.insert(page, acl.source_chat);
+                // An access change must reach the readers of the source
+                // container too: they are the ones that lose the Page.
+                conversations.insert(acl.source_chat);
             }
         }
 
@@ -752,6 +770,24 @@ impl Visibility {
             if let Some(chat) = state.chats.get(&conversation) {
                 if state.reads_chat(conversation, account).is_some() {
                     view.readable_chats.insert(chat.id);
+                }
+            } else if let Some(board) = state
+                .boards
+                .get(&conversation)
+                .filter(|board| board.standalone)
+            {
+                view.known_boards.insert(conversation);
+                let grants = board.grants();
+                if grants.can_read(account) {
+                    view.readable_boards.insert(conversation);
+                }
+                if !board.archived && grants.can_post(account) {
+                    view.posting_boards.insert(conversation);
+                }
+                for bot in &bot_ids {
+                    if grants.bot_role(*bot).is_some() {
+                        view.board_bots.insert((conversation, *bot));
+                    }
                 }
             } else if state.groups.contains_key(&conversation) {
                 view.known_groups.insert(conversation);
@@ -877,8 +913,15 @@ pub(crate) fn candidate_accounts(event: &Event, context: &AudienceContext<'_>) -
         Kind::Everyone => return Audience::Everyone,
         Kind::Admins => return Audience::Accounts(administrators(state)),
         Kind::Nobody => return Audience::Nobody,
-        Kind::GroupDeletion => return group_deletion_candidates(event),
-        Kind::GroupGrant => {
+        Kind::GroupDeletion => return member_deletion_candidates(event),
+        Kind::BoardAccess if event.kind == EventKind::BoardDeleted => {
+            return if has_board_members(event) {
+                member_deletion_candidates(event)
+            } else {
+                legacy_board_deletion_candidates(state, event)
+            };
+        }
+        Kind::GroupGrant | Kind::BoardAccess => {
             if event.data.get("principal").and_then(|principal| {
                 serde_json::from_value::<GroupPrincipal>(principal.clone()).ok()
             }) == Some(GroupPrincipal::Everyone)
@@ -886,7 +929,6 @@ pub(crate) fn candidate_accounts(event: &Event, context: &AudienceContext<'_>) -
                 return Audience::Everyone;
             }
         }
-        Kind::BoardDeletion => return board_deletion_candidates(state, event),
         Kind::PageDeletion => return page_deletion_candidates(state, event),
         Kind::Provider if event.data.get("owner").is_none_or(Value::is_null) => {
             return Audience::Everyone;
@@ -1018,7 +1060,11 @@ fn parties(event: &Event, context: &AudienceContext<'_>) -> Audience {
         if matches!(
             event.kind,
             EventKind::BoardCreated | EventKind::BoardUpdated
-        ) {
+        ) && state
+            .boards
+            .get(&board)
+            .is_some_and(|board| !board.standalone)
+        {
             accounts.extend(administrators(state));
         }
         if !add_board_audience(state, board, &mut accounts, &mut everyone) {
@@ -1033,7 +1079,17 @@ fn parties(event: &Event, context: &AudienceContext<'_>) -> Audience {
     }
 }
 
-fn group_deletion_candidates(event: &Event) -> Audience {
+// A standalone Board's snapshot always includes its Owner. Attached Boards
+// have no such members, even when newer writers include the empty array.
+fn has_board_members(event: &Event) -> bool {
+    event
+        .data
+        .get("members")
+        .and_then(Value::as_array)
+        .is_some_and(|members| !members.is_empty())
+}
+
+fn member_deletion_candidates(event: &Event) -> Audience {
     let mut accounts = HashSet::new();
     if let Author::User(author) = event.author {
         accounts.insert(author);
@@ -1059,7 +1115,7 @@ fn group_deletion_candidates(event: &Event) -> Audience {
     Audience::Accounts(accounts)
 }
 
-fn board_deletion_candidates(state: &State, event: &Event) -> Audience {
+fn legacy_board_deletion_candidates(state: &State, event: &Event) -> Audience {
     let mut accounts = HashSet::new();
     if let Author::User(author) = event.author {
         accounts.insert(author);
@@ -1229,6 +1285,13 @@ fn add_conversation_audience(
         accounts.insert(chat.owner);
         return add_bot_audience(state, chat.bot, accounts, everyone);
     }
+    if state
+        .boards
+        .get(&conversation)
+        .is_some_and(|board| board.standalone)
+    {
+        return add_board_audience(state, conversation, accounts, everyone);
+    }
     add_group_audience(state, conversation, accounts, everyone)
 }
 
@@ -1352,6 +1415,31 @@ fn add_page_access(
                 add_group_audience(state, group, accounts, everyone);
             }
         }
+        PageAccess::Board => {
+            if let Some(board) = source_chat {
+                add_board_audience(state, board, accounts, everyone);
+            }
+        }
+    }
+}
+
+/// Whether one Page access reaches one viewer through the containers it names.
+fn page_access_visible(
+    access: &PageAccess,
+    owner: Id,
+    account: Id,
+    source: Option<Id>,
+    view: &Visibility,
+) -> bool {
+    if owner == account {
+        return true;
+    }
+    match access {
+        PageAccess::Group => source.is_some_and(|group| view.readable_groups.contains(&group)),
+        PageAccess::Board => source.is_some_and(|board| {
+            view.known_boards.contains(&board) && view.readable_boards.contains(&board)
+        }),
+        access => access.allows(owner, account),
     }
 }
 
@@ -1364,7 +1452,7 @@ fn add_task_audience(
     let Some(task) = state.tasks.get(&task) else {
         return false;
     };
-    add_group_audience(state, task.group, accounts, everyone)
+    add_conversation_audience(state, task.group, accounts, everyone)
 }
 
 fn add_board_audience(
@@ -1377,6 +1465,15 @@ fn add_board_audience(
         return false;
     };
     accounts.insert(board.owner);
+    if board.standalone {
+        *everyone |= board.everyone.is_some();
+        for grant in &board.members {
+            if let GroupMemberRef::User { id } = grant.member {
+                accounts.insert(id);
+            }
+        }
+        return true;
+    }
     for group in state
         .groups
         .values()
@@ -1387,6 +1484,31 @@ fn add_board_audience(
     true
 }
 
+fn member_deletion_visible(account: Id, event: &Event) -> bool {
+    event.data.get("was_public").and_then(Value::as_bool) == Some(true)
+        || event
+            .data
+            .get("members")
+            .and_then(Value::as_array)
+            .is_some_and(|members| {
+                members
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|member| member.parse::<Id>().ok() == Some(account))
+            })
+}
+
+impl Visibility {
+    fn knows_threaded(&self, id: Id) -> bool {
+        self.known_groups.contains(&id) || self.known_boards.contains(&id)
+    }
+
+    fn reads_threaded(&self, id: Id) -> bool {
+        self.readable_groups.contains(&id)
+            || (self.known_boards.contains(&id) && self.readable_boards.contains(&id))
+    }
+}
+
 /// Returns whether one account may see an event, given what the projection
 /// lets it read now.
 pub(crate) fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool {
@@ -1394,26 +1516,7 @@ pub(crate) fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool 
         Kind::Everyone => true,
         Kind::Admins => view.administers,
         Kind::Nobody => false,
-        Kind::GroupDeletion => {
-            if event
-                .data
-                .get("was_public")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                return true;
-            }
-            event
-                .data
-                .get("members")
-                .and_then(Value::as_array)
-                .is_some_and(|members| {
-                    members
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .any(|member| member.parse::<Id>().ok() == Some(account))
-                })
-        }
+        Kind::GroupDeletion => member_deletion_visible(account, event),
         Kind::GroupGrant => {
             let Some(group) = event_id(event, "group") else {
                 return false;
@@ -1446,11 +1549,11 @@ pub(crate) fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool 
         }
         Kind::TaskReaders => event_id(event, "task")
             .and_then(|task| view.task_groups.get(&task))
-            .is_some_and(|group| view.readable_groups.contains(group)),
-        Kind::BoardReaders => {
-            event_id(event, "board").is_some_and(|board| view.readable_boards.contains(&board))
-        }
-        Kind::BoardDeletion => {
+            .is_some_and(|group| view.reads_threaded(*group)),
+        Kind::BoardAccess if event.kind == EventKind::BoardDeleted => {
+            if has_board_members(event) {
+                return member_deletion_visible(account, event);
+            }
             let Some(owner) = event.data.get("owner").and_then(Value::as_str) else {
                 return view.administers
                     || matches!(event.author, Author::User(author) if author == account);
@@ -1471,12 +1574,28 @@ pub(crate) fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool 
                     })
                 })
         }
+        Kind::BoardReaders | Kind::BoardAccess => {
+            let Some(board) = event_id(event, "board") else {
+                return false;
+            };
+            if matches!(
+                event.kind,
+                EventKind::BoardGrantSet | EventKind::BoardGrantRevoked
+            ) && let Some(principal) = event.data.get("principal").and_then(|principal| {
+                serde_json::from_value::<GroupPrincipal>(principal.clone()).ok()
+            }) && (principal == GroupPrincipal::Everyone
+                || principal == (GroupPrincipal::User { id: account }))
+            {
+                return true;
+            }
+            view.readable_boards.contains(&board)
+        }
         Kind::ConversationStream => {
             if view.readable_chats_known
                 && let Some(conversation) = conversation_of_event(event, view)
             {
-                if view.known_groups.contains(&conversation) {
-                    return view.readable_groups.contains(&conversation);
+                if view.knows_threaded(conversation) {
+                    return view.reads_threaded(conversation);
                 }
                 if !view.readable_chats.contains(&conversation) {
                     return false;
@@ -1488,17 +1607,17 @@ pub(crate) fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool 
             gates(account, event, view)
         }
         Kind::QuestionReaders => conversation_of_event(event, view).is_some_and(|conversation| {
-            if view.known_groups.contains(&conversation) {
-                view.readable_groups.contains(&conversation)
+            if view.knows_threaded(conversation) {
+                view.reads_threaded(conversation)
             } else {
                 view.readable_chats.contains(&conversation)
             }
         }),
         Kind::ApprovalStream => {
             if let Some(conversation) = conversation_of_event(event, view)
-                && view.known_groups.contains(&conversation)
+                && view.knows_threaded(conversation)
             {
-                return view.readable_groups.contains(&conversation);
+                return view.reads_threaded(conversation);
             }
             gates(account, event, view)
         }
@@ -1520,9 +1639,15 @@ pub(crate) fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool 
                 .get("access")
                 .cloned()
                 .and_then(|value| serde_json::from_value::<PageAccess>(value).ok());
+            let source =
+                event_id(event, "page").and_then(|page| view.page_sources.get(&page).copied());
             owner == account
-                || previous.is_some_and(|access| access.allows(owner, account))
-                || access.is_some_and(|access| access.allows(owner, account))
+                || previous.is_some_and(|access| {
+                    page_access_visible(&access, owner, account, source, view)
+                })
+                || access.is_some_and(|access| {
+                    page_access_visible(&access, owner, account, source, view)
+                })
         }
         Kind::PageDeletion => {
             let Author::User(owner) = event.author else {
@@ -1538,8 +1663,12 @@ pub(crate) fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool 
                 .get("source_chat")
                 .and_then(Value::as_str)
                 .and_then(|group| group.parse::<Id>().ok());
-            if matches!(access, Some(PageAccess::Group))
-                && group.is_some_and(|group| view.readable_groups.contains(&group))
+            if (matches!(access, Some(PageAccess::Group))
+                && group.is_some_and(|group| view.readable_groups.contains(&group)))
+                || (matches!(access, Some(PageAccess::Board))
+                    && group.is_some_and(|id| {
+                        view.known_boards.contains(&id) && view.readable_boards.contains(&id)
+                    }))
             {
                 return true;
             }
@@ -1602,8 +1731,8 @@ fn gates(account: Id, event: &Event, view: &Visibility) -> bool {
     if view.readable_chats_known
         && let Some(conversation) = conversation_of_event(event, view)
     {
-        if view.known_groups.contains(&conversation) {
-            if !view.readable_groups.contains(&conversation) {
+        if view.knows_threaded(conversation) {
+            if !view.reads_threaded(conversation) {
                 return false;
             }
         } else if !view.readable_chats.contains(&conversation) {
@@ -1942,6 +2071,8 @@ pub(crate) fn project_for_viewer(
         // event after the projection removed the Board; it is not client data.
         data.remove("owner");
         data.remove("groups");
+        data.remove("members");
+        data.remove("was_public");
     }
     if event.kind == EventKind::BotDeleted
         && let Some(groups) = event.data.get_mut("groups").and_then(Value::as_array_mut)
@@ -1958,7 +2089,7 @@ pub(crate) fn project_for_viewer(
         EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired
     ) && event.acting != Some(account)
         && let Some(conversation) = conversation_of_event(&event, view)
-        && view.known_groups.contains(&conversation)
+        && view.knows_threaded(conversation)
     {
         let management =
             event.data.get("reason").and_then(Value::as_str) == Some("space_management");
@@ -1977,8 +2108,10 @@ pub(crate) fn project_for_viewer(
                 management,
                 acting,
                 bot,
-                member_post: view.posting_groups.contains(&conversation),
-                bot_in_group: view.group_bots.contains(&(conversation, bot)),
+                member_post: view.posting_groups.contains(&conversation)
+                    || view.posting_boards.contains(&conversation),
+                bot_in_group: view.group_bots.contains(&(conversation, bot))
+                    || view.board_bots.contains(&(conversation, bot)),
                 owns_bot: view.owned_bots.contains(&bot),
             }
             .refusal(account)

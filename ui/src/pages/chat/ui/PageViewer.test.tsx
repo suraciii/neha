@@ -107,6 +107,25 @@ describe("PageViewer", () => {
     await waitFor(() => expect(sheet(".page-share")).toBeNull());
   });
 
+  it("keeps a Board Page's sharing and names the unsupported Board", async () => {
+    const boardPage = page({ access: { kind: "board" } });
+    const h = setup(boardPage, () => boardPage);
+    await waitFor(() =>
+      expect(element(h.view.container, ".page-viewer__meta").textContent).toContain(
+        "Board (unsupported)",
+      ),
+    );
+
+    fireEvent.click(button(h.view.container, "Share"));
+    await waitFor(() => expect(sheet(".page-share")).toBeTruthy());
+    const board = document.querySelector<HTMLInputElement>(".page-share input[value=board]");
+    expect(board?.checked).toBe(true);
+    expect(board?.disabled).toBe(true);
+    // The client cannot show a Board's Grants, so an unchanged Save stays
+    // disabled instead of narrowing the Page to its owner.
+    expect(button(document, "Save").disabled).toBe(true);
+  });
+
   it("keeps the Share dialog open while the Space writes the choice", async () => {
     let finish: (value: PageView) => void = () => {};
     const writing = new Promise<PageView>((resolve) => {

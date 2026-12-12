@@ -38,7 +38,7 @@ use neha::time::Timestamp;
 use crate::projection::{HOT_STATE_MANIFEST_VERSION, RunScope};
 use crate::state::{
     CompactionView, FileView, HistoryCollection, MessageView, PageRecord, QuestionView, ReadSet,
-    RunView, StandingWorkFireView, State, ThreadView,
+    RunView, StandingWorkFireView, State, StateAccess, ThreadView,
 };
 
 use super::StoreError;
@@ -228,9 +228,12 @@ impl PreloadRequest {
                 EventData::GroupCreated(created) => {
                     batch_groups.insert(created.group);
                 }
+                EventData::BoardCreated(created) if created.standalone => {
+                    batch_groups.insert(created.board);
+                }
                 EventData::MessageAdded(added) => {
-                    let is_group =
-                        base.groups.contains_key(&added.chat) || batch_groups.contains(&added.chat);
+                    let is_group = base.is_threaded_container(added.chat)
+                        || batch_groups.contains(&added.chat);
                     if let Some(file) = added.file {
                         request.file(added.chat, file);
                     }
@@ -464,6 +467,10 @@ impl PreloadRequest {
                         }
                         StandingOutcome::Skipped { .. } => {}
                     }
+                }
+                EventData::BoardDeleted(deleted) => {
+                    request.message_scopes.insert(deleted.board);
+                    file_scopes.insert(deleted.board);
                 }
                 EventData::UserRemoved(removed) => {
                     let chats = take_chats(&mut chats, |(owner, _)| *owner == removed.user);
@@ -990,6 +997,19 @@ mod tests {
         assert!(request.read_set.allows_file(carried, owned));
         assert!(request.read_set.allows_file(card, shared));
         assert!(!request.read_set.allows_file(carried, shared));
+    }
+
+    #[test]
+    fn deleting_a_board_preloads_its_complete_message_and_file_scopes() {
+        let board = Id::new();
+        let deletion = draft(
+            EventKind::BoardDeleted,
+            json!({"board": board, "members": [Id::new()]}),
+        );
+        let request = PreloadRequest::for_batch(&State::default(), seq(9), &[deletion]);
+        assert_eq!(request.message_scopes, BTreeSet::from([board]));
+        assert_eq!(request.file_scopes, BTreeSet::from([board]));
+        assert!(request.run_scopes.is_empty());
     }
 
     #[test]

@@ -7,58 +7,58 @@ import type { ModelPricing, Usage } from "./usage";
 /**
  * The data of `neha.action.finished`.
  */
-export type ActionFinished = { 
+export type ActionFinished = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * The step.
  */
-step: number, 
+step: number,
 /**
  * The action.
  */
-action: string, 
+action: string,
 /**
  * The tool's name: the server's original name when it belongs to one.
  */
-tool: string, 
+tool: string,
 /**
  * The MCP server the action called, when its tool belongs to one.
  */
-server?: string | null, 
+server?: string | null,
 /**
  * How it ended.
  */
-status: ActionStatus, 
+status: ActionStatus,
 /**
  * The text the Model reads.
  */
-output: string, 
+output: string,
 /**
  * Whether the output dropped bytes.
  */
-truncated: boolean, 
+truncated: boolean,
 /**
  * How many bytes the output dropped.
  */
-omitted_bytes: number, 
+omitted_bytes: number,
 /**
  * Structured shell output, when the action was a normally returned shell.
  */
-shell?: ShellOutput | null, 
+shell?: ShellOutput | null,
 /**
  * The failure, when it failed.
  */
-error: string | null, 
+error: string | null,
 /**
  * The SHA-256 of the picture the action made, when it made one.
  *
  * The picture's bytes live in the Space's Blob store under this digest.
  * A record written before an action could make a picture has none.
  */
-image: string | null, 
+image: string | null,
 /**
  * Whether the run still owes a fresh screenshot after this action.
  *
@@ -73,32 +73,32 @@ observation_required?: boolean, };
 /**
  * The data of `neha.action.started`.
  */
-export type ActionStarted = { 
+export type ActionStarted = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * The step.
  */
-step: number, 
+step: number,
 /**
  * The action.
  */
-action: string, 
+action: string,
 /**
  * The tool's name.
  */
-tool: string, 
+tool: string,
 /**
  * The tool's arguments. A refused call keeps them malformed, so the value
  * is not always an object.
  */
-arguments: unknown, 
+arguments: unknown,
 /**
  * The MCP server the action called, when its tool belongs to one.
  */
-server?: string | null, 
+server?: string | null,
 /**
  * The Computer the action runs on, when it is a Computer action.
  *
@@ -106,7 +106,7 @@ server?: string | null,
  * none, and replay puts the action on the Run's Computer. An MCP call and
  * a record operation run on no Computer and stay absent.
  */
-computer?: string | null, 
+computer?: string | null,
 /**
  * The skill the action runs, when it is a `run_skill_script` action.
  *
@@ -114,15 +114,15 @@ computer?: string | null,
  * started: it is absent for a call that never runs, and a record written
  * before it existed has none either.
  */
-skill?: string | null, 
+skill?: string | null,
 /**
  * The script's file name within that skill.
  */
-script?: string | null, 
+script?: string | null,
 /**
  * The digest of the script's bytes the action ran.
  */
-script_sha256?: string | null, 
+script_sha256?: string | null,
 /**
  * The calls of the step already recorded as skipped before this action
  * started.
@@ -132,7 +132,7 @@ script_sha256?: string | null,
  * still reads every call's result at its position. The list is everything
  * skipped so far; the step's own record replaces it.
  */
-skipped?: Array<SkippedCall>, 
+skipped?: Array<SkippedCall>,
 /**
  * The observation the reply that asked this action was decided from: the
  * handoff generation of the run's last picture when its Model request
@@ -155,11 +155,11 @@ export type ActionStatus = "succeeded" | "failed" | "timed_out" | "unknown";
  * The text enters the Model's context for the Run the Message starts; it never
  * enters the Chat's visible text.
  */
-export type AppContextEntry = { 
+export type AppContextEntry = {
 /**
  * The Message whose app Card the state came from.
  */
-message: string, 
+message: string,
 /**
  * The text the app asked the host to keep.
  */
@@ -168,27 +168,27 @@ text: string, };
 /**
  * The data of `neha.approval.decided`.
  */
-export type ApprovalDecided = { 
+export type ApprovalDecided = {
 /**
  * The approval.
  */
-approval: string, 
+approval: string,
 /**
  * The run that waited.
  */
-run: string, 
+run: string,
 /**
  * Whether the User allowed it.
  */
-allow: boolean, 
+allow: boolean,
 /**
  * Whether this also makes a lasting rule.
  */
-lasting: boolean, 
+lasting: boolean,
 /**
  * The User who answered.
  */
-user: string, 
+user: string,
 /**
  * The rule the answer added, when it added one rule.
  *
@@ -200,11 +200,11 @@ rule: string | null, };
 /**
  * The data of `neha.approval.expired`.
  */
-export type ApprovalExpired = { 
+export type ApprovalExpired = {
 /**
  * The approval that expired.
  */
-approval: string, 
+approval: string,
 /**
  * The run that waited for it.
  */
@@ -230,23 +230,23 @@ export type ApprovalReason = "first_use_local" | "first_screen_use" | "first_app
 /**
  * The data of `neha.approval.requested`.
  */
-export type ApprovalRequested = { 
+export type ApprovalRequested = {
 /**
  * The approval.
  */
-approval: string, 
+approval: string,
 /**
  * The run that waits.
  */
-run: string, 
+run: string,
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The Computer the run works on; a first use counts per machine.
  */
-computer: string, 
+computer: string,
 /**
  * The Computer a `transfer_file` action copies from, resolved when the
  * card was written.
@@ -255,75 +255,75 @@ computer: string,
  * call carried, so a Computer renamed while the card waited cannot move
  * the bytes to another host.
  */
-transfer_from?: string, 
+transfer_from?: string,
 /**
  * The Chat.
  */
-chat: string, 
+chat: string,
 /**
  * The User the Bot acts for; they answer.
  */
-acting: string, 
+acting: string,
 /**
  * The action that waits.
  */
-action: string, 
+action: string,
 /**
  * The call's position among the step's calls, from zero.
  */
-index: number, 
+index: number,
 /**
  * The step.
  */
-step: number, 
+step: number,
 /**
  * The tool-call identifier.
  */
-call: string, 
+call: string,
 /**
  * The tool's name.
  */
-tool: string, 
+tool: string,
 /**
  * The arguments the action will run with.
  */
-arguments: Record<string, unknown>, 
+arguments: Record<string, unknown>,
 /**
  * A short text the User reads.
  */
-summary: string, 
+summary: string,
 /**
  * Why this run asks.
  */
-reason: ApprovalReason, 
+reason: ApprovalReason,
 /**
  * Whether a command form defeated the rules and forced the ask (the
  * reason is then `rule`, but no rule actually matched).
  */
-ambiguous: boolean, 
+ambiguous: boolean,
 /**
  * The rule that asked, when a rule did.
  */
-rule: string | null, 
+rule: string | null,
 /**
  * What an "Always allow" would allow.
  */
-lasting_scope: ApprovalScope | null, 
+lasting_scope: ApprovalScope | null,
 /**
  * The sanitized scope text shown to a reader, when the card wrote one.
  */
-lasting_scope_display?: ApprovalScope, 
+lasting_scope_display?: ApprovalScope,
 /**
  * The directory the run works in, when it named one.
  */
-cwd: string | null, 
+cwd: string | null,
 /**
  * The target Computer's path style when the card was written.
  *
  * An older card has none and can only be allowed once: its normalized
  * scope cannot be re-derived under a new Hello declaration.
  */
-path_style?: PathStyle, 
+path_style?: PathStyle,
 /**
  * The digest of the target SSH Computer's settings when the card was
  * written, when the target is an SSH Computer.
@@ -334,7 +334,7 @@ path_style?: PathStyle,
  * changed while the card waited. Every other card, and a record written
  * before an SSH card recorded it, carries none.
  */
-ssh_settings?: string, 
+ssh_settings?: string,
 /**
  * The digest of the source SSH Computer's settings when the card was
  * written, when a `transfer_file` card copies from an SSH Computer.
@@ -345,32 +345,32 @@ ssh_settings?: string,
  * setting changed while the card waited. Every other card, and a record
  * written before a copy card recorded it, carries none.
  */
-transfer_from_settings?: string, 
+transfer_from_settings?: string,
 /**
  * The MCP server the action calls, when its tool belongs to one.
  */
-server?: string | null, 
+server?: string | null,
 /**
  * The skill the action runs when its tool is `run_skill_script`.
  */
-skill?: string | null, 
+skill?: string | null,
 /**
  * The script's file name within that skill.
  */
-script?: string | null, 
+script?: string | null,
 /**
  * The digest of the skill's script the card was made for.
  */
-script_sha256?: string | null, 
+script_sha256?: string | null,
 /**
  * The folder a grant answer covers, when the reason is a grant.
  */
-grant_folder?: string | null, 
+grant_folder?: string | null,
 /**
  * The folder a read-only grant answer covers, when the reason is a read
  * grant. A record written before read cards existed carries none.
  */
-read_grant_folder?: string | null, 
+read_grant_folder?: string | null,
 /**
  * The cautions the User reads before allowing the action.
  *
@@ -378,21 +378,21 @@ read_grant_folder?: string | null,
  * `undoable` value meant, or none; `ApprovalRequestedWire` reads both
  * vocabularies and names the two keys apart.
  */
-cautions: Array<Caution>, 
+cautions: Array<Caution>,
 /**
  * The calls of the step already recorded as skipped before this wait.
  *
  * A step that waits after skipping a call records the skips with the
  * card, so the resumed step reads every call's result at its position.
  */
-skipped?: Array<SkippedCall>, 
+skipped?: Array<SkippedCall>,
 /**
  * Whether the waiting reply was made before a User held the screen.
  *
  * The resumed step does not run the Computer calls such a reply asked
  * for, and it records them as calls the run skipped.
  */
-handoff: boolean, 
+handoff: boolean,
 /**
  * The observation the waiting reply was decided from: the handoff
  * generation of the run's last picture when its Model request began.
@@ -401,11 +401,11 @@ handoff: boolean,
  * same binding. Absent when the run had no picture, and in a record
  * written before the field existed.
  */
-decision?: number | null, 
+decision?: number | null,
 /**
  * When an unattended run's request expires; absent for an attended run.
  */
-expires_at: string | null, 
+expires_at: string | null,
 /**
  * The sentence Auto review gave for asking, when it raised the card.
  *
@@ -420,39 +420,39 @@ review_reason?: string, };
  * The Space names the range from the rule it would write; the reader words it
  * in its own language, so the range is data rather than a sentence.
  */
-export type ApprovalScope = { "shell": { 
+export type ApprovalScope = { "shell": {
 /**
  * The first word of the command.
  */
-prefix: string, } } | { "files": { 
+prefix: string, } } | { "files": {
 /**
  * The directory, as the Space recorded it.
  */
-path: string, } } | { "root": Record<symbol, never> } | { "tool": { 
+path: string, } } | { "root": Record<symbol, never> } | { "tool": {
 /**
  * The tool's name.
  */
-tool: string, } } | { "script": { 
+tool: string, } } | { "script": {
 /**
  * The skill's name.
  */
-skill: string, 
+skill: string,
 /**
  * The script's file name.
  */
-script: string, } } | { "server": { 
+script: string, } } | { "server": {
 /**
  * The server's name.
  */
-server: string, } } | { "screen": Record<symbol, never> } | { "local_computer": { 
+server: string, } } | { "screen": Record<symbol, never> } | { "local_computer": {
 /**
  * The Local Computer.
  */
-computer: string, } } | { "app_control": { computer: string, } } | { "grant": { 
+computer: string, } } | { "app_control": { computer: string, } } | { "grant": {
 /**
  * The folder, as the Space recorded it.
  */
-folder: string, } } | { "read_grant": { 
+folder: string, } } | { "read_grant": {
 /**
  * The folder, as the Space recorded it.
  */
@@ -470,74 +470,150 @@ export type Author = { "kind": "user", "id": string } | { "kind": "bot", "id": s
  * rename or deletion changes no Message already in the record, so history
  * keeps its attribution.
  */
-export type AutomationRef = { 
+export type AutomationRef = {
 /**
  * The Automation identifier.
  */
-id: string, 
+id: string,
 /**
  * The Automation's name at the time.
  */
 name: string, };
 
 /**
+ * The data of `neha.board.archived`.
+ */
+export type BoardArchived = {
+/**
+ * The standalone Board.
+ */
+board: string,
+/**
+ * True for archival and false for restoration.
+ */
+archived: boolean, };
+
+/**
+ * The data of `neha.board.canvas_saved`.
+ */
+export type BoardCanvasSaved = {
+/**
+ * The standalone Board.
+ */
+board: string,
+/**
+ * The document name, matched case-insensitively after trimming.
+ */
+doc: string,
+/**
+ * The next revision of this document.
+ */
+revision: number,
+/**
+ * The replacement Markdown.
+ */
+content: string, };
+
+/**
  * The data of `neha.board.created`.
  */
-export type BoardCreated = { 
+export type BoardCreated = {
 /**
  * The Board.
  */
-board: string, 
+board: string,
 /**
  * The User who owns it.
  */
-owner: string, 
+owner: string,
 /**
  * Its name.
  */
-name: string, 
+name: string,
 /**
  * The Bots that may claim its Tasks.
  */
-claimants: Array<string>, 
+claimants: Array<string>,
 /**
  * The labels its Tasks match.
  */
-tags: Array<string>, };
+tags: Array<string>,
+/**
+ * Whether this Board is a container. Older records describe attached Boards.
+ */
+standalone: boolean, };
 
 /**
  * The data of `neha.board.deleted`.
  */
-export type BoardDeleted = { 
+export type BoardDeleted = {
 /**
  * The Board.
  */
-board: string, 
+board: string,
 /**
  * The Board's owner, for the deletion's audience.
  */
-owner?: string, 
+owner?: string,
 /**
  * The Groups the Board was attached to, for the deletion's audience.
  */
-groups?: Array<string>, };
+groups?: Array<string>,
+/**
+ * Sorted User IDs including the Owner. Empty for legacy Boards.
+ */
+members: Array<string>,
+/**
+ * Whether every User could read the standalone Board.
+ */
+was_public: boolean, };
+
+/**
+ * The data of `neha.board.grant_revoked`.
+ */
+export type BoardGrantRevoked = {
+/**
+ * The standalone Board.
+ */
+board: string,
+/**
+ * The principal whose Grant was revoked.
+ */
+principal: GroupPrincipal, };
+
+/**
+ * The data of `neha.board.grant_set`.
+ */
+export type BoardGrantSet = {
+/**
+ * The standalone Board.
+ */
+board: string,
+/**
+ * The recipient of the Grant.
+ */
+principal: GroupPrincipal,
+/**
+ * The role granted.
+ */
+role: GroupRole, };
 
 /**
  * The data of `neha.board.updated`.
  */
-export type BoardUpdated = { 
+export type BoardUpdated = {
 /**
  * The Board.
  */
-board: string, 
+board: string,
 /**
  * Its new name.
  */
-name?: string, 
+name?: string,
 /**
  * Its new claimants.
  */
-claimants?: Array<string>, 
+claimants?: Array<string>,
 /**
  * Its new labels.
  */
@@ -550,7 +626,7 @@ tags?: Array<string>, };
  * and use it; it never lets another User change the Bot or read the owner's
  * Chats.
  */
-export type BotAccess = { "kind": "owner_only" } | { "kind": "everyone" } | { "kind": "named", 
+export type BotAccess = { "kind": "owner_only" } | { "kind": "everyone" } | { "kind": "named",
 /**
  * The User identifiers.
  */
@@ -559,11 +635,11 @@ users: Array<string>, };
 /**
  * The data of `neha.bot.access.changed`.
  */
-export type BotAccessChanged = { 
+export type BotAccessChanged = {
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * Who else may use it.
  */
@@ -572,51 +648,51 @@ access: BotAccess, };
 /**
  * The data of `neha.bot.created`.
  */
-export type BotCreated = { 
+export type BotCreated = {
 /**
  * The Bot identifier.
  */
-bot: string, 
+bot: string,
 /**
  * The User who owns it.
  */
-owner: string, 
+owner: string,
 /**
  * Its name.
  */
-name: string, 
+name: string,
 /**
  * Its Computer.
  */
-computer: string, 
+computer: string,
 /**
  * Its Chat with the owner.
  */
-chat: string, 
+chat: string,
 /**
  * Its thinking level; absent uses the Space's default.
  */
-thinking: ThinkingLevel | null, 
+thinking: ThinkingLevel | null,
 /**
  * Its Model; absent uses the Space's default.
  */
-model: string | null, 
+model: string | null,
 /**
  * The picture the User chose, if any; absent leaves it to the client.
  * The skip keeps the generated reader type optional for old records; this
  * event only decodes on the Space side.
  */
-picture?: BotPicture | null, 
+picture?: BotPicture | null,
 /**
  * How it answers unaddressed Group Messages.
  */
-response_mode: BotResponseMode, 
+response_mode: BotResponseMode,
 /**
  * Whether its owner lets it manage the owner's Bots and Groups.
  *
  * A record written before the capability reads as off.
  */
-manage_bots: boolean, 
+manage_bots: boolean,
 /**
  * The lasting instructions its owner gave it; absent means none.
  */
@@ -625,15 +701,15 @@ instructions?: string | null, };
 /**
  * The data of `neha.bot.deleted`.
  */
-export type BotDeleted = { 
+export type BotDeleted = {
 /**
  * The deleted Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The owner who deleted it.
  */
-deleted_by: string, 
+deleted_by: string,
 /**
  * The Groups that held the Bot before deletion.
  */
@@ -642,11 +718,11 @@ groups: Array<string>, };
 /**
  * The data of `neha.bot.mcp.disabled`.
  */
-export type BotMcpDisabled = { 
+export type BotMcpDisabled = {
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The server it may no longer call.
  */
@@ -655,11 +731,11 @@ server: string, };
 /**
  * The data of `neha.bot.mcp.enabled`.
  */
-export type BotMcpEnabled = { 
+export type BotMcpEnabled = {
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The server whose tools it may call.
  */
@@ -668,15 +744,15 @@ server: string, };
 /**
  * The data of `neha.bot.moved`.
  */
-export type BotMoved = { 
+export type BotMoved = {
 /**
  * The Bot that moved.
  */
-bot: string, 
+bot: string,
 /**
  * The Computer it worked on.
  */
-from: string, 
+from: string,
 /**
  * The Computer it works on now.
  */
@@ -685,11 +761,11 @@ to: string, };
 /**
  * The data of `neha.bot.renamed`.
  */
-export type BotRenamed = { 
+export type BotRenamed = {
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * Its new name.
  */
@@ -698,11 +774,11 @@ name: string, };
 /**
  * The data of `neha.bot.skill.disabled`.
  */
-export type BotSkillDisabled = { 
+export type BotSkillDisabled = {
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The skill it no longer uses.
  */
@@ -711,11 +787,11 @@ skill: string, };
 /**
  * The data of `neha.bot.skill.enabled`.
  */
-export type BotSkillEnabled = { 
+export type BotSkillEnabled = {
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The skill it may use.
  */
@@ -724,11 +800,11 @@ skill: string, };
 /**
  * The data of `neha.bot.updated`.
  */
-export type BotUpdated = { 
+export type BotUpdated = {
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The Computer whose access this update changes.
  *
@@ -736,11 +812,11 @@ bot: string,
  * before a Bot could use a second Computer replays. A granted Computer's
  * access lives in its own entry and never leaks into the Home Computer's.
  */
-computer?: string | null, 
+computer?: string | null,
 /**
  * Whether it may write outside its Workspace fence.
  */
-full_access?: boolean | null, 
+full_access?: boolean | null,
 /**
  * The version of the owner's answer that allows full access.
  *
@@ -748,13 +824,13 @@ full_access?: boolean | null,
  * record replays as granted, and only a new explicit answer turns full
  * access on again.
  */
-full_access_version?: number | null, 
+full_access_version?: number | null,
 /**
  * The complete list of extra folders it may write.
  *
  * `Some(empty)` removes every grant; `None` leaves them unchanged.
  */
-grants?: Array<string> | null, 
+grants?: Array<string> | null,
 /**
  * The complete list of extra folders it may read but not write.
  *
@@ -763,45 +839,45 @@ grants?: Array<string> | null,
  * every read-only grant; `None` leaves them unchanged, and a record
  * written before the field existed replays with none.
  */
-read_grants?: Array<string> | null, 
+read_grants?: Array<string> | null,
 /**
  * Its new picture; absent leaves it unchanged.
  */
-picture?: BotPicture | null, 
+picture?: BotPicture | null,
 /**
  * The Model it uses; absent leaves it unchanged.
  */
-model?: string | null, 
+model?: string | null,
 /**
  * Its thinking level; absent leaves it unchanged.
  */
-thinking?: ThinkingLevel | null, 
+thinking?: ThinkingLevel | null,
 /**
  * Whether it goes back to the Space's default Model.
  *
  * A record written before the field replays false, so an old update
  * never clears a Model the owner chose.
  */
-reset_model?: boolean, 
+reset_model?: boolean,
 /**
  * Whether it goes back to the Space's default thinking level.
  */
-reset_thinking?: boolean, 
+reset_thinking?: boolean,
 /**
  * The Group response mode; absent leaves it unchanged.
  */
-response_mode?: BotResponseMode | null, 
+response_mode?: BotResponseMode | null,
 /**
  * Whether its owner lets it manage the owner's Bots and Groups.
  *
  * Absent leaves the capability unchanged, so an old update never turns it
  * on or off.
  */
-manage_bots?: boolean | null, 
+manage_bots?: boolean | null,
 /**
  * Its new instructions; absent leaves them unchanged.
  */
-instructions?: string | null, 
+instructions?: string | null,
 /**
  * Whether it goes back to having no instructions.
  */
@@ -815,45 +891,45 @@ clear_instructions?: boolean, };
  * build does not know keeps its fields as bounded opaque data, so a client
  * shows a placeholder and a reader still replays the record.
  */
-export type CardData = { 
+export type CardData = {
 /**
  * The Card's kind.
  */
-kind: string, 
+kind: string,
 /**
  * The File that holds an `app` Card's HTML.
  */
-file?: string | null, 
+file?: string | null,
 /**
  * The tool arguments an `app` Card shows.
  */
-input?: unknown, 
+input?: unknown,
 /**
  * The tool result an `app` Card shows.
  */
-result?: unknown, 
+result?: unknown,
 /**
  * The Content Security Policy a client applies to an `app` Card.
  */
-csp?: string | null, 
+csp?: string | null,
 /**
  * The MCP server that made the `app` Card, when the Space recorded one.
  *
  * A Card without it is a historical Card: the client shows it but cannot
  * relay the app's calls to a server.
  */
-server?: string | null, 
+server?: string | null,
 /**
  * The sandbox permissions the server's resource declared for an `app`.
  *
  * Only permissions this build knows are recorded; a reader that does not
  * know one ignores it.
  */
-permissions?: Array<string> | null, 
+permissions?: Array<string> | null,
 /**
  * The Question a `question` Card asks.
  */
-question?: string | null, 
+question?: string | null,
 /**
  * The Task a `task` Card shows.
  */
@@ -867,15 +943,15 @@ export type Caution = "not_undoable" | "changes_security" | "shares_data";
 /**
  * The data of `neha.chat.created`.
  */
-export type ChatCreated = { 
+export type ChatCreated = {
 /**
  * The Chat identifier.
  */
-chat: string, 
+chat: string,
 /**
  * The User who owns it.
  */
-owner: string, 
+owner: string,
 /**
  * The Bot the Chat is with.
  */
@@ -889,23 +965,23 @@ bot: string, };
  * cursor of the last Message the summary covers, and only a later compaction
  * may advance it.
  */
-export type Compacted = { 
+export type Compacted = {
 /**
  * The Chat the span belongs to.
  */
-chat: string, 
+chat: string,
 /**
  * The Group Thread the span belongs to; absent for a Chat.
  */
-thread?: string, 
+thread?: string,
 /**
  * The Bot that wrote the summary.
  */
-bot: string, 
+bot: string,
 /**
  * The cursor of the last Message the summary covers.
  */
-up_to_seq: string, 
+up_to_seq: string,
 /**
  * The summary the Model reads in place of the span.
  */
@@ -914,38 +990,38 @@ summary: string, };
 /**
  * The data of `neha.computer.created`.
  */
-export type ComputerCreated = { 
+export type ComputerCreated = {
 /**
  * The Computer identifier.
  */
-computer: string, 
+computer: string,
 /**
  * The User who owns it.
  */
-owner: string, 
+owner: string,
 /**
  * The kind of Computer.
  */
-kind: string, 
+kind: string,
 /**
  * The Computer's workspace directory.
  */
-workspace: string, 
+workspace: string,
 /**
  * Its name for its owner.
  */
-name: string, 
+name: string,
 /**
  * Who may use it.
  *
  * Absent in a record written before sharing was recorded. Such a record
  * replays as exclusive for a Hosted Computer and shared for a Local one.
  */
-sharing: ComputerSharing | null, 
+sharing: ComputerSharing | null,
 /**
  * Whether it is its owner's Space Computer.
  */
-space: boolean, 
+space: boolean,
 /**
  * The connection settings of an SSH Computer; absent for other kinds.
  */
@@ -954,7 +1030,7 @@ ssh?: SshComputerConfig | null, };
 /**
  * The data of `neha.computer.deleted`.
  */
-export type ComputerDeleted = { 
+export type ComputerDeleted = {
 /**
  * The Desktop.
  */
@@ -968,11 +1044,11 @@ computer: string, };
  * one, and the grant applies only while the Bot acts for that owner in their
  * own private Chat.
  */
-export type ComputerGrantAdded = { 
+export type ComputerGrantAdded = {
 /**
  * The Computer the Bot may use.
  */
-computer: string, 
+computer: string,
 /**
  * The Bot that may use it.
  */
@@ -981,11 +1057,11 @@ bot: string, };
 /**
  * The data of `neha.computer.grant.removed`.
  */
-export type ComputerGrantRemoved = { 
+export type ComputerGrantRemoved = {
 /**
  * The Computer the Bot may no longer use.
  */
-computer: string, 
+computer: string,
 /**
  * The Bot that may no longer use it.
  */
@@ -994,11 +1070,11 @@ bot: string, };
 /**
  * The data of `neha.computer.renamed`.
  */
-export type ComputerRenamed = { 
+export type ComputerRenamed = {
 /**
  * The Desktop.
  */
-computer: string, 
+computer: string,
 /**
  * Its name for its owner.
  */
@@ -1012,20 +1088,20 @@ export type ComputerSharing = "shared" | "exclusive";
 /**
  * The data of `neha.computer.updated`.
  */
-export type ComputerUpdated = { 
+export type ComputerUpdated = {
 /**
  * The Computer.
  */
-computer: string, 
+computer: string,
 /**
  * Who may use it now.
  */
-sharing: ComputerSharing, 
+sharing: ComputerSharing,
 /**
  * The SSH connection settings after the change; absent leaves them
  * unchanged or names a Computer of another kind.
  */
-ssh?: SshComputerConfig | null, 
+ssh?: SshComputerConfig | null,
 /**
  * The SSH Computer's default remote directory after the change; absent
  * leaves it unchanged.
@@ -1035,11 +1111,11 @@ workspace?: string | null, };
 /**
  * The data of `neha.credential.expired`.
  */
-export type CredentialExpired = { 
+export type CredentialExpired = {
 /**
  * The credential request that expired.
  */
-request: string, 
+request: string,
 /**
  * The run that waited for it.
  */
@@ -1048,35 +1124,35 @@ run: string, };
 /**
  * A recorded event.
  */
-export type Event = { 
+export type Event = {
 /**
  * The cursor of the event.
  */
-seq: string, 
+seq: string,
 /**
  * The kind.
  */
-kind: EventKind, 
+kind: EventKind,
 /**
  * The kind's version.
  */
-version: number, 
+version: number,
 /**
  * When the Space recorded it.
  */
-at: string, 
+at: string,
 /**
  * Who wrote it.
  */
-author: Author, 
+author: Author,
 /**
  * The User a Bot acts for, when the author is a Bot.
  */
-acting?: string | null, 
+acting?: string | null,
 /**
  * The command that wrote it.
  */
-command?: string | null, 
+command?: string | null,
 /**
  * The data of its kind.
  */
@@ -1085,37 +1161,37 @@ data: Record<string, unknown>, };
 /**
  * The data each event kind carries.
  */
-export type EventData = { "kind": "neha.user.joined", "data": UserJoined } | { "kind": "neha.user.removed", "data": UserRemoved } | { "kind": "neha.user.updated", "data": UserUpdated } | { "kind": "neha.user.transferred", "data": UserTransferred } | { "kind": "neha.invitation.changed", "data": InvitationChanged } | { "kind": "neha.space.updated", "data": SpaceUpdated } | { "kind": "neha.space.quotas_updated", "data": SpaceQuotasUpdated } | { "kind": "neha.provider.added", "data": ProviderAdded } | { "kind": "neha.provider.models_updated", "data": ProviderModelsUpdated } | { "kind": "neha.provider.updated", "data": ProviderUpdated } | { "kind": "neha.provider.key_replaced", "data": ProviderKeyReplaced } | { "kind": "neha.provider.removed", "data": ProviderRemoved } | { "kind": "neha.bot.created", "data": BotCreated } | { "kind": "neha.bot.moved", "data": BotMoved } | { "kind": "neha.bot.updated", "data": BotUpdated } | { "kind": "neha.bot.renamed", "data": BotRenamed } | { "kind": "neha.bot.access.changed", "data": BotAccessChanged } | { "kind": "neha.bot.deleted", "data": BotDeleted } | { "kind": "neha.computer.created", "data": ComputerCreated } | { "kind": "neha.computer.updated", "data": ComputerUpdated } | { "kind": "neha.computer.renamed", "data": ComputerRenamed } | { "kind": "neha.computer.deleted", "data": ComputerDeleted } | { "kind": "neha.computer.grant.added", "data": ComputerGrantAdded } | { "kind": "neha.computer.grant.removed", "data": ComputerGrantRemoved } | { "kind": "neha.chat.created", "data": ChatCreated } | { "kind": "neha.group.created", "data": GroupCreated } | { "kind": "neha.group.member_added", "data": GroupMemberAdded } | { "kind": "neha.group.member_removed", "data": GroupMemberRemoved } | { "kind": "neha.group.deleted", "data": GroupDeleted } | { "kind": "neha.group.grant_set", "data": GroupGrantSet } | { "kind": "neha.group.grant_revoked", "data": GroupGrantRevoked } | { "kind": "neha.group.bot_subscription_set", "data": GroupBotSubscriptionSet } | { "kind": "neha.group.state_changed", "data": GroupStateChanged } | { "kind": "neha.group.board_set", "data": GroupBoardSet } | { "kind": "neha.group.canvas_saved", "data": GroupCanvasSaved } | { "kind": "neha.task.created", "data": TaskCreated } | { "kind": "neha.task.updated", "data": TaskUpdated } | { "kind": "neha.task.state_changed", "data": TaskStateChanged } | { "kind": "neha.board.created", "data": BoardCreated } | { "kind": "neha.board.updated", "data": BoardUpdated } | { "kind": "neha.board.deleted", "data": BoardDeleted } | { "kind": "neha.message.added", "data": MessageAdded } | { "kind": "neha.file.added", "data": FileAdded } | { "kind": "neha.page.created", "data": PageCreated } | { "kind": "neha.page.saved", "data": PageSaved } | { "kind": "neha.page.renamed", "data": PageRenamed } | { "kind": "neha.page.access.changed", "data": PageAccessChanged } | { "kind": "neha.page.deleted", "data": PageDeleted } | { "kind": "neha.page.transferred", "data": PageTransferred } | { "kind": "neha.page.archived", "data": PageArchived } | { "kind": "neha.run.queued", "data": RunQueued } | { "kind": "neha.run.started", "data": RunStarted } | { "kind": "neha.run.context", "data": RunContext } | { "kind": "neha.run.access", "data": RunAccess } | { "kind": "neha.run.finished", "data": RunFinished } | { "kind": "neha.run.step", "data": RunStep } | { "kind": "neha.action.started", "data": ActionStarted } | { "kind": "neha.action.finished", "data": ActionFinished } | { "kind": "neha.run.reply", "data": RunReply } | { "kind": "neha.run.steered", "data": RunSteered } | { "kind": "neha.subagent.answered", "data": SubagentAnswered } | { "kind": "neha.approval.requested", "data": ApprovalRequested } | { "kind": "neha.approval.decided", "data": ApprovalDecided } | { "kind": "neha.approval.expired", "data": ApprovalExpired } | { "kind": "neha.rule.added", "data": RuleAdded } | { "kind": "neha.rule.removed", "data": RuleRemoved } | { "kind": "neha.skill.added", "data": SkillAdded } | { "kind": "neha.skill.updated", "data": SkillUpdated } | { "kind": "neha.skill.removed", "data": SkillRemoved } | { "kind": "neha.bot.skill.enabled", "data": BotSkillEnabled } | { "kind": "neha.bot.skill.disabled", "data": BotSkillDisabled } | { "kind": "neha.mcp.server.added", "data": McpServerAdded } | { "kind": "neha.mcp.server.updated", "data": McpServerUpdated } | { "kind": "neha.mcp.server.removed", "data": McpServerRemoved } | { "kind": "neha.mcp.server.auth_required", "data": McpServerAuthRequired } | { "kind": "neha.mcp.oauth_client.set", "data": McpOAuthClientSet } | { "kind": "neha.mcp.oauth_client.cleared", "data": McpOAuthClientCleared } | { "kind": "neha.bot.mcp.enabled", "data": BotMcpEnabled } | { "kind": "neha.bot.mcp.disabled", "data": BotMcpDisabled } | { "kind": "neha.plugin.installed", "data": PluginInstalled } | { "kind": "neha.plugin.updated", "data": PluginUpdated } | { "kind": "neha.plugin.removed", "data": PluginRemoved } | { "kind": "neha.plugin.enabled", "data": PluginEnabled } | { "kind": "neha.plugin.disabled", "data": PluginDisabled } | { "kind": "neha.plugin.reported", "data": PluginReported } | { "kind": "neha.memory.added", "data": MemoryAdded } | { "kind": "neha.memory.removed", "data": MemoryRemoved } | { "kind": "neha.memory.answered", "data": MemoryAnswered } | { "kind": "neha.chat.compacted", "data": Compacted } | { "kind": "neha.run.planned", "data": RunPlanned } | { "kind": "neha.vault.requested", "data": VaultRequested } | { "kind": "neha.vault.saved", "data": VaultSaved } | { "kind": "neha.vault.answered", "data": VaultAnswered } | { "kind": "neha.vault.declined", "data": VaultDeclined } | { "kind": "neha.credential.expired", "data": CredentialExpired } | { "kind": "neha.vault.removed", "data": VaultRemoved } | { "kind": "neha.vault.used", "data": VaultUsed } | { "kind": "neha.vault.updated", "data": VaultUpdated } | { "kind": "neha.vault.request_granted", "data": VaultRequestGranted } | { "kind": "neha.computer.control", "data": ScreenControl } | { "kind": "neha.run.waiting", "data": RunWaiting } | { "kind": "neha.run.resumed", "data": RunResumed } | { "kind": "neha.question.requested", "data": QuestionRequested } | { "kind": "neha.question.decided", "data": QuestionDecided } | { "kind": "neha.question.expired", "data": QuestionExpired } | { "kind": "neha.standing_work.added", "data": StandingWorkAdded } | { "kind": "neha.standing_work.updated", "data": StandingWorkUpdate } | { "kind": "neha.standing_work.removed", "data": StandingWorkRemoved } | { "kind": "neha.standing_work.fired", "data": StandingWorkFired } | { "kind": "neha.standing_work.fingerprint", "data": StandingWorkFingerprint } | { "kind": "neha.standing_work.auto_paused", "data": StandingWorkAutoPaused } | { "kind": "neha.standing_work.stopped", "data": StandingWorkStopped } | { "kind": "neha.notification.muted", "data": NotificationMuted } | { "kind": "neha.user.in_flight_mode", "data": UserInFlightMode } | { "kind": "neha.user.approval_mode", "data": UserApprovalMode } | { "kind": "neha.user.primary_bot_set", "data": UserPrimaryBotSet };
+export type EventData = { "kind": "neha.user.joined", "data": UserJoined } | { "kind": "neha.user.removed", "data": UserRemoved } | { "kind": "neha.user.updated", "data": UserUpdated } | { "kind": "neha.user.transferred", "data": UserTransferred } | { "kind": "neha.invitation.changed", "data": InvitationChanged } | { "kind": "neha.space.updated", "data": SpaceUpdated } | { "kind": "neha.space.quotas_updated", "data": SpaceQuotasUpdated } | { "kind": "neha.provider.added", "data": ProviderAdded } | { "kind": "neha.provider.models_updated", "data": ProviderModelsUpdated } | { "kind": "neha.provider.updated", "data": ProviderUpdated } | { "kind": "neha.provider.key_replaced", "data": ProviderKeyReplaced } | { "kind": "neha.provider.removed", "data": ProviderRemoved } | { "kind": "neha.bot.created", "data": BotCreated } | { "kind": "neha.bot.moved", "data": BotMoved } | { "kind": "neha.bot.updated", "data": BotUpdated } | { "kind": "neha.bot.renamed", "data": BotRenamed } | { "kind": "neha.bot.access.changed", "data": BotAccessChanged } | { "kind": "neha.bot.deleted", "data": BotDeleted } | { "kind": "neha.computer.created", "data": ComputerCreated } | { "kind": "neha.computer.updated", "data": ComputerUpdated } | { "kind": "neha.computer.renamed", "data": ComputerRenamed } | { "kind": "neha.computer.deleted", "data": ComputerDeleted } | { "kind": "neha.computer.grant.added", "data": ComputerGrantAdded } | { "kind": "neha.computer.grant.removed", "data": ComputerGrantRemoved } | { "kind": "neha.chat.created", "data": ChatCreated } | { "kind": "neha.group.created", "data": GroupCreated } | { "kind": "neha.group.member_added", "data": GroupMemberAdded } | { "kind": "neha.group.member_removed", "data": GroupMemberRemoved } | { "kind": "neha.group.deleted", "data": GroupDeleted } | { "kind": "neha.group.grant_set", "data": GroupGrantSet } | { "kind": "neha.group.grant_revoked", "data": GroupGrantRevoked } | { "kind": "neha.group.bot_subscription_set", "data": GroupBotSubscriptionSet } | { "kind": "neha.group.state_changed", "data": GroupStateChanged } | { "kind": "neha.group.board_set", "data": GroupBoardSet } | { "kind": "neha.group.canvas_saved", "data": GroupCanvasSaved } | { "kind": "neha.task.created", "data": TaskCreated } | { "kind": "neha.task.updated", "data": TaskUpdated } | { "kind": "neha.task.state_changed", "data": TaskStateChanged } | { "kind": "neha.board.created", "data": BoardCreated } | { "kind": "neha.board.updated", "data": BoardUpdated } | { "kind": "neha.board.grant_set", "data": BoardGrantSet } | { "kind": "neha.board.grant_revoked", "data": BoardGrantRevoked } | { "kind": "neha.board.archived", "data": BoardArchived } | { "kind": "neha.board.canvas_saved", "data": BoardCanvasSaved } | { "kind": "neha.board.deleted", "data": BoardDeleted } | { "kind": "neha.message.added", "data": MessageAdded } | { "kind": "neha.file.added", "data": FileAdded } | { "kind": "neha.page.created", "data": PageCreated } | { "kind": "neha.page.saved", "data": PageSaved } | { "kind": "neha.page.renamed", "data": PageRenamed } | { "kind": "neha.page.access.changed", "data": PageAccessChanged } | { "kind": "neha.page.deleted", "data": PageDeleted } | { "kind": "neha.page.transferred", "data": PageTransferred } | { "kind": "neha.page.archived", "data": PageArchived } | { "kind": "neha.run.queued", "data": RunQueued } | { "kind": "neha.run.started", "data": RunStarted } | { "kind": "neha.run.context", "data": RunContext } | { "kind": "neha.run.access", "data": RunAccess } | { "kind": "neha.run.finished", "data": RunFinished } | { "kind": "neha.run.step", "data": RunStep } | { "kind": "neha.action.started", "data": ActionStarted } | { "kind": "neha.action.finished", "data": ActionFinished } | { "kind": "neha.run.reply", "data": RunReply } | { "kind": "neha.run.steered", "data": RunSteered } | { "kind": "neha.subagent.answered", "data": SubagentAnswered } | { "kind": "neha.approval.requested", "data": ApprovalRequested } | { "kind": "neha.approval.decided", "data": ApprovalDecided } | { "kind": "neha.approval.expired", "data": ApprovalExpired } | { "kind": "neha.rule.added", "data": RuleAdded } | { "kind": "neha.rule.removed", "data": RuleRemoved } | { "kind": "neha.skill.added", "data": SkillAdded } | { "kind": "neha.skill.updated", "data": SkillUpdated } | { "kind": "neha.skill.removed", "data": SkillRemoved } | { "kind": "neha.bot.skill.enabled", "data": BotSkillEnabled } | { "kind": "neha.bot.skill.disabled", "data": BotSkillDisabled } | { "kind": "neha.mcp.server.added", "data": McpServerAdded } | { "kind": "neha.mcp.server.updated", "data": McpServerUpdated } | { "kind": "neha.mcp.server.removed", "data": McpServerRemoved } | { "kind": "neha.mcp.server.auth_required", "data": McpServerAuthRequired } | { "kind": "neha.mcp.oauth_client.set", "data": McpOAuthClientSet } | { "kind": "neha.mcp.oauth_client.cleared", "data": McpOAuthClientCleared } | { "kind": "neha.bot.mcp.enabled", "data": BotMcpEnabled } | { "kind": "neha.bot.mcp.disabled", "data": BotMcpDisabled } | { "kind": "neha.plugin.installed", "data": PluginInstalled } | { "kind": "neha.plugin.updated", "data": PluginUpdated } | { "kind": "neha.plugin.removed", "data": PluginRemoved } | { "kind": "neha.plugin.enabled", "data": PluginEnabled } | { "kind": "neha.plugin.disabled", "data": PluginDisabled } | { "kind": "neha.plugin.reported", "data": PluginReported } | { "kind": "neha.memory.added", "data": MemoryAdded } | { "kind": "neha.memory.removed", "data": MemoryRemoved } | { "kind": "neha.memory.answered", "data": MemoryAnswered } | { "kind": "neha.chat.compacted", "data": Compacted } | { "kind": "neha.run.planned", "data": RunPlanned } | { "kind": "neha.vault.requested", "data": VaultRequested } | { "kind": "neha.vault.saved", "data": VaultSaved } | { "kind": "neha.vault.answered", "data": VaultAnswered } | { "kind": "neha.vault.declined", "data": VaultDeclined } | { "kind": "neha.credential.expired", "data": CredentialExpired } | { "kind": "neha.vault.removed", "data": VaultRemoved } | { "kind": "neha.vault.used", "data": VaultUsed } | { "kind": "neha.vault.updated", "data": VaultUpdated } | { "kind": "neha.vault.request_granted", "data": VaultRequestGranted } | { "kind": "neha.computer.control", "data": ScreenControl } | { "kind": "neha.run.waiting", "data": RunWaiting } | { "kind": "neha.run.resumed", "data": RunResumed } | { "kind": "neha.question.requested", "data": QuestionRequested } | { "kind": "neha.question.decided", "data": QuestionDecided } | { "kind": "neha.question.expired", "data": QuestionExpired } | { "kind": "neha.standing_work.added", "data": StandingWorkAdded } | { "kind": "neha.standing_work.updated", "data": StandingWorkUpdate } | { "kind": "neha.standing_work.removed", "data": StandingWorkRemoved } | { "kind": "neha.standing_work.fired", "data": StandingWorkFired } | { "kind": "neha.standing_work.fingerprint", "data": StandingWorkFingerprint } | { "kind": "neha.standing_work.auto_paused", "data": StandingWorkAutoPaused } | { "kind": "neha.standing_work.stopped", "data": StandingWorkStopped } | { "kind": "neha.notification.muted", "data": NotificationMuted } | { "kind": "neha.user.in_flight_mode", "data": UserInFlightMode } | { "kind": "neha.user.approval_mode", "data": UserApprovalMode } | { "kind": "neha.user.primary_bot_set", "data": UserPrimaryBotSet };
 
 /**
  * The kinds of event the record carries.
  */
-export type EventKind = "neha.user.joined" | "neha.user.removed" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.computer.grant.added" | "neha.computer.grant.removed" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.group.board_set" | "neha.group.canvas_saved" | "neha.task.created" | "neha.task.updated" | "neha.task.state_changed" | "neha.board.created" | "neha.board.updated" | "neha.board.deleted" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.page.transferred" | "neha.page.archived" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.subagent.answered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.updated" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.mcp.server.auth_required" | "neha.mcp.oauth_client.set" | "neha.mcp.oauth_client.cleared" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.updated" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.vault.request_granted" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.standing_work.stopped" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.approval_mode" | "neha.user.primary_bot_set";
+export type EventKind = "neha.user.joined" | "neha.user.removed" | "neha.user.updated" | "neha.user.transferred" | "neha.invitation.changed" | "neha.space.updated" | "neha.space.quotas_updated" | "neha.provider.added" | "neha.provider.models_updated" | "neha.provider.updated" | "neha.provider.key_replaced" | "neha.provider.removed" | "neha.bot.created" | "neha.bot.moved" | "neha.bot.updated" | "neha.bot.renamed" | "neha.bot.access.changed" | "neha.bot.deleted" | "neha.computer.created" | "neha.computer.updated" | "neha.computer.renamed" | "neha.computer.deleted" | "neha.computer.grant.added" | "neha.computer.grant.removed" | "neha.chat.created" | "neha.group.created" | "neha.group.member_added" | "neha.group.member_removed" | "neha.group.deleted" | "neha.group.grant_set" | "neha.group.grant_revoked" | "neha.group.bot_subscription_set" | "neha.group.state_changed" | "neha.group.board_set" | "neha.group.canvas_saved" | "neha.task.created" | "neha.task.updated" | "neha.task.state_changed" | "neha.board.created" | "neha.board.updated" | "neha.board.grant_set" | "neha.board.grant_revoked" | "neha.board.archived" | "neha.board.canvas_saved" | "neha.board.deleted" | "neha.message.added" | "neha.file.added" | "neha.page.created" | "neha.page.saved" | "neha.page.renamed" | "neha.page.access.changed" | "neha.page.deleted" | "neha.page.transferred" | "neha.page.archived" | "neha.run.queued" | "neha.run.started" | "neha.run.context" | "neha.run.access" | "neha.run.finished" | "neha.run.step" | "neha.action.started" | "neha.action.finished" | "neha.run.reply" | "neha.run.steered" | "neha.subagent.answered" | "neha.approval.requested" | "neha.approval.decided" | "neha.approval.expired" | "neha.rule.added" | "neha.rule.removed" | "neha.skill.added" | "neha.skill.updated" | "neha.skill.removed" | "neha.bot.skill.enabled" | "neha.bot.skill.disabled" | "neha.mcp.server.added" | "neha.mcp.server.updated" | "neha.mcp.server.removed" | "neha.mcp.server.auth_required" | "neha.mcp.oauth_client.set" | "neha.mcp.oauth_client.cleared" | "neha.bot.mcp.enabled" | "neha.bot.mcp.disabled" | "neha.plugin.installed" | "neha.plugin.updated" | "neha.plugin.removed" | "neha.plugin.enabled" | "neha.plugin.disabled" | "neha.plugin.reported" | "neha.memory.added" | "neha.memory.removed" | "neha.memory.answered" | "neha.chat.compacted" | "neha.run.planned" | "neha.vault.requested" | "neha.vault.saved" | "neha.vault.answered" | "neha.vault.declined" | "neha.credential.expired" | "neha.vault.removed" | "neha.vault.used" | "neha.vault.updated" | "neha.vault.request_granted" | "neha.computer.control" | "neha.run.waiting" | "neha.run.resumed" | "neha.question.requested" | "neha.question.decided" | "neha.question.expired" | "neha.standing_work.added" | "neha.standing_work.updated" | "neha.standing_work.removed" | "neha.standing_work.fired" | "neha.standing_work.fingerprint" | "neha.standing_work.auto_paused" | "neha.standing_work.stopped" | "neha.notification.muted" | "neha.user.in_flight_mode" | "neha.user.approval_mode" | "neha.user.primary_bot_set";
 
 /**
  * The data of `neha.file.added`.
  */
-export type FileAdded = { 
+export type FileAdded = {
 /**
  * The File identifier.
  */
-file: string, 
+file: string,
 /**
  * The Chat it belongs to.
  */
-chat: string, 
+chat: string,
 /**
  * Its name, which is never a path.
  */
-name: string, 
+name: string,
 /**
  * Its media type.
  */
-media_type: string, 
+media_type: string,
 /**
  * Its size in bytes.
  */
-size: number, 
+size: number,
 /**
  * Its lowercase hex SHA-256.
  */
@@ -1124,11 +1200,11 @@ sha256: string, };
 /**
  * The data of `neha.group.board_set`.
  */
-export type GroupBoardSet = { 
+export type GroupBoardSet = {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The Board it uses, or none.
  */
@@ -1142,15 +1218,15 @@ export type GroupBotSubscription = "mentions" | "new_threads";
 /**
  * The data of `neha.group.bot_subscription_set`.
  */
-export type GroupBotSubscriptionSet = { 
+export type GroupBotSubscriptionSet = {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The Bot whose subscription changed.
  */
-bot: string, 
+bot: string,
 /**
  * How it answers new Messages.
  */
@@ -1159,15 +1235,15 @@ subscription: GroupBotSubscription, };
 /**
  * The data of `neha.group.canvas_saved`.
  */
-export type GroupCanvasSaved = { 
+export type GroupCanvasSaved = {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The revision this save writes; it starts at 1 and only grows.
  */
-revision: number, 
+revision: number,
 /**
  * The whole Canvas, as Markdown; an empty string clears it.
  */
@@ -1176,15 +1252,15 @@ content: string, };
 /**
  * The data of `neha.group.created`.
  */
-export type GroupCreated = { 
+export type GroupCreated = {
 /**
  * The Group identifier.
  */
-group: string, 
+group: string,
 /**
  * The User who owns the Group.
  */
-owner: string, 
+owner: string,
 /**
  * The Group's name.
  */
@@ -1193,19 +1269,19 @@ name: string, };
 /**
  * The data of `neha.group.deleted`.
  */
-export type GroupDeleted = { 
+export type GroupDeleted = {
 /**
  * The deleted Group.
  */
-group: string, 
+group: string,
 /**
  * The Group Owner who deleted it.
  */
-deleted_by: string, 
+deleted_by: string,
 /**
  * The User members who could read it before deletion.
  */
-members: Array<string>, 
+members: Array<string>,
 /**
  * Whether everyone in the Space could read it before deletion.
  */
@@ -1214,11 +1290,11 @@ was_public?: boolean, };
 /**
  * The data of `neha.group.grant_revoked`.
  */
-export type GroupGrantRevoked = { 
+export type GroupGrantRevoked = {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The principal whose role is revoked.
  */
@@ -1227,15 +1303,15 @@ principal: GroupPrincipal, };
 /**
  * The data of `neha.group.grant_set`.
  */
-export type GroupGrantSet = { 
+export type GroupGrantSet = {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The principal the role applies to.
  */
-principal: GroupPrincipal, 
+principal: GroupPrincipal,
 /**
  * The role it holds.
  */
@@ -1244,15 +1320,15 @@ role: GroupRole, };
 /**
  * The data of `neha.group.member_added`.
  */
-export type GroupMemberAdded = { 
+export type GroupMemberAdded = {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The User or Bot that joined.
  */
-member: GroupMemberRef, 
+member: GroupMemberRef,
 /**
  * The User who added the member.
  */
@@ -1266,15 +1342,15 @@ export type GroupMemberRef = { "kind": "user", id: string, } | { "kind": "bot", 
 /**
  * The data of `neha.group.member_removed`.
  */
-export type GroupMemberRemoved = { 
+export type GroupMemberRemoved = {
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The User or Bot that left.
  */
-member: GroupMemberRef, 
+member: GroupMemberRef,
 /**
  * The User who removed the member.
  */
@@ -1297,7 +1373,7 @@ export type GroupRole = "read" | "post" | "manage";
 /**
  * The data of the wire-only `neha.group.state_changed` projection.
  */
-export type GroupStateChanged = { 
+export type GroupStateChanged = {
 /**
  * The Group whose aggregate state changed.
  */
@@ -1306,19 +1382,19 @@ group: string, };
 /**
  * The chain projection of a Bot Message that hands work to another Bot.
  */
-export type Handoff = { 
+export type Handoff = {
 /**
  * The Message that started the root request.
  */
-root: string, 
+root: string,
 /**
  * How many handoffs have happened, starting at one.
  */
-hop: number, 
+hop: number,
 /**
  * The Bots on the chain, including the source and target.
  */
-path: Array<string>, 
+path: Array<string>,
 /**
  * The send command that makes this Message idempotent.
  */
@@ -1344,15 +1420,15 @@ export type InvitationChanged = Record<symbol, never>;
 /**
  * The data of `neha.mcp.oauth_client.cleared`.
  */
-export type McpOAuthClientCleared = { 
+export type McpOAuthClientCleared = {
 /**
  * The server whose client was removed.
  */
-server: string, 
+server: string,
 /**
  * The account that removed it.
  */
-by: string, 
+by: string,
 /**
  * Where the server's credential belonged, so the event stream can decide
  * whether every member may see the removal.
@@ -1366,38 +1442,38 @@ scope: McpScope, };
  * server: the identifier and scope every member may read, and whether the
  * Vault holds the matching secret. The secret never enters the record.
  */
-export type McpOAuthClientSet = { 
+export type McpOAuthClientSet = {
 /**
  * The server the client belongs to.
  */
-server: string, 
+server: string,
 /**
  * The client identifier the authorization server issued.
  */
-client_id: string, 
+client_id: string,
 /**
  * Whether the Vault holds this client's secret.
  */
-has_secret: boolean, 
+has_secret: boolean,
 /**
  * How the client authenticates at the token endpoint.
  */
-auth_method: OAuthTokenAuthMethod, 
+auth_method: OAuthTokenAuthMethod,
 /**
  * The scope the client asks for; absent asks for what discovery names.
  */
-scopes?: string | null, 
+scopes?: string | null,
 /**
  * The account that configured it.
  */
-by: string, 
+by: string,
 /**
  * One identifier for this configuration write.
  *
  * A sign-in that started under a previous write refuses to commit when
  * this value changed, even if the public fields were set back.
  */
-generation?: string | null, 
+generation?: string | null,
 /**
  * Where the server's credential belongs.
  *
@@ -1415,61 +1491,61 @@ export type McpScope = "space" | "user";
 /**
  * The data of `neha.mcp.server.added`.
  */
-export type McpServerAdded = { 
+export type McpServerAdded = {
 /**
  * The server.
  */
-server: string, 
+server: string,
 /**
  * Its name, unique in the Space.
  */
-name: string, 
+name: string,
 /**
  * The address it speaks Streamable HTTP at, when it is an HTTP server.
  *
  * A record written before stdio servers were supported always carries
  * one; a stdio server carries none.
  */
-url?: string | null, 
+url?: string | null,
 /**
  * The executable a stdio server launches, when it is a stdio server.
  */
-command?: string | null, 
+command?: string | null,
 /**
  * A stdio server's arguments, with `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`
  * left for the launch to expand.
  */
-args?: Array<string>, 
+args?: Array<string>,
 /**
  * A stdio server's environment, with the placeholders left for the launch
  * to expand.
  */
-env?: { [key in string]: string }, 
+env?: { [key in string]: string },
 /**
  * A stdio server's working directory under its root, `/`-separated.
  */
-cwd?: string | null, 
+cwd?: string | null,
 /**
  * Whether a stdio server's working directory hangs from the plugin data
  * directory rather than the plugin root.
  */
-data_cwd: boolean, 
+data_cwd: boolean,
 /**
  * Where its credential belongs.
  */
-scope: McpScope, 
+scope: McpScope,
 /**
  * The User it belongs to, when its scope is one User's.
  */
-user?: string | null, 
+user?: string | null,
 /**
  * The account that connected it.
  */
-by: string, 
+by: string,
 /**
  * The package that brought it, when one did.
  */
-plugin?: string | null, 
+plugin?: string | null,
 /**
  * The fixed headers the package configures, which are visible data.
  */
@@ -1484,15 +1560,15 @@ headers?: { [key in string]: string }, };
  * reader that predates it keeps the server it already read instead of
  * refusing a newer `mcp.server.added` payload.
  */
-export type McpServerAuthRequired = { 
+export type McpServerAuthRequired = {
 /**
  * The server the package declared.
  */
-server: string, 
+server: string,
 /**
  * Whether the server requires a sign-in before its tools are usable.
  */
-auth_required?: boolean, 
+auth_required?: boolean,
 /**
  * The server's scope, so the broadcast audience follows the same rule as
  * the server addition that precedes this declaration.
@@ -1502,11 +1578,11 @@ scope: McpScope, };
 /**
  * The data of `neha.mcp.server.removed`.
  */
-export type McpServerRemoved = { 
+export type McpServerRemoved = {
 /**
  * The server.
  */
-server: string, 
+server: string,
 /**
  * Where the server's credential belonged, when the writer knew it.
  *
@@ -1520,47 +1596,47 @@ scope: McpScope | null, };
 /**
  * The data of `neha.mcp.server.updated`.
  */
-export type McpServerUpdated = { 
+export type McpServerUpdated = {
 /**
  * The server.
  */
-server: string, 
+server: string,
 /**
  * Its new address, when the address changed.
  */
-url?: string | null, 
+url?: string | null,
 /**
  * Its new fixed headers, when the HTTP configuration changed.
  */
-headers?: { [key in string]: string } | null, 
+headers?: { [key in string]: string } | null,
 /**
  * Its new executable, when the stdio configuration changed.
  */
-command?: string | null, 
+command?: string | null,
 /**
  * A stdio server's complete new arguments.
  */
-args?: Array<string>, 
+args?: Array<string>,
 /**
  * A stdio server's complete new environment.
  */
-env?: { [key in string]: string }, 
+env?: { [key in string]: string },
 /**
  * A stdio server's complete new working directory.
  */
-cwd?: string | null, 
+cwd?: string | null,
 /**
  * Whether the new working directory hangs from the plugin data directory.
  */
-data_cwd?: boolean, 
+data_cwd?: boolean,
 /**
  * Whether the update replaced its credential.
  */
-credential: boolean, 
+credential: boolean,
 /**
  * The account that changed it.
  */
-by: string, 
+by: string,
 /**
  * Where the credential the update names belongs, when the writer knew it.
  *
@@ -1587,52 +1663,52 @@ export type McpTransport = "streamable-http" | "stdio";
  * acted for, the Message, run, or command that wrote it, its text, and the
  * entries it replaces.
  */
-export type MemoryAdded = { 
+export type MemoryAdded = {
 /**
  * The entry.
  */
-memory: string, 
+memory: string,
 /**
  * The Bot whose memory holds it.
  */
-bot: string, 
+bot: string,
 /**
  * Its kind.
  */
-kind: MemoryKind, 
+kind: MemoryKind,
 /**
  * Where it applies.
  */
-scope: MemoryScope, 
+scope: MemoryScope,
 /**
  * The Chat or Group it applies in; absent for an owner entry.
  */
-scope_id?: string | null, 
+scope_id?: string | null,
 /**
  * The entry's author: the User whose words gave a `rule`, or the Bot for
  * a `note`.
  */
-author: string, 
+author: string,
 /**
  * Whether the author is the Bot.
  */
-author_bot: boolean, 
+author_bot: boolean,
 /**
  * The User the Bot acted for when it wrote the entry.
  */
-acting: string, 
+acting: string,
 /**
  * The Message, run, or command that wrote it.
  */
-source: string, 
+source: string,
 /**
  * What kind of thing wrote it.
  */
-source_kind: MemorySourceKind, 
+source_kind: MemorySourceKind,
 /**
  * Its text.
  */
-text: string, 
+text: string,
 /**
  * The entries this write replaces; they stop applying.
  */
@@ -1646,19 +1722,19 @@ replaces: Array<string>, };
  * read-only history or Group tool; the answer covers a no-op, a refusal, and
  * an error alike, so a replay returns it instead of running the call again.
  */
-export type MemoryAnswered = { 
+export type MemoryAnswered = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * The step the call belongs to.
  */
-step: number, 
+step: number,
 /**
  * The call's identifier, the one its tool result answers under.
  */
-call: string, 
+call: string,
 /**
  * The exact text the Model read.
  */
@@ -1672,7 +1748,7 @@ export type MemoryKind = "rule" | "note";
 /**
  * The data of `neha.memory.removed`.
  */
-export type MemoryRemoved = { 
+export type MemoryRemoved = {
 /**
  * The entry.
  */
@@ -1681,7 +1757,7 @@ memory: string, };
 /**
  * Where a memory entry applies.
  */
-export type MemoryScope = "owner" | "user" | "group";
+export type MemoryScope = "owner" | "user" | "group" | "board";
 
 /**
  * What wrote a memory entry.
@@ -1691,56 +1767,56 @@ export type MemorySourceKind = "message" | "run" | "command";
 /**
  * The data of `neha.message.added`.
  */
-export type MessageAdded = { 
+export type MessageAdded = {
 /**
  * The Message identifier.
  */
-message: string, 
+message: string,
 /**
  * The Chat it belongs to.
  */
-chat: string, 
+chat: string,
 /**
  * Its text.
  */
-text: string, 
+text: string,
 /**
  * The File it carries.
  */
-file?: string | null, 
+file?: string | null,
 /**
  * The run it belongs to.
  */
-run: string | null, 
+run: string | null,
 /**
  * Every run this Message started, for a Message addressed to several Bots.
  */
-runs: Array<string>, 
+runs: Array<string>,
 /**
  * The User or Bot members the Message explicitly addresses.
  */
-mentions: Array<string>, 
+mentions: Array<string>,
 /**
  * Whether the structured address names every Bot.
  */
-all_bots: boolean, 
+all_bots: boolean,
 /**
  * The Message this one replies to, within the same Conversation.
  */
-reply_to?: string | null, 
+reply_to?: string | null,
 /**
  * The Card it carries.
  */
-card?: CardData | null, 
+card?: CardData | null,
 /**
  * The interactive apps' latest state to carry into the Runs this Message
  * starts or steers. It is Model context, never Chat text.
  */
-app_context?: Array<AppContextEntry>, 
+app_context?: Array<AppContextEntry>,
 /**
  * The handoff chain, when this Bot Message requests another Bot.
  */
-handoff?: Handoff | null, 
+handoff?: Handoff | null,
 /**
  * The Automation that produced this Message, when one did. It is written
  * once, so the attribution outlives the Automation.
@@ -1750,77 +1826,77 @@ automation?: AutomationRef | null, };
 /**
  * One Model a Provider offers.
  */
-export type ModelData = { 
+export type ModelData = {
 /**
  * The Model identifier.
  */
-id: string, 
+id: string,
 /**
  * The name the Provider expects.
  */
-name: string, 
+name: string,
 /**
  * The context window in tokens.
  */
-context_limit: number, 
+context_limit: number,
 /**
  * The largest output in tokens.
  */
-max_output: number, 
+max_output: number,
 /**
  * Whether it reads images.
  */
-reads_images: boolean, 
+reads_images: boolean,
 /**
  * Whether it can think before it answers.
  */
-thinks: boolean, 
+thinks: boolean,
 /**
  * Whether it can call tools.
  */
-tools: boolean, 
+tools: boolean,
 /**
  * The value each thinking level sends to the Provider API.
  *
  * Absent means the record was written before a Model carried a mapping;
  * `thinking_levels` below then says how it reads.
  */
-thinking: Thinking | null, 
+thinking: Thinking | null,
 /**
  * The thinking levels it supports; empty means every level.
  *
  * This is a record written before a Model carried a mapping; a replay
  * materializes `thinking` from it.
  */
-thinking_levels: Array<ThinkingLevel>, 
+thinking_levels: Array<ThinkingLevel>,
 /**
  * Where the Model's values came from.
  */
-source?: ModelSource | null, 
+source?: ModelSource | null,
 /**
  * The fields an Admin stated instead of inheriting.
  */
-overrides?: ModelOverrides | null, 
+overrides?: ModelOverrides | null,
 /**
  * The human-readable name the metadata gives, when it differs from `name`.
  */
-display_name?: string | null, 
+display_name?: string | null,
 /**
  * The lifecycle status the metadata names, such as `deprecated`.
  */
-status?: string | null, 
+status?: string | null,
 /**
  * The day the metadata says the Model was released.
  */
-release_date?: string | null, 
+release_date?: string | null,
 /**
  * Whether at least one capability used the conservative fallback.
  */
-metadata_unavailable?: boolean | null, 
+metadata_unavailable?: boolean | null,
 /**
  * Where each field came from, when the record knows.
  */
-field_sources?: ModelFieldSources | null, 
+field_sources?: ModelFieldSources | null,
 /**
  * The resolved per-million-token pricing in micro-USD, when known.
  */
@@ -1829,15 +1905,15 @@ pricing?: ModelPricing | null, };
 /**
  * The data of `neha.notification.muted`.
  */
-export type NotificationMuted = { 
+export type NotificationMuted = {
 /**
  * The User whose preference changed.
  */
-user: string, 
+user: string,
 /**
  * The object the preference covers.
  */
-scope: NotificationScope, 
+scope: NotificationScope,
 /**
  * Whether matching notifications are muted.
  */
@@ -1846,7 +1922,7 @@ muted: boolean, };
 /**
  * The object a User's notification mute covers.
  */
-export type NotificationScope = { "kind": "space" } | { "kind": "group", group: string, } | { "kind": "bot", bot: string, };
+export type NotificationScope = { "kind": "space" } | { "kind": "group", group: string, } | { "kind": "board", board: string, } | { "kind": "bot", bot: string, };
 
 /**
  * How an OAuth client authenticates at its authorization server's token
@@ -1864,24 +1940,24 @@ export type OAuthTokenAuthMethod = "none" | "client_secret_basic" | "client_secr
 /**
  * Who may read a Page, besides its owner.
  */
-export type PageAccess = { "kind": "owner_only" } | { "kind": "people", 
+export type PageAccess = { "kind": "owner_only" } | { "kind": "people",
 /**
  * The Users the owner named.
  */
-users: Array<string>, } | { "kind": "space" } | { "kind": "group" };
+users: Array<string>, } | { "kind": "space" } | { "kind": "group" } | { "kind": "board" };
 
 /**
  * The data of `neha.page.access.changed`.
  */
-export type PageAccessChanged = { 
+export type PageAccessChanged = {
 /**
  * The Page.
  */
-page: string, 
+page: string,
 /**
  * The access the Page had before this change.
  */
-previous: PageAccess, 
+previous: PageAccess,
 /**
  * The access it has now.
  */
@@ -1890,15 +1966,15 @@ access: PageAccess, };
 /**
  * The data of `neha.page.archived`.
  */
-export type PageArchived = { 
+export type PageArchived = {
 /**
  * The Page that outlived its author Bot.
  */
-page: string, 
+page: string,
 /**
  * The Bot that authored it.
  */
-bot: string, 
+bot: string,
 /**
  * The Bot owner who left the Space.
  */
@@ -1907,11 +1983,11 @@ archived_by: string, };
 /**
  * The Page and version a `page` Card names in its input.
  */
-export type PageCardReference = { 
+export type PageCardReference = {
 /**
  * The Page.
  */
-page: string, 
+page: string,
 /**
  * The version the Message showed.
  */
@@ -1920,23 +1996,23 @@ version: number, };
 /**
  * The data of `neha.page.created`.
  */
-export type PageCreated = { 
+export type PageCreated = {
 /**
  * The Page identifier.
  */
-page: string, 
+page: string,
 /**
  * The User who owns it and controls its sharing.
  */
-owner: string, 
+owner: string,
 /**
  * The Bot that authored it.
  */
-bot: string, 
+bot: string,
 /**
  * The Chat it came from.
  */
-source_chat: string, 
+source_chat: string,
 /**
  * Its initial title.
  */
@@ -1945,15 +2021,15 @@ title: string, };
 /**
  * The data of `neha.page.deleted`.
  */
-export type PageDeleted = { 
+export type PageDeleted = {
 /**
  * The Page.
  */
-page: string, 
+page: string,
 /**
  * The access the Page had when it was deleted.
  */
-access: PageAccess, 
+access: PageAccess,
 /**
  * The Group whose members could read a Group Page.
  */
@@ -1962,11 +2038,11 @@ source_chat?: string, };
 /**
  * The data of `neha.page.renamed`.
  */
-export type PageRenamed = { 
+export type PageRenamed = {
 /**
  * The Page.
  */
-page: string, 
+page: string,
 /**
  * Its new title.
  */
@@ -1975,23 +2051,23 @@ title: string, };
 /**
  * The data of `neha.page.saved`.
  */
-export type PageSaved = { 
+export type PageSaved = {
 /**
  * The Page identifier.
  */
-page: string, 
+page: string,
 /**
  * The content version this save appends.
  */
-version: number, 
+version: number,
 /**
  * The lowercase hex SHA-256 of the HTML.
  */
-sha256: string, 
+sha256: string,
 /**
  * The HTML size in bytes.
  */
-size: number, 
+size: number,
 /**
  * Its media type, which is `text/html`.
  */
@@ -2000,19 +2076,19 @@ media_type: string, };
 /**
  * The data of `neha.page.transferred`.
  */
-export type PageTransferred = { 
+export type PageTransferred = {
 /**
  * The Page whose ownership moved.
  */
-page: string, 
+page: string,
 /**
  * The User who left the Space.
  */
-from: string, 
+from: string,
 /**
  * The Space Owner who received the read-only archive.
  */
-to: string, 
+to: string,
 /**
  * The non-private access the Page had when the transfer was decided.
  */
@@ -2021,11 +2097,11 @@ access: PageAccess, };
 /**
  * One entry of a plan.
  */
-export type PlanEntry = { 
+export type PlanEntry = {
 /**
  * The line's title, as the Bot wrote it.
  */
-title: string, 
+title: string,
 /**
  * Its state.
  */
@@ -2039,7 +2115,7 @@ export type PlanState = "pending" | "doing" | "done";
 /**
  * The data of `neha.plugin.disabled`.
  */
-export type PluginDisabled = { 
+export type PluginDisabled = {
 /**
  * The package.
  */
@@ -2048,7 +2124,7 @@ plugin: string, };
 /**
  * The data of `neha.plugin.enabled`.
  */
-export type PluginEnabled = { 
+export type PluginEnabled = {
 /**
  * The package.
  */
@@ -2057,41 +2133,41 @@ plugin: string, };
 /**
  * The data of `neha.plugin.installed`.
  */
-export type PluginInstalled = { 
+export type PluginInstalled = {
 /**
  * The package.
  */
-plugin: string, 
+plugin: string,
 /**
  * Its name from `plugin.json`.
  */
-name: string, 
+name: string,
 /**
  * Its version from `plugin.json`, when it names one.
  */
-version: string | null, 
+version: string | null,
 /**
  * The digest of the package's bytes.
  */
-digest: string, 
+digest: string,
 /**
  * The commit the package was fetched at, when it came from a repository.
  */
-commit: string | null, 
+commit: string | null,
 /**
  * The source it came from.
  */
-source: string, 
+source: string,
 /**
  * The exact index, repository, or directory identity it came from.
  *
  * A record written before this field has no identity.
  */
-source_identity?: string | null, 
+source_identity?: string | null,
 /**
  * The MCP servers it brought.
  */
-servers: Array<string>, 
+servers: Array<string>,
 /**
  * The skills it brought into the Space's library.
  */
@@ -2100,7 +2176,7 @@ skills: Array<string>, };
 /**
  * The data of `neha.plugin.removed`.
  */
-export type PluginRemoved = { 
+export type PluginRemoved = {
 /**
  * The package.
  */
@@ -2114,11 +2190,11 @@ plugin: string, };
  * written by a build that knows only the first version of that event still
  * reads: the report is an added event, not a changed one.
  */
-export type PluginReported = { 
+export type PluginReported = {
 /**
  * The package.
  */
-plugin: string, 
+plugin: string,
 /**
  * The parts the install skipped, one line each.
  */
@@ -2127,40 +2203,40 @@ skipped: Array<string>, };
 /**
  * The data of `neha.plugin.updated`.
  */
-export type PluginUpdated = { 
+export type PluginUpdated = {
 /**
  * The package, whose identity the update keeps.
  */
-plugin: string, 
+plugin: string,
 /**
  * Its name from `plugin.json`.
  */
-name: string, 
+name: string,
 /**
  * Its version from `plugin.json`, when it names one.
  */
-version: string | null, 
+version: string | null,
 /**
  * The digest of the package's bytes.
  */
-digest: string, 
+digest: string,
 /**
  * The commit the package was fetched at, when it came from a repository.
  */
-commit: string | null, 
+commit: string | null,
 /**
  * The source it came from.
  */
-source: string, 
+source: string,
 /**
  * The stable origin identity used to decide whether the update may reuse
  * component ids.
  */
-source_identity?: string | null, 
+source_identity?: string | null,
 /**
  * The MCP servers it brings now.
  */
-servers: Array<string>, 
+servers: Array<string>,
 /**
  * The skills it brings now.
  */
@@ -2169,45 +2245,45 @@ skills: Array<string>, };
 /**
  * The data of `neha.provider.added`.
  */
-export type ProviderAdded = { 
+export type ProviderAdded = {
 /**
  * The Provider identifier.
  */
-provider: string, 
+provider: string,
 /**
  * The User who owns this Provider when it is a Personal Provider.
  *
  * Absent means a Space Provider administered for every Member.
  */
-owner?: string | null, 
+owner?: string | null,
 /**
  * The catalog vendor this Provider came from.
  */
-vendor: string | null, 
+vendor: string | null,
 /**
  * A catalog vendor whose metadata this custom Provider's Models inherit.
  */
-metadata_vendor?: string | null, 
+metadata_vendor?: string | null,
 /**
  * How the Provider learned its Models.
  */
-discovery_mode?: ProviderDiscoveryMode | null, 
+discovery_mode?: ProviderDiscoveryMode | null,
 /**
  * The protocol it speaks.
  */
-protocol: string, 
+protocol: string,
 /**
  * Its base address.
  */
-base_url: string, 
+base_url: string,
 /**
  * The Models it offers.
  */
-models: Array<ModelData>, 
+models: Array<ModelData>,
 /**
  * The default Model.
  */
-default_model: string | null, 
+default_model: string | null,
 /**
  * The Space's default thinking level.
  */
@@ -2216,11 +2292,11 @@ thinking: ThinkingLevel | null, };
 /**
  * The data of `neha.provider.key_replaced`.
  */
-export type ProviderKeyReplaced = { 
+export type ProviderKeyReplaced = {
 /**
  * The Provider whose key was replaced.
  */
-provider: string, 
+provider: string,
 /**
  * The User who owns this Provider when it is a Personal Provider.
  */
@@ -2233,19 +2309,19 @@ owner?: string | null, };
  * default Model also names the Provider's whole current list, so every Model
  * keeps its identity and the projection holds one default.
  */
-export type ProviderModelsUpdated = { 
+export type ProviderModelsUpdated = {
 /**
  * The Provider.
  */
-provider: string, 
+provider: string,
 /**
  * The User who owns this Provider when it is a Personal Provider.
  */
-owner?: string | null, 
+owner?: string | null,
 /**
  * The Models it now offers.
  */
-models: Array<ModelData>, 
+models: Array<ModelData>,
 /**
  * The Model the Space uses by default now.
  */
@@ -2254,11 +2330,11 @@ default_model: string | null, };
 /**
  * The data of `neha.provider.removed`.
  */
-export type ProviderRemoved = { 
+export type ProviderRemoved = {
 /**
  * The Provider that was removed.
  */
-provider: string, 
+provider: string,
 /**
  * The User who owns this Provider when it is a Personal Provider.
  */
@@ -2270,31 +2346,31 @@ owner?: string | null, };
  * Each absent field stays as it was. An empty name or metadata vendor clears
  * it; `none` is not a state a Provider's own fields can hold.
  */
-export type ProviderUpdated = { 
+export type ProviderUpdated = {
 /**
  * The Provider that changed.
  */
-provider: string, 
+provider: string,
 /**
  * The User who owns this Provider when it is a Personal Provider.
  */
-owner?: string | null, 
+owner?: string | null,
 /**
  * The friendly name; an empty string clears it.
  */
-name?: string | null, 
+name?: string | null,
 /**
  * Whether the Provider is enabled.
  */
-enabled?: boolean | null, 
+enabled?: boolean | null,
 /**
  * The base address.
  */
-base_url?: string | null, 
+base_url?: string | null,
 /**
  * The protocol it speaks.
  */
-protocol?: string | null, 
+protocol?: string | null,
 /**
  * A catalog vendor whose metadata its Models inherit; empty clears it.
  */
@@ -2303,23 +2379,23 @@ metadata_vendor?: string | null, };
 /**
  * The data of `neha.question.decided`.
  */
-export type QuestionDecided = { 
+export type QuestionDecided = {
 /**
  * The Question that was answered or skipped.
  */
-question: string, 
+question: string,
 /**
  * The run that waited for it.
  */
-run: string, 
+run: string,
 /**
  * The User who answered.
  */
-user: string, 
+user: string,
 /**
  * The User Message that carries the answer; absent when the User skipped.
  */
-message: string | null, 
+message: string | null,
 /**
  * The answer.
  */
@@ -2328,11 +2404,11 @@ decision: QuestionDecision, };
 /**
  * The acting User's answer to a Question.
  */
-export type QuestionDecision = { "kind": "answered", 
+export type QuestionDecision = { "kind": "answered",
 /**
  * The answer text; an option's text when only an option was picked.
  */
-text: string, 
+text: string,
 /**
  * The zero-based option index, when the User picked one.
  */
@@ -2341,11 +2417,11 @@ option?: number | null, } | { "kind": "skipped" };
 /**
  * The data of `neha.question.expired`.
  */
-export type QuestionExpired = { 
+export type QuestionExpired = {
 /**
  * The Question that expired.
  */
-question: string, 
+question: string,
 /**
  * The run that waited for it.
  */
@@ -2354,15 +2430,15 @@ run: string, };
 /**
  * The content one `ask_user` call asks the acting User.
  */
-export type QuestionInput = { 
+export type QuestionInput = {
 /**
  * The Question the User reads.
  */
-text: string, 
+text: string,
 /**
  * The choices the User may pick, when the Question offers any.
  */
-options?: Array<string> | null, 
+options?: Array<string> | null,
 /**
  * Optional detail shown with the Question.
  */
@@ -2371,47 +2447,47 @@ detail?: string | null, };
 /**
  * The data of `neha.question.requested`.
  */
-export type QuestionRequested = { 
+export type QuestionRequested = {
 /**
  * The Question.
  */
-question: string, 
+question: string,
 /**
  * The Bot Message that carries the Question's Card.
  */
-message: string, 
+message: string,
 /**
  * The run that waits for the answer.
  */
-run: string, 
+run: string,
 /**
  * The Chat the card appears in.
  */
-chat: string, 
+chat: string,
 /**
  * The Bot that asks.
  */
-bot: string, 
+bot: string,
 /**
  * The User the Bot acts for; they answer.
  */
-acting: string, 
+acting: string,
 /**
  * The step the request belongs to.
  */
-step: number, 
+step: number,
 /**
  * The call's position among the step's calls, from zero.
  */
-index: number, 
+index: number,
 /**
  * The tool-call identifier.
  */
-call: string, 
+call: string,
 /**
  * What the User reads and may answer.
  */
-input: QuestionInput, 
+input: QuestionInput,
 /**
  * When an unattended run's Question expires; absent for an attended run.
  */
@@ -2420,19 +2496,19 @@ expires_at: string | null, };
 /**
  * One tool call the Model asked for in one step.
  */
-export type RecordedCall = { 
+export type RecordedCall = {
 /**
  * The tool-call identifier the provider expects in the result.
  */
-call: string, 
+call: string,
 /**
  * The tool's name: the server's original name when it belongs to one.
  */
-tool: string, 
+tool: string,
 /**
  * The MCP server the call names, when its tool belongs to one.
  */
-server?: string | null, 
+server?: string | null,
 /**
  * The name the Model used for this call, when the record names the tool
  * by its server and original name.
@@ -2442,11 +2518,11 @@ server?: string | null,
  * same conversation. An older record has none, and the Space forms the
  * name it would have offered.
  */
-model_name?: string | null, 
+model_name?: string | null,
 /**
  * The arguments the tool runs with; a refused call keeps them malformed.
  */
-arguments: unknown, 
+arguments: unknown,
 /**
  * Why the loop refused the call before anything ran; `None` when it can run.
  */
@@ -2455,15 +2531,15 @@ refused: string | null, };
 /**
  * The data of `neha.rule.added`.
  */
-export type RuleAdded = { 
+export type RuleAdded = {
 /**
  * The rule.
  */
-rule: string, 
+rule: string,
 /**
  * The Bot it constrains.
  */
-bot: string, 
+bot: string,
 /**
  * The Computer whose actions this rule covers.
  *
@@ -2471,46 +2547,46 @@ bot: string,
  * before a Bot could use a second Computer replays. It never covers a
  * granted Computer.
  */
-computer?: string | null, 
+computer?: string | null,
 /**
  * The User who made it.
  */
-user: string, 
+user: string,
 /**
  * What matching actions do.
  */
-effect: RuleEffect, 
+effect: RuleEffect,
 /**
  * The tool name.
  */
-tool: string, 
+tool: string,
 /**
  * The shell command prefix a matching shell action starts with.
  */
-command_prefix: string | null, 
+command_prefix: string | null,
 /**
  * The path prefix a matching file action's path starts with.
  */
-path_prefix: string | null, 
+path_prefix: string | null,
 /**
  * The MCP server whose tool a matching call names.
  */
-server?: string | null, 
+server?: string | null,
 /**
  * The skill whose script a matching `run_skill_script` action runs.
  */
-skill?: string | null, 
+skill?: string | null,
 /**
  * The script a matching `run_skill_script` action runs, within that skill.
  */
-script?: string | null, 
+script?: string | null,
 /**
  * Whether the answer to a first screen use wrote this rule.
  *
  * Only such a rule covers a screen action. A rule that merely shares a
  * screen tool's name, such as an MCP server's tool, is not one.
  */
-screen?: boolean, 
+screen?: boolean,
 /**
  * The Local Computer whose owner granted this app-control rule.
  */
@@ -2524,15 +2600,15 @@ export type RuleEffect = "ask" | "allow";
 /**
  * The data of `neha.rule.removed`.
  */
-export type RuleRemoved = { 
+export type RuleRemoved = {
 /**
  * The rule.
  */
-rule: string, 
+rule: string,
 /**
  * The Bot it constrained.
  */
-bot: string, 
+bot: string,
 /**
  * The User who removed it; the Bot's owner may remove another User's
  * rule, so this is not necessarily the rule's maker.
@@ -2546,19 +2622,19 @@ user: string, };
  * granted when the run began is the access every action of that run carries,
  * and a later change to the Bot applies to the next run.
  */
-export type RunAccess = { 
+export type RunAccess = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * Whether full access was on when the run started.
  */
-full_access: boolean, 
+full_access: boolean,
 /**
  * The folders the owner had granted for writing when the run started.
  */
-grants: Array<string>, 
+grants: Array<string>,
 /**
  * The folders the owner had granted for reading only when the run
  * started.
@@ -2566,7 +2642,7 @@ grants: Array<string>,
  * A record written before read-only grants existed replays with none, so
  * an older run never claims a read reach it did not have.
  */
-read_grants: Array<string>, 
+read_grants: Array<string>,
 /**
  * Whether the run's directory was recorded as a write root for it.
  *
@@ -2574,7 +2650,7 @@ read_grants: Array<string>,
  * directory and no marker cannot be restored. A run with no directory
  * never needs it.
  */
-cwd_writable: boolean, 
+cwd_writable: boolean,
 /**
  * The access each Computer of this Run carries.
  *
@@ -2587,24 +2663,24 @@ computers?: Array<RunComputerAccess>, };
 /**
  * One Computer's file access inside a Run.
  */
-export type RunComputerAccess = { 
+export type RunComputerAccess = {
 /**
  * The Computer this access applies to.
  */
-computer: string, 
+computer: string,
 /**
  * Whether full access was on when the run started.
  */
-full_access: boolean, 
+full_access: boolean,
 /**
  * The folders the owner had granted for writing when the run started.
  */
-grants?: Array<string>, 
+grants?: Array<string>,
 /**
  * The folders the owner had granted for reading only when the run
  * started.
  */
-read_grants?: Array<string>, 
+read_grants?: Array<string>,
 /**
  * Whether the run's directory was recorded as a write root for it.
  */
@@ -2613,15 +2689,15 @@ cwd_writable: boolean, };
 /**
  * The data of `neha.run.context`.
  */
-export type RunContext = { 
+export type RunContext = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * The directory it works in.
  */
-working_dir: string, 
+working_dir: string,
 /**
  * Whether the User named that directory for this run, which makes it a
  * write root for this run alone.
@@ -2635,27 +2711,27 @@ writable: boolean, };
 /**
  * The data of `neha.run.finished`.
  */
-export type RunFinished = { 
+export type RunFinished = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * How it ended.
  */
-status: RunStatus, 
+status: RunStatus,
 /**
  * The Bot's reply Message.
  */
-reply: string | null, 
+reply: string | null,
 /**
  * The usage the Model reported.
  */
-usage: Usage | null, 
+usage: Usage | null,
 /**
  * The failure.
  */
-error: string | null, 
+error: string | null,
 /**
  * Whether the Run read text it did not write.
  *
@@ -2664,7 +2740,7 @@ error: string | null,
  * before the field existed. A reader treats a missing value as tainted,
  * so an old end can never launder a Run.
  */
-tainted: boolean | null, 
+tainted: boolean | null,
 /**
  * Whether Subagents this Run spawned were still active or awaiting
  * delivery when it ended.
@@ -2688,19 +2764,19 @@ export type RunOrigin = "user" | "standing_work" | "board_task" | "subagent" | "
  * call wrote it, so each event replays the list instead of a change to it,
  * and the projection keeps the newest event of a run.
  */
-export type RunPlanned = { 
+export type RunPlanned = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * The step the call belongs to.
  */
-step: number, 
+step: number,
 /**
  * The call's identifier, the one its tool result answers under.
  */
-call: string, 
+call: string,
 /**
  * The whole list; an empty list clears the plan.
  */
@@ -2709,83 +2785,83 @@ entries: Array<PlanEntry>, };
 /**
  * The data of `neha.run.queued`.
  */
-export type RunQueued = { 
+export type RunQueued = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * The Chat it works in.
  */
-chat: string, 
+chat: string,
 /**
  * The Bot that works it.
  */
-bot: string, 
+bot: string,
 /**
  * The command that queued it.
  */
-command: string, 
+command: string,
 /**
  * The Message that started it.
  */
-message: string, 
+message: string,
 /**
  * Whether this Run's completion settles the command that queued it.
  */
-settles_command: boolean, 
+settles_command: boolean,
 /**
  * Whether an empty final reply is a silent success.
  */
-allow_silent: boolean, 
+allow_silent: boolean,
 /**
  * The run's source. Older records came from a User or Bot handoff.
  */
-origin: RunOrigin, 
+origin: RunOrigin,
 /**
  * The Standing Work that owns this run, when it has one.
  */
-standing_work?: string | null, 
+standing_work?: string | null,
 /**
  * Whether this is a quiet Watcher check: no Message, Working state, or push.
  */
-quiet?: boolean, 
+quiet?: boolean,
 /**
  * The exact Watcher command captured when a quiet check was queued.
  */
-standing_command?: string | null, 
+standing_command?: string | null,
 /**
  * The Watcher interval captured with that command.
  */
-standing_interval?: number | null, 
+standing_interval?: number | null,
 /**
  * The Standing Work configuration generation that dispatched the check.
  */
-standing_generation?: number | null, 
+standing_generation?: number | null,
 /**
  * The original Standing Work occurrence this run serves.
  */
-standing_scheduled_at?: string | null, 
+standing_scheduled_at?: string | null,
 /**
  * Whether this run was requested by Run now rather than a due occurrence.
  */
-standing_manual?: boolean, 
+standing_manual?: boolean,
 /**
  * The Space-assembled Standing Work context, kept for replay.
  */
-standing_instruction?: string | null, 
+standing_instruction?: string | null,
 /**
  * The creating session's IANA time zone, when the run came from a User.
  */
-session_time_zone?: string | null, 
+session_time_zone?: string | null,
 /**
  * The Subagent this Run works for, when it is one.
  */
-subagent?: string | null, 
+subagent?: string | null,
 /**
  * The title the parent Bot gave the Subagent.
  */
-subagent_title?: string | null, 
+subagent_title?: string | null,
 /**
  * The Run this Run continues.
  *
@@ -2794,7 +2870,7 @@ subagent_title?: string | null,
  * continues, which is how a Task's claim chain is read back from the
  * record. Every other Run, including a Chat or Group delivery, has none.
  */
-subagent_parent?: string | null, 
+subagent_parent?: string | null,
 /**
  * The text this Run's Model reads as its request. A Subagent Run carries
  * it here because no User Message names the delegated work.
@@ -2804,15 +2880,15 @@ input?: string | null, };
 /**
  * The data of `neha.run.reply`.
  */
-export type RunReply = { 
+export type RunReply = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * The step number, starting at one.
  */
-step: number, 
+step: number,
 /**
  * The steered Messages this reply consumed, in the order the Model read
  * them.
@@ -2821,19 +2897,19 @@ step: number,
  * recovery replay use the list as the exact input this reply was decided
  * from, so a Message that raced the request stays for the next step.
  */
-consumed_steers?: Array<string>, 
+consumed_steers?: Array<string>,
 /**
  * What the Model said, when it said anything.
  */
-content: string | null, 
+content: string | null,
 /**
  * The calls the step asked to run.
  */
-calls: Array<RecordedCall>, 
+calls: Array<RecordedCall>,
 /**
  * The usage the Model reported for the reply.
  */
-usage: Usage | null, 
+usage: Usage | null,
 /**
  * The observation the Model decided from: the handoff generation of the
  * run's last picture when this reply's request began.
@@ -2843,7 +2919,7 @@ usage: Usage | null,
  * was made from. Absent when the run had no picture, and in a record
  * written before the field existed.
  */
-decision?: number | null, 
+decision?: number | null,
 /**
  * The finished Subagent Runs this reply read as delivery data.
  *
@@ -2865,15 +2941,15 @@ export type RunResumeReason = "control" | "takeover_declined" | "takeover_accept
  * looks again, or the User could not take over. A record without the event
  * keeps the wait, so a restart knows which runs still wait for a User.
  */
-export type RunResumed = { 
+export type RunResumed = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * Why the wait ended.
  */
-reason: RunResumeReason, 
+reason: RunResumeReason,
 /**
  * The sentence the run's first request reads.
  */
@@ -2882,31 +2958,31 @@ instruction: string, };
 /**
  * The data of `neha.run.started`.
  */
-export type RunStarted = { 
+export type RunStarted = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * The Chat.
  */
-chat: string, 
+chat: string,
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The command that started it.
  */
-command: string, 
+command: string,
 /**
  * The Message that started it.
  */
-message: string, 
+message: string,
 /**
  * The wall-clock deadline chosen for this run's origin.
  */
-budget_deadline?: string | null, 
+budget_deadline?: string | null,
 /**
  * The Subagent this Run works for, when it is one.
  */
@@ -2924,11 +3000,11 @@ export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed
  * working Run for the Conversation and Acting User. The Run reads it at its
  * next step.
  */
-export type RunSteered = { 
+export type RunSteered = {
 /**
  * The working Run the Message joined.
  */
-run: string, 
+run: string,
 /**
  * The Message that steered it.
  */
@@ -2937,23 +3013,23 @@ message: string, };
 /**
  * The data of `neha.run.step`.
  */
-export type RunStep = { 
+export type RunStep = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * The step number, starting at one.
  */
-step: number, 
+step: number,
 /**
  * The usage the Model reported.
  */
-usage: Usage | null, 
+usage: Usage | null,
 /**
  * How many tool calls the step requested.
  */
-tool_calls: number, 
+tool_calls: number,
 /**
  * The calls the step did not run; see [`SkippedCall`].
  */
@@ -2972,30 +3048,30 @@ export type RunWaitReason = "control" | "takeover";
  * and an answer records what the User said about it. No action is recorded by
  * this event, so a resumed run continues from the record's last action.
  */
-export type RunWaiting = { 
+export type RunWaiting = {
 /**
  * The run that stands aside.
  */
-run: string, 
+run: string,
 /**
  * The Computer whose screen the Run stands aside for.
  *
  * A record written before a Bot could use more than one Computer has
  * none; replay puts the wait on the Run's Computer.
  */
-computer?: string | null, 
+computer?: string | null,
 /**
  * Why it stands aside.
  */
-reason: RunWaitReason, 
+reason: RunWaitReason,
 /**
  * For a takeover request: what the User should do, in one sentence.
  */
-text?: string | null, 
+text?: string | null,
 /**
  * What the acting User answered, when they answered.
  */
-answer?: TakeoverAnswer | null, 
+answer?: TakeoverAnswer | null,
 /**
  * For a takeover request: its identity, which an answer names.
  *
@@ -3003,14 +3079,14 @@ answer?: TakeoverAnswer | null,
  * before requests had one has none, and its wait is answered by the run
  * alone.
  */
-request?: string | null, 
+request?: string | null,
 /**
  * The calls of the step already recorded as skipped before this wait.
  *
  * A step that waits after skipping a call records the skips here, so the
  * resume reads every call's result at its position.
  */
-skipped?: Array<SkippedCall>, 
+skipped?: Array<SkippedCall>,
 /**
  * The observation the waiting reply was decided from: the handoff
  * generation of the run's last picture when its Model request began.
@@ -3028,26 +3104,26 @@ decision?: number | null, };
  * authority while the screen is watched, and this event is what a reader
  * replays to know who was there. It records no key or click.
  */
-export type ScreenControl = { 
+export type ScreenControl = {
 /**
  * The screen session the viewer held, as the Space named it.
  */
-session: string, 
+session: string,
 /**
  * The Bot whose screen it was.
  */
-bot: string, 
+bot: string,
 /**
  * The Computer whose screen it was.
  *
  * A record written before a Bot could use more than one Computer has
  * none; replay puts the control on the Run's Computer.
  */
-computer?: string | null, 
+computer?: string | null,
 /**
  * The User whose keyboard and mouse it was.
  */
-controller: string, 
+controller: string,
 /**
  * How the control changed.
  */
@@ -3065,23 +3141,23 @@ export type ScreenControlAction = "claimed" | "released" | "expired" | "moved";
  * the process printed. Standing Work compares the exit code and this digest,
  * so stderr and display truncation cannot change its fingerprint.
  */
-export type ShellOutput = { 
+export type ShellOutput = {
 /**
  * The process exit code; absent when the process did not return normally.
  */
-exit_code: number | null, 
+exit_code: number | null,
 /**
  * SHA-256 of the complete stdout after the Space redacts secrets.
  */
-stdout_sha256: string, 
+stdout_sha256: string,
 /**
  * The stdout sent to the Space; the record keeps its bounded, redacted display.
  */
-stdout: string, 
+stdout: string,
 /**
  * Whether the stdout display omitted bytes.
  */
-stdout_truncated: boolean, 
+stdout_truncated: boolean,
 /**
  * Whether the Computer delivered the complete stdout stream for redaction.
  */
@@ -3090,43 +3166,43 @@ stdout_complete: boolean, };
 /**
  * The data of `neha.skill.added`.
  */
-export type SkillAdded = { 
+export type SkillAdded = {
 /**
  * The skill.
  */
-skill: string, 
+skill: string,
 /**
  * The library that holds it.
  */
-library: SkillLibrary, 
+library: SkillLibrary,
 /**
  * The Bot whose library holds it, when it is a Bot's.
  */
-bot?: string | null, 
+bot?: string | null,
 /**
  * Its name, as the Agent Skills frontmatter spells it.
  */
-name: string, 
+name: string,
 /**
  * What it does and when to use it.
  */
-description: string, 
+description: string,
 /**
  * The body of its `SKILL.md`, without the frontmatter.
  */
-body: string, 
+body: string,
 /**
  * The scripts it carries.
  */
-scripts: Array<SkillScript>, 
+scripts: Array<SkillScript>,
 /**
  * The reference documents it carries.
  */
-references?: Array<SkillFile>, 
+references?: Array<SkillFile>,
 /**
  * The assets it carries.
  */
-assets?: Array<SkillFile>, 
+assets?: Array<SkillFile>,
 /**
  * The package that brought it, when one did.
  */
@@ -3135,11 +3211,11 @@ plugin?: string | null, };
 /**
  * A reference or asset a skill carries, stored in the File store by digest.
  */
-export type SkillFile = { 
+export type SkillFile = {
 /**
  * The skill-relative path of the file.
  */
-name: string, 
+name: string,
 /**
  * The digest of its bytes in the File store.
  */
@@ -3153,11 +3229,11 @@ export type SkillLibrary = "space" | "bot";
 /**
  * The data of `neha.skill.removed`.
  */
-export type SkillRemoved = { 
+export type SkillRemoved = {
 /**
  * The skill.
  */
-skill: string, 
+skill: string,
 /**
  * The library the skill left, when the writer knew it.
  *
@@ -3171,11 +3247,11 @@ library: SkillLibrary | null, };
 /**
  * A script a skill carries, stored in the File store by digest.
  */
-export type SkillScript = { 
+export type SkillScript = {
 /**
  * The script's file name within the skill, one path component.
  */
-name: string, 
+name: string,
 /**
  * The digest of its bytes in the File store.
  */
@@ -3187,43 +3263,43 @@ sha256: string, };
  * The library, Bot, package, and author stay the ones the addition recorded;
  * this event replaces only the skill's document and files.
  */
-export type SkillUpdated = { 
+export type SkillUpdated = {
 /**
  * The skill.
  */
-skill: string, 
+skill: string,
 /**
  * The library that holds it.
  */
-library: SkillLibrary, 
+library: SkillLibrary,
 /**
  * The Bot whose library holds it, when it is a Bot's.
  */
-bot?: string | null, 
+bot?: string | null,
 /**
  * Its name, as the Agent Skills frontmatter spells it.
  */
-name: string, 
+name: string,
 /**
  * What it does and when to use it.
  */
-description: string, 
+description: string,
 /**
  * The body of its `SKILL.md`, without the frontmatter.
  */
-body: string, 
+body: string,
 /**
  * The scripts it carries.
  */
-scripts: Array<SkillScript>, 
+scripts: Array<SkillScript>,
 /**
  * The reference documents it carries.
  */
-references?: Array<SkillFile>, 
+references?: Array<SkillFile>,
 /**
  * The assets it carries.
  */
-assets?: Array<SkillFile>, 
+assets?: Array<SkillFile>,
 /**
  * The package that brought it, when one did.
  */
@@ -3239,15 +3315,15 @@ plugin?: string | null, };
  * this record keeps what the Model was told, so a replay reads the same
  * conversation without inventing an action that never ran.
  */
-export type SkippedCall = { 
+export type SkippedCall = {
 /**
  * The identifier the call's tool result answers under.
  */
-call: string, 
+call: string,
 /**
  * What the Model reads in place of the result.
  */
-text: string, 
+text: string,
 /**
  * The call's position among the step's calls, from zero.
  *
@@ -3260,11 +3336,11 @@ index?: number | null, };
 /**
  * The data of `neha.space.quotas_updated`.
  */
-export type SpaceQuotasUpdated = { 
+export type SpaceQuotasUpdated = {
 /**
  * How many Desktops one User may hold.
  */
-desktops_per_user: number, 
+desktops_per_user: number,
 /**
  * How many Desktops the whole Space may hold.
  */
@@ -3273,15 +3349,15 @@ desktops_per_space: number, };
 /**
  * The data of `neha.space.updated`.
  */
-export type SpaceUpdated = { 
+export type SpaceUpdated = {
 /**
  * Whether a User who joins receives their first Bot.
  */
-welcome_bot: boolean, 
+welcome_bot: boolean,
 /**
  * Whether all Standing Work is paused by the Space's administrator.
  */
-standing_work_paused: boolean, 
+standing_work_paused: boolean,
 /**
  * Whether Members may connect Personal Providers in this Space.
  *
@@ -3298,29 +3374,29 @@ export type SshAuthKind = "private_key" | "password";
 /**
  * An SSH Computer's recorded connection settings. It carries no secret.
  */
-export type SshComputerConfig = { 
+export type SshComputerConfig = {
 /**
  * The host as recorded: a domain name or an IP address.
  */
-host: string, 
+host: string,
 /**
  * The TCP port, 1 through 65535.
  */
-port: number, 
+port: number,
 /**
  * The account that signs in: 1 through 128 bytes, without whitespace or
  * control characters.
  */
-username: string, 
+username: string,
 /**
  * The server's host key fingerprint in OpenSSH form,
  * `SHA256:<base64-without-padding>`.
  */
-host_key_fingerprint: string, 
+host_key_fingerprint: string,
 /**
  * Which credential signs in.
  */
-auth_kind: SshAuthKind, 
+auth_kind: SshAuthKind,
 /**
  * Whether the Space refuses every action that runs or writes there.
  */
@@ -3329,7 +3405,7 @@ read_only: boolean, };
 /**
  * A local wall-clock time in the Standing Work's saved IANA time zone.
  */
-export type StandingDaily = { 
+export type StandingDaily = {
 /**
  * The local time, `HH:MM` from `00:00` through `23:59`.
  */
@@ -3338,11 +3414,11 @@ time: string, };
 /**
  * A monthly local schedule.
  */
-export type StandingMonthly = { 
+export type StandingMonthly = {
 /**
  * The day of the month, 1 through 31. A short month uses its last day.
  */
-day: number, 
+day: number,
 /**
  * The local time, `HH:MM`.
  */
@@ -3351,24 +3427,24 @@ time: string, };
 /**
  * What became of one due Standing Work.
  */
-export type StandingOutcome = { "kind": "started", 
+export type StandingOutcome = { "kind": "started",
 /**
  * The normal run.
  */
-run: string, 
+run: string,
 /**
  * The quiet Watcher check that saw the change; absent for a Schedule.
  */
-check?: string | null, } | { "kind": "skipped", 
+check?: string | null, } | { "kind": "skipped",
 /**
  * Why it did not start.
  */
-reason: StandingSkipReason, 
+reason: StandingSkipReason,
 /**
  * Optional actionable explanation (such as which spending limit
  * triggered and when it resets).
  */
-detail?: string | null, } | { "kind": "checked", 
+detail?: string | null, } | { "kind": "checked",
 /**
  * The quiet check run.
  */
@@ -3380,23 +3456,23 @@ run: string, };
  * Exactly one of `at`, `every_seconds`, `daily`, `weekly`, or `monthly` is
  * present. The wire shape stays `{kind:"schedule", ...}`.
  */
-export type StandingSchedule = { 
+export type StandingSchedule = {
 /**
  * A one-time absolute instant.
  */
-at?: string | null, 
+at?: string | null,
 /**
  * A fixed interval in seconds, at least 300.
  */
-every_seconds?: number | null, 
+every_seconds?: number | null,
 /**
  * A daily local time.
  */
-daily?: StandingDaily | null, 
+daily?: StandingDaily | null,
 /**
  * A weekly local schedule.
  */
-weekly?: StandingWeekly | null, 
+weekly?: StandingWeekly | null,
 /**
  * A monthly local schedule.
  */
@@ -3415,11 +3491,11 @@ export type StandingTrigger = { "kind": "schedule" } & StandingSchedule | { "kin
 /**
  * The Watcher half of a Standing Work trigger.
  */
-export type StandingWatch = { 
+export type StandingWatch = {
 /**
  * The shell command the Bot's Computer checks.
  */
-command: string, 
+command: string,
 /**
  * The interval between checks, at least 300 seconds.
  */
@@ -3433,11 +3509,11 @@ export type StandingWeekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "s
 /**
  * A weekly local schedule.
  */
-export type StandingWeekly = { 
+export type StandingWeekly = {
 /**
  * The weekdays, nonempty and without duplicates.
  */
-weekdays: Array<StandingWeekday>, 
+weekdays: Array<StandingWeekday>,
 /**
  * The local time, `HH:MM`.
  */
@@ -3446,35 +3522,35 @@ time: string, };
 /**
  * The data of `neha.standing_work.added`.
  */
-export type StandingWorkAdded = { 
+export type StandingWorkAdded = {
 /**
  * The Standing Work identifier.
  */
-work: string, 
+work: string,
 /**
  * The Bot that performs it.
  */
-bot: string, 
+bot: string,
 /**
  * The Chat or Group its results return to.
  */
-conversation: string, 
+conversation: string,
 /**
  * The User who created it and receives its results.
  */
-creator: string, 
+creator: string,
 /**
  * Its short display name.
  */
-name: string, 
+name: string,
 /**
  * Its schedule or Watcher.
  */
-trigger: StandingTrigger, 
+trigger: StandingTrigger,
 /**
  * The instruction a normal run receives.
  */
-prompt: string, 
+prompt: string,
 /**
  * The creator's IANA time zone at creation.
  */
@@ -3483,11 +3559,11 @@ time_zone: string, };
 /**
  * The data of `neha.standing_work.auto_paused`.
  */
-export type StandingWorkAutoPaused = { 
+export type StandingWorkAutoPaused = {
 /**
  * The Standing Work.
  */
-work: string, 
+work: string,
 /**
  * The consecutive failure count that paused it.
  */
@@ -3496,11 +3572,11 @@ failures: number, };
 /**
  * The data of `neha.standing_work.fingerprint`.
  */
-export type StandingWorkFingerprint = { 
+export type StandingWorkFingerprint = {
 /**
  * The Standing Work.
  */
-work: string, 
+work: string,
 /**
  * The SHA-256 of the checked stdout and exit code.
  */
@@ -3509,19 +3585,19 @@ fingerprint: string, };
 /**
  * The data of `neha.standing_work.fired`.
  */
-export type StandingWorkFired = { 
+export type StandingWorkFired = {
 /**
  * The Standing Work.
  */
-work: string, 
+work: string,
 /**
  * The original scheduled instant, also the idempotency key.
  */
-scheduled_at: string, 
+scheduled_at: string,
 /**
  * Whether this was an immediate Run now request rather than a due occurrence.
  */
-manual?: boolean, 
+manual?: boolean,
 /**
  * What became of the occurrence.
  */
@@ -3530,7 +3606,7 @@ outcome: StandingOutcome, };
 /**
  * The data of `neha.standing_work.removed`.
  */
-export type StandingWorkRemoved = { 
+export type StandingWorkRemoved = {
 /**
  * The Standing Work that left.
  */
@@ -3541,19 +3617,19 @@ work: string, };
  *
  * The record keeps this notice even when the Conversation or Bot is removed.
  */
-export type StandingWorkStopped = { 
+export type StandingWorkStopped = {
 /**
  * The Standing Work that will not run again.
  */
-work: string, 
+work: string,
 /**
  * The Bot whose deletion removed it.
  */
-bot: string, 
+bot: string,
 /**
  * The Member who created the work and receives the notice.
  */
-creator: string, 
+creator: string,
 /**
  * The Conversation the work returned to, when it still exists.
  */
@@ -3562,23 +3638,23 @@ conversation: string, };
 /**
  * The partial update shared by the command and Bot tool.
  */
-export type StandingWorkUpdate = { 
+export type StandingWorkUpdate = {
 /**
  * The Standing Work to change.
  */
-work: string, 
+work: string,
 /**
  * A new display name; absent keeps the recorded name.
  */
-name?: string | null, 
+name?: string | null,
 /**
  * A new schedule or Watcher; absent keeps the recorded trigger.
  */
-trigger?: StandingTrigger | null, 
+trigger?: StandingTrigger | null,
 /**
  * A new instruction; absent keeps the recorded prompt.
  */
-prompt?: string | null, 
+prompt?: string | null,
 /**
  * Whether the work is paused; absent keeps its state.
  */
@@ -3590,19 +3666,19 @@ paused?: boolean | null, };
  * The parent Run's reply history is pruned when it finishes, so recovery reads
  * this record instead of inferring the answer from today's projection.
  */
-export type SubagentAnswered = { 
+export type SubagentAnswered = {
 /**
  * The parent Run.
  */
-run: string, 
+run: string,
 /**
  * The step number, starting at one.
  */
-step: number, 
+step: number,
 /**
  * The call identifier.
  */
-call: string, 
+call: string,
 /**
  * The tool result text the Model read.
  */
@@ -3616,39 +3692,47 @@ export type TakeoverAnswer = "take_control" | "not_now";
 /**
  * The data of `neha.task.created`.
  */
-export type TaskCreated = { 
+export type TaskCreated = {
 /**
  * The Task.
  */
-task: string, 
+task: string,
 /**
  * The Group the Task belongs to.
  */
-group: string, 
+group: string,
 /**
  * The Message that heads the Task's Thread.
  */
-root_message: string, 
+root_message: string,
 /**
  * The User the Task belongs to.
  */
-owner: string, 
+owner: string,
 /**
  * A named Bot, when the Task names one.
  */
-assignee?: string, 
+assignee?: string,
 /**
  * The labels a Board matches.
  */
-tags: Array<string>, 
+tags: Array<string>,
 /**
  * Tasks that must complete first.
  */
-needs: Array<string>, 
+needs: Array<string>,
 /**
  * The state the Task starts in.
  */
-state: TaskState, };
+state: TaskState,
+/**
+ * The source Group when this Task was promoted from a Message.
+ */
+source_group?: string,
+/**
+ * The original Root Message when this Task was promoted.
+ */
+source_message?: string, };
 
 /**
  * One Task's lifecycle state.
@@ -3658,27 +3742,27 @@ export type TaskState = "waiting" | "ready" | "claimed" | "blocked" | "completed
 /**
  * The data of `neha.task.state_changed`.
  */
-export type TaskStateChanged = { 
+export type TaskStateChanged = {
 /**
  * The Task.
  */
-task: string, 
+task: string,
 /**
  * Its new state.
  */
-state: TaskState, 
+state: TaskState,
 /**
  * The Run bound to the Task, when a state names one.
  */
-run?: string, 
+run?: string,
 /**
  * The Bot that claimed it, when a state names one.
  */
-bot?: string, 
+bot?: string,
 /**
  * The User or Bot that changed it.
  */
-by: string, 
+by: string,
 /**
  * Why it changed.
  */
@@ -3687,23 +3771,23 @@ reason?: string, };
 /**
  * The data of `neha.task.updated`.
  */
-export type TaskUpdated = { 
+export type TaskUpdated = {
 /**
  * The Task.
  */
-task: string, 
+task: string,
 /**
  * The new named Bot, when the change names one.
  */
-assignee?: string, 
+assignee?: string,
 /**
  * Whether the change removes the current assignee.
  */
-clear_assignee?: boolean, 
+clear_assignee?: boolean,
 /**
  * The new labels, when the change replaces them.
  */
-tags?: Array<string>, 
+tags?: Array<string>,
 /**
  * The new dependency list, when the change replaces it.
  */
@@ -3712,11 +3796,11 @@ needs?: Array<string>, };
 /**
  * The data of `neha.user.approval_mode`.
  */
-export type UserApprovalMode = { 
+export type UserApprovalMode = {
 /**
  * The User whose preference changed.
  */
-user: string, 
+user: string,
 /**
  * How often this User's Bots ask before acting.
  */
@@ -3725,11 +3809,11 @@ approval_mode: ApprovalMode, };
 /**
  * The data of `neha.user.in_flight_mode`.
  */
-export type UserInFlightMode = { 
+export type UserInFlightMode = {
 /**
  * The User whose preference changed.
  */
-user: string, 
+user: string,
 /**
  * How the next Message behaves while its Bot's Run is working.
  */
@@ -3738,11 +3822,11 @@ in_flight_mode: InFlightMode, };
 /**
  * The data of `neha.user.joined`.
  */
-export type UserJoined = { 
+export type UserJoined = {
 /**
  * The display name.
  */
-display_name: string, 
+display_name: string,
 /**
  * Whether the account is the Admin.
  */
@@ -3755,11 +3839,11 @@ is_admin: boolean, };
  * Space that already ran its first-Bot offer keeps the event even after the
  * Bot is gone. That is what stops a deleted Bot from coming back.
  */
-export type UserPrimaryBotSet = { 
+export type UserPrimaryBotSet = {
 /**
  * The User whose entry point changed.
  */
-user: string, 
+user: string,
 /**
  * The Bot the User chose, or none.
  */
@@ -3768,11 +3852,11 @@ bot: string | null, };
 /**
  * The data of `neha.user.removed`.
  */
-export type UserRemoved = { 
+export type UserRemoved = {
 /**
  * The User who left.
  */
-user: string, 
+user: string,
 /**
  * The Space Owner who receives shared Pages and succeeds to owned Groups.
  */
@@ -3781,7 +3865,7 @@ owner: string, };
 /**
  * The data of `neha.user.transferred`.
  */
-export type UserTransferred = { 
+export type UserTransferred = {
 /**
  * The User who receives the Space.
  */
@@ -3790,11 +3874,11 @@ to: string, };
 /**
  * The data of `neha.user.updated`.
  */
-export type UserUpdated = { 
+export type UserUpdated = {
 /**
  * The User whose role changed.
  */
-user: string, 
+user: string,
 /**
  * The role it now holds.
  */
@@ -3808,19 +3892,19 @@ role: Role, };
  * an empty Vault, and a refusal alike, so a replay returns it instead of
  * running the call again.
  */
-export type VaultAnswered = { 
+export type VaultAnswered = {
 /**
  * The run.
  */
-run: string, 
+run: string,
 /**
  * The step the call belongs to.
  */
-step: number, 
+step: number,
 /**
  * The call's identifier, the one its tool result answers under.
  */
-call: string, 
+call: string,
 /**
  * The exact text the Model read.
  */
@@ -3834,15 +3918,15 @@ export type VaultBots = "all" | { "chosen": Array<string> };
 /**
  * The data of `neha.vault.declined`.
  */
-export type VaultDeclined = { 
+export type VaultDeclined = {
 /**
  * The request the User declined.
  */
-request: string, 
+request: string,
 /**
  * The run that waited for it.
  */
-run: string, 
+run: string,
 /**
  * The User who declined.
  */
@@ -3860,35 +3944,35 @@ export type VaultFieldFormat = "uri" | "email" | "multiline";
  * Schema vocabulary a browser or a Model reads. Only `x-secret` is outside the
  * standard: a field that names it never leaves the Space as plain text.
  */
-export type VaultFieldSpec = { 
+export type VaultFieldSpec = {
 /**
  * The field's key: the property name that carries it.
  */
-key: string, 
+key: string,
 /**
  * The text a form shows above the field.
  */
-title: string, 
+title: string,
 /**
  * The sentence a form shows under the title.
  */
-description?: string | null, 
+description?: string | null,
 /**
  * The value's type.
  */
-type: VaultFieldType, 
+type: VaultFieldType,
 /**
  * A rendering hint for a string field.
  */
-format?: VaultFieldFormat | null, 
+format?: VaultFieldFormat | null,
 /**
  * The non-secret value a form starts with.
  */
-default?: unknown, 
+default?: unknown,
 /**
  * The fixed choices a non-secret string field takes.
  */
-enum?: Array<string> | null, 
+enum?: Array<string> | null,
 /**
  * Whether the field's value is secret.
  */
@@ -3912,7 +3996,7 @@ export type VaultObjectType = "object";
 /**
  * The data of `neha.vault.removed`.
  */
-export type VaultRemoved = { 
+export type VaultRemoved = {
 /**
  * The entry.
  */
@@ -3926,23 +4010,23 @@ entry: string, };
  * again. A persistent grant adds the Bot to the entry's `bots`; a one-off grant
  * leaves the entry's sharing alone and admits the Bot only while the run works.
  */
-export type VaultRequestGranted = { 
+export type VaultRequestGranted = {
 /**
  * The request the grant answers.
  */
-request: string, 
+request: string,
 /**
  * The run that waited for it.
  */
-run: string, 
+run: string,
 /**
  * The entry the User grants.
  */
-entry: string, 
+entry: string,
 /**
  * The Bot the entry is granted to.
  */
-bot: string, 
+bot: string,
 /**
  * Whether the grant outlives the run.
  */
@@ -3957,72 +4041,72 @@ persistent: boolean, };
  * or declines it. `replace` names the entry the request replaces when the
  * owner already holds one under the name.
  */
-export type VaultRequested = { 
+export type VaultRequested = {
 /**
  * The request.
  */
-request: string, 
+request: string,
 /**
  * The run that waits for the answer.
  */
-run: string, 
+run: string,
 /**
  * The Chat the card appears in.
  */
-chat: string, 
+chat: string,
 /**
  * The Bot that asks.
  */
-bot: string, 
+bot: string,
 /**
  * The User the Bot acts for; they answer.
  */
-acting: string, 
+acting: string,
 /**
  * The step the request belongs to.
  */
-step: number, 
+step: number,
 /**
  * The call's position among the step's calls, from zero.
  */
-index: number, 
+index: number,
 /**
  * The tool-call identifier.
  */
-call: string, 
+call: string,
 /**
  * The kind of entry the Bot asks for.
  */
-kind: VaultKind, 
+kind: VaultKind,
 /**
  * The name the entry takes.
  */
-name: string, 
+name: string,
 /**
  * The text the card's title reads.
  */
-label: string, 
+label: string,
 /**
  * Why the Bot asks, in words the User reads.
  */
-purpose: string, 
+purpose: string,
 /**
  * The entry this request replaces, when the name is taken.
  */
-replace?: string | null, 
+replace?: string | null,
 /**
  * When an unattended run's request expires; absent for an attended run.
  */
-expires_at?: string | null, 
+expires_at?: string | null,
 /**
  * The built-in shape the entry takes; absent for the single-value entry a
  * record written before schemas existed holds.
  */
-template?: VaultTemplate | null, 
+template?: VaultTemplate | null,
 /**
  * The fields a custom entry declares; absent for a built-in template.
  */
-schema?: VaultSchema | null, 
+schema?: VaultSchema | null,
 /**
  * The non-secret values a form starts with; absent for none.
  */
@@ -4036,62 +4120,62 @@ defaults?: Record<string, unknown> | null, };
  * seals it into SQLite, and `sealed` identifies the value generation the row
  * must match.
  */
-export type VaultSaved = { 
+export type VaultSaved = {
 /**
  * The entry.
  */
-entry: string, 
+entry: string,
 /**
  * The User whose Vault holds it.
  */
-owner: string, 
+owner: string,
 /**
  * Its kind.
  */
-kind: VaultKind, 
+kind: VaultKind,
 /**
  * The name a tool names.
  */
-name: string, 
+name: string,
 /**
  * The text the User read for it.
  */
-label: string, 
+label: string,
 /**
  * When a Bot should use it.
  */
-hint: string, 
+hint: string,
 /**
  * The Bots that may use it.
  */
-bots: VaultBots, 
+bots: VaultBots,
 /**
  * The request it answers, when a card asked for it.
  */
-request?: string | null, 
+request?: string | null,
 /**
  * The entry it replaces, when it replaced one.
  */
-replaced?: string | null, 
+replaced?: string | null,
 /**
  * The sealed generation that holds the entry's value, when this write
  * names one; absent on a record written before generations existed. Such an
  * old record has no imported SQLite value and needs to be filled again.
  */
-sealed?: string | null, 
+sealed?: string | null,
 /**
  * The built-in shape the entry takes; absent for the single-value entry a
  * record written before schemas existed holds.
  */
-template?: VaultTemplate | null, 
+template?: VaultTemplate | null,
 /**
  * The fields a custom entry declares; absent for a built-in template.
  */
-schema?: VaultSchema | null, 
+schema?: VaultSchema | null,
 /**
  * The non-secret values the entry holds; absent for a single value.
  */
-values?: Record<string, unknown> | null, 
+values?: Record<string, unknown> | null,
 /**
  * The run the entry is limited to; absent for a persistent entry.
  */
@@ -4104,15 +4188,15 @@ ephemeral_run?: string | null, };
  * survives every JSON round trip without depending on a map's key order. Each
  * field carries its own `key`; `required` names the keys a save needs.
  */
-export type VaultSchema = { 
+export type VaultSchema = {
 /**
  * The object type, always `object`.
  */
-type: VaultObjectType, 
+type: VaultObjectType,
 /**
  * The fields, in the order a form shows them.
  */
-fields: Array<VaultFieldSpec>, 
+fields: Array<VaultFieldSpec>,
 /**
  * The field keys a save needs.
  */
@@ -4138,36 +4222,36 @@ export type VaultTemplate = "secret" | "ssh" | "login" | "database" | "contact" 
  * and name, so a Bot's environment variable keeps naming the same entry after
  * an edit.
  */
-export type VaultUpdated = { 
+export type VaultUpdated = {
 /**
  * The entry.
  */
-entry: string, 
+entry: string,
 /**
  * The User whose Vault holds it.
  */
-owner: string, 
+owner: string,
 /**
  * The text the User reads for it.
  */
-label: string, 
+label: string,
 /**
  * When a Bot should use it.
  */
-hint: string, 
+hint: string,
 /**
  * The Bots that may use it.
  */
-bots: VaultBots, 
+bots: VaultBots,
 /**
  * Whether the same command replaced the entry's sealed value.
  */
-value_replaced: boolean, 
+value_replaced: boolean,
 /**
  * The sealed generation that holds the entry's value, when this update
  * replaced it; absent for a metadata edit, which names no bytes.
  */
-sealed?: string | null, 
+sealed?: string | null,
 /**
  * The non-secret values the entry holds after the edit; absent keeps them.
  */
@@ -4179,15 +4263,15 @@ values?: Record<string, unknown> | null, };
  * One Vault entry delivered in one Computer action. The record keeps one event
  * per entry per action, and never the value.
  */
-export type VaultUsed = { 
+export type VaultUsed = {
 /**
  * The entry.
  */
-entry: string, 
+entry: string,
 /**
  * The Bot whose action used it.
  */
-bot: string, 
+bot: string,
 /**
  * The Computer the action ran on.
  */
@@ -4199,15 +4283,15 @@ computer: string, };
  * A single-line secret arrives in the environment under its variable; a
  * `multiline` secret is written to a file and the variable holds its path.
  */
-export type VaultVariable = { 
+export type VaultVariable = {
 /**
  * The schema field the variable carries.
  */
-field: string, 
+field: string,
 /**
  * The environment variable.
  */
-variable: string, 
+variable: string,
 /**
  * Whether the variable names a file that holds the value.
  */

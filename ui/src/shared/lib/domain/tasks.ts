@@ -1,4 +1,4 @@
-import type { BoardView, Bot, Group, TaskState, TaskView } from "@/shared/api";
+import type { Bot, Group, TaskState, TaskView } from "@/shared/api";
 
 export const TASK_STATES: TaskState[] = [
   "waiting",
@@ -32,10 +32,6 @@ export function assignableBots(group: Group, bots: Bot[]): Bot[] {
       ? bots.filter((bot) => bot.id === member.member.id)
       : [],
   );
-}
-
-export function boardMatchesTags(board: Pick<BoardView, "tags">, task: TaskView): boolean {
-  return board.tags.length === 0 || task.tags.some((tag) => board.tags.includes(tag));
 }
 
 export function taskResultId(result: unknown, field: "task" | "message"): string | null {

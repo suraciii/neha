@@ -1,29 +1,31 @@
 //! The `neha task` and `neha board` command families.
 
-use anyhow::{Result, bail};
-use clap::Subcommand;
+use anyhow::{Context as _, Result, bail};
+use clap::{Args, Subcommand};
 use neha::id::Id;
+use neha::record::{GroupMemberRef, GroupRole};
 use neha::surface::CommandCall;
 use neha_space::commands::responses::{
-    BoardResult, GroupBoardSetResult, TaskCreateResult, TaskPromoteResult, TaskStateResult,
-    TaskUpdateResult,
+    BoardCanvasReadResult, BoardOutputsResult, BoardResult, TaskCreateResult, TaskPromoteResult,
+    TaskStateResult, TaskUpdateResult,
 };
-use neha_space::state::{BoardView, TaskView};
+use neha_space::state::{BoardCanvasDoc, BoardView, TaskView};
+use std::io::IsTerminal as _;
 
 use super::escape_text;
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
 pub(super) enum TaskCommand {
-    /// Create a Task on a new Group Thread root.
+    /// Start a Task in a standalone Board or a Group Thread.
     Create {
-        /// The Group that owns the Task.
-        #[arg(long)]
+        /// The Board or Group that owns the Task.
+        #[arg(long = "board", visible_alias = "group", value_name = "ID")]
         group: Id,
         /// The Task's first Message.
         text: String,
         /// The Bot the Task is assigned to.
-        #[arg(long)]
+        #[arg(long, visible_alias = "assignee")]
         bot: Option<String>,
         /// A label the Board can filter by; repeat for more.
         #[arg(long = "tag")]
@@ -33,7 +35,12 @@ pub(super) enum TaskCommand {
         needs: Vec<Id>,
     },
     /// Promote an existing Group Thread root to a Task.
-    Promote { message: Id },
+    Promote {
+        message: Id,
+        /// Start a linked Task on this Board. Omit to promote in the source Group.
+        #[arg(long)]
+        board: Option<Id>,
+    },
     /// List Tasks you can read, optionally in one Group or Board.
     List {
         #[arg(long)]
@@ -70,24 +77,66 @@ pub(super) enum TaskCommand {
 
 #[derive(Subcommand)]
 pub(super) enum BoardCommand {
-    /// Create a Board of claimant Bots and tag filters.
+    /// Create a standalone Board. A worker needs both --bot and --claimant.
     Create {
-        name: String,
+        /// The Board's name.
+        #[arg(required_unless_present = "named", conflicts_with = "named")]
+        name: Option<String>,
+        /// The Board's name instead of the positional name.
+        #[arg(long = "name", value_name = "NAME")]
+        named: Option<String>,
+        /// Allow this User to post. Repeat for more.
+        #[arg(long = "user")]
+        users: Vec<String>,
+        /// Grant this Bot access. Repeat for more.
         #[arg(long = "bot")]
         bots: Vec<String>,
+        /// Allow this Bot to claim Tasks. Repeat for more.
+        #[arg(long = "claimant")]
+        claimants: Vec<String>,
+        /// Allow all Space Users to read the Board.
+        #[arg(long)]
+        public: bool,
         #[arg(long = "tag")]
         tags: Vec<String>,
     },
-    /// List the Boards you own.
-    List,
-    /// Show one Board.
-    Show { board: Id },
+    /// List the Boards you can read.
+    List {
+        /// Select archived Boards instead of active Boards.
+        #[arg(long)]
+        archived: bool,
+    },
+    /// Show Grants, claimants, Canvas documents and Task counts.
+    Show {
+        board: Id,
+        /// Print compact JSON for a script.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage Board Grants.
+    Grant {
+        #[command(subcommand)]
+        command: BoardGrantCommand,
+    },
+    /// Revoke one Board Grant.
+    Revoke(BoardPrincipal),
+    /// Stop current work and make a Board read-only.
+    Archive { board: Id },
+    /// Restore an archived Board and resume scheduling.
+    Restore { board: Id },
+    /// Read or edit the Board's named Markdown documents.
+    Canvas {
+        #[command(subcommand)]
+        command: BoardCanvasCommand,
+    },
+    /// List Pages and Files produced on the Board.
+    Outputs { board: Id },
     /// Change a Board's name, claimants, or tags.
     Update {
         board: Id,
         #[arg(long)]
         name: Option<String>,
-        #[arg(long = "bot")]
+        #[arg(long = "claimant", visible_alias = "bot")]
         bots: Vec<String>,
         #[arg(long = "tag")]
         tags: Vec<String>,
@@ -100,10 +149,60 @@ pub(super) enum BoardCommand {
     },
     /// Delete a Board.
     Delete { board: Id },
-    /// Attach a Board to a Group.
-    Attach { group: Id, board: Id },
-    /// Detach the Board from a Group.
-    Detach { group: Id },
+}
+
+#[derive(Args)]
+pub(super) struct BoardPrincipal {
+    board: Id,
+    /// The User's name or identifier.
+    #[arg(long, conflicts_with_all = ["bot", "everyone"])]
+    user: Option<String>,
+    /// The Bot's name or identifier.
+    #[arg(long, conflicts_with = "everyone")]
+    bot: Option<String>,
+    /// All Users in the Space.
+    #[arg(long)]
+    everyone: bool,
+}
+
+#[derive(Subcommand)]
+pub(super) enum BoardGrantCommand {
+    /// Give a User, Bot or Everyone a role.
+    Set {
+        #[command(flatten)]
+        target: BoardPrincipal,
+        #[arg(value_parser = ["read", "post", "manage"])]
+        role: String,
+    },
+    /// Remove a Grant.
+    Revoke(BoardPrincipal),
+    /// Show every principal and role.
+    List { board: Id },
+}
+
+#[derive(Subcommand)]
+pub(super) enum BoardCanvasCommand {
+    /// Read Overview or a named document. Use --list to see available documents.
+    Read {
+        board: Id,
+        #[arg(long, conflicts_with = "list")]
+        doc: Option<String>,
+        #[arg(long)]
+        list: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Save a Markdown file at the expected revision, or the latest revision.
+    #[command(visible_alias = "write")]
+    Save {
+        board: Id,
+        #[arg(long, default_value = "Overview")]
+        doc: String,
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+    },
 }
 
 pub(super) async fn task(command: TaskCommand) -> Result<()> {
@@ -130,11 +229,12 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             .await?;
             show_task(&credential, result.task).await?;
         }
-        TaskCommand::Promote { message } => {
+        TaskCommand::Promote { message, board } => {
             let result: TaskPromoteResult = client::command_typed(
                 &credential,
                 CommandCall::TaskPromote {
                     message,
+                    board,
                     assignee: None,
                     tags: Vec::new(),
                     needs: Vec::new(),
@@ -238,15 +338,82 @@ async fn resolve_bots(credential: &Credential, bots: &[String]) -> Result<Vec<Id
     Ok(bots)
 }
 
+#[derive(serde::Serialize)]
+struct BoardDetails {
+    #[serde(flatten)]
+    view: BoardView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    documents: Option<BoardCanvasReadResult>,
+    tasks: std::collections::BTreeMap<&'static str, usize>,
+}
+
+fn print_board_details(details: &BoardDetails) {
+    let board = &details.view;
+    println!("Board {}  {}", board.board, escape_text(&board.name));
+    println!("  owner: {}", board.owner);
+    println!("  standalone: {}", board.standalone);
+    println!("  archived: {}", board.archived);
+    println!("  members:");
+    for grant in &board.members {
+        let kind = match grant.member {
+            GroupMemberRef::User { .. } => "user",
+            GroupMemberRef::Bot { .. } => "bot",
+        };
+        println!("    {kind} {}  {:?}", grant.member.id(), grant.role);
+    }
+    if let Some(role) = board.everyone {
+        println!("  everyone: {role:?}");
+    } else {
+        println!("  everyone: none");
+    }
+    println!("  {} claimant(s)", board.claimants.len());
+    for bot in &board.claimants {
+        println!("    {bot}");
+    }
+    let tags = board
+        .tags
+        .iter()
+        .map(|tag| escape_text(tag))
+        .collect::<Vec<_>>();
+    println!("  tags: {}", tags.join(", "));
+    println!("  Tasks: {}", details.tasks.values().sum::<usize>());
+    for (state, count) in &details.tasks {
+        println!("    {state}: {count}");
+    }
+    if let Some(BoardCanvasReadResult::Summaries(docs)) = &details.documents {
+        for doc in docs {
+            println!(
+                "  Canvas: {}  revision {}",
+                escape_text(&doc.doc),
+                doc.revision
+            );
+        }
+    }
+}
+
 pub(super) async fn board(command: BoardCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        BoardCommand::Create { name, bots, tags } => {
-            let claimants = resolve_bots(&credential, &bots).await?;
+        BoardCommand::Create {
+            name,
+            named,
+            users,
+            bots,
+            claimants,
+            public,
+            tags,
+        } => {
+            let name = name.or(named).context("a Board needs a name")?;
+            let (users, bots) =
+                super::chats::resolve_group_members(&credential, &users, &bots).await?;
+            let claimants = resolve_bots(&credential, &claimants).await?;
             let result: BoardResult = client::command_typed(
                 &credential,
                 CommandCall::BoardCreate {
                     name,
+                    users,
+                    bots,
+                    public,
                     claimants,
                     tags,
                 },
@@ -254,9 +421,9 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             .await?;
             println!("Created Board {}.", result.board);
         }
-        BoardCommand::List => {
+        BoardCommand::List { archived } => {
             let result: Vec<BoardView> =
-                client::command_typed(&credential, CommandCall::BoardList).await?;
+                client::command_typed(&credential, CommandCall::BoardList { archived }).await?;
             for board in &result {
                 println!(
                     "{}  {}  {} claimant(s)",
@@ -266,15 +433,42 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
                 );
             }
         }
-        BoardCommand::Show { board } => {
+        BoardCommand::Show { board, json } => {
             let result: BoardView =
                 client::command_typed(&credential, CommandCall::BoardShow { board }).await?;
-            println!(
-                "{}  {}  {} claimant(s)",
-                result.board,
-                escape_text(&result.name),
-                result.claimants.len()
-            );
+            let documents = if result.standalone {
+                Some(
+                    client::command_typed(
+                        &credential,
+                        CommandCall::BoardCanvasRead { board, doc: None },
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+            let tasks: Vec<TaskView> = client::command_typed(
+                &credential,
+                CommandCall::TaskList {
+                    group: None,
+                    board: Some(board),
+                },
+            )
+            .await?;
+            let mut counts = std::collections::BTreeMap::new();
+            for task in tasks {
+                *counts.entry(task.state.as_str()).or_insert(0usize) += 1;
+            }
+            let shown = BoardDetails {
+                view: result,
+                documents,
+                tasks: counts,
+            };
+            if json {
+                println!("{}", serde_json::to_string(&shown)?);
+            } else {
+                print_board_details(&shown);
+            }
         }
         BoardCommand::Update {
             board,
@@ -321,24 +515,138 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
                 client::command_typed(&credential, CommandCall::BoardDelete { board }).await?;
             println!("Deleted Board {board}.");
         }
-        BoardCommand::Attach { group, board } => {
-            let _: GroupBoardSetResult = client::command_typed(
+        BoardCommand::Grant {
+            command: BoardGrantCommand::List { board },
+        } => {
+            let result: BoardView =
+                client::command_typed(&credential, CommandCall::BoardShow { board }).await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &serde_json::json!({"members":result.members,"everyone":result.everyone})
+                )?
+            );
+        }
+        BoardCommand::Grant {
+            command: BoardGrantCommand::Set { target, role },
+        } => {
+            let board = target.board;
+            let principal = super::chats::principal_of(
                 &credential,
-                CommandCall::GroupBoardSet {
-                    group,
-                    board: Some(board),
+                target.user.as_deref(),
+                target.bot.as_deref(),
+                target.everyone,
+            )
+            .await?;
+            let role: GroupRole = serde_json::from_value(serde_json::Value::String(role))?;
+            let _: BoardResult = client::command_typed(
+                &credential,
+                CommandCall::BoardGrantSet {
+                    board,
+                    principal,
+                    role,
                 },
             )
             .await?;
-            println!("Attached Board {board} to Group {group}.");
+            println!("Set Grant on Board {board}.");
         }
-        BoardCommand::Detach { group } => {
-            let _: GroupBoardSetResult = client::command_typed(
+        BoardCommand::Grant {
+            command: BoardGrantCommand::Revoke(target),
+        }
+        | BoardCommand::Revoke(target) => {
+            let board = target.board;
+            let principal = super::chats::principal_of(
                 &credential,
-                CommandCall::GroupBoardSet { group, board: None },
+                target.user.as_deref(),
+                target.bot.as_deref(),
+                target.everyone,
             )
             .await?;
-            println!("Detached the Board from Group {group}.");
+            let _: BoardResult = client::command_typed(
+                &credential,
+                CommandCall::BoardGrantRevoke { board, principal },
+            )
+            .await?;
+            println!("Revoked Grant on Board {board}.");
+        }
+        BoardCommand::Archive { board } | BoardCommand::Restore { board } => {
+            let archived = matches!(command, BoardCommand::Archive { .. });
+            let _: BoardResult =
+                client::command_typed(&credential, CommandCall::BoardArchive { board, archived })
+                    .await?;
+            println!(
+                "{} Board {board}.",
+                if archived { "Archived" } else { "Restored" }
+            );
+        }
+        BoardCommand::Outputs { board } => {
+            let outputs: BoardOutputsResult =
+                client::command_typed(&credential, CommandCall::BoardOutputs { board }).await?;
+            println!("{}", serde_json::to_string_pretty(&outputs)?);
+        }
+        BoardCommand::Canvas {
+            command:
+                BoardCanvasCommand::Read {
+                    board,
+                    doc,
+                    list,
+                    json,
+                },
+        } => {
+            let doc = (!list).then(|| doc.unwrap_or_else(|| "Overview".to_owned()));
+            let answer: BoardCanvasReadResult =
+                client::command_typed(&credential, CommandCall::BoardCanvasRead { board, doc })
+                    .await?;
+            match &answer {
+                BoardCanvasReadResult::Document(doc) if !json => print!(
+                    "{}",
+                    super::chats::canvas_read_text(&doc.content, std::io::stdout().is_terminal())
+                ),
+                _ => println!("{}", serde_json::to_string_pretty(&answer)?),
+            }
+        }
+        BoardCommand::Canvas {
+            command:
+                BoardCanvasCommand::Save {
+                    board,
+                    doc,
+                    file,
+                    expected_revision,
+                },
+        } => {
+            let content = std::fs::read_to_string(&file)
+                .with_context(|| format!("cannot read {}", file.display()))?;
+            let expected_revision = if let Some(value) = expected_revision {
+                value
+            } else {
+                let result: BoardCanvasReadResult = client::command_typed(
+                    &credential,
+                    CommandCall::BoardCanvasRead { board, doc: None },
+                )
+                .await?;
+                let BoardCanvasReadResult::Summaries(docs) = result else {
+                    bail!("expected Canvas document summaries");
+                };
+                let key = doc.trim().to_lowercase();
+                docs.iter()
+                    .find(|entry| entry.doc.to_lowercase() == key)
+                    .map_or(0, |entry| entry.revision)
+            };
+            let saved: BoardCanvasDoc = client::command_typed(
+                &credential,
+                CommandCall::BoardCanvasSave {
+                    board,
+                    doc,
+                    expected_revision,
+                    content,
+                },
+            )
+            .await?;
+            println!(
+                "Saved {} at revision {}.",
+                escape_text(&saved.doc),
+                saved.revision
+            );
         }
     }
     Ok(())
@@ -357,4 +665,37 @@ fn print_row(task: &TaskView) -> Result<()> {
         task.owner
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_details_keep_every_board_field_at_the_top_level() {
+        let view = BoardView {
+            board: Id::new(),
+            owner: Id::new(),
+            name: "Launch".to_owned(),
+            claimants: vec![Id::new()],
+            tags: vec!["ops".to_owned()],
+            created: neha::time::Timestamp::UNIX_EPOCH,
+            standalone: true,
+            members: Vec::new(),
+            everyone: Some(GroupRole::Read),
+            archived: false,
+            canvas_present: Some(false),
+        };
+        let expected = serde_json::to_value(&view).unwrap();
+        let mut shown = serde_json::to_value(BoardDetails {
+            view,
+            documents: Some(BoardCanvasReadResult::Summaries(vec![])),
+            tasks: Default::default(),
+        })
+        .unwrap();
+        let fields = shown.as_object_mut().unwrap();
+        assert_eq!(fields.remove("documents"), Some(serde_json::json!([])));
+        assert_eq!(fields.remove("tasks"), Some(serde_json::json!({})));
+        assert_eq!(shown, expected);
+    }
 }

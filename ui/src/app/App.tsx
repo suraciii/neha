@@ -1804,8 +1804,6 @@ export default function App() {
                               notificationMuted={notificationMuted}
                               notificationBusy={notificationBusy}
                               onNotificationMute={setNotificationMuted}
-                              onOpenBoards={() => selectView("boards")}
-                              onOpenTask={(task) => void openTask(task)}
                               onOpenRun={runDetails.open}
                               onOpenPlugins={() => openPluginsTab("added")}
                               onOpenModelsSettings={openModelsSettings}

@@ -56,9 +56,10 @@ pub(super) struct ApprovalCard {
 /// The low-friction answer belongs to an attended private Chat a person is
 /// watching. A Group, an unattended Run, and a Board Task keep their cards.
 pub(super) fn minimal_prompts_may_skip(state: &State, run: &crate::state::RunView) -> bool {
+    // Threaded containers cannot inherit private Chat approval shortcuts.
     state.attended_for_management(run)
-        && state.chats.contains_key(&run.chat)
-        && !state.groups.contains_key(&run.chat)
+        && crate::state::StateAccess::container_kind(state, run.chat)
+            == Some(crate::state::ContainerKind::Chat)
 }
 
 /// What one ordinary Computer action's approval check decided.
@@ -1022,6 +1023,9 @@ mod tests {
             let mut state = space.state.write().expect("the Space state");
             state.computers.insert(computer, view);
             state.computer_order.push(computer);
+            state
+                .chats
+                .insert(bot.chat, crate::commands::fixtures::private_chat(&bot));
             state.bots.insert(bot.id, bot.clone());
             state.runs.insert(run.id, run.clone());
         }

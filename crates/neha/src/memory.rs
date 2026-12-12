@@ -73,6 +73,8 @@ pub enum MemoryScope {
     User,
     /// The Group where it was written.
     Group,
+    /// The standalone Board where it was written.
+    Board,
 }
 
 impl MemoryScope {
@@ -83,6 +85,7 @@ impl MemoryScope {
             Self::Owner => "owner",
             Self::User => "user",
             Self::Group => "group",
+            Self::Board => "board",
         }
     }
 }
@@ -95,6 +98,7 @@ impl FromStr for MemoryScope {
             "owner" => Ok(Self::Owner),
             "user" => Ok(Self::User),
             "group" => Ok(Self::Group),
+            "board" => Ok(Self::Board),
             _ => Err(UnknownMemoryScope(text.to_owned())),
         }
     }
@@ -170,6 +174,7 @@ mod tests {
             (MemoryScope::Owner, "owner"),
             (MemoryScope::User, "user"),
             (MemoryScope::Group, "group"),
+            (MemoryScope::Board, "board"),
         ] {
             assert_eq!(
                 serde_json::to_value(scope).unwrap(),

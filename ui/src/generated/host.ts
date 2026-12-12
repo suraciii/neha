@@ -11,47 +11,47 @@ export type AcceptInvitationResponse = { account: HostAccount, consumed: boolean
 /**
  * One Account row in the Operator's account list.
  */
-export type AdminAccountView = { has_authenticator: boolean, 
+export type AdminAccountView = { has_authenticator: boolean,
 /**
  * The account identifier.
  */
-id: string, 
+id: string,
 /**
  * The address the User signs in with.
  */
-email: string | null, 
+email: string | null,
 /**
  * The Local username the User signs in with, folded to ASCII lowercase.
  *
  * A credential saved before the field existed reads as absent.
  */
-username: string | null, 
+username: string | null,
 /**
  * Whether the Account has verified control of its email address.
  *
  * A credential saved before the field existed reads as unverified.
  */
-email_verified: boolean, 
+email_verified: boolean,
 /**
  * The name the Account shows.
  */
-display_name: string, 
+display_name: string,
 /**
  * Whether the account runs the deployment.
  */
-is_operator: boolean, 
+is_operator: boolean,
 /**
  * How many new Spaces the account may own.
  *
  * A credential saved before the field existed reads as zero.
  */
-space_quota: number, 
+space_quota: number,
 /**
  * Whether the Account may sign in.
  *
  * A credential saved before the field existed reads as active.
  */
-status: string, 
+status: string,
 /**
  * When the account was made.
  *
@@ -67,40 +67,40 @@ export type AdminAccountsResponse = { accounts: Array<AdminAccountView>, };
 /**
  * Request payload for adding a Deployment hosted Provider.
  */
-export type AdminAddProviderRequest = { 
+export type AdminAddProviderRequest = {
 /**
  * Human-readable Provider label.
  */
-name?: string | null, 
+name?: string | null,
 /**
  * Catalog vendor id (e.g. `openai`, `anthropic`), if using the catalog.
  */
-vendor?: string | null, 
+vendor?: string | null,
 /**
  * Protocol (`chat_completions`, `openai_responses`, `anthropic_messages`).
  */
-protocol?: ProviderProtocol | null, 
+protocol?: ProviderProtocol | null,
 /**
  * Endpoint base URL (required for custom providers; optional override for catalog).
  */
-base_url?: string | null, 
+base_url?: string | null,
 /**
  * Upstream API key (sealed at rest in Control Plane DB, never returned).
  */
-api_key: string, 
+api_key: string,
 /**
  * Discover Models from the endpoint instead of declaring them manually.
  */
-discover?: boolean | null, 
+discover?: boolean | null,
 /**
  * Explicitly declared Models for custom endpoints.
  */
-models?: Array<AdminModelDeclaration> | null, 
+models?: Array<AdminModelDeclaration> | null,
 /**
  * Discovered Model names to keep, when `discover` is set. An absent list
  * keeps every Model the endpoint lists.
  */
-selected_models?: Array<string> | null, 
+selected_models?: Array<string> | null,
 /**
  * Model names to publish immediately (only allowed for Models with pricing).
  */
@@ -132,7 +132,7 @@ export type AdminComputerUsageRow = { space_id: string, computer_id: string, ses
 /**
  * The answer of one credit grant, revoke, or suspension change.
  */
-export type AdminCreditAdjustmentResponse = { 
+export type AdminCreditAdjustmentResponse = {
 /**
  * The Space's balance after the change.
  */
@@ -141,27 +141,27 @@ credit: AdminCreditBalanceView, };
 /**
  * One Space's credit balance as a credit adjustment answers it.
  */
-export type AdminCreditBalanceView = { 
+export type AdminCreditBalanceView = {
 /**
  * The Space.
  */
-space_id: string, 
+space_id: string,
 /**
  * Deployment credit granted so far, in micro-USD.
  */
-granted_micro_usd: number, 
+granted_micro_usd: number,
 /**
  * Deployment credit spent so far, in micro-USD.
  */
-spent_micro_usd: number, 
+spent_micro_usd: number,
 /**
  * Consumed Deployment spend attributable to Hosted Compute, in micro-USD.
  */
-compute_spent_micro_usd: number, 
+compute_spent_micro_usd: number,
 /**
  * Whether the Space is suspended from Deployment Models.
  */
-suspended: boolean, 
+suspended: boolean,
 /**
  * When the balance last changed, in microseconds since the Unix epoch.
  */
@@ -209,19 +209,19 @@ export type AdminPreviewModelsResponse = { models: Array<AdminPreviewModelView>,
 /**
  * Request payload for previewing the Models an endpoint lists.
  */
-export type AdminPreviewProviderRequest = { 
+export type AdminPreviewProviderRequest = {
 /**
  * Endpoint base URL (required for custom providers; optional override for catalog).
  */
-base_url?: string | null, 
+base_url?: string | null,
 /**
  * Protocol (`chat_completions`, `openai_responses`, `anthropic_messages`).
  */
-protocol?: ProviderProtocol | null, 
+protocol?: ProviderProtocol | null,
 /**
  * Upstream API key used only to list Models; never stored or returned.
  */
-api_key?: string | null, 
+api_key?: string | null,
 /**
  * Catalog vendor id to resolve the protocol and base URL from.
  */
@@ -277,7 +277,7 @@ export type AdminUpdateModelRequest = { display_name?: string | null, pricing?: 
 /**
  * Operator-facing Deployment hosted Model usage summary.
  */
-export type AdminUsageSummary = { period: UsagePeriod, 
+export type AdminUsageSummary = { period: UsagePeriod,
 /**
  * The usage family the Host actually returned; the request may omit it.
  */
@@ -286,11 +286,11 @@ kind: UsageKindFilter, total_cost_micro_usd: number, model_cost_micro_usd: numbe
 /**
  * Resolved Deployment admission settings.
  */
-export type AdmissionSettings = { 
+export type AdmissionSettings = {
 /**
  * Whether new Accounts require an invitation (`invite_only`) or may self-register (`open`).
  */
-registration_mode: RegistrationMode, 
+registration_mode: RegistrationMode,
 /**
  * Space quota granted to self-registered Accounts (`0` in single-Space Deployments).
  */
@@ -309,11 +309,11 @@ export type BillingConfigResponse = { config: HostDeploymentConfig, };
 /**
  * What one phone poll answers.
  */
-export type BrowserConnectPolled = { 
+export type BrowserConnectPolled = {
 /**
  * `pending`, `approved`, or `denied`.
  */
-status: string, 
+status: string,
 /**
  * The Account that approved, once it did.
  */
@@ -322,18 +322,18 @@ account?: HostAccount, };
 /**
  * One phone's request to connect.
  */
-export type BrowserConnectStart = { 
+export type BrowserConnectStart = {
 /**
  * The desktop nonce the scan carried, when it carried one.
  */
-pair: string | null, 
+pair: string | null,
 /**
  * The Space invitation this client is joining with, when it carried one.
  *
  * It rides in this body rather than a URL: an invitation is a way in, and
  * it never belongs in a link a browser history, proxy, or log can keep.
  */
-space_invite?: string, 
+space_invite?: string,
 /**
  * The client kind that started the request, when it named one.
  *
@@ -345,19 +345,19 @@ client_kind?: string, };
 /**
  * The answer that starts one browser connection.
  */
-export type BrowserConnectStarted = { 
+export type BrowserConnectStarted = {
 /**
  * The poll identifier.
  */
-device: string, 
+device: string,
 /**
  * The normalized code the phone shows.
  */
-code: string, 
+code: string,
 /**
  * How long the request stays open.
  */
-expires_in: number, 
+expires_in: number,
 /**
  * How often the phone should poll, in seconds.
  */
@@ -366,15 +366,15 @@ interval: number, };
 /**
  * The QR link a desktop hands to a phone.
  */
-export type ConnectPairResponse = { 
+export type ConnectPairResponse = {
 /**
  * The one-time nonce riding in the link.
  */
-nonce: string, 
+nonce: string,
 /**
  * The external URL the phone opens.
  */
-connect_url: string, 
+connect_url: string,
 /**
  * How long the nonce stays usable.
  */
@@ -383,19 +383,19 @@ expires_in: number, };
 /**
  * The state of one desktop pairing nonce.
  */
-export type ConnectPairState = { 
+export type ConnectPairState = {
 /**
  * `idle`, `waiting`, `approved`, `denied`, or `expired`.
  */
-state: string, 
+state: string,
 /**
  * The code the phone displays, while a request waits.
  */
-code?: string, 
+code?: string,
 /**
  * The phone's derived client name, while a request waits.
  */
-client?: string, 
+client?: string,
 /**
  * The request's remaining lifetime.
  */
@@ -422,27 +422,27 @@ export type CreatedSpaceResponse = { space: HostSpace, };
  * The preview names no Bot, Page, Group, or Standing Work: the caller only
  * learns how much will change.
  */
-export type DepartureImpact = { 
+export type DepartureImpact = {
 /**
  * Bots the Member owns.
  */
-owned_bots: number, 
+owned_bots: number,
 /**
  * Owned Bots other Members may use.
  */
-shared_bots: number, 
+shared_bots: number,
 /**
  * Standing Work other Members created on those Bots.
  */
-affected_other_standing_work: number, 
+affected_other_standing_work: number,
 /**
  * Shared Pages that move to the Space Owner as read-only.
  */
-shared_pages_to_archive: number, 
+shared_pages_to_archive: number,
 /**
  * Private Pages that will be deleted.
  */
-private_pages_deleted: number, 
+private_pages_deleted: number,
 /**
  * Groups whose owner must choose an in-Group successor.
  */
@@ -451,37 +451,37 @@ groups_needing_successor: number, };
 /**
  * The Deployment's public configuration, and the signed-in Account when one exists.
  */
-export type DeploymentConfig = { initialized: boolean, ux_mode: UxMode, address_mode: AddressMode, require_email: boolean, email_delivery: boolean, email_otp_enabled: boolean, registration_mode: RegistrationMode, default_space_quota: number, 
+export type DeploymentConfig = { initialized: boolean, ux_mode: UxMode, address_mode: AddressMode, require_email: boolean, email_delivery: boolean, email_otp_enabled: boolean, registration_mode: RegistrationMode, default_space_quota: number,
 /**
  * Whether the deployment grants a new Account an initial credit once it
  * verifies its email. Optional on the wire so an N-1 client still decodes.
  */
-initial_credit_enabled?: boolean, passkey_enabled: boolean, default_space_id: string | null, 
+initial_credit_enabled?: boolean, passkey_enabled: boolean, default_space_id: string | null,
 /**
  * The default Space's readable name, when one exists.
  */
-space_name?: string, root_origin: string, domain: string, 
+space_name?: string, root_origin: string, domain: string,
 /**
  * The external HTTPS origin a Local Space also serves, when its operator
  * configured a trusted TLS proxy. Absent on every other deployment.
  */
-external_origin?: string, 
+external_origin?: string,
 /**
  * `local`, `standalone`, or `cluster`. A server that predates the field
  * sends none; the client treats that as hosted, never as Local.
  */
-deployment_mode?: DeploymentMode, 
+deployment_mode?: DeploymentMode,
 /**
  * Whether this Deployment offers Browser connect. A server that predates
  * the field sends none, and the client offers nothing.
  */
-connect_enabled?: boolean, 
+connect_enabled?: boolean,
 /**
  * Whether the deployment admits password sign-in. A server that predates
  * the field sends none, which reads as `true` so every earlier client
  * keeps offering the form it always offered.
  */
-password_login: boolean, 
+password_login: boolean,
 /**
  * The external identity providers this deployment configured, in the
  * order the sign-in page lists them. Empty means the deployment offers no
@@ -497,11 +497,11 @@ export type DeviceApprovalResponse = { account: HostAccount, already_bound: bool
 /**
  * The answer to a request to change the Account's email address.
  */
-export type EmailChangeResponse = { 
+export type EmailChangeResponse = {
 /**
  * Whether a six-digit code was sent to the new address.
  */
-sent: boolean, 
+sent: boolean,
 /**
  * The updated Account when the address changed at once.
  */
@@ -510,15 +510,15 @@ account: HostAccount | null, };
 /**
  * One external identity provider the deployment offers.
  */
-export type ExternalProviderView = { 
+export type ExternalProviderView = {
 /**
  * The provider identifier its sign-in routes and links use.
  */
-id: string, 
+id: string,
 /**
  * `google`, `github`, `microsoft`, or `oidc`.
  */
-kind: string, 
+kind: string,
 /**
  * The name the sign-in button shows.
  */
@@ -527,47 +527,47 @@ display_name: string, };
 /**
  * One account of the deployment.
  */
-export type HostAccount = { 
+export type HostAccount = {
 /**
  * The account identifier.
  */
-id: string, 
+id: string,
 /**
  * The address the User signs in with.
  */
-email: string | null, 
+email: string | null,
 /**
  * The Local username the User signs in with, folded to ASCII lowercase.
  *
  * A credential saved before the field existed reads as absent.
  */
-username: string | null, 
+username: string | null,
 /**
  * Whether the Account has verified control of its email address.
  *
  * A credential saved before the field existed reads as unverified.
  */
-email_verified: boolean, 
+email_verified: boolean,
 /**
  * The name the Account shows.
  */
-display_name: string, 
+display_name: string,
 /**
  * Whether the account runs the deployment.
  */
-is_operator: boolean, 
+is_operator: boolean,
 /**
  * How many new Spaces the account may own.
  *
  * A credential saved before the field existed reads as zero.
  */
-space_quota: number, 
+space_quota: number,
 /**
  * Whether the Account may sign in.
  *
  * A credential saved before the field existed reads as active.
  */
-status: string, 
+status: string,
 /**
  * When the account was made.
  *
@@ -578,42 +578,42 @@ created_at: number, };
 /**
  * Global Deployment hosted-Model billing and admission configuration.
  */
-export type HostDeploymentConfig = { 
+export type HostDeploymentConfig = {
 /**
  * Global emergency pause for all Deployment hosted Models.
  */
-managed_models_paused: boolean, 
+managed_models_paused: boolean,
 /**
  * Hourly rate for worker-backed Hosted Computers in micro-USD (`0` = Free).
  */
-hosted_compute_rate_micro_usd_per_hour: number, 
+hosted_compute_rate_micro_usd_per_hour: number,
 /**
  * Whether an Operator has explicitly configured the hourly rate.
  *
  * While false, `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` supplies the
  * default rate; an explicit `0` is Free and never overridden.
  */
-hosted_compute_rate_configured: boolean, 
+hosted_compute_rate_configured: boolean,
 /**
  * Global emergency pause for new Hosted Compute sessions.
  */
-hosted_compute_paused: boolean, 
+hosted_compute_paused: boolean,
 /**
  * Automatic one-time initial credit per Account's first Space, in micro-USD.
  */
-default_initial_credit_micro_usd: number, 
+default_initial_credit_micro_usd: number,
 /**
  * Operator's recommended default Deployment Model, if set.
  */
-default_model_id: string | null, 
+default_model_id: string | null,
 /**
  * Operator override for who may self-register (`None` follows environment default).
  */
-registration_mode: RegistrationMode | null, 
+registration_mode: RegistrationMode | null,
 /**
  * Operator override for the Space quota granted to self-registered Accounts.
  */
-default_space_quota: number | null, 
+default_space_quota: number | null,
 /**
  * Last update timestamp in Unix microseconds.
  */
@@ -622,35 +622,35 @@ updated_at: number, };
 /**
  * One Account invitation, without its bearer token.
  */
-export type HostInvitation = { 
+export type HostInvitation = {
 /**
  * The invitation identifier.
  */
-id: string, 
+id: string,
 /**
  * The Space quota it grants.
  */
-quota: number, 
+quota: number,
 /**
  * The Operator who made it.
  */
-created_by: string, 
+created_by: string,
 /**
  * When it was made.
  */
-created_at: number, 
+created_at: number,
 /**
  * When it stops being valid.
  */
-expires_at: number, 
+expires_at: number,
 /**
  * When an Account consumed it.
  */
-used_at: number | null, 
+used_at: number | null,
 /**
  * The Account that consumed it.
  */
-used_by: string | null, 
+used_by: string | null,
 /**
  * Whether its lifetime has ended.
  */
@@ -659,47 +659,47 @@ expires: boolean, };
 /**
  * The signed-in Account plus the security facts its account page reads.
  */
-export type HostMe = { has_authenticator: boolean, has_password: boolean, 
+export type HostMe = { has_authenticator: boolean, has_password: boolean,
 /**
  * The account identifier.
  */
-id: string, 
+id: string,
 /**
  * The address the User signs in with.
  */
-email: string | null, 
+email: string | null,
 /**
  * The Local username the User signs in with, folded to ASCII lowercase.
  *
  * A credential saved before the field existed reads as absent.
  */
-username: string | null, 
+username: string | null,
 /**
  * Whether the Account has verified control of its email address.
  *
  * A credential saved before the field existed reads as unverified.
  */
-email_verified: boolean, 
+email_verified: boolean,
 /**
  * The name the Account shows.
  */
-display_name: string, 
+display_name: string,
 /**
  * Whether the account runs the deployment.
  */
-is_operator: boolean, 
+is_operator: boolean,
 /**
  * How many new Spaces the account may own.
  *
  * A credential saved before the field existed reads as zero.
  */
-space_quota: number, 
+space_quota: number,
 /**
  * Whether the Account may sign in.
  *
  * A credential saved before the field existed reads as active.
  */
-status: string, 
+status: string,
 /**
  * When the account was made.
  *
@@ -710,31 +710,31 @@ created_at: number, };
 /**
  * One Space in the deployment directory.
  */
-export type HostSpace = { 
+export type HostSpace = {
 /**
  * The immutable identifier.
  */
-id: string, 
+id: string,
 /**
  * The subdomain prefix.
  */
-address: string, 
+address: string,
 /**
  * The name a person reads.
  */
-name: string, 
+name: string,
 /**
  * The account that owns it.
  */
-owner_account_id: string, 
+owner_account_id: string,
 /**
  * `creating`, `active`, `disabled`, or `deleted`.
  */
-status: string, 
+status: string,
 /**
  * When it was made.
  */
-created_at: number, 
+created_at: number,
 /**
  * When it was deleted, or `None` while it is available.
  */
@@ -748,47 +748,47 @@ export type HostSpaceCreditGrant = { id: string, space_id: string, kind: string,
 /**
  * One invitation to join a Space, without its token.
  */
-export type HostSpaceInvitation = { 
+export type HostSpaceInvitation = {
 /**
  * The invitation identifier.
  */
-id: string, 
+id: string,
 /**
  * The Space it admits the Account to.
  */
-space_id: string, 
+space_id: string,
 /**
  * The Space Owner who made it.
  */
-created_by: string, 
+created_by: string,
 /**
  * When it was made.
  */
-created_at: number, 
+created_at: number,
 /**
  * When it stops being valid.
  */
-expires_at: number, 
+expires_at: number,
 /**
  * When an Account consumed it.
  */
-used_at: number | null, 
+used_at: number | null,
 /**
  * The Account that consumed it.
  */
-used_by: string | null, 
+used_by: string | null,
 /**
  * When the Owner revoked it.
  */
-revoked_at: number | null, 
+revoked_at: number | null,
 /**
  * The optional human-readable note carried beside the invitation.
  */
-label: string | null, 
+label: string | null,
 /**
  * Maximum distinct Accounts this invitation may admit (`0` = unlimited).
  */
-max_uses: number, 
+max_uses: number,
 /**
  * How many Accounts have consumed this invitation so far.
  */
@@ -797,43 +797,43 @@ use_count: number, };
 /**
  * The Owner-facing metadata of one Space invitation, without its token.
  */
-export type HostSpaceInvitationSummary = { 
+export type HostSpaceInvitationSummary = {
 /**
  * The invitation identifier.
  */
-id: string, 
+id: string,
 /**
  * The Space Owner who made it.
  */
-created_by: string, 
+created_by: string,
 /**
  * When it was made.
  */
-created_at: number, 
+created_at: number,
 /**
  * When it stops being valid.
  */
-expires_at: number, 
+expires_at: number,
 /**
  * When an Account consumed it.
  */
-used_at: number | null, 
+used_at: number | null,
 /**
  * When the Owner revoked it.
  */
-revoked_at: number | null, 
+revoked_at: number | null,
 /**
  * The optional human-readable note carried beside the invitation.
  */
-label: string | null, 
+label: string | null,
 /**
  * Maximum distinct Accounts this invitation may admit (`0` = unlimited).
  */
-max_uses: number, 
+max_uses: number,
 /**
  * How many Accounts have consumed this invitation so far.
  */
-use_count: number, 
+use_count: number,
 /**
  * The invitation's current lifecycle.
  */
@@ -852,7 +852,7 @@ export type HostSpaceMembersResponse = { members: Array<HostSpaceMemberView>, };
 /**
  * The external identities linked to the signed-in Account.
  */
-export type IdentitiesResponse = { 
+export type IdentitiesResponse = {
 /**
  * Every link, oldest first.
  */
@@ -866,7 +866,7 @@ export type InvitationsResponse = { invitations: Array<HostInvitation>, };
 /**
  * The identity one link just added.
  */
-export type LinkedIdentityResponse = { 
+export type LinkedIdentityResponse = {
 /**
  * The provider the new link signs in through.
  */
@@ -875,27 +875,27 @@ provider_id: string, };
 /**
  * One external identity the signed-in Account has linked.
  */
-export type LinkedIdentityView = { 
+export type LinkedIdentityView = {
 /**
  * The link's identifier.
  */
-id: string, 
+id: string,
 /**
  * The configured provider this identity belongs to.
  */
-provider_id: string, 
+provider_id: string,
 /**
  * `google`, `github`, `microsoft`, or `oidc`.
  */
-kind: string, 
+kind: string,
 /**
  * The name the Account security page shows for the provider.
  */
-display_name: string, 
+display_name: string,
 /**
  * The address the provider reported when the link was last used.
  */
-email: string | null, 
+email: string | null,
 /**
  * When the link was made.
  */
@@ -904,7 +904,7 @@ created_at: number, };
 /**
  * The answer to an Operator's mail-delivery test.
  */
-export type MailTestResponse = { 
+export type MailTestResponse = {
 /**
  * Whether the gateway accepted the message.
  */
@@ -913,23 +913,23 @@ sent: boolean, };
 /**
  * One passkey as the client lists it.
  */
-export type PasskeyView = { 
+export type PasskeyView = {
 /**
  * The credential's identifier, as the browser spells it.
  */
-id: string, 
+id: string,
 /**
  * When the account added it.
  */
-createdAt: number, 
+createdAt: number,
 /**
  * The name the User gave it, or none for an unnamed credential.
  */
-name: string | null, 
+name: string | null,
 /**
  * Whether this credential signed the current session in.
  */
-currentSession: boolean, 
+currentSession: boolean,
 /**
  * How many live sessions this credential signed in, including the current
  * one when it belongs to this credential.
@@ -949,31 +949,31 @@ export type SessionView = { id: string, kind: string, name: string, createdAt: n
 /**
  * The secret-free metadata of one Space invitation.
  */
-export type SpaceDirectoryInvitation = { 
+export type SpaceDirectoryInvitation = {
 /**
  * The invitation identifier.
  */
-id: string, 
+id: string,
 /**
  * When it was created, in Unix microseconds.
  */
-created_at: number, 
+created_at: number,
 /**
  * When it stops being valid, in Unix microseconds.
  */
-expires_at: number, 
+expires_at: number,
 /**
  * `pending`, `used`, `expired`, or `revoked`.
  */
-status: string, 
+status: string,
 /**
  * The optional note naming its intended recipient.
  */
-label: string | null, 
+label: string | null,
 /**
  * Maximum distinct Accounts this invitation admits (`0` = unlimited).
  */
-max_uses: number, 
+max_uses: number,
 /**
  * How many Accounts have consumed this invitation so far.
  */
@@ -982,12 +982,12 @@ use_count: number, };
 /**
  * The one-time answer that creates a Space invitation.
  */
-export type SpaceDirectoryInvitationCreated = { 
+export type SpaceDirectoryInvitationCreated = {
 /**
  * The root-origin invitation link, including its one-time fragment.
  * Absent on an idempotent replay, which never reveals the secret again.
  */
-url: string | null, 
+url: string | null,
 /**
  * The invitation's secret-free metadata.
  */
@@ -996,43 +996,43 @@ invitation: SpaceDirectoryInvitation, };
 /**
  * One Space Member projected through the existing Account-to-local-id mapping.
  */
-export type SpaceDirectoryMember = { 
+export type SpaceDirectoryMember = {
 /**
  * The User id used by this Space's Record and commands.
  */
-local_user_id: string, 
+local_user_id: string,
 /**
  * The Control Plane Account id.
  */
-account_id: string, 
+account_id: string,
 /**
  * The Membership's display name.
  */
-display_name: string, 
+display_name: string,
 /**
  * The Hosted sign-in email, when this Deployment requires one.
  */
-email: string | null, 
+email: string | null,
 /**
  * The Local sign-in username, when this Deployment uses one.
  */
-username: string | null, 
+username: string | null,
 /**
  * `owner`, `admin`, or `member`.
  */
-role: string, 
+role: string,
 /**
  * When the Membership began, in Unix microseconds.
  */
-joined_at: number, 
+joined_at: number,
 /**
  * Whether this Membership is the Space Owner.
  */
-is_owner: boolean, 
+is_owner: boolean,
 /**
  * Whether the Account is a Deployment Operator.
  */
-is_operator: boolean, 
+is_operator: boolean,
 /**
  * Whether the Account has a confirmed Authenticator.
  */
@@ -1046,19 +1046,19 @@ export type SpaceInvitationComplete = { account: HostAccount, url: string, };
 /**
  * The public facts a Space invitation reveals before it is accepted.
  */
-export type SpaceInvitationInfo = { 
+export type SpaceInvitationInfo = {
 /**
  * The Space's readable name.
  */
-space_name: string, 
+space_name: string,
 /**
  * The Space's subdomain prefix.
  */
-space_address: string, 
+space_address: string,
 /**
  * The inviting Owner's display name.
  */
-inviter: string, 
+inviter: string,
 /**
  * The role the invitation grants.
  */
@@ -1077,31 +1077,31 @@ export type SpaceInvitationsResponse = { invitations: Array<HostSpaceInvitationS
 /**
  * One Space in the signed-in Account's Space list.
  */
-export type SpaceView = { role: string | null, url: string, 
+export type SpaceView = { role: string | null, url: string,
 /**
  * The immutable identifier.
  */
-id: string, 
+id: string,
 /**
  * The subdomain prefix.
  */
-address: string, 
+address: string,
 /**
  * The name a person reads.
  */
-name: string, 
+name: string,
 /**
  * The account that owns it.
  */
-owner_account_id: string, 
+owner_account_id: string,
 /**
  * `creating`, `active`, `disabled`, or `deleted`.
  */
-status: string, 
+status: string,
 /**
  * When it was made.
  */
-created_at: number, 
+created_at: number,
 /**
  * When it was deleted, or `None` while it is available.
  */

@@ -16,7 +16,14 @@ export interface BoardTaskState {
   seq: number;
   boards: BoardView[];
   tasks: TaskView[];
-  boardCreates: { name: string; claimants: string[]; tags: string[] }[];
+  boardCreates: {
+    name: string;
+    users: string[];
+    bots: string[];
+    claimants: string[];
+    tags: string[];
+    public: boolean;
+  }[];
   boardUpdates: {
     board: string;
     name?: string | null;
@@ -109,9 +116,25 @@ export function boardTaskCommand(
     canUseBot,
     botFor,
   } = helpers;
+  // A standalone Board is readable through its own Grants; the fake lists no
+  // legacy attached Board, which the client no longer asks for.
+  const readableBoard = (board: BoardView): boolean =>
+    board.owner === account.id ||
+    account.is_admin ||
+    board.everyone !== undefined ||
+    board.members.some(
+      (member) => member.member.kind === "user" && member.member.id === account.id,
+    );
   switch (name) {
     case "board_create": {
-      const asked = args as { name: string; claimants: string[]; tags: string[] };
+      const asked = args as {
+        name: string;
+        users: string[];
+        bots: string[];
+        claimants: string[];
+        tags: string[];
+        public: boolean;
+      };
       if (asked.name.trim() === "") throw refuse("invalid_argument", "a Board needs a name");
       state.boardCreates.push(asked);
       const board: BoardView = {
@@ -121,6 +144,22 @@ export function boardTaskCommand(
         claimants: [...asked.claimants],
         tags: [...asked.tags],
         created: "2026-01-01T00:00:00.000Z",
+        standalone: true,
+        members: [
+          ...asked.users
+            .filter((user) => user !== account.id)
+            .map((user) => ({
+              member: { kind: "user" as const, id: user },
+              role: "post" as const,
+            })),
+          ...asked.bots.map((bot) => ({
+            member: { kind: "bot" as const, id: bot },
+            added_by: account.id,
+            role: "post" as const,
+          })),
+        ],
+        ...(asked.public ? { everyone: "read" as const } : {}),
+        archived: false,
       };
       state.boards = [...state.boards, board];
       emit("neha.board.created", {
@@ -129,6 +168,7 @@ export function boardTaskCommand(
         name: board.name,
         claimants: board.claimants,
         tags: board.tags,
+        standalone: true,
       });
       return { board: board.board } satisfies CommandResultMap["board_create"];
     }
@@ -173,32 +213,23 @@ export function boardTaskCommand(
       }
       state.boardDeletes.push(asked.board);
       state.boards = state.boards.filter((board) => board.board !== asked.board);
-      for (const group of state.groups) {
-        if (group.board_id === asked.board) delete group.board_id;
-      }
       emit("neha.board.deleted", { board: asked.board });
       return { board: asked.board } satisfies CommandResultMap["board_delete"];
     }
-    case "board_list":
+    case "board_list": {
+      const asked = (args ?? {}) as { archived?: boolean };
       return JSON.parse(
         JSON.stringify(
           state.boards.filter(
-            (board) =>
-              board.owner === account.id ||
-              account.is_admin ||
-              state.groups.some((group) => group.board_id === board.board && readsGroup(group)),
+            (board) => board.archived === (asked.archived ?? false) && readableBoard(board),
           ),
         ),
       ) satisfies CommandResultMap["board_list"];
+    }
     case "board_show": {
       const asked = args as { board: string };
       const known = state.boards.find((board) => board.board === asked.board);
-      const readable =
-        known &&
-        (known.owner === account.id ||
-          account.is_admin ||
-          state.groups.some((group) => group.board_id === known.board && readsGroup(group)));
-      if (!readable) throw refuse("not_found", "no such Board");
+      if (!known || !readableBoard(known)) throw refuse("not_found", "no such Board");
       return JSON.parse(JSON.stringify(known)) satisfies CommandResultMap["board_show"];
     }
     case "task_create": {
@@ -421,14 +452,8 @@ export function boardTaskCommand(
       if (asked.group) tasks = tasks.filter((task) => task.group === asked.group);
       else if (asked.board) {
         const board = state.boards.find((known) => known.board === asked.board);
-        if (!board) throw refuse("not_found", "no such Board");
-        tasks = tasks.filter(
-          (task) =>
-            state.groups.some(
-              (group) => group.id === task.group && group.board_id === board.board,
-            ) &&
-            (board.tags.length === 0 || task.tags.some((tag) => board.tags.includes(tag))),
-        );
+        if (!board || !readableBoard(board)) throw refuse("not_found", "no such Board");
+        tasks = tasks.filter((task) => task.group === board.board);
       }
       tasks = [...tasks].sort((left, right) =>
         `${left.created}:${left.task}`.localeCompare(`${right.created}:${right.task}`),

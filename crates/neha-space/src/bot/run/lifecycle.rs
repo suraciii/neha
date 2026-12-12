@@ -228,47 +228,38 @@ pub(crate) async fn resume_pending_with_billing(
     now: neha::time::Timestamp,
     run: &RunView,
 ) -> Result<PendingRun, ApiError> {
-    let (bot, chat, is_group, bot_in_group, default_thinking) = {
+    let (bot, chat, default_thinking) = {
+        use crate::state::{ContainerKind, ConversationView, StateAccess};
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        let default_thinking = state.default_thinking;
-        if let Some(chat) = state.chats.get(&run.chat) {
-            let bot = state
-                .bots
-                .get(&chat.bot)
-                .cloned()
-                .ok_or_else(|| ApiError::internal("the Chat has no Bot"))?;
-            let bot_in_group = state.bot_in_any_group(bot.id);
-            (
-                bot,
-                crate::state::ConversationView::Chat(chat.clone()),
-                false,
-                bot_in_group,
-                default_thinking,
-            )
-        } else {
-            if !state.can_act_in_conversation(run.chat, run.bot, run.acting) {
+        // A queued Thread can lose its Grant before the Bot gets its turn.
+        let (bot_id, view) = match state.container_kind(run.chat) {
+            Some(ContainerKind::Chat) => {
+                let chat = &state.chats[&run.chat];
+                (chat.bot, ConversationView::Chat(chat.clone()))
+            }
+            Some(ContainerKind::Group | ContainerKind::Board)
+                if !state.can_act_in_conversation(run.chat, run.bot, run.acting) =>
+            {
                 return Err(ApiError::not_found("no such Conversation"));
             }
-            let bot = state
-                .bots
-                .get(&run.bot)
-                .cloned()
-                .ok_or_else(|| ApiError::not_found("no such Bot"))?;
-            let group = state
-                .groups
-                .get(&run.chat)
-                .cloned()
-                .ok_or_else(|| ApiError::not_found("no such Group"))?;
-            let bot_in_group = state.bot_in_any_group(bot.id);
-            (
-                bot,
-                crate::state::ConversationView::Group(group),
-                true,
-                bot_in_group,
-                default_thinking,
-            )
-        }
+            Some(ContainerKind::Group) => (
+                run.bot,
+                ConversationView::Group(state.groups[&run.chat].clone()),
+            ),
+            Some(ContainerKind::Board) => (
+                run.bot,
+                ConversationView::Board(state.boards[&run.chat].clone()),
+            ),
+            None => return Err(ApiError::not_found("no such Conversation")),
+        };
+        let bot = state
+            .bots
+            .get(&bot_id)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+        (bot, view, state.default_thinking)
     };
+    let is_group = chat.is_threaded();
 
     let (model, provider, api_key, thinking) = resolve_run_model(
         store,
@@ -277,8 +268,6 @@ pub(crate) async fn resume_pending_with_billing(
         deployment,
         &bot,
         run.acting,
-        is_group,
-        bot_in_group,
         default_thinking,
     )
     .await?;
@@ -387,8 +376,6 @@ async fn resolve_run_model(
     deployment: Option<(Id, &std::sync::Arc<dyn crate::seam::DelegatedModels>)>,
     bot: &BotView,
     acting: Id,
-    is_group: bool,
-    bot_in_group: bool,
     default_thinking: Option<ThinkingLevel>,
 ) -> Result<(ModelView, ProviderView, String, Option<ThinkingLevel>), ApiError> {
     let local_lookup = |selected: Id| -> Result<Option<(ModelView, ProviderView)>, ApiError> {
@@ -403,8 +390,7 @@ async fn resolve_run_model(
             .ok_or_else(|| {
                 ApiError::invalid_argument("the Bot's Model has no Provider; choose another Model")
             })?;
-        crate::model::personal::admit(&state, bot, acting, is_group, bot_in_group)
-            .map_err(personal_refusal)?;
+        crate::model::personal::admit(&state, bot, acting).map_err(personal_refusal)?;
         Ok(Some((model, provider)))
     };
 
@@ -872,7 +858,7 @@ pub(crate) fn resumed_access_with(
     // pinned access stays exactly the Home Computer's.
     let granted = if run.acting == bot.owner
         && run.origin == neha::record::RunOrigin::User
-        && !state.groups.contains_key(&run.chat)
+        && state.chats.contains_key(&run.chat)
     {
         state.granted_computers(bot.id)
     } else {
@@ -1100,11 +1086,10 @@ mod tests {
         let bot = bot_on_model(owner, model);
 
         // The fixture resolves while both are enabled.
-        let (resolved, resolved_provider, key, _) = resolve_run_model(
-            None, &state, &secrets, None, &bot, owner, false, false, None,
-        )
-        .await
-        .unwrap();
+        let (resolved, resolved_provider, key, _) =
+            resolve_run_model(None, &state, &secrets, None, &bot, owner, None)
+                .await
+                .unwrap();
         assert_eq!(resolved.id, model);
         assert_eq!(resolved_provider.id, provider);
         assert_eq!(key, "sk-test");
@@ -1116,11 +1101,9 @@ mod tests {
             .get_mut(&provider)
             .unwrap()
             .enabled = Some(false);
-        let error = resolve_run_model(
-            None, &state, &secrets, None, &bot, owner, false, false, None,
-        )
-        .await
-        .unwrap_err();
+        let error = resolve_run_model(None, &state, &secrets, None, &bot, owner, None)
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
         assert!(
             error.message().contains("Provider is disabled"),
@@ -1136,11 +1119,9 @@ mod tests {
                 ..ModelOverrides::default()
             });
         }
-        let error = resolve_run_model(
-            None, &state, &secrets, None, &bot, owner, false, false, None,
-        )
-        .await
-        .unwrap_err();
+        let error = resolve_run_model(None, &state, &secrets, None, &bot, owner, None)
+            .await
+            .unwrap_err();
         assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
         assert!(
             error.message().contains("Model is disabled"),

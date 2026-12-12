@@ -18,9 +18,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use neha::id::Id;
-use neha::record::{
-    Author, EventDraft, EventKind, GroupBotSubscription, GroupMemberRef, GroupRole, InFlightMode,
-};
+use neha::record::{Author, EventDraft, EventKind, GroupBotSubscription, GroupRole, InFlightMode};
 use neha::surface::{DispatchTarget, MessageSend, MessageSendResult};
 use serde_json::{Value, json};
 
@@ -39,7 +37,7 @@ use crate::conversation::route::{GroupRoute, resolve_group_route};
 use crate::dispatch::locks::LockPlan;
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{QuestionView, RunStatus, RunView, SharedRuntime, State};
+use crate::state::{QuestionView, RunStatus, RunView, SharedRuntime, State, StateAccess};
 use crate::store::read::HandoffBudgetRequest;
 use crate::store::{CommandRecord, ProjectedStore};
 
@@ -70,8 +68,7 @@ pub(crate) async fn message_send(
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
-        .groups
-        .contains_key(&arguments.chat);
+        .is_threaded_container(arguments.chat);
     let lookups = load_send_lookups(context.store, &arguments, is_group).await?;
     let intended_thread = if is_group {
         lookups
@@ -365,9 +362,12 @@ fn check_send_rules(
             ));
         }
         require_readable_conversation(&state, arguments.chat, account)?;
+        if state.container_archived(arguments.chat) {
+            return Err(ApiError::conflict("the Board is archived"));
+        }
         if is_group
             && !state
-                .group_role(arguments.chat, account)
+                .container_role(arguments.chat, account)
                 .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
         {
             return Err(ApiError::forbidden("a Group reader cannot post"));
@@ -805,8 +805,11 @@ async fn stable_lock_plan(
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
+            if state.container_archived(arguments.chat) {
+                return Err(ApiError::conflict("the Board is archived"));
+            }
             if !state
-                .group_role(arguments.chat, account)
+                .container_role(arguments.chat, account)
                 .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
             {
                 return Err(ApiError::forbidden("a Group reader cannot post"));
@@ -1214,7 +1217,7 @@ async fn pending_question_candidates(
         .await
         .map_err(store_error)?;
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-    let group = state.groups.contains_key(&chat);
+    let group = state.is_threaded_container(chat);
     if group && thread.is_none() {
         return Ok(Vec::new());
     }
@@ -1225,7 +1228,7 @@ async fn pending_question_candidates(
         };
         let eligible = if group {
             state
-                .group_role(chat, account)
+                .container_role(chat, account)
                 .is_some_and(|role| role.includes(GroupRole::Post))
         } else {
             question.acting == account && state.can_use_bot(question.bot, account).is_some()
@@ -1364,23 +1367,20 @@ pub(crate) async fn bot_handoff_message(
                 "the run token no longer names this Run",
             ));
         }
-        let group = state
-            .reads_group(chat, token.acting)
-            .ok_or_else(|| ApiError::not_found("no such Group"))?;
-        if !state
-            .group_role(chat, token.acting)
-            .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        // A handoff stays inside the source Thread and needs both Bot Grants there.
+        if !state.is_threaded_container(chat) || !state.reads_container(chat, token.acting) {
+            return Err(ApiError::not_found("no such Group"));
+        }
+        if state.container_archived(chat)
+            || !state
+                .container_role(chat, token.acting)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
         {
             return Err(ApiError::forbidden(
                 "the acting User cannot post in the Group",
             ));
         }
-        let has_bot = |bot: Id| {
-            group
-                .members
-                .iter()
-                .any(|member| member.member == GroupMemberRef::Bot { id: bot })
-        };
+        let has_bot = |bot: Id| state.bot_container_role(chat, bot).is_some();
         if !has_bot(token.bot) || !has_bot(to) {
             return Err(ApiError::not_found("no such Group Bot"));
         }

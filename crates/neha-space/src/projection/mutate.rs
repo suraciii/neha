@@ -46,7 +46,7 @@ pub(crate) trait ProjectionBase {
     fn screenshot_generation(&self, id: &Id) -> Option<&u64>;
     fn compaction(&self, key: &(Id, Option<Id>, Id)) -> Option<&CompactionView>;
     fn group_threads(&self, group: &Id) -> Option<&HashMap<Id, ThreadView>>;
-    fn is_group(&self, group: &Id) -> bool;
+    fn is_threaded_container(&self, group: &Id) -> bool;
 }
 
 impl ProjectionBase for State {
@@ -66,8 +66,8 @@ impl ProjectionBase for State {
         self.group_threads.get(group)
     }
 
-    fn is_group(&self, group: &Id) -> bool {
-        self.groups.contains_key(group)
+    fn is_threaded_container(&self, group: &Id) -> bool {
+        crate::state::StateAccess::is_threaded_container(self, *group)
     }
 }
 
@@ -1002,7 +1002,10 @@ fn collect_group_bot_activity(
     output: &mut MutationSet,
 ) -> Result<(), ProjectionMaterializeError> {
     let is_group = |chat: Id| {
-        base.is_group(&chat)
+        base.is_threaded_container(&chat)
+            || delta.boards.changes.iter().any(|(id, change)| {
+                *id == chat && matches!(change, Change::Upsert(touch) if touch.value.standalone)
+            })
             || event_rows.created_groups.contains(&chat)
             || delta
                 .groups

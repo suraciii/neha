@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use super::RunScope;
 use super::VaultRequestView;
 use super::chats::ChatRuns;
+use super::container::{ContainerKind, HasGrants};
 use super::standing::{StandingWorkFireView, StandingWorkView};
 use super::{
     BotView, ChatStatus, ChatView, CompactionView, ComputerView, FileView, GroupView, MessageView,
@@ -301,44 +302,124 @@ pub(crate) trait StateAccess: StateCollections {
             .filter(|bot| bot.access.allows(bot.owner, account))
     }
 
-    /// Returns the role a User holds in a Group.
+    /// Legacy attached Boards are not Conversation containers.
+    fn container_kind(&self, id: Id) -> Option<ContainerKind> {
+        if self.chat(&id).is_some() {
+            return Some(ContainerKind::Chat);
+        }
+        if self.group(&id).is_some() {
+            return Some(ContainerKind::Group);
+        }
+        self.board(&id)
+            .filter(|board| board.standalone)
+            .map(|_| ContainerKind::Board)
+    }
+
+    /// Groups and standalone Boards have Threads.
+    fn is_threaded_container(&self, id: Id) -> bool {
+        matches!(
+            self.container_kind(id),
+            Some(ContainerKind::Group | ContainerKind::Board)
+        )
+    }
+
+    /// A Group is always shared. A Board can remain private to its Owner.
+    fn is_shared_container(&self, id: Id) -> bool {
+        match self.container_kind(id) {
+            Some(ContainerKind::Group) => true,
+            Some(ContainerKind::Board) => self
+                .board(&id)
+                .is_some_and(|view| view.grants().is_shared()),
+            Some(ContainerKind::Chat) | None => false,
+        }
+    }
+
+    /// A Chat belongs only to its owner. Groups and Boards use Grants.
+    fn container_role(&self, id: Id, account: Id) -> Option<GroupRole> {
+        match self.container_kind(id)? {
+            ContainerKind::Chat => (self.chat(&id)?.owner == account).then_some(GroupRole::Manage),
+            ContainerKind::Group => self.group(&id)?.grants().user_role(account),
+            ContainerKind::Board => self.board(&id)?.grants().user_role(account),
+        }
+    }
+
+    /// A Chat's Bot is fixed, not a Grantee.
+    fn bot_container_role(&self, id: Id, bot: Id) -> Option<GroupRole> {
+        match self.container_kind(id)? {
+            ContainerKind::Chat => None,
+            ContainerKind::Group => self.group(&id)?.grants().bot_role(bot),
+            ContainerKind::Board => self.board(&id)?.grants().bot_role(bot),
+        }
+    }
+
+    /// Reading a container's history needs no active Bot or writable Board.
+    fn reads_container(&self, id: Id, account: Id) -> bool {
+        self.container_role(id, account)
+            .is_some_and(|role| role.includes(GroupRole::Read))
+    }
+
+    /// Board Canvas tools act under a writer's authority, independently of
+    /// whether the Bot is a Task claimant. Recheck this rule during replay.
+    ///
+    /// A Bot edits the Canvas only while it holds a Board Grant, and its acting
+    /// User must be able to post to the Board. A User edits it with `Post` or
+    /// `Manage`.
+    fn can_save_board_canvas(
+        &self,
+        id: Id,
+        author: neha::record::Author,
+        acting: Option<Id>,
+    ) -> bool {
+        use neha::record::Author;
+        let actor = match (author, acting) {
+            (Author::User(user), None) => user,
+            (Author::Bot(bot), Some(user)) if self.bot_container_role(id, bot).is_some() => user,
+            _ => return false,
+        };
+        self.user(&actor).is_some()
+            && self.board(&id).is_some_and(|board| {
+                board.standalone && !board.archived && board.grants().can_post(actor)
+            })
+    }
+
+    /// Only standalone Boards can be archived.
+    fn container_archived(&self, id: Id) -> bool {
+        self.container_kind(id) == Some(ContainerKind::Board)
+            && self.board(&id).is_some_and(|board| board.archived)
+    }
+
+    /// Returns the role a User holds in a Group, never in a Chat or Board.
     fn group_role(&self, group: Id, account: Id) -> Option<GroupRole> {
-        let view = self.group(&group)?;
-        if view.owner == account {
-            return Some(GroupRole::Manage);
-        }
-        let explicit = view.members.iter().find_map(|member| match member.member {
-            neha::record::GroupMemberRef::User { id } if id == account => Some(member.role),
-            _ => None,
-        });
-        match (explicit, view.everyone) {
-            (Some(held), Some(everyone)) => Some(held.max(everyone)),
-            (Some(held), None) => Some(held),
-            (None, Some(everyone)) => Some(everyone),
-            (None, None) => None,
-        }
+        self.group(&group)?;
+        self.container_role(group, account)
     }
 
     /// Returns whether a User may act for a Bot in a Conversation.
     fn can_act_in_conversation(&self, conversation: Id, bot: Id, account: Id) -> bool {
-        if let Some(chat) = self.chat(&conversation) {
-            return chat.owner == account
-                && chat.bot == bot
-                && self.can_use_bot(bot, account).is_some();
+        match self.container_kind(conversation) {
+            Some(ContainerKind::Chat) => self.chat(&conversation).is_some_and(|chat| {
+                chat.owner == account && chat.bot == bot && self.can_use_bot(bot, account).is_some()
+            }),
+            Some(ContainerKind::Group) => {
+                self.group_role(conversation, account)
+                    .is_some_and(|role| role.includes(GroupRole::Post))
+                    && self.bot_role(conversation, bot).is_some()
+            }
+            Some(ContainerKind::Board) => {
+                !self.container_archived(conversation)
+                    && self.board(&conversation).is_some_and(|board| {
+                        let grants = board.grants();
+                        grants.can_post(account) && grants.bot_role(bot).is_some()
+                    })
+            }
+            None => false,
         }
-        self.group_role(conversation, account)
-            .is_some_and(|role| role.includes(GroupRole::Post))
-            && self.bot_role(conversation, bot).is_some()
     }
 
-    /// Returns the role a Bot holds in a Group.
+    /// Returns the role a Bot holds in a Group, never in a Chat or Board.
     fn bot_role(&self, group: Id, bot: Id) -> Option<GroupRole> {
-        self.group(&group).and_then(|view| {
-            view.members.iter().find_map(|member| match member.member {
-                neha::record::GroupMemberRef::Bot { id } if id == bot => Some(member.role),
-                _ => None,
-            })
-        })
+        self.group(&group)?;
+        self.bot_container_role(group, bot)
     }
 
     /// Returns whether a User may answer a management Approval.
@@ -372,6 +453,9 @@ pub(crate) trait StateAccess: StateCollections {
             neha::memory::MemoryScope::Group => entry
                 .scope_id
                 .is_none_or(|group| self.group(&group).is_none()),
+            neha::memory::MemoryScope::Board => entry
+                .scope_id
+                .is_none_or(|id| self.container_kind(id) != Some(ContainerKind::Board)),
         }
     }
 
@@ -388,6 +472,10 @@ pub(crate) trait StateAccess: StateCollections {
             neha::memory::MemoryKind::Note => {
                 entry.author_bot
                     && (entry.acting == acting
+                        || (entry.scope == neha::memory::MemoryScope::Board
+                            && entry.scope_id.is_some_and(|board| {
+                                self.can_act_in_conversation(board, entry.bot, acting)
+                            }))
                         || (entry.scope == neha::memory::MemoryScope::Group
                             && entry.scope_id.is_some_and(|group| {
                                 self.group_role(group, acting)
@@ -514,20 +602,19 @@ pub(crate) trait StateAccess: StateCollections {
             return Ok(());
         }
         let (chat, seq, status) = (view.chat, view.seq, view.status);
-        let is_chat = self.chat(&chat).is_some();
-        let is_group = !is_chat && self.group(&chat).is_some();
-        if !is_chat && !is_group {
+        // A Board needs the same active Run index to guard archive and deletion.
+        let Some(kind) = self.container_kind(chat) else {
             return Ok(());
-        }
+        };
         let runs = self.chat_runs_entry(chat);
         if clears_failure {
             runs.failed = false;
         }
         runs.follow(run, seq, status);
-        if is_chat {
-            self.project_chat_view(chat)?;
-        } else {
-            self.project_group_view(chat);
+        match kind {
+            ContainerKind::Chat => self.project_chat_view(chat)?,
+            ContainerKind::Group => self.project_group_view(chat),
+            ContainerKind::Board => {}
         }
         Ok(())
     }
@@ -1475,6 +1562,9 @@ define_state_access! {
     btree boards : Boards, Id => super::BoardView {
         get board; mut board_mut; iter boards; entries board_entries;
         insert insert_board; remove remove_board;
+    };
+    btree board_canvas : BoardCanvases, Id => super::BoardCanvasView {
+        get board_canvas_view; entry board_canvas_entry; remove remove_board_canvas;
     };
     vec approvals : Approvals, Id => super::ApprovalView {
         get approval; mut approval_mut; iter approvals;

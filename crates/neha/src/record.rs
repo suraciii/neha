@@ -30,8 +30,9 @@ mod data {
         ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, ApprovalScope, Caution,
     };
     pub use board::{
-        BoardCreated, BoardDeleted, BoardUpdated, TaskCreated, TaskState, TaskStateChanged,
-        TaskUpdated,
+        BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
+        BoardGrantSet, BoardUpdated, MAX_BOARD_CANVAS_BYTES, MAX_BOARD_CANVAS_DOC_NAME_BYTES,
+        MAX_BOARD_CANVAS_DOCS, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
     };
     pub use group::{
         GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved,
@@ -66,23 +67,25 @@ mod data {
 use data::decode_approval_requested;
 pub use data::{
     ActionFinished, ActionStarted, ActionStatus, ApprovalDecided, ApprovalExpired, ApprovalReason,
-    ApprovalRequested, ApprovalScope, BoardCreated, BoardDeleted, BoardUpdated, Caution,
-    CredentialExpired, GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet,
-    GroupCanvasSaved, GroupCreated, GroupDeleted, GroupGrantRevoked, GroupGrantSet,
-    GroupMemberAdded, GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole,
-    GroupStateChanged, MAX_GROUP_CANVAS_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
-    MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES,
-    MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS, PlanEntry, PlanState, QuestionDecided,
-    QuestionDecision, QuestionExpired, QuestionInput, QuestionRequested, RecordedCall, RunAccess,
-    RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply,
-    RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason,
-    RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall, StandingDaily,
-    StandingMonthly, StandingOutcome, StandingSchedule, StandingSkipReason, StandingTrigger,
-    StandingWatch, StandingWeekday, StandingWeekly, StandingWorkAdded, StandingWorkAutoPaused,
-    StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved, StandingWorkStopped,
-    StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated, TaskState, TaskStateChanged,
-    TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested,
-    VaultSaved, VaultUpdated, VaultUsed, parse_standing_time,
+    ApprovalRequested, ApprovalScope, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted,
+    BoardGrantRevoked, BoardGrantSet, BoardUpdated, Caution, CredentialExpired, GroupBoardSet,
+    GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated, GroupDeleted,
+    GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved,
+    GroupPrincipal, GroupRole, GroupStateChanged, MAX_BOARD_CANVAS_BYTES,
+    MAX_BOARD_CANVAS_DOC_NAME_BYTES, MAX_BOARD_CANVAS_DOCS, MAX_GROUP_CANVAS_BYTES,
+    MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES,
+    MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS, PlanEntry,
+    PlanState, QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput,
+    QuestionRequested, RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished,
+    RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus,
+    RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
+    ShellOutput, SkippedCall, StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule,
+    StandingSkipReason, StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly,
+    StandingWorkAdded, StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired,
+    StandingWorkRemoved, StandingWorkStopped, StandingWorkUpdate, SubagentAnswered, TakeoverAnswer,
+    TaskCreated, TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined,
+    VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+    parse_standing_time,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -264,6 +267,10 @@ impl EventKind {
             | Self::GroupCanvasSaved
             | Self::BoardCreated
             | Self::BoardUpdated
+            | Self::BoardGrantSet
+            | Self::BoardGrantRevoked
+            | Self::BoardArchived
+            | Self::BoardCanvasSaved
             | Self::BoardDeleted
             | Self::TaskCreated
             | Self::TaskUpdated
@@ -538,6 +545,18 @@ impl EventKind {
             Self::TaskStateChanged => EventData::TaskStateChanged(decode(data)?),
             Self::BoardCreated => EventData::BoardCreated(decode(data)?),
             Self::BoardUpdated => EventData::BoardUpdated(decode(data)?),
+            Self::BoardGrantSet => {
+                let data: BoardGrantSet = decode(data)?;
+                data.validate()?;
+                EventData::BoardGrantSet(data)
+            }
+            Self::BoardGrantRevoked => EventData::BoardGrantRevoked(decode(data)?),
+            Self::BoardArchived => EventData::BoardArchived(decode(data)?),
+            Self::BoardCanvasSaved => {
+                let data: BoardCanvasSaved = decode(data)?;
+                data.validate()?;
+                EventData::BoardCanvasSaved(data)
+            }
             Self::BoardDeleted => EventData::BoardDeleted(decode(data)?),
             Self::MessageAdded => {
                 let data: MessageAdded = decode(data)?;
@@ -813,6 +832,9 @@ impl EventKind {
             | Self::GroupBoardSet
             | Self::BoardCreated
             | Self::BoardUpdated
+            | Self::BoardGrantSet
+            | Self::BoardGrantRevoked
+            | Self::BoardArchived
             | Self::BoardDeleted
             | Self::SkillAdded
             | Self::SkillUpdated
@@ -841,7 +863,7 @@ impl EventKind {
             Self::GroupStateChanged => {}
             // A Canvas save is written by a person's command as the User, or
             // by a Group Bot's tool as the Bot on the acting User's behalf.
-            Self::GroupCanvasSaved => {
+            Self::GroupCanvasSaved | Self::BoardCanvasSaved => {
                 if !matches!(
                     (author, acting),
                     (Author::User(_), None) | (Author::Bot(_), Some(_))
@@ -1910,6 +1932,8 @@ pub enum NotificationScope {
     Space,
     /// Every notification in one Group.
     Group { group: Id },
+    /// Every notification in one standalone Board.
+    Board { board: Id },
     /// Every notification from one Bot.
     Bot { bot: Id },
 }
@@ -1934,6 +1958,11 @@ impl<'de> Deserialize<'de> for NotificationScope {
                 let group =
                     serde_json::from_value(object["group"].clone()).map_err(D::Error::custom)?;
                 Ok(Self::Group { group })
+            }
+            Some("board") if object.len() == 2 => {
+                let board =
+                    serde_json::from_value(value["board"].clone()).map_err(D::Error::custom)?;
+                Ok(Self::Board { board })
             }
             Some("bot") if object.len() == 2 => {
                 let bot =
@@ -3241,7 +3270,7 @@ impl MemoryAdded {
                     ));
                 }
             }
-            MemoryScope::User | MemoryScope::Group => {
+            MemoryScope::User | MemoryScope::Group | MemoryScope::Board => {
                 if self.scope_id.is_none() {
                     return Err(EventDataError::Data(
                         "a user or group entry names its Chat or Group".to_owned(),

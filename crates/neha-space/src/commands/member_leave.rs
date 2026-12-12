@@ -409,19 +409,33 @@ async fn remove_account_inner(
         })
         .map_err(super::json_error)?,
     );
-    // The UserRemoved projection may delete a Group whose last User left,
-    // even when another Member's cleanup is writing a departure notice at the
-    // same time. Take every Group lock so both orders replay: either the
-    // notice precedes the deletion or it is skipped after it.
-    let groups = context
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .groups
-        .keys()
-        .copied()
-        .collect::<Vec<_>>();
-    let _groups = context.locks.groups().lock_many(&groups).await;
+    // The UserRemoved projection may delete a Group whose last User left and
+    // revokes the departing User's standalone Board Grants, even when another
+    // Member's cleanup is writing a departure notice or a Board manager is
+    // changing the same Board. Take every container lock so both orders
+    // replay: either the notice precedes the deletion or it is skipped after
+    // it, and a Board Grant is never granted back after the revocation.
+    let mut containers = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .groups
+            .keys()
+            .copied()
+            .chain(
+                state
+                    .boards
+                    .values()
+                    .filter(|board| board.standalone)
+                    .map(|board| board.board),
+            )
+            .collect::<Vec<_>>()
+    };
+    containers.sort_unstable();
+    containers.dedup();
+    let _groups = context.locks.groups().lock_many(&containers).await;
     let had_secret_writes = !secret_writes.is_empty();
     let appended = append_with_secrets(
         context.store,

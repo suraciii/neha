@@ -851,6 +851,124 @@ async fn append_parity_corpus(projected: &ProjectedStore) -> ParityIds {
 }
 
 #[tokio::test]
+async fn sqlite_standalone_board_canvas_and_deletion_replay_the_hot_snapshot() {
+    let (directory, _home, record, projected) = sqlite_fixture().await;
+    let (owner, member, board) = (Id::new(), Id::new(), Id::new());
+    let author = Author::User(owner);
+    let mut members = [owner, member];
+    members.sort_unstable();
+    let create = vec![
+        joined(owner, "Owner"),
+        joined(member, "Member"),
+        EventDraft::new(
+            EventKind::BoardCreated,
+            author,
+            json!({
+                "board": board, "owner": owner, "name": "Team", "standalone": true,
+                "claimants": [], "tags": [],
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BoardGrantSet,
+            author,
+            json!({
+                "board": board, "principal": {"kind": "user", "id": member}, "role": "post",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::NotificationMuted,
+            author,
+            json!({
+                "scope": {"kind": "board", "board": board}, "user": owner, "muted": true,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BoardCanvasSaved,
+            author,
+            json!({"board": board, "doc": "Overview", "revision": 1, "content": "Initial"}),
+        ),
+    ];
+    projected
+        .append(AppendRequest::new(Id::new(), "create".to_owned(), create))
+        .await
+        .unwrap();
+    let content = "Canvas text stored outside the Board view";
+    let save = EventDraft::new(
+        EventKind::BoardCanvasSaved,
+        author,
+        json!({"board": board, "doc": "overview", "revision": 2, "content": content}),
+    );
+    projected
+        .append(AppendRequest::new(Id::new(), "save".to_owned(), vec![save]))
+        .await
+        .unwrap();
+    let canvas = projected
+        .shared_state()
+        .read()
+        .unwrap()
+        .board_canvas(board)
+        .unwrap()
+        .clone();
+    assert_eq!(canvas.docs[0].content, content);
+    let pool = sqlite_pool(&directory).await;
+    let saved = sqlite_dump(&pool).await;
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    assert_eq!(saved, sqlite_dump(&pool).await);
+    let metadata = record.projection_metadata().await.unwrap();
+    let rows = metadata.entities.as_ref().unwrap();
+    let entity = |kind: &str| {
+        rows.iter()
+            .find(|row| row.kind == kind && row.entity_id == board.to_string())
+            .unwrap()
+    };
+    assert!(entity("board_canvas").data_json.contains(content));
+    assert!(!entity("board").data_json.contains(content));
+    let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+    {
+        let shared = projected.shared_state();
+        let state = shared.read().unwrap();
+        assert_eq!(state.board_canvas(board), Some(&canvas));
+        let view = &state.boards[&board];
+        assert_eq!(view.canvas_present, Some(true));
+        assert!(!serde_json::to_string(view).unwrap().contains(content));
+    }
+    let delete = EventDraft::new(
+        EventKind::BoardDeleted,
+        author,
+        json!({
+            "board": board, "owner": owner, "members": members, "was_public": false,
+        }),
+    );
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "delete".to_owned(),
+            vec![delete],
+        ))
+        .await
+        .unwrap();
+    assert!(
+        projected
+            .shared_state()
+            .read()
+            .unwrap()
+            .board_canvas(board)
+            .is_none()
+    );
+    let incremental = sqlite_dump(&pool).await;
+    drop(projected);
+    record.rebuild_projections().await.unwrap();
+    assert_eq!(incremental, sqlite_dump(&pool).await);
+    let reopened = ProjectedStore::open(record).await.unwrap();
+    let shared = reopened.shared_state();
+    let state = shared.read().unwrap();
+    assert!(!state.boards.contains_key(&board));
+    assert!(state.board_canvas(board).is_none());
+    assert!(!state.muted(owner, neha::record::NotificationScope::Board { board }));
+}
+
+#[tokio::test]
 async fn sqlite_incremental_projection_rows_match_full_rebuild_for_complex_corpus() {
     let (directory, _home, record, projected) = sqlite_fixture().await;
     let ids = append_parity_corpus(&projected).await;

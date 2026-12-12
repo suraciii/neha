@@ -72,5 +72,3 @@ Expand-and-contract runs under the PostgreSQL advisory lock via the schema-owner
 - `neha run show --raw` reads internal Actions and does not print Record operations, Steers, Compactions, or the raw Event sequence.
 - `neha vault set` saves no one-off entry; `neha vault submit --ephemeral` saves one in answer to a request.
 - `neha vault list` filters by no template, Bot, or readable state.
-- Standalone Board CLI commands (`board grant|archive|restore|canvas --doc|outputs`, solo/shared `board create`, `task create <board>`) remain unimplemented; `neha group board set` attaches Boards to Groups.
-- Board flags on other commands (`page share --board`, `bot memory add --board`, and `--board` on `run list`, `subagent list`, `thread list|open`, `search`, and `question list`) remain unimplemented.

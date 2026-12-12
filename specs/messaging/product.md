@@ -69,4 +69,3 @@ Users search own Chats and readable Groups and Boards (including archived Boards
 ## Gaps
 
 - Search returns one bounded page (newest 20 matches per kind, up to 100 after widening) with no cursor for older matches.
-- Searching standalone Boards, Board Canvases, and archived Boards is not yet implemented.

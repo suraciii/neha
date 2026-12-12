@@ -21,7 +21,8 @@ use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::record::{
     ApprovalRequested, Author, Event, EventKind, MessageAdded, NotificationScope,
-    QuestionRequested, RunFinished, RunStatus, StandingWorkStopped, VaultRequested,
+    QuestionRequested, RunFinished, RunOrigin, RunStatus, StandingWorkStopped, TaskState,
+    TaskStateChanged, VaultRequested,
 };
 use neha::seq::Seq;
 use p256::PublicKey;
@@ -35,7 +36,7 @@ use tokio::task::JoinHandle;
 
 use crate::presence::NoticeKind;
 use crate::secrets::{Secrets, SecretsError};
-use crate::state::{SharedState, State};
+use crate::state::{ContainerKind, HasGrants, SharedState, State, StateAccess};
 use crate::store::read::{PushMessage, PushNotificationRequest, PushNotifications, PushRun};
 use crate::store::{ProjectedStore, Store as DatabaseStore};
 
@@ -636,8 +637,17 @@ impl Push {
     /// Production always reads `notices_batch` from the SQL projection snapshot.
     #[cfg(test)]
     fn notices(&self, event: &Event, state: &State) -> Vec<Notice> {
+        self.notices_for(std::slice::from_ref(event), state)
+    }
+
+    /// Builds the notices one batch would emit from a Hot fixture.
+    #[cfg(test)]
+    fn notices_for(&self, events: &[Event], state: &State) -> Vec<Notice> {
         let projections = projections_from_state(state);
-        let mut notices = event_notices(event, state, &projections);
+        let mut notices = events
+            .iter()
+            .flat_map(|event| event_notices(event, state, &projections))
+            .collect::<Vec<_>>();
         notices
             .retain(|notice| !state.notification_muted(notice.account, notice.scope, notice.bot));
         notices
@@ -1114,14 +1124,19 @@ async fn process_notice(context: &PushContext, notice: &Notice) {
                 // A departure notice outlives the Bot and Conversation it
                 // refers to. The subscription owner is the creator the
                 // cleanup named, so delivery does not depend on either.
-                let group = matches!(notice.scope, NotificationScope::Group { .. });
+                // A Group or Board notice follows its container's Grants; only
+                // a Chat notice needs the Bot to remain usable.
+                let shared = matches!(
+                    notice.scope,
+                    NotificationScope::Group { .. } | NotificationScope::Board { .. }
+                );
                 let bot_present = notice.bot.is_none_or(|bot| state.bots.contains_key(&bot));
                 let run_present = notice.run.is_none_or(|run| state.runs.contains_key(&run));
                 let allowed = notice.kind == "standing_stopped"
                     || (bot_present
                         && run_present
                         && state.reads_conversation(notice.conversation, notice.account)
-                        && (group
+                        && (shared
                             || notice.bot.is_none_or(|bot| {
                                 state.can_use_bot(bot, notice.account).is_some()
                             })));
@@ -1199,6 +1214,7 @@ fn event_notices(event: &Event, state: &State, projections: &PushNotifications) 
         EventKind::VaultRequested => credential(event, state, projections).into_iter().collect(),
         EventKind::QuestionRequested => question(event, state, projections).into_iter().collect(),
         EventKind::MessageAdded => mentions(event, state, projections),
+        EventKind::TaskStateChanged => task_notice(event, state, projections).into_iter().collect(),
         EventKind::StandingWorkStopped => stopped(event, state).into_iter().collect(),
         _ => Vec::new(),
     }
@@ -1250,6 +1266,11 @@ fn push_request(events: &[Event]) -> PushNotificationRequest {
                     }
                 }
             }
+            EventKind::TaskStateChanged => {
+                if let Author::Bot(bot) = event.author {
+                    bots.insert(bot);
+                }
+            }
             _ => {}
         }
     }
@@ -1291,6 +1312,7 @@ fn projections_from_state(state: &State) -> PushNotifications {
                 origin: run.origin,
                 quiet: run.quiet,
                 subagent: run.subagent,
+                subagent_parent: run.subagent_parent,
                 reply: run.reply,
             },
         );
@@ -1307,6 +1329,19 @@ fn run_route(projections: &PushNotifications, run: Id) -> Option<(&PushRun, &Pus
     (source.chat == run.chat).then_some((run, source))
 }
 
+/// The Notification scope one Conversation owns.
+fn notice_scope(container: ContainerKind, conversation: Id, bot: Id) -> NotificationScope {
+    match container {
+        ContainerKind::Chat => NotificationScope::Bot { bot },
+        ContainerKind::Group => NotificationScope::Group {
+            group: conversation,
+        },
+        ContainerKind::Board => NotificationScope::Board {
+            board: conversation,
+        },
+    }
+}
+
 fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
     let data: RunFinished = serde_json::from_value(event.data.clone()).ok()?;
     let (run, source) = run_route(projections, data.run)?;
@@ -1320,10 +1355,28 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
         RunStatus::Failed => "failed",
         _ => return None,
     };
-    let group = source.thread.is_some();
-    let account = if run.origin == neha::record::RunOrigin::StandingWork {
+    // A Task's claim and its bound delivery Runs end here too, but a Task's
+    // owner is notified from its own terminal transition. The Task Root is the
+    // source both kinds use, whichever container holds the Task: a legacy
+    // Group Task Root can address its Bot, and a claim Run may finish before,
+    // or instead of, settling the Task. An ordinary Group delivery names no
+    // binding parent and keeps the Group notice rule.
+    let task_run = state
+        .tasks
+        .values()
+        .any(|task| task.group == run.chat && task.root_message == source.id);
+    if task_run
+        && (run.origin == RunOrigin::BoardTask
+            || (run.origin == RunOrigin::SubagentDelivery && run.subagent_parent.is_some()))
+    {
+        return None;
+    }
+    // The container kind decides the route and scope. A Board Thread is not a
+    // Group: it has its own Grants, its own Mutes, and its own link.
+    let container = state.container_kind(run.chat)?;
+    let account = if run.origin == RunOrigin::StandingWork {
         state.standing_work_for_run(run.id)?.creator
-    } else if group {
+    } else if container != ContainerKind::Chat {
         let Author::User(author) = source.author else {
             return None;
         };
@@ -1350,8 +1403,8 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
         return None;
     }
     // In a Chat, a User whose Bot Access was taken away gets no notice. A Group
-    // notice follows the Group Grant instead.
-    if !group {
+    // or Board notice follows the container Grant instead.
+    if container == ContainerKind::Chat {
         state.can_use_bot(run.bot, account)?;
     }
     let title = projections.bot_names.get(&run.bot)?.clone();
@@ -1375,17 +1428,50 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
         actor: None,
         bot: Some(run.bot),
         conversation: run.chat,
-        scope: if group {
-            NotificationScope::Group { group: run.chat }
-        } else {
-            NotificationScope::Bot { bot: run.bot }
-        },
+        scope: notice_scope(container, run.chat, run.bot),
         attention: crate::presence::NoticeKind::Result,
         title,
         kind,
         url,
         tag: format!("chat-{}", run.chat),
         run: state.runs.contains_key(&run.id).then_some(run.id),
+    })
+}
+
+/// A Task's completion or failure addresses its owner.
+///
+/// The Task's terminal `TaskStateChanged` is the settlement fact. A Run may
+/// release its Task and keep working, fail its Task and finish successfully,
+/// or never finish at all when a delivery budget fails the Task, so neither a
+/// Run's own end nor the batch-end Task state proves who settled it.
+fn task_notice(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
+    let data: TaskStateChanged = serde_json::from_value(event.data.clone()).ok()?;
+    let kind = match data.state {
+        TaskState::Completed => "finished",
+        TaskState::Failed => "failed",
+        _ => return None,
+    };
+    let Author::Bot(bot) = event.author else {
+        return None;
+    };
+    let task = state.tasks.get(&data.task)?;
+    let container = state.container_kind(task.group)?;
+    if event.acting != Some(task.owner) || !state.reads_conversation(task.group, task.owner) {
+        return None;
+    }
+    let title = projections.bot_names.get(&bot)?.clone();
+    Some(Notice {
+        account: task.owner,
+        actor: None,
+        bot: Some(bot),
+        conversation: task.group,
+        scope: notice_scope(container, task.group, bot),
+        attention: crate::presence::NoticeKind::Result,
+        title,
+        kind,
+        url: format!("/?chat={}&thread={}", task.group, task.thread),
+        tag: format!("chat-{}", task.group),
+        run: None,
     })
 }
 
@@ -1423,8 +1509,8 @@ fn waiting_notice(
     if event_acting != acting || run.chat != chat || !state.reads_conversation(chat, acting) {
         return None;
     }
-    let group = source.thread.is_some();
-    if !group {
+    let container = state.container_kind(chat)?;
+    if container == ContainerKind::Chat {
         state.can_use_bot(bot, acting)?;
     }
     let thread = run.thread.or(source.thread);
@@ -1434,11 +1520,7 @@ fn waiting_notice(
         actor: None,
         bot: Some(bot),
         conversation: chat,
-        scope: if group {
-            NotificationScope::Group { group: chat }
-        } else {
-            NotificationScope::Bot { bot }
-        },
+        scope: notice_scope(container, chat, bot),
         attention: crate::presence::NoticeKind::Waiting,
         title: title.to_owned(),
         kind,
@@ -1533,23 +1615,53 @@ fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Ve
     if message.chat != data.chat {
         return Vec::new();
     }
-    let Some(group) = state.groups.get(&data.chat) else {
+    let Some(container) = state.container_kind(data.chat) else {
         return Vec::new();
     };
-    let public = group.public();
-    let mut users = data
-        .mentions
-        .iter()
-        .filter(|user| {
-            group.members.iter().any(
-                |member| matches!(member.member, neha::record::GroupMemberRef::User { id } if id == **user),
-            ) || (public && state.users.contains_key(user))
-        })
-        .copied()
-        .collect::<Vec<_>>();
+    let (mut users, title) = match container {
+        ContainerKind::Group => {
+            let Some(group) = state.groups.get(&data.chat) else {
+                return Vec::new();
+            };
+            let public = group.public();
+            let users = data
+                .mentions
+                .iter()
+                .filter(|user| {
+                    group.members.iter().any(
+                        |member| matches!(member.member, neha::record::GroupMemberRef::User { id } if id == **user),
+                    ) || (public && state.users.contains_key(user))
+                })
+                .copied()
+                .collect::<Vec<_>>();
+            (users, group.name.clone())
+        }
+        ContainerKind::Board => {
+            let Some(board) = state.boards.get(&data.chat) else {
+                return Vec::new();
+            };
+            // A Board addresses its Grantees and, on an Everyone Board, every
+            // Space Member. A Bot never inherits Everyone.
+            let users = data
+                .mentions
+                .iter()
+                .filter(|user| {
+                    state.users.contains_key(user) && board.grants().user_role(**user).is_some()
+                })
+                .copied()
+                .collect::<Vec<_>>();
+            (users, board.name.clone())
+        }
+        // A Chat has no `@` addressing.
+        ContainerKind::Chat => return Vec::new(),
+    };
     users.sort_unstable();
     users.dedup();
-    let title = group.name.clone();
+    let scope = match container {
+        ContainerKind::Group => NotificationScope::Group { group: data.chat },
+        ContainerKind::Board => NotificationScope::Board { board: data.chat },
+        ContainerKind::Chat => return Vec::new(),
+    };
     let actor = match event.author {
         Author::User(user) => state.users.get(&user).map(|user| user.display_name.clone()),
         Author::Bot(bot) => {
@@ -1569,8 +1681,8 @@ fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Ve
             account,
             actor: actor.clone(),
             bot,
-            conversation: group.id,
-            scope: NotificationScope::Group { group: group.id },
+            conversation: data.chat,
+            scope,
             // An address is new activity in this Conversation, not a Bot
             // result: only a lease for this Conversation covers it.
             attention: crate::presence::NoticeKind::Address,
@@ -1580,12 +1692,12 @@ fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Ve
                 Some(thread) => {
                     format!(
                         "/?chat={}&thread={thread}&message={}",
-                        group.id, data.message
+                        data.chat, data.message
                     )
                 }
-                None => format!("/?chat={}&message={}", group.id, data.message),
+                None => format!("/?chat={}&message={}", data.chat, data.message),
             },
-            tag: format!("chat-{}", group.id),
+            tag: format!("chat-{}", data.chat),
             run: None,
         })
         .collect()

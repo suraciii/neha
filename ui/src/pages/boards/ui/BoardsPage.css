@@ -129,41 +129,15 @@
     gap: var(--sp-2);
   }
 
-  .boards-page__groups,
   .boards-page__tasks {
     display: grid;
     gap: var(--sp-2);
   }
 
-  .boards-page__groups h3,
   .boards-page__tasks h3 {
     margin: 0;
     font-size: var(--text-md);
     font-weight: 600;
-  }
-
-  .boards-page__group-row,
-  .boards-page__attach {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    min-height: 44px;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--line-soft);
-    font-size: var(--text-md);
-  }
-
-  .boards-page__group-row > span,
-  .boards-page__attach > span {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .boards-page__attach .input {
-    width: auto;
-    min-width: 180px;
-    height: var(--h-ctl-sm);
-    font-size: var(--text-sm);
   }
 
   .boards-page__detail .task-list {
@@ -231,26 +205,6 @@
 
     .boards-page__mobile-board .input {
       width: 100%;
-      min-height: 40px;
-      font-size: 16px;
-    }
-
-    .boards-page__attach {
-      align-items: stretch;
-      flex-wrap: wrap;
-    }
-
-    .boards-page__attach > span {
-      flex-basis: 100%;
-    }
-
-    .boards-page__attach .field {
-      flex: 1 1 180px;
-    }
-
-    .boards-page__attach .input {
-      width: 100%;
-      min-width: 0;
       min-height: 40px;
       font-size: 16px;
     }

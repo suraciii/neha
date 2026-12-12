@@ -27,7 +27,6 @@ import type {
   RunActivity,
   RunWait,
   SendOutcome,
-  TaskView,
   ThinkingLevel,
   User,
   VaultEntry,
@@ -173,8 +172,6 @@ export interface ChatPageProps {
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
-  onOpenBoards: () => void;
-  onOpenTask: (task: TaskView) => void;
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
   /** Opens the Plugins page where an app Card's server signs in. */
   onOpenPlugins?: () => void;
@@ -507,8 +504,6 @@ export default function ChatPage(props: ChatPageProps) {
                 pageEvents={props.pageEvents}
                 taskEvents={props.taskEvents}
                 threadRequest={props.threadRequest}
-                onOpenBoards={props.onOpenBoards}
-                onOpenTask={props.onOpenTask}
                 onOpenRun={props.onOpenRun}
                 onOpenPlugins={props.onOpenPlugins}
                 onOpenModelsSettings={props.onOpenModelsSettings}

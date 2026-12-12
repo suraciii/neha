@@ -4,23 +4,23 @@ import type { AddressMode, DeploymentMode, UxMode } from "./deployment";
 /**
  * The unauthenticated Deployment facts a Space browser page reads before connecting.
  */
-export type SpaceBootstrap = { 
+export type SpaceBootstrap = {
 /**
  * What the Deployment's client surface offers (`single` or `multi`).
  */
-ux_mode: UxMode, 
+ux_mode: UxMode,
 /**
  * How requests reach the Control Plane and Spaces (`single_origin` or `subdomain`).
  */
-address_mode: AddressMode, 
+address_mode: AddressMode,
 /**
  * The Deployment topology (`local`, `standalone`, or `cluster`).
  */
-deployment_mode: DeploymentMode, 
+deployment_mode: DeploymentMode,
 /**
  * The Control Plane's authentication origin for this request.
  */
-root_origin: string, 
+root_origin: string,
 /**
  * Whether this Deployment permits endpoints on private networks.
  *

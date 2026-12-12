@@ -26,8 +26,8 @@ pub(crate) use reactor::{cascade_drafts, cascade_drafts_except};
 
 /// Returns whether `account` may read `board`.
 ///
-/// A Board is readable by its owner, an Admin, or a reader of a Group it is
-/// attached to: the Group's Board view names it and its Tasks.
+/// Only legacy attached Boards admit Admins and readers of an attached Group
+/// without a Board Grant.
 pub(crate) fn readable(state: &State, board: &BoardView, account: Id, administers: bool) -> bool {
     state.board_readable(board, account, administers)
 }
@@ -51,6 +51,11 @@ mod tests {
                 claimants: Vec::new(),
                 tags: Vec::new(),
                 created: Timestamp::UNIX_EPOCH,
+                standalone: false,
+                members: Vec::new(),
+                everyone: None,
+                archived: false,
+                canvas_present: None,
             },
         );
         if let Some(reader) = reader {
@@ -83,7 +88,7 @@ mod tests {
     }
 
     #[test]
-    fn a_board_is_read_by_its_owner_an_admin_or_a_group_reader() {
+    fn a_legacy_board_is_read_by_its_owner_an_admin_or_a_group_reader() {
         let mut state = State::default();
         let owner = Id::new();
         let admin = Id::new();
@@ -100,5 +105,24 @@ mod tests {
         let ungrouped = board(&mut state, owner, None);
         let ungrouped_view = state.boards.get(&ungrouped).expect("the Board");
         assert!(!readable(&state, ungrouped_view, reader, false));
+    }
+
+    #[test]
+    fn a_standalone_board_requires_its_own_grants_even_for_admins() {
+        let mut state = State::default();
+        let (admin, reader, group_reader) = (Id::new(), Id::new(), Id::new());
+        let id = board(&mut state, Id::new(), Some(group_reader));
+        let view = state.boards.get_mut(&id).unwrap();
+        view.standalone = true;
+        view.members.push(crate::state::GroupMemberView {
+            member: neha::record::GroupMemberRef::User { id: reader },
+            added_by: None,
+            role: GroupRole::Read,
+            subscription: None,
+        });
+        let view = &state.boards[&id];
+        assert!(!readable(&state, view, admin, true));
+        assert!(!readable(&state, view, group_reader, false));
+        assert!(readable(&state, view, reader, false));
     }
 }

@@ -467,9 +467,10 @@ impl ProjectedStore {
                         StoreError::FatalProjection("the Space state is locked".to_owned())
                     })?;
                     pending.iter().any(|child| {
+                        // A Board child can still need delivery after a cold start.
                         state.bots.contains_key(&child.bot)
-                            && (state.chats.contains_key(&child.chat)
-                                || state.groups.contains_key(&child.chat))
+                            && crate::state::StateAccess::container_kind(&*state, child.chat)
+                                .is_some()
                     })
                 };
                 if has_pending {

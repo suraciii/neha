@@ -54,6 +54,9 @@ fn bot(state: &mut State, owner: Id, home: Id) -> BotView {
     view.owner = owner;
     view.computer = home;
     view.chat = Id::new();
+    state
+        .chats
+        .insert(view.chat, crate::commands::fixtures::private_chat(&view));
     state.bots.insert(view.id, view.clone());
     view
 }
@@ -161,6 +164,41 @@ fn a_grant_needs_the_five_conditions() {
     assert_eq!(
         resolve_run_computer_use(&state, &run, &bot, other),
         Err(ComputerUseError::NotGranted)
+    );
+}
+
+#[test]
+fn board_and_unknown_containers_never_inherit_a_private_computer_grant() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let granted = computer(&mut state, owner, "Laptop");
+    let bot = bot(&mut state, owner, home);
+    let mut run = run(&mut state, &bot, RunOrigin::User);
+    state.computer_grants.insert((granted, bot.id));
+    let board = Id::new();
+    state.boards.insert(
+        board,
+        serde_json::from_value(json!({
+            "board": board, "owner": owner, "standalone": true, "name": "Private",
+            "claimants": [bot.id], "tags": [], "created": neha::time::Timestamp::UNIX_EPOCH,
+            "members": [{"member": {"kind": "bot", "id": bot.id}, "role": "post"}],
+        }))
+        .unwrap(),
+    );
+    assert!(state.can_act_in_conversation(board, bot.id, owner));
+    for id in [board, Id::new()] {
+        run.chat = id;
+        assert_eq!(
+            resolve_run_computer_use(&state, &run, &bot, granted),
+            Err(ComputerUseError::RequiresPrivateAttendedChat)
+        );
+        assert!(eligible_granted_computers(&state, &run, &bot).is_empty());
+    }
+    run.chat = board;
+    assert_eq!(
+        resolve_run_computer_use(&state, &run, &bot, home),
+        Ok(ComputerUseKind::Home)
     );
 }
 

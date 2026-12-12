@@ -19,6 +19,9 @@ pub(super) struct SearchCommand {
     /// Only this Group's Messages and Files.
     #[arg(long, conflicts_with = "chat")]
     group: Option<Id>,
+    /// Only this Board's Messages, Files and Canvas.
+    #[arg(long, conflicts_with_all = ["chat", "group", "bot"])]
+    board: Option<Id>,
     /// Only this Bot's Chat, and the Bot itself.
     #[arg(long)]
     bot: Option<Id>,
@@ -41,6 +44,7 @@ pub(super) async fn run(command: SearchCommand) -> Result<()> {
         query,
         chat,
         group,
+        board,
         bot,
         file,
         since,
@@ -52,7 +56,7 @@ pub(super) async fn run(command: SearchCommand) -> Result<()> {
         &credential,
         CommandCall::Search(Search {
             query,
-            chat: chat.or(group),
+            chat: chat.or(group).or(board),
             bot,
             file,
             since,
@@ -100,6 +104,7 @@ fn search_heading(kind: SearchKind) -> &'static str {
         SearchKind::File => "Files",
         SearchKind::Bot => "Bots",
         SearchKind::Group => "Groups",
+        SearchKind::Board => "Boards",
         SearchKind::Canvas => "Canvas",
     }
 }
@@ -125,6 +130,7 @@ fn search_row(kind: SearchKind, row: &SearchResult) -> String {
         SearchKind::File => format!("  {title} (File {id})  {author} in Chat {place}  [{at}]"),
         SearchKind::Bot => format!("  {title} (Bot {id})  Chat {place}  created {at}"),
         SearchKind::Group => format!("  {title} (Group {id})  created {at}"),
+        SearchKind::Board => format!("  {title} (Board {id})  created {at}"),
         SearchKind::Canvas => format!("  {title} (Group {place})  {snippet}  [{at}]"),
     };
     if kind == SearchKind::File && !snippet.is_empty() {

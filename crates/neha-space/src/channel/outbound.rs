@@ -150,7 +150,9 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event) {
         EventKind::ApprovalRequested
         | EventKind::QuestionRequested
         | EventKind::VaultRequested
-        | EventKind::RunWaiting => deliver_waiting(server, event).await,
+        | EventKind::RunWaiting => {
+            let _ = deliver_waiting(server, event).await;
+        }
         // Bot progress, tool calls, and reasoning never reach the phone.
         _ => {}
     }
@@ -773,6 +775,25 @@ async fn deliver_finished_result(
     }
 }
 
+/// Whether one Conversation is the private Chat a 1:1 channel carries.
+///
+/// A Group, a standalone Board, or a legacy Board never reaches the phone: the
+/// channel's contract is one User's Chat with one Bot.
+fn private_chat(state: &crate::state::State, conversation: Id) -> bool {
+    state.chats.contains_key(&conversation)
+}
+
+/// Whether the 1:1 channel carries work from one Conversation.
+///
+/// The channel carries one User's private Chat with one Bot; a Group, a
+/// standalone Board, and a legacy Board all fail closed.
+fn channel_container_allowed(server: &SpaceServer, chat: Id) -> bool {
+    server
+        .state
+        .read()
+        .is_ok_and(|state| private_chat(&state, chat))
+}
+
 /// Reads the Run and its reply from the projection.
 ///
 /// Hot state evicts a terminal Run with every Message and File after each
@@ -785,12 +806,9 @@ async fn finished_run(server: &SpaceServer, data: &RunFinished) -> Option<Finish
     if run.quiet || run.subagent.is_some() {
         return None;
     }
-    // A Group is never pushed to a 1:1 channel.
-    if server
-        .state
-        .read()
-        .is_ok_and(|state| state.groups.contains_key(&run.chat))
-    {
+    // The channel is one User's private Chat with one Bot. Nothing shared or
+    // Board-shaped may leak into it.
+    if !channel_container_allowed(server, run.chat) {
         return None;
     }
     let reply = data.reply.or(run.reply);
@@ -1063,26 +1081,32 @@ struct WaitingPayload {
     card: PendingCard,
 }
 
-async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
-    let Some(WaitingPayload {
+/// Delivers one waiting Event to the channel.
+///
+/// Returns whether the Event passed the channel's own container gate. A Group,
+/// Board, or unknown Conversation is refused before any connection is read;
+/// the tests ask this entry point instead of repeating its parts.
+async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) -> bool {
+    let Some(payload) = waiting_payload(server, event).await else {
+        return false;
+    };
+    // The channel is one User's private Chat with one Bot. Nothing shared or
+    // Board-shaped may leak into it.
+    if !channel_container_allowed(server, payload.chat) {
+        return false;
+    }
+    deliver_waiting_card(server, payload).await;
+    true
+}
+
+async fn deliver_waiting_card(server: &Arc<SpaceServer>, payload: WaitingPayload) {
+    let WaitingPayload {
         run,
         chat,
         bot,
         acting,
         card,
-    }) = waiting_payload(server, event).await
-    else {
-        return;
-    };
-    // A Group is never pushed to a 1:1 channel.
-    {
-        let Ok(state) = server.state.read() else {
-            return;
-        };
-        if state.groups.contains_key(&chat) {
-            return;
-        }
-    }
+    } = payload;
     let origin = server.store.channel_run_origin(run).await.ok().flatten();
     let Some(connection_id) = reply_connection_id(
         origin,
@@ -1417,6 +1441,23 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
     }
 }
 
+/// The delivery one finished Run would produce, for the channel's tests.
+#[cfg(feature = "test-support")]
+pub async fn finished_run_for_test(server: &SpaceServer, data: &RunFinished) -> Option<(Id, Id)> {
+    finished_run(server, data)
+        .await
+        .map(|run| (run.chat, run.bot))
+}
+
+/// Drives the real waiting delivery entry point for the channel's tests.
+///
+/// A false answer is the container gate's refusal: no connection, card,
+/// approval tag, or external send is reached for that Event.
+#[cfg(feature = "test-support")]
+pub async fn deliver_waiting_for_test(server: &Arc<SpaceServer>, event: &Event) -> bool {
+    deliver_waiting(server, event).await
+}
+
 /// Returns whether the Approval the event named still waits for an answer.
 fn approval_pending(server: &SpaceServer, approval: Id) -> bool {
     server.state.read().is_ok_and(|state| {
@@ -1590,6 +1631,7 @@ async fn stop_typing(server: &Arc<SpaceServer>, connection: Id) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{BoardView, ChatView, GroupView, State};
 
     fn smart() -> DeliveryInput {
         DeliveryInput {
@@ -2030,5 +2072,72 @@ mod tests {
         assert_eq!(media_kind("video/mp4"), MediaKind::Video);
         assert_eq!(media_kind("application/pdf"), MediaKind::File);
         assert_eq!(media_kind("IMAGE/JPEG"), MediaKind::Image);
+    }
+
+    #[test]
+    fn only_a_private_chat_reaches_the_channel() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let board = Id::new();
+        let mut state = State::default();
+        state.chats.insert(
+            chat,
+            ChatView {
+                id: chat,
+                owner,
+                bot,
+                status: crate::state::ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+                waiting: None,
+                background: None,
+            },
+        );
+        state.groups.insert(
+            group,
+            GroupView {
+                id: group,
+                owner,
+                name: "Team".to_owned(),
+                created: Timestamp::UNIX_EPOCH,
+                members: Vec::new(),
+                everyone: None,
+                status: crate::state::ChatStatus::Idle,
+                active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
+                board_id: None,
+                background: None,
+                canvas: None,
+                canvas_present: None,
+            },
+        );
+        state.boards.insert(
+            board,
+            BoardView {
+                board,
+                owner,
+                name: "Launch".to_owned(),
+                claimants: Vec::new(),
+                tags: Vec::new(),
+                created: Timestamp::UNIX_EPOCH,
+                standalone: true,
+                members: Vec::new(),
+                everyone: None,
+                archived: false,
+                canvas_present: Some(false),
+            },
+        );
+        assert!(private_chat(&state, chat));
+        assert!(
+            !private_chat(&state, group),
+            "a Group never reaches the phone"
+        );
+        assert!(
+            !private_chat(&state, board),
+            "a Board never reaches the phone"
+        );
+        assert!(!private_chat(&state, Id::new()));
     }
 }

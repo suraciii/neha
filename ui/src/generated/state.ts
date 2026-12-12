@@ -8,64 +8,64 @@ import type { ModelPricing, ProviderScope, Usage } from "./usage";
 /**
  * One action of a run.
  */
-export type ActionView = { 
+export type ActionView = {
 /**
  * The action identifier.
  */
-id: string, 
+id: string,
 /**
  * The step that requested it.
  */
-step: number, 
+step: number,
 /**
  * The tool's name.
  */
-tool: string, 
+tool: string,
 /**
  * The tool's arguments. A refused call keeps them malformed, so the value
  * is not always an object.
  */
-arguments: unknown, 
+arguments: unknown,
 /**
  * The MCP server the action called, when its tool belongs to one.
  */
-server?: string | null, 
+server?: string | null,
 /**
  * The Computer the action ran on, when it is a Computer action.
  */
-computer?: string | null, 
+computer?: string | null,
 /**
  * The skill a `run_skill_script` action ran.
  */
-skill?: string | null, 
+skill?: string | null,
 /**
  * The script's file name within that skill.
  */
-script?: string | null, 
+script?: string | null,
 /**
  * The digest of the script's bytes the action ran.
  */
-script_sha256?: string | null, 
+script_sha256?: string | null,
 /**
  * How the action ended; unknown until it finishes.
  */
-status: ActionStatus, 
+status: ActionStatus,
 /**
  * The text the Model reads.
  */
-output: string, 
+output: string,
 /**
  * Whether the output dropped bytes.
  */
-truncated: boolean, 
+truncated: boolean,
 /**
  * How many bytes the output dropped.
  */
-omitted_bytes: number, 
+omitted_bytes: number,
 /**
  * The failure, when it failed.
  */
-error: string | null, 
+error: string | null,
 /**
  * The SHA-256 of the picture the action made, when it made one.
  */
@@ -74,87 +74,87 @@ image?: string | null, };
 /**
  * The Approval fields a Group member may read without answering it.
  */
-export type ApprovalAudienceView = { 
+export type ApprovalAudienceView = {
 /**
  * The Approval.
  */
-approval: string, 
+approval: string,
 /**
  * The Conversation that holds it.
  */
-conversation: string, 
+conversation: string,
 /**
  * The Thread that holds the waiting Run, when its request came from one.
  */
-thread?: string, 
+thread?: string,
 /**
  * The Bot that asked.
  */
-bot: string, 
+bot: string,
 /**
  * The Computer the run works on.
  */
-computer?: string, 
+computer?: string,
 /**
  * The Subagent whose Run asks, when its Run is a Subagent.
  */
-subagent_title?: string, 
+subagent_title?: string,
 /**
  * The action that waits.
  */
-action?: string, 
+action?: string,
 /**
  * The tool the Bot would call.
  */
-tool: string, 
+tool: string,
 /**
  * The MCP server the action calls, when its tool belongs to one.
  */
-server?: string, 
+server?: string,
 /**
  * The arguments the action runs with.
  */
-arguments?: Record<string, unknown>, 
+arguments?: Record<string, unknown>,
 /**
  * A short text a User reads.
  */
-summary?: string, 
+summary?: string,
 /**
  * Why the run asks.
  */
-reason?: ApprovalReason, 
+reason?: ApprovalReason,
 /**
  * The reviewer's one-sentence reason, when Auto review asked.
  */
-review_reason?: string, 
+review_reason?: string,
 /**
  * The cautions the Space recorded.
  */
-cautions: Array<Caution>, 
+cautions: Array<Caution>,
 /**
  * What an "Always allow" would allow.
  */
-lasting_scope?: ApprovalScope, 
+lasting_scope?: ApprovalScope,
 /**
  * The directory the run works in, when it named one.
  */
-cwd?: string, 
+cwd?: string,
 /**
  * The User whose answer the Approval waits for.
  */
-waiting_on: string, 
+waiting_on: string,
 /**
  * The answer, once it was given.
  */
-decided: boolean | null, 
+decided: boolean | null,
 /**
  * When an unattended run's request expires; absent for an attended run.
  */
-expires_at?: string, 
+expires_at?: string,
 /**
  * Whether the request expired without an answer.
  */
-expired?: boolean, 
+expired?: boolean,
 /**
  * Whether this viewer may answer the waiting Approval.
  */
@@ -163,200 +163,254 @@ can_answer: boolean, };
 /**
  * An action a run waits to run until its acting User answers.
  */
-export type ApprovalView = { 
+export type ApprovalView = {
 /**
  * The approval.
  */
-approval: string, 
+approval: string,
 /**
  * The run that waits.
  */
-run: string, 
+run: string,
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The Computer the run works on.
  */
-computer: string, 
+computer: string,
 /**
  * The Computer a `transfer_file` action copies from, when its card was
  * written; absent on every other card and in a record written before the
  * field existed.
  */
-transfer_from?: string, 
+transfer_from?: string,
 /**
  * The Chat.
  */
-chat: string, 
+chat: string,
 /**
  * The Thread that holds the waiting Run, when its request came from one.
  */
-thread?: string, 
+thread?: string,
 /**
  * The Subagent whose Run asks, when its Run is a Subagent.
  */
-subagent_title?: string, 
+subagent_title?: string,
 /**
  * The User the Bot acts for; they answer.
  */
-acting: string, 
+acting: string,
 /**
  * The action that waits.
  */
-action: string, 
+action: string,
 /**
  * The call's position among the step's calls, from zero.
  */
-index: number, 
+index: number,
 /**
  * The step.
  */
-step: number, 
+step: number,
 /**
  * The tool-call identifier.
  */
-call: string, 
+call: string,
 /**
  * The tool's name.
  */
-tool: string, 
+tool: string,
 /**
  * The arguments the action runs with.
  */
-arguments: Record<string, unknown>, 
+arguments: Record<string, unknown>,
 /**
  * A short text a User reads.
  */
-summary: string, 
+summary: string,
 /**
  * Why the run asks.
  */
-reason: ApprovalReason, 
+reason: ApprovalReason,
 /**
  * Whether a command form defeated the rules and forced the ask.
  */
-ambiguous: boolean, 
+ambiguous: boolean,
 /**
  * The rule that asked, when a rule did.
  */
-rule: string | null, 
+rule: string | null,
 /**
  * What an "Always allow" would allow.
  */
-lasting_scope: ApprovalScope | null, 
+lasting_scope: ApprovalScope | null,
 /**
  * The sanitized scope shown to a reader; the raw scope above stays exact.
  */
-lasting_scope_display?: ApprovalScope, 
+lasting_scope_display?: ApprovalScope,
 /**
  * The MCP server the action calls, when its tool belongs to one.
  */
-server: string | null, 
+server: string | null,
 /**
  * The skill the action runs when its tool is `run_skill_script`.
  */
-skill: string | null, 
+skill: string | null,
 /**
  * The script's file name within that skill.
  */
-script: string | null, 
+script: string | null,
 /**
  * The digest of the skill's script the card was made for.
  */
-script_sha256: string | null, 
+script_sha256: string | null,
 /**
  * The folder a grant answer covers, when the reason is a grant.
  */
-grant_folder: string | null, 
+grant_folder: string | null,
 /**
  * The folder a read-only grant answer covers, when the reason is a read
  * grant. Absent in a record written before read cards existed.
  */
-read_grant_folder?: string, 
+read_grant_folder?: string,
 /**
  * The directory the run works in, when it named one.
  */
-cwd: string | null, 
+cwd: string | null,
 /**
  * The target Computer's path style when the card was written.
  */
-path_style?: PathStyle, 
+path_style?: PathStyle,
 /**
  * The digest of the target SSH Computer's settings when the card was
  * written; absent on every other card and in a record written before an
  * SSH card recorded it.
  */
-ssh_settings?: string, 
+ssh_settings?: string,
 /**
  * The digest of the source SSH Computer's settings when a
  * `transfer_file` card was written; absent on every other card and in a
  * record written before a copy card recorded it.
  */
-transfer_from_settings?: string, 
+transfer_from_settings?: string,
 /**
  * The cautions the User reads before allowing the action.
  */
-cautions: Array<Caution>, 
+cautions: Array<Caution>,
 /**
  * The answer, once the acting User gave one.
  */
-decided: boolean | null, 
+decided: boolean | null,
 /**
  * When an unattended run's request expires; absent for an attended run.
  */
-expires_at: string | null, 
+expires_at: string | null,
 /**
  * The sentence Auto review gave for asking, when it raised the card.
  */
-review_reason?: string, 
+review_reason?: string,
 /**
  * Whether the request expired without an answer.
  */
-expired?: boolean, 
+expired?: boolean,
 /**
  * The cursor of `approval.requested`.
  */
 seq: string, };
 
 /**
+ * A named Markdown document on a Board's Canvas.
+ */
+export type BoardCanvasDoc = {
+/**
+ * The name as spelled on the first save.
+ */
+doc: string,
+/**
+ * The document's revision, starting at one.
+ */
+revision: number,
+/**
+ * The most recently saved Markdown.
+ */
+content: string,
+/**
+ * When the document was saved.
+ */
+updated_at: string,
+/**
+ * Who saved the document.
+ */
+updated_by: Author, };
+
+/**
+ * The documents on one Board's Canvas, in creation order.
+ */
+export type BoardCanvasView = {
+/**
+ * Each document keeps its own revision history cursor.
+ */
+docs: Array<BoardCanvasDoc>, };
+
+/**
  * One Board's projected state.
  */
-export type BoardView = { 
+export type BoardView = {
 /**
  * The Board.
  */
-board: string, 
+board: string,
 /**
  * Its owner.
  */
-owner: string, 
+owner: string,
 /**
  * Its name.
  */
-name: string, 
+name: string,
 /**
  * The Bots that may claim its Tasks.
  */
-claimants: Array<string>, 
+claimants: Array<string>,
 /**
  * The labels its Tasks match.
  */
-tags: Array<string>, 
+tags: Array<string>,
 /**
  * When it was created.
  */
-created: string, };
+created: string,
+/**
+ * Whether this Board is a container. Legacy attached Boards are not.
+ */
+standalone: boolean,
+/**
+ * User and Bot Grants, without subscriptions. Legacy Boards have none.
+ */
+members: Array<GroupMemberView>,
+/**
+ * The role every User holds, absent on private and legacy Boards.
+ */
+everyone?: GroupRole,
+/**
+ * Whether the Board is archived. Legacy Boards are never archived.
+ */
+archived: boolean,
+/**
+ * Whether the Board has Canvas documents. Their contents are read separately.
+ */
+canvas_present?: boolean, };
 
 /**
  * A deleted Bot whose Group Messages remain readable.
  */
-export type BotTombstone = { 
+export type BotTombstone = {
 /**
  * The deleted Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The name the Bot had when it was deleted.
  */
@@ -365,35 +419,35 @@ name: string, };
 /**
  * A Bot's Model usage across retained Runs.
  */
-export type BotUsage = { 
+export type BotUsage = {
 /**
  * Usage from every retained Run that has started.
  */
-total: Usage, 
+total: Usage,
 /**
  * Usage from Runs that started in the last seven days.
  */
-last_7_days: Usage, 
+last_7_days: Usage,
 /**
  * Usage from Runs that started in the last thirty days.
  */
-last_30_days: Usage, 
+last_30_days: Usage,
 /**
  * The earliest retained Run start for this Bot, when it has one.
  */
-since: string | null, 
+since: string | null,
 /**
  * Total recorded cost in micro-USD for this Bot.
  */
-total_cost_micro_usd: number, 
+total_cost_micro_usd: number,
 /**
  * Last-7-days recorded cost in micro-USD.
  */
-last_7_days_cost_micro_usd: number, 
+last_7_days_cost_micro_usd: number,
 /**
  * Last-30-days recorded cost in micro-USD.
  */
-last_30_days_cost_micro_usd: number, 
+last_30_days_cost_micro_usd: number,
 /**
  * Total recorded cache savings in micro-USD.
  */
@@ -402,60 +456,60 @@ cache_savings_micro_usd: number, };
 /**
  * A Bot.
  */
-export type BotView = { 
+export type BotView = {
 /**
  * The Bot identifier.
  */
-id: string, 
+id: string,
 /**
  * The User who owns it.
  */
-owner: string, 
+owner: string,
 /**
  * Who else may use it.
  *
  * A reader that predates the field reads a Bot as its owner's alone.
  */
-access: BotAccess, 
+access: BotAccess,
 /**
  * Whether its owner lets it manage the owner's Bots and Groups.
  */
-manage_bots: boolean, 
+manage_bots: boolean,
 /**
  * Its name.
  */
-name: string, 
+name: string,
 /**
  * The lasting instructions its owner gave it; absent means none.
  */
-instructions?: string | null, 
+instructions?: string | null,
 /**
  * Its Computer.
  */
-computer: string, 
+computer: string,
 /**
  * Its Chat with the owner.
  */
-chat: string, 
+chat: string,
 /**
  * When the record created it.
  *
  * A reader that predates the field ignores it; a search names it as the
  * time a Bot matched.
  */
-created: string, 
+created: string,
 /**
  * Whether it may write outside its Workspace fence.
  */
-full_access: boolean, 
+full_access: boolean,
 /**
  * Extra folders outside its Workspace it may write.
  */
-grants: Array<string>, 
+grants: Array<string>,
 /**
  * Extra folders outside its Workspace it may read but not write.
  */
-read_grants: Array<string>, 
+read_grants: Array<string>,
 /**
  * The file access its owner granted on each Computer it may use.
  *
@@ -463,42 +517,42 @@ read_grants: Array<string>,
  * may use only its Home Computer has one entry, and a reader written
  * before this map existed reads the top-level fields.
  */
-computer_access: { [key in string]: ComputerAccess }, 
+computer_access: { [key in string]: ComputerAccess },
 /**
  * The Computers a Computer Grant lets this Bot use beside its Home.
  *
  * The projection leaves it empty; a command fills it for the Bot's owner,
  * because a non-owner must never learn the owner's other machines.
  */
-granted_computers?: Array<string>, 
+granted_computers?: Array<string>,
 /**
  * Its thinking level; absent uses the Space's default.
  */
-thinking: ThinkingLevel | null, 
+thinking: ThinkingLevel | null,
 /**
  * Its Model; absent uses the Space's default.
  */
-model: string | null, 
+model: string | null,
 /**
  * The name of the Model it chose, kept when that Model goes away.
  */
-model_name?: string | null, 
+model_name?: string | null,
 /**
  * The skills its owner enabled for it.
  */
-skills: Array<string>, 
+skills: Array<string>,
 /**
  * The MCP servers its owner enabled for it.
  */
-mcps: Array<string>, 
+mcps: Array<string>,
 /**
  * The picture the User chose, if any; absent leaves it to the client.
  */
-picture?: BotPicture | null, 
+picture?: BotPicture | null,
 /**
  * How it answers unaddressed Group Messages.
  */
-response_mode: BotResponseMode, 
+response_mode: BotResponseMode,
 /**
  * Model usage aggregated from the Runs the record still retains.
  */
@@ -507,19 +561,19 @@ usage: BotUsage, };
 /**
  * A Group's shared Markdown Canvas.
  */
-export type CanvasView = { 
+export type CanvasView = {
 /**
  * The revision the Canvas was saved as; it starts at 1.
  */
-revision: number, 
+revision: number,
 /**
  * The Markdown content; an empty string is a cleared Canvas.
  */
-content: string, 
+content: string,
 /**
  * When the save was recorded.
  */
-updated_at: string, 
+updated_at: string,
 /**
  * Who saved it.
  */
@@ -528,47 +582,47 @@ updated_by: Author, };
 /**
  * A Chat in the caller's roster, with the Bot identity needed to read it.
  */
-export type ChatListEntry = { 
+export type ChatListEntry = {
 /**
  * The Chat identifier.
  */
-id: string, 
+id: string,
 /**
  * The User who owns the Chat.
  */
-owner: string, 
+owner: string,
 /**
  * The Bot the Chat is with.
  */
-bot: string, 
+bot: string,
 /**
  * The Chat's live state, projected from its runs.
  */
-status: ChatStatus, 
+status: ChatStatus,
 /**
  * The run the state follows.
  */
-active_run: string | null, 
+active_run: string | null,
 /**
  * How far the followed run's plan has come.
  */
-plan: PlanProgress | null, 
+plan: PlanProgress | null,
 /**
  * Why the followed run stands aside.
  */
-waiting?: RunWaitView | null, 
+waiting?: RunWaitView | null,
 /**
  * The Bot's current name.
  */
-bot_name: string, 
+bot_name: string,
 /**
  * The Bot's current picture; null uses the client's name-derived default.
  */
-bot_picture: BotPicture | null, 
+bot_picture: BotPicture | null,
 /**
  * Whether the caller may use the Bot now.
  */
-bot_usable: boolean, 
+bot_usable: boolean,
 /**
  * Subagents working in this Chat.
  */
@@ -585,40 +639,40 @@ export type ChatStatus = "idle" | "working" | "waiting" | "failed";
 /**
  * A Chat.
  */
-export type ChatView = { 
+export type ChatView = {
 /**
  * The Chat identifier.
  */
-id: string, 
+id: string,
 /**
  * The User who owns the Chat.
  */
-owner: string, 
+owner: string,
 /**
  * The Bot the Chat is with.
  */
-bot: string, 
+bot: string,
 /**
  * The Chat's live state, projected from its runs.
  *
  * A record written before the state existed reads as [`ChatStatus::Idle`]
  * until a run event projects it.
  */
-status: ChatStatus, 
+status: ChatStatus,
 /**
  * The run the state follows: the oldest waiting run while the Chat waits,
  * or the oldest queued or running run while it works.
  *
  * An idle or failed Chat follows no run.
  */
-active_run: string | null, 
+active_run: string | null,
 /**
  * How far the plan of the followed run has come, when it holds one.
  *
  * A ChatView from an older Space has no plan, and the Chat list shows
  * only the run's state.
  */
-plan: PlanProgress | null, 
+plan: PlanProgress | null,
 /**
  * Why the followed run stands aside, when it does: its screen is held by
  * a User, or it asked the User to take control.
@@ -627,7 +681,7 @@ plan: PlanProgress | null,
  * none: those requests carry their own Cards. A ChatView from an older
  * Space has none.
  */
-waiting?: RunWaitView | null, 
+waiting?: RunWaitView | null,
 /**
  * Subagents working in this Chat.
  */
@@ -636,15 +690,15 @@ background?: Array<SubagentView>, };
 /**
  * The file access a Bot's owner granted on one Computer.
  */
-export type ComputerAccess = { 
+export type ComputerAccess = {
 /**
  * Whether it may write outside its Workspace fence there.
  */
-full_access: boolean, 
+full_access: boolean,
 /**
  * Extra folders outside its Workspace it may write there.
  */
-grants: Array<string>, 
+grants: Array<string>,
 /**
  * Extra folders outside its Workspace it may read but not write there.
  */
@@ -653,80 +707,80 @@ read_grants: Array<string>, };
 /**
  * A Computer.
  */
-export type ComputerView = { 
+export type ComputerView = {
 /**
  * The Computer identifier.
  */
-id: string, 
+id: string,
 /**
  * The User who owns it.
  */
-owner: string, 
+owner: string,
 /**
  * `local`, `hosted`, or `ssh`.
  */
-kind: string, 
+kind: string,
 /**
  * Whether its channel is up.
  */
-online: boolean, 
+online: boolean,
 /**
  * The Computer's workspace directory.
  */
-workspace: string, 
+workspace: string,
 /**
  * Its name for its owner.
  */
-name: string, 
+name: string,
 /**
  * Who may use it.
  */
-sharing: ComputerSharing, 
+sharing: ComputerSharing,
 /**
  * Whether it is its owner's Space Computer.
  */
-space: boolean, 
+space: boolean,
 /**
  * Whether this Computer has a screen backend.
  */
-screen: boolean, 
+screen: boolean,
 /**
  * Whether this connected Local daemon accepts a read-only watch.
  */
-supports_local_viewing?: boolean, 
+supports_local_viewing?: boolean,
 /**
  * Whether the connected Local daemon accepts verified viewer input.
  */
-supports_local_control?: boolean, 
+supports_local_control?: boolean,
 /**
  * Number of active remote Local screen watches, when the viewer owns the Computer.
  */
-screen_viewers?: number | null, 
+screen_viewers?: number | null,
 /**
  * Whether the Local Computer currently offers owner-only application control.
  */
-app_control: boolean, 
+app_control: boolean,
 /**
  * The connected machine's latest platform permission observations.
  */
-permissions: Array<PlatformPermission>, 
+permissions: Array<PlatformPermission>,
 /**
  * Whether a worker-backed Desktop is asleep.
  */
-asleep: boolean, 
+asleep: boolean,
 /**
  * Whether a worker-backed Desktop is starting.
  */
-starting: boolean, 
+starting: boolean,
 /**
  * When the current Hosted Compute billing session opened, while a
  * worker-backed Desktop is awake and billed.
  */
-awake_since?: string | null, 
+awake_since?: string | null,
 /**
  * Why a worker-backed Desktop is draining its Worker, when it is.
  */
-draining_reason?: string | null, 
+draining_reason?: string | null,
 /**
  * Whether its owner may grant it folders and name a run's directory.
  *
@@ -734,19 +788,19 @@ draining_reason?: string | null,
  * keeps the broad default and command handlers overlay what the
  * machine said.
  */
-supports_grants: boolean, 
+supports_grants: boolean,
 /**
  * Whether its owner may turn a Bot's full access on.
  */
-supports_full_access: boolean, 
+supports_full_access: boolean,
 /**
  * Whether its owner may name a run's working directory.
  */
-supports_cwd: boolean, 
+supports_cwd: boolean,
 /**
  * The path language this Computer's folders and actions use.
  */
-path_style: PathStyle, 
+path_style: PathStyle,
 /**
  * Whether its machine sandboxes runs; absent until it greets the Space.
  *
@@ -754,25 +808,25 @@ path_style: PathStyle,
  * Local Computer); `None` means this Space process has not seen the
  * machine's handshake yet, so a client must not assume either.
  */
-sandboxed?: boolean | null, 
+sandboxed?: boolean | null,
 /**
  * The Bots that live on this Computer.
  *
  * The projection leaves it empty; a command fills it for the Computer's
  * owner when it answers, because only the owner knows its Bots.
  */
-home_bots?: Array<string>, 
+home_bots?: Array<string>,
 /**
  * The Bots a Computer Grant lets use this Computer.
  *
  * The projection leaves it empty; a command fills it for the Computer's
  * owner, and a reader who is not the owner never sees it.
  */
-granted_bots?: Array<string>, 
+granted_bots?: Array<string>,
 /**
  * An SSH Computer's recorded connection settings; absent for other kinds.
  */
-ssh?: SshComputerConfig | null, 
+ssh?: SshComputerConfig | null,
 /**
  * An SSH Computer's last connection state in this Space process; absent
  * for other kinds.
@@ -782,24 +836,24 @@ ssh_status?: SshStatus | null, };
 /**
  * A Conversation a client can open.
  */
-export type ConversationView = { "kind": "chat" } & ChatView | { "kind": "group" } & GroupView;
+export type ConversationView = { "kind": "chat" } & ChatView | { "kind": "group" } & GroupView | { "kind": "board" } & BoardView;
 
 /**
  * A User or Bot member of a Group.
  */
-export type GroupMemberView = { 
+export type GroupMemberView = {
 /**
  * The member.
  */
-member: GroupMemberRef, 
+member: GroupMemberRef,
 /**
  * The User who added a Bot; absent for the Group Owner and User members.
  */
-added_by?: string | null, 
+added_by?: string | null,
 /**
  * The role the member holds in the Group.
  */
-role?: GroupRole, 
+role?: GroupRole,
 /**
  * How a Bot answers new Messages; absent for a User.
  */
@@ -808,19 +862,19 @@ subscription?: GroupBotSubscription, };
 /**
  * One Run a Group displays.
  */
-export type GroupRunSummary = { 
+export type GroupRunSummary = {
 /**
  * The Run.
  */
-run: string, 
+run: string,
 /**
  * The Bot.
  */
-bot: string, 
+bot: string,
 /**
  * The Run's state.
  */
-status: RunStatus, 
+status: RunStatus,
 /**
  * The Run's plan progress, when it holds a plan.
  */
@@ -829,55 +883,55 @@ plan?: PlanProgress | null, };
 /**
  * A Group.
  */
-export type GroupView = { 
+export type GroupView = {
 /**
  * The Group identifier.
  */
-id: string, 
+id: string,
 /**
  * The Group Owner.
  */
-owner: string, 
+owner: string,
 /**
  * The Group's name.
  */
-name: string, 
+name: string,
 /**
  * When the record created it.
  */
-created: string, 
+created: string,
 /**
  * The Group's members in record order.
  */
-members: Array<GroupMemberView>, 
+members: Array<GroupMemberView>,
 /**
  * The role every User in the Space holds; absent for a private Group.
  */
-everyone?: GroupRole, 
+everyone?: GroupRole,
 /**
  * The Group's projected state.
  */
-status: ChatStatus, 
+status: ChatStatus,
 /**
  * The Runs the Group currently follows.
  */
-active_runs: Array<GroupRunSummary>, 
+active_runs: Array<GroupRunSummary>,
 /**
  * Bots that were deleted after writing in this Group.
  */
-deleted_bots: Array<BotTombstone>, 
+deleted_bots: Array<BotTombstone>,
 /**
  * The Board this Group's Tasks use.
  */
-board_id?: string, 
+board_id?: string,
 /**
  * Subagents working in any Thread of this Group.
  */
-background?: Array<SubagentView>, 
+background?: Array<SubagentView>,
 /**
  * The Group's shared Markdown Canvas, once one was saved.
  */
-canvas?: CanvasView, 
+canvas?: CanvasView,
 /**
  * Whether a non-empty Canvas exists, for a list that carries no body.
  */
@@ -886,63 +940,63 @@ canvas_present?: boolean, };
 /**
  * One entry of a Bot's memory.
  */
-export type MemoryView = { 
+export type MemoryView = {
 /**
  * The entry.
  */
-memory: string, 
+memory: string,
 /**
  * The Bot whose memory holds it.
  */
-bot: string, 
+bot: string,
 /**
  * Its kind.
  */
-kind: MemoryKind, 
+kind: MemoryKind,
 /**
  * Where it applies.
  */
-scope: MemoryScope, 
+scope: MemoryScope,
 /**
  * The Chat or Group it applies in; absent for an owner entry.
  */
-scope_id: string | null, 
+scope_id: string | null,
 /**
  * The entry's author: the User for a rule, the Bot for a note.
  */
-author: string, 
+author: string,
 /**
  * Whether the author is the Bot.
  */
-author_bot: boolean, 
+author_bot: boolean,
 /**
  * The User the Bot acted for when it wrote the entry.
  */
-acting: string, 
+acting: string,
 /**
  * The Message, run, or command that wrote it.
  */
-source: string, 
+source: string,
 /**
  * What kind of thing wrote it.
  */
-source_kind: MemorySourceKind, 
+source_kind: MemorySourceKind,
 /**
  * Its text.
  */
-text: string, 
+text: string,
 /**
  * When the record wrote it.
  */
-at: string, 
+at: string,
 /**
  * The cursor of `memory.added`.
  */
-seq: string, 
+seq: string,
 /**
  * Whether a later entry replaced it; a replaced entry applies to nothing.
  */
-superseded: boolean, 
+superseded: boolean,
 /**
  * The entry that replaced it, when one did.
  */
@@ -951,78 +1005,78 @@ superseded_by: string | null, };
 /**
  * A Message.
  */
-export type MessageView = { 
+export type MessageView = {
 /**
  * The Message identifier.
  */
-id: string, 
+id: string,
 /**
  * The Chat it belongs to.
  */
-chat: string, 
+chat: string,
 /**
  * Who wrote it.
  */
-author: Author, 
+author: Author,
 /**
  * The User a Bot acts for.
  */
-acting: string | null, 
+acting: string | null,
 /**
  * Its text.
  */
-text: string, 
+text: string,
 /**
  * The File it carries.
  */
-file: string | null, 
+file: string | null,
 /**
  * The Card it shows after its text, when a tool's answer carried one.
  */
-card?: CardData | null, 
+card?: CardData | null,
 /**
  * The interactive apps' latest state this Message carries for its Run.
  *
  * It is Model context only; a client renders the Message's text and Card,
  * not this field.
  */
-app_context?: Array<AppContextEntry>, 
+app_context?: Array<AppContextEntry>,
 /**
  * When the Space recorded it.
  */
-at: string, 
+at: string,
 /**
  * Its cursor.
  */
-seq: string, 
+seq: string,
 /**
  * The run it belongs to, when it is part of one.
  */
-run: string | null, 
+run: string | null,
 /**
  * Every run this Message started.
  */
-runs: Array<string>, 
+runs: Array<string>,
 /**
  * The members this Message explicitly addresses.
  */
-mentions: Array<string>, 
+mentions: Array<string>,
 /**
  * Whether the structured address names every Bot.
  */
-all_bots: boolean, 
+all_bots: boolean,
 /**
  * The Thread's Root Message; absent in a Chat.
  */
-thread_id?: string, 
+thread_id?: string,
 /**
  * The Message this one replies to.
  */
-reply_to?: string | null, 
+reply_to?: string | null,
 /**
  * The handoff chain, when this Bot Message requests another Bot.
  */
-handoff?: Handoff | null, 
+handoff?: Handoff | null,
 /**
  * Whether this is the Message the Chat's current compaction ends at.
  *
@@ -1031,7 +1085,7 @@ handoff?: Handoff | null,
  * generated client type so an older client's fixture reads it as absent,
  * which means false.
  */
-compacted?: boolean, 
+compacted?: boolean,
 /**
  * The summary that stands in for the compacted span this Message ends.
  *
@@ -1039,11 +1093,11 @@ compacted?: boolean,
  * can show the summary; one that does not ignores it and still reads
  * every original Message.
  */
-compacted_summary?: string, 
+compacted_summary?: string,
 /**
  * The Run details this Bot reply carries, when the caller acts for it.
  */
-run_summary?: RunSummary, 
+run_summary?: RunSummary,
 /**
  * The Automation that produced this Message, when one did. The event
  * recorded it, so it survives a rename or deletion of the Automation.
@@ -1053,39 +1107,39 @@ automation?: AutomationRef, };
 /**
  * A Model the Space offers.
  */
-export type ModelView = { 
+export type ModelView = {
 /**
  * The Model identifier.
  */
-id: string, 
+id: string,
 /**
  * The Provider that offers it.
  */
-provider: string, 
+provider: string,
 /**
  * The name the Provider expects.
  */
-name: string, 
+name: string,
 /**
  * The context window in tokens.
  */
-context_limit: number, 
+context_limit: number,
 /**
  * The largest output in tokens.
  */
-max_output: number, 
+max_output: number,
 /**
  * Whether it reads images.
  */
-reads_images: boolean, 
+reads_images: boolean,
 /**
  * Whether it can think before it answers.
  */
-thinks: boolean, 
+thinks: boolean,
 /**
  * Whether it can call tools.
  */
-tools: boolean, 
+tools: boolean,
 /**
  * The value each thinking level sends to the Provider API, when the
  * record holds a mapping.
@@ -1094,50 +1148,50 @@ tools: boolean,
  * Model can think. A reader that does not know the field still reads
  * `thinking_levels` below.
  */
-thinking: Thinking | null, 
+thinking: Thinking | null,
 /**
  * The accepted thinking levels for a reader written before `thinking`.
  *
  * Empty means every level to such a reader, so it is filled only when the
  * mapping does not accept every one of the old levels.
  */
-thinking_levels: Array<ThinkingLevel>, 
+thinking_levels: Array<ThinkingLevel>,
 /**
  * Where the values came from.
  */
-source?: ModelSource | null, 
+source?: ModelSource | null,
 /**
  * The fields an Admin stated instead of inheriting.
  */
-overrides?: ModelOverrides | null, 
+overrides?: ModelOverrides | null,
 /**
  * The metadata's human-readable name, when it differs from `name`.
  */
-display_name?: string | null, 
+display_name?: string | null,
 /**
  * The metadata's lifecycle status, such as `deprecated`.
  */
-status?: string | null, 
+status?: string | null,
 /**
  * The metadata's release date.
  */
-release_date?: string | null, 
+release_date?: string | null,
 /**
  * Whether at least one capability uses the conservative fallback.
  */
-metadata_unavailable?: boolean | null, 
+metadata_unavailable?: boolean | null,
 /**
  * Where each field came from, when the record knows.
  */
-field_sources?: ModelFieldSources | null, 
+field_sources?: ModelFieldSources | null,
 /**
  * Resolved per-million-token pricing in micro-USD, when known.
  */
-pricing?: ModelPricing | null, 
+pricing?: ModelPricing | null,
 /**
  * Who owns and pays for the Provider supplying this Model.
  */
-scope: ProviderScope, 
+scope: ProviderScope,
 /**
  * Whether it is the Space's default.
  */
@@ -1150,11 +1204,11 @@ is_default: boolean, };
  * after the plan was written shows the progress its list row names without
  * reading the Run.
  */
-export type PlanProgress = { 
+export type PlanProgress = {
 /**
  * How many entries are done.
  */
-done: number, 
+done: number,
 /**
  * How many entries the plan holds.
  */
@@ -1163,11 +1217,11 @@ total: number, };
 /**
  * One platform's observation of a desktop permission.
  */
-export type PlatformPermission = { 
+export type PlatformPermission = {
 /**
  * Platform-defined name, such as `screen_recording`.
  */
-kind: string, 
+kind: string,
 /**
  * `unknown` until the platform can report a state.
  */
@@ -1176,43 +1230,43 @@ state: string, };
 /**
  * A Provider connected to the Space.
  */
-export type ProviderView = { 
+export type ProviderView = {
 /**
  * The Provider identifier.
  */
-id: string, 
+id: string,
 /**
  * The protocol it speaks.
  */
-protocol: string, 
+protocol: string,
 /**
  * Its base address.
  */
-base_url: string, 
+base_url: string,
 /**
  * The catalog vendor it came from, when it had a preset.
  */
-vendor: string | null, 
+vendor: string | null,
 /**
  * A catalog vendor whose metadata its custom Models inherit.
  */
-metadata_vendor?: string | null, 
+metadata_vendor?: string | null,
 /**
  * The friendly name an Admin gave it, when one is set.
  */
-name?: string | null, 
+name?: string | null,
 /**
  * Whether the Provider is paused. Absent means enabled.
  */
-enabled?: boolean | null, 
+enabled?: boolean | null,
 /**
  * How it learned its Models.
  */
-discovery_mode?: ProviderDiscoveryMode | null, 
+discovery_mode?: ProviderDiscoveryMode | null,
 /**
  * The User who owns this Provider when it is a Personal Provider.
  */
-owner?: string | null, 
+owner?: string | null,
 /**
  * Who owns and pays for this Provider (`personal`, `space`, or `deployment`).
  */
@@ -1221,67 +1275,67 @@ scope: ProviderScope, };
 /**
  * One Question a Bot asked the acting User.
  */
-export type QuestionView = { 
+export type QuestionView = {
 /**
  * The Question.
  */
-question: string, 
+question: string,
 /**
  * The Bot Message that carries its Card.
  */
-message: string, 
+message: string,
 /**
  * The run that waits for the answer.
  */
-run: string, 
+run: string,
 /**
  * The Chat the card appears in.
  */
-chat: string, 
+chat: string,
 /**
  * The Bot that asks.
  */
-bot: string, 
+bot: string,
 /**
  * The User the Bot acts for; they answer.
  */
-acting: string, 
+acting: string,
 /**
  * The step the request belongs to.
  */
-step: number, 
+step: number,
 /**
  * The call's position among the step's calls, from zero.
  */
-index: number, 
+index: number,
 /**
  * The tool-call identifier.
  */
-call: string, 
+call: string,
 /**
  * What the User reads and may answer.
  */
-input: QuestionInput, 
+input: QuestionInput,
 /**
  * The answer, once the acting User gave one.
  */
-decision: QuestionDecision | null, 
+decision: QuestionDecision | null,
 /**
  * The User Message that carries the answer; absent when skipped or unanswered.
  */
-answer: string | null, 
+answer: string | null,
 /**
  * Whether the Question expired without an answer.
  */
-expired: boolean, 
+expired: boolean,
 /**
  * Whether the Run ended before the Question was answered.
  */
-closed: boolean, 
+closed: boolean,
 /**
  * When an unattended run's Question expires; absent for an attended run.
  */
-expires_at: string | null, 
+expires_at: string | null,
 /**
  * The cursor of `neha.question.requested`.
  */
@@ -1290,65 +1344,65 @@ seq: string, };
 /**
  * A lasting rule a User gave a Bot.
  */
-export type RuleView = { 
+export type RuleView = {
 /**
  * The rule.
  */
-rule: string, 
+rule: string,
 /**
  * The Bot it constrains.
  */
-bot: string, 
+bot: string,
 /**
  * The User who made it.
  */
-user: string, 
+user: string,
 /**
  * Whether matching actions ask or run without asking.
  */
-effect: RuleEffect, 
+effect: RuleEffect,
 /**
  * The tool name.
  */
-tool: string, 
+tool: string,
 /**
  * The shell command prefix a matching shell action starts with.
  */
-command_prefix: string | null, 
+command_prefix: string | null,
 /**
  * The path prefix a matching file action's path starts with.
  */
-path_prefix: string | null, 
+path_prefix: string | null,
 /**
  * The MCP server whose tool a matching call names.
  */
-server?: string | null, 
+server?: string | null,
 /**
  * The skill whose script a matching `run_skill_script` action runs.
  */
-skill?: string | null, 
+skill?: string | null,
 /**
  * The script a matching `run_skill_script` action runs, within that skill.
  */
-script?: string | null, 
+script?: string | null,
 /**
  * Whether the answer to a first screen use wrote this rule.
  *
  * Only such a rule covers a screen action, and the record rebuilds it on
  * every start, so a rule from before the tag asks again.
  */
-screen: boolean, 
+screen: boolean,
 /**
  * The specific Local Computer an app-control consent covers.
  */
-app_computer?: string, 
+app_computer?: string,
 /**
  * The Computer whose actions this rule covers.
  *
  * Absent covers the Bot's Home Computer only, so a rule written before a
  * Bot could use a second Computer never reaches a granted one.
  */
-computer?: string | null, 
+computer?: string | null,
 /**
  * The cursor of `rule.added`.
  */
@@ -1357,130 +1411,130 @@ seq: string, };
 /**
  * A run.
  */
-export type RunView = { 
+export type RunView = {
 /**
  * The run identifier.
  */
-id: string, 
+id: string,
 /**
  * The Chat it works in.
  */
-chat: string, 
+chat: string,
 /**
  * The Bot that works it.
  */
-bot: string, 
+bot: string,
 /**
  * The User the Bot acts for.
  */
-acting: string, 
+acting: string,
 /**
  * The command that started it.
  */
-command: string, 
+command: string,
 /**
  * Where the run came from.
  */
-origin: RunOrigin, 
+origin: RunOrigin,
 /**
  * Whether this is a quiet Watcher check, absent from Chat state and roster.
  */
-quiet: boolean, 
+quiet: boolean,
 /**
  * The Message that started it.
  */
-message: string, 
+message: string,
 /**
  * The Group Thread of that Message when the Run was queued.
  *
  * The Thread is captured at queue time: a later Message under the same
  * identifier must not move a queued Run into another Thread.
  */
-thread_id?: string | null, 
+thread_id?: string | null,
 /**
  * The Subagent this Run works for, when it is one.
  */
-subagent?: string | null, 
+subagent?: string | null,
 /**
  * The title the parent Bot gave the Subagent.
  */
-subagent_title?: string | null, 
+subagent_title?: string | null,
 /**
  * The delegated input this Run's Model reads.
  *
  * It is serialized so a snapshot restore keeps a Subagent's request; the
  * acting User may already read the parent's tool call that names it.
  */
-input?: string | null, 
+input?: string | null,
 /**
  * The last answer a Subagent Run produced, kept after its reply history
  * is pruned so the parent can still read it.
  */
-result?: string | null, 
+result?: string | null,
 /**
  * Whether a main Run has read this Subagent Run's result.
  */
-delivered: boolean, 
+delivered: boolean,
 /**
  * The cursor of the event that queued it.
  */
-seq: string, 
+seq: string,
 /**
  * Its status.
  */
-status: RunStatus, 
+status: RunStatus,
 /**
  * The Bot's reply Message, when it succeeded.
  */
-reply: string | null, 
+reply: string | null,
 /**
  * The usage the Model reported.
  */
-usage: Usage | null, 
+usage: Usage | null,
 /**
  * The last event that changed this Run's authoritative usage total.
  */
-usage_seq: string, 
+usage_seq: string,
 /**
  * The failure, when it failed.
  */
-error: string | null, 
+error: string | null,
 /**
  * The approval the run waits on, while it is undecided.
  */
-approval: string | null, 
+approval: string | null,
 /**
  * The Credential request the run is waiting on while pending, and then
  * holding after `VaultSaved` until `VaultAnswered` records the tool
  * result.
  */
-vault_request: string | null, 
+vault_request: string | null,
 /**
  * The Question the run waits on, while it is undecided.
  */
-question: string | null, 
+question: string | null,
 /**
  * The directory the run works in, when it named one.
  */
-cwd: string | null, 
+cwd: string | null,
 /**
  * A write folder allowed for the next action: the action an answered
  * grant approval resumed, whether or not the answer also lasts.
  */
-once_grant: string | null, 
+once_grant: string | null,
 /**
  * The completed steps, in order.
  */
-steps: Array<StepView>, 
+steps: Array<StepView>,
 /**
  * The actions, in order.
  */
-actions: Array<ActionView>, 
+actions: Array<ActionView>,
 /**
  * The plan the Run holds now, oldest line first; empty when it wrote none
  * or cleared it.
  */
-plan: Array<PlanEntry>, 
+plan: Array<PlanEntry>,
 /**
  * Whether the Run read text it did not write.
  *
@@ -1489,7 +1543,7 @@ plan: Array<PlanEntry>,
  * finished, or a record written before the field existed) is treated as
  * tainted.
  */
-tainted: boolean | null, 
+tainted: boolean | null,
 /**
  * Why the run stands aside, when it does.
  *
@@ -1501,26 +1555,26 @@ waiting?: RunWaitView | null, };
 /**
  * Why a run stands aside, as a client reads it.
  */
-export type RunWaitView = { 
+export type RunWaitView = {
 /**
  * Why it stands aside.
  */
-reason: RunWaitReason, 
+reason: RunWaitReason,
 /**
  * For a takeover request: what the User should do.
  */
-text?: string | null, 
+text?: string | null,
 /**
  * What the User answered a takeover request, when they answered.
  */
-answer?: TakeoverAnswer | null, 
+answer?: TakeoverAnswer | null,
 /**
  * For a takeover request: its identity, which an answer names.
  *
  * A request keeps one identity until it is answered or the Space
  * restarts the wait; a record written before requests had one has none.
  */
-request?: string | null, 
+request?: string | null,
 /**
  * The Computer whose screen the Run stands aside for.
  */
@@ -1534,23 +1588,23 @@ export type SshStatus = "ready" | "connected" | { "unreachable": string };
 /**
  * One Standing Work occurrence in history.
  */
-export type StandingWorkFireView = { 
+export type StandingWorkFireView = {
 /**
  * The original scheduled instant.
  */
-scheduled_at: string, 
+scheduled_at: string,
 /**
  * When the Space recorded the outcome.
  */
-fired_at: string, 
+fired_at: string,
 /**
  * What the occurrence did.
  */
-outcome: StandingOutcome, 
+outcome: StandingOutcome,
 /**
  * The normal or quiet run's current status.
  */
-run_status?: RunStatus | null, 
+run_status?: RunStatus | null,
 /**
  * The run's failure or stale explanation.
  */
@@ -1559,59 +1613,59 @@ run_error?: string | null, };
 /**
  * A Standing Work item as a client reads it.
  */
-export type StandingWorkView = { 
+export type StandingWorkView = {
 /**
  * The Standing Work identifier.
  */
-work: string, 
+work: string,
 /**
  * The Bot that performs it.
  */
-bot: string, 
+bot: string,
 /**
  * The Chat or Group its results return to.
  */
-conversation: string, 
+conversation: string,
 /**
  * The User who created it and receives its results.
  */
-creator: string, 
+creator: string,
 /**
  * Its short display name.
  */
-name: string, 
+name: string,
 /**
  * Its schedule or Watcher.
  */
-trigger: StandingTrigger, 
+trigger: StandingTrigger,
 /**
  * The instruction a normal run receives.
  */
-prompt: string, 
+prompt: string,
 /**
  * The creator's IANA time zone at creation.
  */
-time_zone: string, 
+time_zone: string,
 /**
  * Whether the work is paused.
  */
-paused: boolean, 
+paused: boolean,
 /**
  * Whether a one-time work has fired and is kept until removal.
  */
-done: boolean, 
+done: boolean,
 /**
  * The next due instant; absent while paused or done.
  */
-next_due: string | null, 
+next_due: string | null,
 /**
  * Consecutive failed normal runs.
  */
-failures: number, 
+failures: number,
 /**
  * The cursor of the event that created or last changed it.
  */
-seq: string, 
+seq: string,
 /**
  * Whether the caller may change this Automation: its creator or the Bot's
  * owner. It is filled per read, so the stored entity never carries it.
@@ -1622,15 +1676,15 @@ can_manage?: boolean, };
 /**
  * One completed step of a run.
  */
-export type StepView = { 
+export type StepView = {
 /**
  * The step number, starting at one.
  */
-index: number, 
+index: number,
 /**
  * The usage the Model reported.
  */
-usage: Usage | null, 
+usage: Usage | null,
 /**
  * How many tool calls the step requested.
  */
@@ -1639,27 +1693,27 @@ tool_calls: number, };
 /**
  * One Subagent working in a Conversation.
  */
-export type SubagentView = { 
+export type SubagentView = {
 /**
  * The Subagent.
  */
-subagent: string, 
+subagent: string,
 /**
  * The title its parent gave it.
  */
-title: string, 
+title: string,
 /**
  * Its current Run's state.
  */
-status: RunStatus, 
+status: RunStatus,
 /**
  * Its current Run.
  */
-run: string, 
+run: string,
 /**
  * When that Run started, when it has.
  */
-started_at?: string, 
+started_at?: string,
 /**
  * Whether the caller may stop this Subagent.
  */
@@ -1668,55 +1722,55 @@ can_stop?: boolean, };
 /**
  * One Task's projected state.
  */
-export type TaskView = { 
+export type TaskView = {
 /**
  * The Task.
  */
-task: string, 
+task: string,
 /**
  * The Group.
  */
-group: string, 
+group: string,
 /**
  * The Message that heads its Thread.
  */
-root_message: string, 
+root_message: string,
 /**
  * The Thread it belongs to.
  */
-thread: string, 
+thread: string,
 /**
  * The User it belongs to.
  */
-owner: string, 
+owner: string,
 /**
  * A named Bot, when it names one.
  */
-assignee: string | null, 
+assignee: string | null,
 /**
  * The labels a Board matches.
  */
-tags: Array<string>, 
+tags: Array<string>,
 /**
  * Tasks that must complete first.
  */
-needs: Array<string>, 
+needs: Array<string>,
 /**
  * Its lifecycle state.
  */
-state: TaskState, 
+state: TaskState,
 /**
  * The Run working it.
  */
-active_run: string | null, 
+active_run: string | null,
 /**
  * The Bot working it.
  */
-claimed_by: string | null, 
+claimed_by: string | null,
 /**
  * When it was created.
  */
-created: string, 
+created: string,
 /**
  * The record position that last changed it.
  */
@@ -1725,27 +1779,27 @@ changed_seq: string, };
 /**
  * The latest reply a Thread shows in its list row.
  */
-export type ThreadReplyView = { 
+export type ThreadReplyView = {
 /**
  * Who wrote it.
  */
-author: Author, 
+author: Author,
 /**
  * Its first line, bounded for the list.
  */
-preview: string, 
+preview: string,
 /**
  * The Card kind it carries, when it carries one.
  */
-card?: string | null, 
+card?: string | null,
 /**
  * The File it carries, when it carries one.
  */
-file?: string | null, 
+file?: string | null,
 /**
  * When the Space recorded it.
  */
-at: string, 
+at: string,
 /**
  * Its cursor.
  */
@@ -1754,15 +1808,15 @@ seq: string, };
 /**
  * A Thread with the state its Runs project.
  */
-export type ThreadSummary = { 
+export type ThreadSummary = {
 /**
  * The Thread.
  */
-thread: ThreadView, 
+thread: ThreadView,
 /**
  * Waiting, Working, Failed, or Idle as the Thread's Runs stand.
  */
-status: ChatStatus, 
+status: ChatStatus,
 /**
  * Subagents working in this Thread.
  */
@@ -1771,55 +1825,55 @@ background?: Array<SubagentView>, };
 /**
  * One Thread of a Group: its Root Message and the replies under it.
  */
-export type ThreadView = { 
+export type ThreadView = {
 /**
  * The Root Message, which is the Thread's identifier.
  */
-id: string, 
+id: string,
 /**
  * The Group it belongs to.
  */
-chat: string, 
+chat: string,
 /**
  * Who wrote the Root Message.
  */
-author: Author, 
+author: Author,
 /**
  * The Root Message's first line, bounded for the list.
  */
-preview: string, 
+preview: string,
 /**
  * The Card kind the Root Message carries, when it carries one.
  */
-card?: string | null, 
+card?: string | null,
 /**
  * The File the Root Message carries, when it carries one.
  */
-file?: string | null, 
+file?: string | null,
 /**
  * When the Space recorded the Root Message.
  */
-created: string, 
+created: string,
 /**
  * The Root Message's cursor.
  */
-created_seq: string, 
+created_seq: string,
 /**
  * How many replies the Thread holds.
  */
-reply_count: number, 
+reply_count: number,
 /**
  * The latest reply, when the Thread has one.
  */
-latest?: ThreadReplyView | null, 
+latest?: ThreadReplyView | null,
 /**
  * Everyone who wrote in the Thread, in first-speech order.
  */
-participants: Array<Author>, 
+participants: Array<Author>,
 /**
  * When the Thread last received a Message.
  */
-last_activity: string, 
+last_activity: string,
 /**
  * The cursor of the Thread's last Message.
  */
@@ -1828,19 +1882,19 @@ last_activity_seq: string, };
 /**
  * A person in the Space.
  */
-export type UserView = { 
+export type UserView = {
 /**
  * The account identifier.
  */
-id: string, 
+id: string,
 /**
  * The display name.
  */
-display_name: string, 
+display_name: string,
 /**
  * The role the User holds in this Space.
  */
-role: Role, 
+role: Role,
 /**
  * Whether the User turned on an Authenticator, which a sign-in asks
  * for after the password.

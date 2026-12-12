@@ -314,6 +314,21 @@ fn collect_simple_maps(
             Change::Delete { seq } => output.delete(EntityKindName::Board, id.to_string(), *seq),
         }
     }
+    for (id, change) in &delta.board_canvas.changes {
+        match change {
+            Change::Upsert(touch) => output.upsert(
+                &EntityPayload::BoardCanvas(BoardCanvasDto {
+                    board: *id,
+                    docs: touch.value.docs.clone(),
+                }),
+                id.to_string(),
+                touch.seq,
+            )?,
+            Change::Delete { seq } => {
+                output.delete(EntityKindName::BoardCanvas, id.to_string(), *seq)
+            }
+        }
+    }
     for (id, change) in &delta.standing_work.changes {
         match change {
             Change::Upsert(touch) => output.upsert(

@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::blobs::{BlobStream, Blobs};
 use crate::commands::{self, hot_is_newer};
-use crate::state::RunView;
+use crate::state::{RunView, StateAccess};
 
 use super::{ApiError, Authed, SpaceServer, bearer};
 
@@ -129,7 +129,7 @@ pub(super) async fn file_upload(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
-            state.groups.contains_key(&chat),
+            state.is_threaded_container(chat),
             state.chats.get(&chat).map(|chat| chat.bot),
         )
     };
@@ -183,9 +183,7 @@ pub(super) async fn file_download(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if state.owned_chat(file.chat, account.id).is_none()
-            && state.reads_group(file.chat, account.id).is_none()
-        {
+        if !state.reads_container(file.chat, account.id) {
             return Err(ApiError::not_found("no such File"));
         }
     };
@@ -309,9 +307,8 @@ pub(super) async fn run_action_image(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if state.owned_chat(chat, account.id).is_none()
-            && state.reads_group(chat, account.id).is_none()
-        {
+        // The retained image follows the source container's current access.
+        if !state.reads_container(chat, account.id) {
             return Err(ApiError::not_found("no such picture"));
         }
     }
@@ -560,12 +557,12 @@ pub(super) async fn bot_message(
         )
         .await?
     } else {
+        // Bot Messages serialize with Board grants as well as Group membership.
         let is_group = server
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?
-            .groups
-            .contains_key(&chat);
+            .is_threaded_container(chat);
         let _group = if is_group {
             Some(server.locks.groups().lock_many(&[chat]).await)
         } else {
@@ -631,12 +628,12 @@ pub(super) async fn bot_file_upload(
         },
     )
     .await?;
+    // A Board upload takes the container lock before the target Bot's admit.
     let is_group = server
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?
-        .groups
-        .contains_key(&token.chat);
+        .is_threaded_container(token.chat);
     let outcome = {
         let _group = if is_group {
             Some(server.locks.groups().lock_many(&[token.chat]).await)
@@ -683,9 +680,10 @@ pub(super) async fn bot_file_download(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let allowed = if state.groups.contains_key(&token.chat) {
+        // Board Files are bound to the same Grant as the Bot's Run.
+        let allowed = if state.is_threaded_container(token.chat) {
             state
-                .bot_role(token.chat, token.bot)
+                .bot_container_role(token.chat, token.bot)
                 .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
                 && state.can_use_bot(token.bot, token.acting).is_some()
         } else {
