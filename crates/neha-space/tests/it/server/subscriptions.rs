@@ -131,7 +131,7 @@ async fn a_tail_subscription_skips_history_and_streams_live_events() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut subscriber).await else {
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut subscriber, None).await else {
         panic!("a tail subscription starts with an empty snapshot");
     };
     assert!(events.is_empty());
@@ -150,7 +150,7 @@ async fn a_tail_subscription_skips_history_and_streams_live_events() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut subscriber).await else {
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut subscriber, None).await else {
         panic!("tail takes precedence over a supplied cursor");
     };
     assert!(events.is_empty());
@@ -241,7 +241,7 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
         .unwrap();
     let mut caught = Vec::new();
     loop {
-        match next_frame(&mut capable).await {
+        match next_frame(&mut capable, None).await {
             ServerFrame::Snapshot { cursor, events } => {
                 caught.extend(events);
                 if cursor == last {
@@ -269,7 +269,7 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
         .await
         .unwrap();
     assert!(matches!(
-        next_frame(&mut capable).await,
+        next_frame(&mut capable, None).await,
         ServerFrame::Error {
             id: None,
             code: ErrorCode::CursorExpired,
@@ -290,7 +290,7 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut capable).await else {
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut capable, None).await else {
         panic!("the capable client resubscribes from the tail on the same socket");
     };
     assert!(events.is_empty());
@@ -310,7 +310,7 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut legacy).await else {
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut legacy, None).await else {
         panic!("the legacy client receives a tail snapshot");
     };
     assert!(events.is_empty());
@@ -330,7 +330,7 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut legacy).await else {
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut legacy, None).await else {
         panic!("a future cursor starts at the current tail");
     };
     assert!(events.is_empty());
@@ -371,7 +371,7 @@ async fn the_socket_checks_the_protocol_window() {
         .await
         .unwrap();
     assert!(matches!(
-        next_frame(&mut malformed).await,
+        next_frame(&mut malformed, None).await,
         ServerFrame::ProtocolError { .. }
     ));
 
@@ -396,7 +396,7 @@ async fn the_socket_checks_the_protocol_window() {
             ))
             .await
             .unwrap();
-        match next_frame(&mut socket).await {
+        match next_frame(&mut socket, None).await {
             ServerFrame::ProtocolError {
                 message,
                 code,
@@ -432,7 +432,7 @@ async fn the_socket_checks_the_protocol_window() {
         .await
         .unwrap();
     assert_eq!(
-        next_frame(&mut current).await,
+        next_frame(&mut current, None).await,
         ServerFrame::Hello {
             version: PROTOCOL_VERSION,
             capabilities: vec![neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned()],
@@ -494,7 +494,7 @@ async fn a_cursor_skips_the_events_it_already_holds() {
     let ServerFrame::Snapshot {
         cursor: first_cursor,
         events,
-    } = next_frame(&mut socket).await
+    } = next_frame(&mut socket, None).await
     else {
         panic!("expected a snapshot");
     };
@@ -513,7 +513,7 @@ async fn a_cursor_skips_the_events_it_already_holds() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut socket).await else {
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut socket, None).await else {
         panic!("expected a snapshot");
     };
     assert!(events.is_empty());
@@ -607,7 +607,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut socket).await else {
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut socket, None).await else {
         panic!("expected a snapshot");
     };
     // The Provider write offered the Owner the initial Bot, and the create
@@ -640,10 +640,12 @@ async fn a_subscription_streams_live_events_and_resumes() {
         .unwrap();
     let mut live = Vec::new();
     loop {
-        let frame =
-            tokio::time::timeout(std::time::Duration::from_secs(5), next_frame(&mut socket))
-                .await
-                .expect("the subscription keeps sending");
+        let frame = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            next_frame(&mut socket, None),
+        )
+        .await
+        .expect("the subscription keeps sending");
         if let ServerFrame::Event { event } = frame {
             assert!(event.seq > cursor);
             let last = matches!(event.kind, EventKind::RunFinished);
@@ -674,7 +676,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { events, cursor } = next_frame(&mut second).await else {
+    let ServerFrame::Snapshot { events, cursor } = next_frame(&mut second, None).await else {
         panic!("expected a snapshot");
     };
     assert!(events.is_empty());
@@ -699,10 +701,12 @@ async fn a_subscription_streams_live_events_and_resumes() {
     )
     .await;
     loop {
-        let frame =
-            tokio::time::timeout(std::time::Duration::from_secs(5), next_frame(&mut second))
-                .await
-                .expect("the subscription keeps sending");
+        let frame = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            next_frame(&mut second, None),
+        )
+        .await
+        .expect("the subscription keeps sending");
         if let ServerFrame::Event { event } = frame
             && event.kind == EventKind::RunFinished
         {
@@ -831,10 +835,12 @@ async fn a_long_history_streams_in_pages_without_gaps() {
     let mut snapshots = 0;
     let last = history + 2;
     while seen.last().copied().unwrap_or(0) < last {
-        let frame =
-            tokio::time::timeout(std::time::Duration::from_secs(10), next_frame(&mut socket))
-                .await
-                .expect("the stream keeps sending");
+        let frame = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            next_frame(&mut socket, None),
+        )
+        .await
+        .expect("the stream keeps sending");
         match frame {
             ServerFrame::Snapshot { events, .. } => {
                 snapshots += 1;
@@ -988,7 +994,7 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
         ))
         .await
         .unwrap();
-    let _ = next_frame(&mut subscriber).await;
+    let _ = next_frame(&mut subscriber, None).await;
     sender
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Command {
@@ -1017,7 +1023,7 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
     for _ in 0..50 {
         let frame = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            next_frame(&mut subscriber),
+            next_frame(&mut subscriber, None),
         )
         .await
         .expect("the subscriber is never left waiting silently");
@@ -1769,7 +1775,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut subscriber).await else {
+    let ServerFrame::Snapshot { cursor, events } = next_frame(&mut subscriber, None).await else {
         panic!("a tail subscription starts with an empty snapshot");
     };
     assert_eq!(cursor, before);
@@ -1810,7 +1816,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
     loop {
         let frame = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            next_frame(&mut subscriber),
+            next_frame(&mut subscriber, None),
         )
         .await
         .expect("overflow recovery keeps sending");
@@ -1848,7 +1854,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { cursor, .. } = next_frame(&mut subscriber).await else {
+    let ServerFrame::Snapshot { cursor, .. } = next_frame(&mut subscriber, None).await else {
         panic!("the socket resubscribes after recovery");
     };
     assert_eq!(cursor, last);
@@ -1884,7 +1890,7 @@ async fn a_full_live_queue_recovers_from_the_record_without_duplicates() {
     assert!(matches!(
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            next_frame(&mut subscriber)
+            next_frame(&mut subscriber, None)
         )
         .await
         .expect("an expired overflow is reported"),
@@ -1953,7 +1959,7 @@ async fn socket_disconnect_resubscribe_and_revocation_release_the_connection() {
         .await
         .unwrap();
     assert!(matches!(
-        next_frame(&mut socket).await,
+        next_frame(&mut socket, None).await,
         ServerFrame::Snapshot { .. }
     ));
     assert_eq!(running.connection_count(), 1);
@@ -1972,7 +1978,7 @@ async fn socket_disconnect_resubscribe_and_revocation_release_the_connection() {
         .await
         .unwrap();
     assert!(matches!(
-        next_frame(&mut socket).await,
+        next_frame(&mut socket, None).await,
         ServerFrame::Snapshot { .. }
     ));
     assert_eq!(running.connection_count(), 1);
@@ -2000,7 +2006,7 @@ async fn socket_disconnect_resubscribe_and_revocation_release_the_connection() {
         .await
         .unwrap();
     assert!(matches!(
-        next_frame(&mut revoked).await,
+        next_frame(&mut revoked, None).await,
         ServerFrame::Snapshot { .. }
     ));
     assert_eq!(running.connection_count(), 1);
@@ -2102,7 +2108,7 @@ async fn recovery_revoke_is_fail_closed(overflow: bool) {
         .await
         .unwrap();
     loop {
-        match next_frame(&mut socket).await {
+        match next_frame(&mut socket, None).await {
             ServerFrame::Snapshot { .. } => {
                 panic!("a removed session received a recovery Snapshot")
             }

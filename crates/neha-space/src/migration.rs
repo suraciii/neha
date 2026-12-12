@@ -29,8 +29,9 @@ use uuid::Uuid;
 use crate::commit::CommitPlan;
 use crate::home::{DATABASE_FILE, Home, HomeLock, HomeLockError};
 use crate::kek;
+use crate::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABLES};
 use crate::postgres::{self, PostgresError};
-use crate::projection::ProjectionTrust;
+use crate::projection::{ProjectionTable, ProjectionTrust};
 use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
     V42_TABLES,
@@ -68,15 +69,22 @@ const SPACE_SKIPPED_TABLES: [&str; 9] = [
     RETIRED_V39_TABLES[6],
 ];
 
+/// Tables every supported source Space carries, in copy and report order.
+fn required_source_tables() -> impl Iterator<Item = &'static str> {
+    SPACE_SOURCE_TABLES.into_iter().chain(V37_TABLES)
+}
+
+/// Tables from additive schema expansions; an older source may lack them.
+fn optional_source_tables() -> impl Iterator<Item = &'static str> {
+    V38_TABLES
+        .into_iter()
+        .chain(V38_PROJECTION_TABLES)
+        .chain(V40_TABLES)
+        .chain(V42_TABLES)
+}
+
 const COPY_BATCH_ROWS: usize = 500;
 const CHECKSUM_BATCH_ROWS: usize = 1_000;
-const MIGRATE_READER_ROLE: &str = "neha_migrate_reader";
-const MIGRATE_CATALOG_TABLES: [&str; 4] = [
-    "space_cursors",
-    "space_leases",
-    "space_master_keys",
-    "space_next_wakeups",
-];
 
 /// An offline migration failed or found inconsistent data.
 #[derive(Debug, Error)]
@@ -214,12 +222,7 @@ impl SourceSpace {
         let schema_version =
             verify_source_version(&mut connection, SCHEMA_VERSION, "Space", true).await?;
         let tables = list_tables(&mut connection).await?;
-        for table in SPACE_SOURCE_TABLES {
-            require(tables.contains(table), || {
-                format!("Space database is missing table {table}")
-            })?;
-        }
-        for table in V37_TABLES {
+        for table in required_source_tables() {
             require(tables.contains(table), || {
                 format!("Space database is missing table {table}")
             })?;
@@ -256,7 +259,7 @@ impl SourceSpace {
         }
         let mut columns = BTreeMap::new();
         let mut counts = BTreeMap::new();
-        for table in SPACE_SOURCE_TABLES {
+        for table in required_source_tables() {
             columns.insert(
                 table.to_owned(),
                 table_columns(&mut connection, table).await?,
@@ -266,43 +269,10 @@ impl SourceSpace {
                 count_sqlite(&mut connection, table).await?,
             );
         }
-        for table in V37_TABLES {
-            columns.insert(
-                table.to_owned(),
-                table_columns(&mut connection, table).await?,
-            );
-            counts.insert(
-                table.to_owned(),
-                count_sqlite(&mut connection, table).await?,
-            );
-        }
-        for table in V38_TABLES {
-            if tables.contains(table) {
-                columns.insert(
-                    table.to_owned(),
-                    table_columns(&mut connection, table).await?,
-                );
-                counts.insert(
-                    table.to_owned(),
-                    count_sqlite(&mut connection, table).await?,
-                );
-            }
-        }
-        for table in V38_PROJECTION_TABLES {
-            if tables.contains(table) {
-                columns.insert(
-                    table.to_owned(),
-                    table_columns(&mut connection, table).await?,
-                );
-                counts.insert(
-                    table.to_owned(),
-                    count_sqlite(&mut connection, table).await?,
-                );
-            }
-        }
-        // Schema 39 sources predate the Hosted Compute ledger; the target
-        // treats it as synthetic and starts it empty instead of refusing.
-        for table in V40_TABLES.iter().chain(V42_TABLES.iter()).copied() {
+        // Additive expansions may be absent from older sources. The target
+        // treats the Hosted Compute ledger as synthetic and starts it empty
+        // instead of refusing.
+        for table in optional_source_tables() {
             if tables.contains(table) {
                 columns.insert(
                     table.to_owned(),
@@ -453,7 +423,7 @@ impl SourceSpace {
     pub fn render_source_only(&self, report: &mut String) {
         let space = self;
         writeln!(report, "Space {}:", space.id).ok();
-        for table in SPACE_SOURCE_TABLES {
+        for table in required_source_tables() {
             writeln!(
                 report,
                 "  {table}: {} -> -",
@@ -461,31 +431,7 @@ impl SourceSpace {
             )
             .ok();
         }
-        for table in V37_TABLES {
-            writeln!(
-                report,
-                "  {table}: {} -> -",
-                space.counts.get(table).copied().unwrap_or(0)
-            )
-            .ok();
-        }
-        for table in V38_TABLES {
-            writeln!(
-                report,
-                "  {table}: {} -> -",
-                space.counts.get(table).copied().unwrap_or(0)
-            )
-            .ok();
-        }
-        for table in V38_PROJECTION_TABLES {
-            writeln!(
-                report,
-                "  {table}: {} -> -",
-                space.counts.get(table).copied().unwrap_or(0)
-            )
-            .ok();
-        }
-        for table in V40_TABLES.iter().chain(V42_TABLES.iter()).copied() {
+        for table in optional_source_tables() {
             writeln!(
                 report,
                 "  {table}: {} -> -",
@@ -725,23 +671,11 @@ async fn projection_oracle(
 }
 
 fn primary_key(table: &str) -> &'static [&'static str] {
+    if let Some(projection) = ProjectionTable::from_name(table) {
+        return projection.primary_key();
+    }
     match table {
         "space_entities" => &["kind", "entity_id"],
-        "proj_messages" => &["message_id"],
-        "proj_threads" => &["thread_id"],
-        "proj_files" => &["file_id"],
-        "proj_runs" => &["run_id"],
-        "proj_run_actions" => &["action_id"],
-        "proj_approvals" => &["approval_id"],
-        "proj_questions" => &["question_id"],
-        "proj_pages" => &["page_id"],
-        "proj_page_versions" => &["page_id", "version"],
-        "proj_compactions" => &["chat_id", "thread_key", "bot_id"],
-        "proj_tasks" => &["task_id"],
-        "proj_standing_firings" => &["work_id", "scheduled_at"],
-        "proj_group_bot_activity" => &["group_id", "bot_id"],
-        "proj_file_scopes" => &["chat_id", "file_id"],
-        "proj_message_cursors" => &["chat_id", "message_id", "seq"],
         "run_reasoning" => &["run", "step"],
         "run_metadata" => &["run"],
         "usage_records" => &["id"],
@@ -1468,7 +1402,7 @@ pub async fn target_space_catalog_ids(
             .await?;
         let schema = quote_ident(&schema);
         let has_legacy_snapshots = table_exists(connection, "space_snapshots").await?;
-        let query = MIGRATE_CATALOG_TABLES
+        let query = MIGRATE_READER_TABLES
             .into_iter()
             .chain(has_legacy_snapshots.then_some("space_snapshots"))
             .map(|table| format!("SELECT space_id FROM {schema}.{table}"))
@@ -2132,23 +2066,19 @@ async fn insert_master_key(
     Ok(())
 }
 
-struct KeyFileGuard {
+/// Removes a freshly written sidecar file unless the migration commits.
+struct RollbackFileGuard {
     path: PathBuf,
     keep: bool,
 }
 
-struct SpaceIdFileGuard {
-    path: PathBuf,
-    keep: bool,
-}
-
-impl SpaceIdFileGuard {
+impl RollbackFileGuard {
     fn keep(&mut self) {
         self.keep = true;
     }
 }
 
-impl Drop for SpaceIdFileGuard {
+impl Drop for RollbackFileGuard {
     fn drop(&mut self) {
         if !self.keep {
             let _ = fs::remove_file(&self.path);
@@ -2156,11 +2086,52 @@ impl Drop for SpaceIdFileGuard {
     }
 }
 
+/// Atomically writes one 0600 sidecar file and guards it for rollback.
+fn write_private_file(
+    directory: &Path,
+    file_name: &str,
+    contents: &[u8],
+    label: &str,
+) -> Result<RollbackFileGuard, MigrationError> {
+    if !path_present(directory)? {
+        fs::create_dir_all(directory)?;
+    }
+    require(fs::symlink_metadata(directory)?.is_dir(), || {
+        format!("{label} is not a real directory")
+    })?;
+    static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+    let temporary = directory.join(format!(
+        ".{file_name}.{}.{}",
+        std::process::id(),
+        NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let result = (|| -> Result<(), MigrationError> {
+        let mut file = options.open(&temporary)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, directory.join(file_name))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    Ok(RollbackFileGuard {
+        path: directory.join(file_name),
+        keep: false,
+    })
+}
+
 fn prepare_space_id_file(
     home: &Home,
     space: Id,
     write: bool,
-) -> Result<Option<SpaceIdFileGuard>, MigrationError> {
+) -> Result<Option<RollbackFileGuard>, MigrationError> {
     let directory = home.root().join("state");
     let path = directory.join("postgres-space-id");
     let expected = format!("{space}\n");
@@ -2182,56 +2153,19 @@ fn prepare_space_id_file(
     if !write {
         return Ok(None);
     }
-    if !path_present(&directory)? {
-        fs::create_dir_all(&directory)?;
-    }
-    require(fs::symlink_metadata(&directory)?.is_dir(), || {
-        "state is not a real directory".to_owned()
-    })?;
-    static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
-    let temporary = directory.join(format!(
-        ".postgres-space-id.{}.{}",
-        std::process::id(),
-        NEXT_FILE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let result = (|| -> Result<(), MigrationError> {
-        let mut file = options.open(&temporary)?;
-        file.write_all(expected.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, &path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result?;
-    Ok(Some(SpaceIdFileGuard { path, keep: false }))
-}
-
-impl KeyFileGuard {
-    fn keep(&mut self) {
-        self.keep = true;
-    }
-}
-
-impl Drop for KeyFileGuard {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
+    Ok(Some(write_private_file(
+        &directory,
+        "postgres-space-id",
+        expected.as_bytes(),
+        "state",
+    )?))
 }
 
 fn prepare_key_file(
     home: &Home,
     key: [u8; 32],
     write: bool,
-) -> Result<Option<KeyFileGuard>, MigrationError> {
+) -> Result<Option<RollbackFileGuard>, MigrationError> {
     let directory = home.root().join("secrets");
     let path = directory.join("master.key");
     match fs::symlink_metadata(&path) {
@@ -2257,35 +2191,12 @@ fn prepare_key_file(
     if !write {
         return Ok(None);
     }
-    if !path_present(&directory)? {
-        fs::create_dir_all(&directory)?;
-    }
-    require(fs::symlink_metadata(&directory)?.is_dir(), || {
-        "secrets is not a real directory".to_owned()
-    })?;
-    static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
-    let temporary = directory.join(format!(
-        ".master.key.{}.{}",
-        std::process::id(),
-        NEXT_FILE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let result = (|| -> Result<(), MigrationError> {
-        let mut file = options.open(&temporary)?;
-        file.write_all(&key)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, &path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result?;
-    Ok(Some(KeyFileGuard { path, keep: false }))
+    Ok(Some(write_private_file(
+        &directory,
+        "master.key",
+        &key,
+        "secrets",
+    )?))
 }
 
 fn secure_existing_master_key(home: &Home, write: bool) -> Result<(), MigrationError> {

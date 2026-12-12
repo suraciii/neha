@@ -30,7 +30,7 @@ use super::lifecycle::PendingRun;
 ///
 /// The sections stay apart so the prompt can state them after the static
 /// skills and tool instructions, in the order
-/// [Bot](../../../../specs/bot/design.md#memory-and-context) gives.
+/// [Bot](../../../../../specs/bot/design.md#memory-and-context) gives.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct MemoryPrompt {
     /// The rules that apply, in the record's order.
@@ -482,7 +482,7 @@ fn shares_hosted_computer(state: &State, run: Id) -> bool {
 
 /// The instruction one request's Model reads.
 ///
-/// The order follows [Bot](../../../../specs/bot/design.md#memory-and-context):
+/// The order follows [Bot](../../../../../specs/bot/design.md#memory-and-context):
 /// the Bot's identity, the skills, the File and Page instructions, the memory
 /// tool guidance, the tool instructions that keep the run token secret, the
 /// memory entries that change when the Bot writes one, and last the plan the

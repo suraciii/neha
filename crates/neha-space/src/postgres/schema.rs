@@ -109,8 +109,8 @@ pub const SPACE_TABLES: &[&str] = &all_space_tables();
 
 const CREATE_SPACE_MASTER_KEYS: &str = "CREATE TABLE IF NOT EXISTS space_master_keys (space_id UUID PRIMARY KEY, ciphertext BYTEA NOT NULL, created_at BIGINT NOT NULL, kek_version BIGINT NOT NULL DEFAULT 1 CHECK(kek_version = 1))";
 
-const MIGRATE_READER: &str = "neha_migrate_reader";
-const MIGRATE_READER_TABLES: [&str; 4] = [
+pub(crate) const MIGRATE_READER_ROLE: &str = "neha_migrate_reader";
+pub(crate) const MIGRATE_READER_TABLES: [&str; 4] = [
     "space_cursors",
     "space_leases",
     "space_master_keys",
@@ -1114,7 +1114,7 @@ pub async fn ensure_migrate_reader(connection: &mut PgConnection) -> Result<(), 
         "SELECT rolcanlogin, rolbypassrls, rolsuper, rolcreatedb, rolcreaterole \
          FROM pg_roles WHERE rolname = $1",
     )
-    .bind(MIGRATE_READER)
+    .bind(MIGRATE_READER_ROLE)
     .fetch_optional(&mut *connection)
     .await?;
     let Some((login, bypass, superuser, createdb, createrole)) = role else {
@@ -1137,7 +1137,7 @@ pub async fn ensure_migrate_reader(connection: &mut PgConnection) -> Result<(), 
         .fetch_one(&mut *connection)
         .await?;
     let schema = quote_pg_identifier(&schema);
-    let mut script = format!("GRANT USAGE ON SCHEMA {schema} TO {MIGRATE_READER};\n");
+    let mut script = format!("GRANT USAGE ON SCHEMA {schema} TO {MIGRATE_READER_ROLE};\n");
     let has_legacy_snapshots = table_exists(connection, "space_snapshots").await?;
     for table in MIGRATE_READER_TABLES
         .into_iter()
@@ -1145,13 +1145,13 @@ pub async fn ensure_migrate_reader(connection: &mut PgConnection) -> Result<(), 
     {
         let policy = format!("{table}_migrate_read");
         script.push_str(&format!(
-            "GRANT SELECT ON {schema}.{table} TO {MIGRATE_READER};\n\
+            "GRANT SELECT ON {schema}.{table} TO {MIGRATE_READER_ROLE};\n\
              DO $neha$ BEGIN \
                IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy p \
                  JOIN pg_catalog.pg_class c ON c.oid = p.polrelid \
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
                  WHERE n.nspname = current_schema() AND c.relname = '{table}' AND p.polname = '{policy}') THEN \
-                 CREATE POLICY {policy} ON {table} FOR SELECT TO {MIGRATE_READER} USING (true); \
+                 CREATE POLICY {policy} ON {table} FOR SELECT TO {MIGRATE_READER_ROLE} USING (true); \
                END IF; \
              END $neha$;\n"
         ));

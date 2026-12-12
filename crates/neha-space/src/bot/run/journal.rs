@@ -3730,29 +3730,17 @@ impl RunRecorder<'_> {
                 json!({"subagent": child.subagent, "status": child.status}).to_string(),
             ));
         }
-        let data = neha::record::RunQueued {
-            run: child_run,
+        let data = queued_subagent(
+            child_run,
             chat,
             bot,
-            command: child_run,
             message,
-            settles_command: false,
-            allow_silent: true,
-            origin: neha::record::RunOrigin::Subagent,
-            standing_work: None,
-            quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
             session_time_zone,
-            subagent: Some(subagent),
-            subagent_title: Some(title.to_owned()),
-            subagent_parent: Some(parent),
-            input: Some(prompt.to_owned()),
-        };
+            subagent,
+            title.to_owned(),
+            parent,
+            prompt.to_owned(),
+        );
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
         let answer = json!({"subagent": subagent, "status": "queued"}).to_string();
@@ -3921,29 +3909,17 @@ impl RunRecorder<'_> {
                 .unwrap_or_else(|| "Subagent".to_owned()),
             latest.session_time_zone.clone().or(parent_time_zone),
         );
-        let data = neha::record::RunQueued {
-            run: child_run,
+        let data = queued_subagent(
+            child_run,
             chat,
             bot,
-            command: child_run,
-            message: anchor,
-            settles_command: false,
-            allow_silent: true,
-            origin: neha::record::RunOrigin::Subagent,
-            standing_work: None,
-            quiet: false,
-            standing_command: None,
-            standing_interval: None,
-            standing_generation: None,
-            standing_scheduled_at: None,
-            standing_manual: false,
-            standing_instruction: None,
+            anchor,
             session_time_zone,
-            subagent: Some(subagent),
-            subagent_title: Some(title),
-            subagent_parent: Some(parent),
-            input: Some(message.to_owned()),
-        };
+            subagent,
+            title,
+            parent,
+            message.to_owned(),
+        );
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
         let answer = json!({"subagent": subagent, "status": "queued"}).to_string();
@@ -4133,6 +4109,49 @@ pub(crate) fn subagent_id(parent: Id, step: u32, call: &str) -> Id {
             call.as_bytes(),
         ],
     )
+}
+
+/// Builds the `RunQueued` record of one Subagent Run.
+///
+/// Spawning and continuing a Subagent queue the same Run shape; only the
+/// Message it answers, its title, and the input differ between the two.
+// The record's fields are the wire contract; grouping them would add a type
+// that only forwards back into this constructor.
+#[allow(clippy::too_many_arguments)]
+fn queued_subagent(
+    run: Id,
+    chat: Id,
+    bot: Id,
+    message: Id,
+    session_time_zone: Option<String>,
+    subagent: Id,
+    title: String,
+    parent: Id,
+    input: String,
+) -> neha::record::RunQueued {
+    neha::record::RunQueued {
+        run,
+        chat,
+        bot,
+        command: run,
+        message,
+        settles_command: false,
+        allow_silent: true,
+        origin: neha::record::RunOrigin::Subagent,
+        standing_work: None,
+        quiet: false,
+        standing_command: None,
+        standing_interval: None,
+        standing_generation: None,
+        standing_scheduled_at: None,
+        standing_manual: false,
+        standing_instruction: None,
+        session_time_zone,
+        subagent: Some(subagent),
+        subagent_title: Some(title),
+        subagent_parent: Some(parent),
+        input: Some(input),
+    }
 }
 
 /// Checks one credential request against the acting User's Vault.

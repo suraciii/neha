@@ -23,7 +23,7 @@ async fn local_screen_observations_belong_to_the_active_channel() {
         .await
         .unwrap();
     wait_online(&mut socket, computer).await;
-    assert_eq!(next_frame(&mut notices).await, changed);
+    assert_eq!(next_frame(&mut notices, None).await, changed);
     let view = |views: Value| {
         views
             .as_array()
@@ -47,7 +47,7 @@ async fn local_screen_observations_belong_to_the_active_channel() {
         },
     )
     .await;
-    assert_eq!(next_frame(&mut notices).await, changed);
+    assert_eq!(next_frame(&mut notices, None).await, changed);
     let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
     assert_eq!(
         listed["permissions"],
@@ -56,7 +56,7 @@ async fn local_screen_observations_belong_to_the_active_channel() {
 
     device.close(None).await.unwrap();
     wait_offline(&mut socket, computer).await;
-    assert_eq!(next_frame(&mut notices).await, changed);
+    assert_eq!(next_frame(&mut notices, None).await, changed);
     let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
     assert_eq!(listed["screen"], false);
     assert_eq!(listed["permissions"], json!([]));
@@ -71,7 +71,7 @@ async fn local_screen_observations_belong_to_the_active_channel() {
     let listed = view(command(&mut socket, Id::new(), CommandCall::ComputerList).await);
     assert_eq!(listed["screen"], false);
     assert_eq!(listed["permissions"], json!([]));
-    assert_eq!(next_frame(&mut notices).await, changed);
+    assert_eq!(next_frame(&mut notices, None).await, changed);
     // Revoke at the authority without a socket broadcast. The next change
     // must check the session itself before revealing even the Computer ID.
     let auth = neha_space::test_support::server::authenticated(&running, &owner).await;

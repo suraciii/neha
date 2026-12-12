@@ -1140,7 +1140,7 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     #[cfg(feature = "test-support")]
     #[allow(dead_code)]
     fn enforce_projection_marker_guard_for_test(&self) {}
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn set_min_reader_version(&self, version: i64) -> BoxFuture<'_, Result<(), StoreError>>;
     /// Returns the backend's durable byte gauge, when it has one.
     fn record_bytes(&self) -> BoxFuture<'_, Result<Option<u64>, StoreError>> {
@@ -2305,7 +2305,7 @@ impl Store {
     }
 
     /// Records the oldest reader version the writer declares.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) async fn set_min_reader_version(&self, version: i64) -> Result<(), StoreError> {
         self.backend.set_min_reader_version(version).await
     }

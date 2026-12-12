@@ -519,7 +519,7 @@ fn is_denied(state: &State, run: &RunView) -> bool {
 /// Single authoritative classifier for how a Run continues on its Bot's pump.
 ///
 /// `Resumable` takes precedence over `Recovering`, matching
-/// `commands/runs/recovery.rs` dispatch order.
+/// `bot/commands/runs/recovery.rs` dispatch order.
 #[must_use]
 pub(crate) fn classify_resume(state: &State, run: &RunView) -> Option<ResumeKind> {
     if let Some(wait) = resumable_wait(state, run) {

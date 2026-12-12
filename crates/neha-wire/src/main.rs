@@ -465,7 +465,6 @@ fn main() {
         neha_space_api::responses::McpServer,
         neha_space_api::responses::Rule,
         neha_space_api::responses::Skill,
-        neha_space_api::state::StandingWorkFireView,
         neha_space_api::directory::SpaceDirectoryMember,
     );
     // The browser client states this version in its hello frame and the Space

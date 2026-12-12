@@ -1035,7 +1035,7 @@ pub(crate) async fn upsert_run_metadata(
 // ---------------------------------------------------------------------------
 
 /// Records the oldest reader version the writer declares in `meta`.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) async fn set_min_reader_version(
     exec: &mut DbExec<'_>,
     version: i64,

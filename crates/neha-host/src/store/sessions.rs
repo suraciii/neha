@@ -800,11 +800,16 @@ impl HostStore {
     }
 
     /// Stores a Space credential for one host session, returning its token.
-    pub async fn issue_space_session(
+    ///
+    /// Both entry points share one `INSERT ... SELECT`: the credential never
+    /// appears without the Membership it names. A handoff caller also passes
+    /// the consumed handoff code, which the same statement rechecks.
+    async fn issue_space_session_row(
         &self,
         space: Id,
         account: Id,
         host_session: Id,
+        handoff_code_hash: Option<&[u8; 32]>,
     ) -> Result<String, HostError> {
         let token = random_token();
         let token_hash = hash_token(&token);
@@ -839,12 +844,34 @@ impl HostStore {
             .push(" AND account_id = ")
             .bind(account)
             .push(" AND left_at IS NULL)");
+            if let Some(code_hash) = handoff_code_hash {
+                q.push(" AND EXISTS (SELECT 1 FROM handoffs WHERE code_hash = ")
+                    .bind(code_hash)
+                    .push(" AND space_id = ")
+                    .bind(space)
+                    .push(" AND account_id = ")
+                    .bind(account)
+                    .push(" AND host_session_id = ")
+                    .bind(host_session)
+                    .push(" AND consumed_at IS NOT NULL)");
+            }
             if exec.execute(q).await? == 0 {
                 return Err(HostError::SpaceNotFound);
             }
         }
         tx.commit().await?;
         Ok(token)
+    }
+
+    /// Stores a Space credential for one host session, returning its token.
+    pub async fn issue_space_session(
+        &self,
+        space: Id,
+        account: Id,
+        host_session: Id,
+    ) -> Result<String, HostError> {
+        self.issue_space_session_row(space, account, host_session, None)
+            .await
     }
 
     /// Stores a Space credential only while the consumed handoff that
@@ -856,56 +883,8 @@ impl HostStore {
         host_session: Id,
         code_hash: &[u8; 32],
     ) -> Result<String, HostError> {
-        let token = random_token();
-        let token_hash = hash_token(&token);
-        let mut tx = self.begin_write().await?;
-        {
-            let mut exec = tx.exec();
-            if !lock_live_host_session_in(&mut exec, account, host_session).await? {
-                return Err(HostError::SpaceNotFound);
-            }
-            let now = Timestamp::now().as_microseconds();
-            let mut q = exec.sql();
-            q.push(
-                "INSERT INTO space_sessions \
-                 (id, token_hash, space_id, account_id, host_session_id, created_at, last_seen) \
-                 SELECT ",
-            )
-            .bind(Id::new())
-            .push(", ")
-            .bind(&token_hash)
-            .push(", ")
-            .bind(space)
-            .push(", ")
-            .bind(account)
-            .push(", ")
-            .bind(host_session)
-            .push(", ")
-            .bind(now)
-            .push(", ")
-            .bind(now)
-            .push(" WHERE EXISTS (SELECT 1 FROM space_members WHERE space_id = ")
-            .bind(space)
-            .push(" AND account_id = ")
-            .bind(account)
-            .push(
-                " AND left_at IS NULL) \
-                 AND EXISTS (SELECT 1 FROM handoffs WHERE code_hash = ",
-            )
-            .bind(code_hash)
-            .push(" AND space_id = ")
-            .bind(space)
-            .push(" AND account_id = ")
-            .bind(account)
-            .push(" AND host_session_id = ")
-            .bind(host_session)
-            .push(" AND consumed_at IS NOT NULL)");
-            if exec.execute(q).await? == 0 {
-                return Err(HostError::SpaceNotFound);
-            }
-        }
-        tx.commit().await?;
-        Ok(token)
+        self.issue_space_session_row(space, account, host_session, Some(code_hash))
+            .await
     }
 
     /// Resolves a Space credential to the host session behind it.

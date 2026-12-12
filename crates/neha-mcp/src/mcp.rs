@@ -25,6 +25,33 @@ pub use http::McpClient;
 /// The MCP protocol revision this client speaks.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// The client name every transport states in its handshake.
+pub(crate) const CLIENT_NAME: &str = "neha";
+
+/// The refusal when a server's handshake names no protocol version.
+pub(crate) const VERSION_MISSING: &str = "the MCP server's handshake named no protocol version";
+
+/// The refusal when a server speaks another protocol revision.
+pub(crate) const VERSION_MISMATCH: &str =
+    "the MCP server speaks a protocol version this Space does not";
+
+/// The `initialize` parameters every transport sends.
+///
+/// The client name and the app-rendering extension never change; `version` is
+/// the transport's own handshake version.
+pub(crate) fn initialize_params(version: &str) -> Value {
+    let mut extensions = serde_json::Map::new();
+    extensions.insert(
+        UI_EXTENSION.to_owned(),
+        json!({"mimeTypes": [APP_MIME_TYPE]}),
+    );
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": {"extensions": extensions},
+        "clientInfo": {"name": CLIENT_NAME, "version": version},
+    })
+}
+
 /// The fixed refusal a deployment that cannot host local processes gives.
 ///
 /// A stdio MCP server is a process on the Space's machine; a Hosted deployment

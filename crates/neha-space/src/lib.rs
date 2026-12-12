@@ -110,26 +110,6 @@ mod space;
 
 pub use neha_space_api::with_command_results;
 
-/// The package index API under its former module path.
-pub mod plugin_index {
-    pub use crate::package_index::*;
-}
-
-#[cfg(test)]
-mod plugin_index_alias_tests {
-    #[test]
-    fn the_legacy_module_path_keeps_the_package_index_api() {
-        let cache: crate::plugin_index::PluginIndexCache =
-            crate::package_index::PackageIndexCache::default();
-        let _: crate::plugin_index::PackageIndexCache = cache;
-        let _: crate::plugin_index::PackageBrowseView = crate::package_index::PackageBrowseView {
-            indexes: Vec::new(),
-            packages: Vec::new(),
-            truncated: false,
-        };
-    }
-}
-
 pub use blobs::{Blobs, BlobsError};
 pub use config::{
     AddressMode, AuthConfig, Config, ConfigError, DatabasePlan, DeploymentMode, DeploymentPlan,

@@ -2111,7 +2111,7 @@ async fn a_skipped_event_never_hides_an_earlier_visible_one() {
     let seen = tokio::time::timeout(Duration::from_secs(5), async {
         let mut seen = Vec::new();
         loop {
-            match next_frame(&mut reader).await {
+            match next_frame(&mut reader, None).await {
                 ServerFrame::Event { event } => seen.push(event.kind),
                 ServerFrame::Snapshot { events, .. } => {
                     seen.extend(events.into_iter().map(|event| event.kind));

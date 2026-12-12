@@ -29,7 +29,7 @@ async fn every_command_gets_accepted_committed_and_confirmed() {
 
     let mut seen = Vec::new();
     loop {
-        match next_frame(&mut socket).await {
+        match next_frame(&mut socket, None).await {
             ServerFrame::Heartbeat { .. } => {}
             frame => {
                 let last = matches!(frame, ServerFrame::Confirmed { .. });
@@ -111,7 +111,7 @@ async fn a_repeated_picture_has_no_committed_frame_on_first_call_or_replay() {
             .unwrap();
         let mut seen = Vec::new();
         loop {
-            match next_frame(socket).await {
+            match next_frame(socket, None).await {
                 ServerFrame::Heartbeat { .. } => {}
                 frame => {
                     let confirmed = matches!(frame, ServerFrame::Confirmed { .. });

@@ -14,24 +14,7 @@ use tempfile::tempdir;
 
 use super::{AppendRequest, ProjectedStore, Store, StoreError};
 use crate::home::Home;
-
-const PROJECTION_TABLES: [&str; 15] = [
-    "proj_messages",
-    "proj_threads",
-    "proj_files",
-    "proj_file_scopes",
-    "proj_message_cursors",
-    "proj_runs",
-    "proj_run_actions",
-    "proj_approvals",
-    "proj_questions",
-    "proj_pages",
-    "proj_page_versions",
-    "proj_compactions",
-    "proj_tasks",
-    "proj_standing_firings",
-    "proj_group_bot_activity",
-];
+use crate::projection::ProjectionTable;
 
 const REPLAY_AUTHORITY_EVENTS: usize = 260;
 
@@ -2153,7 +2136,7 @@ async fn sqlite_dump(pool: &sqlx::SqlitePool) -> BTreeMap<String, Vec<String>> {
     let mut dump = BTreeMap::new();
     for table in ["space_entities"]
         .into_iter()
-        .chain(PROJECTION_TABLES)
+        .chain(ProjectionTable::ALL.map(ProjectionTable::name))
         .chain(["proj_messages_fts"])
     {
         let sql = if table == "proj_messages_fts" {
@@ -2201,7 +2184,10 @@ async fn postgres_dump(pool: &sqlx::PgPool, space: Id) -> BTreeMap<String, Vec<S
     let mut tx = crate::db::ScopedPgTx::begin_read(pool, space)
         .await
         .unwrap();
-    for table in ["space_entities"].into_iter().chain(PROJECTION_TABLES) {
+    for table in ["space_entities"]
+        .into_iter()
+        .chain(ProjectionTable::ALL.map(ProjectionTable::name))
+    {
         let columns = sqlx::query_scalar::<_, String>(
             "SELECT column_name FROM information_schema.columns \
              WHERE table_schema = current_schema() AND table_name = $1 \

@@ -212,7 +212,6 @@ impl<T: HistoryEntity> HistoryCollection<T> {
     }
 
     /// Builds a partial collection and records the scopes known to be complete.
-    #[allow(dead_code)]
     pub(crate) fn preloaded(
         values: impl IntoIterator<Item = T>,
         complete_scopes: impl IntoIterator<Item = Id>,
@@ -330,13 +329,13 @@ impl<T: HistoryEntity> HistoryCollection<T> {
     }
 
     /// Removes one entity by identifier.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn remove(&mut self, key: &T::Key) -> Option<T> {
         self.remove_value(key)
     }
 
     /// Retains only entities accepted by `keep` in a complete collection.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) -> Result<(), HistoryError> {
         if !self.complete {
             return Err(HistoryError::Incomplete);
@@ -456,7 +455,7 @@ impl<T: HistoryEntity> HistoryCollection<T> {
 
 impl HistoryCollection<MessageView> {
     /// Looks up one Message by its `(identifier, cursor)` key.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn get(&self, key: &(Id, Seq)) -> Option<&MessageView> {
         self.get_keyed(key)
     }

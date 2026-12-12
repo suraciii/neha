@@ -210,55 +210,6 @@ impl Credential {
             address: Some(space.address.clone()),
         })
     }
-
-    /// Saves this Space selection in the unified Deployment credential.
-    pub fn save(&self) -> Result<()> {
-        self.save_space()
-    }
-
-    /// Saves Space metadata and selects it without duplicating the Host token.
-    pub fn save_space(&self) -> Result<()> {
-        let mut host = crate::host::HostCredential::load()?;
-        let id = self
-            .space_id
-            .clone()
-            .context("this Space connection has no Space identifier")?;
-        let saved = crate::host::SavedSpace {
-            id: id.clone(),
-            address: self.address.clone().unwrap_or_default(),
-            name: self.account.display_name.clone(),
-            url: self.url.clone(),
-            role: self.account.role.map(|role| role.as_str().to_owned()),
-            local_user_id: Some(self.account.id.to_string()),
-        };
-        if let Some(existing) = host.spaces.iter_mut().find(|space| space.id == id) {
-            *existing = saved;
-        } else {
-            host.spaces.push(saved);
-        }
-        host.space_id = Some(id);
-        host.save()
-    }
-
-    /// Loads one saved Space by id, address, name, or origin.
-    pub fn load_space(target: &str) -> Result<Self> {
-        let host = crate::host::HostCredential::load()?;
-        Self::from_host(&host, target)
-    }
-
-    /// Removes this Space entry and clears it when it was selected.
-    pub fn forget(&self) -> Result<()> {
-        let mut host = crate::host::HostCredential::load()?;
-        let id = self
-            .space_id
-            .clone()
-            .context("this Space connection has no Space identifier")?;
-        host.spaces.retain(|space| space.id != id);
-        if host.space_id.as_deref() == Some(id.as_str()) {
-            host.space_id = None;
-        }
-        host.save()
-    }
 }
 
 /// Returns the canonical origin used to compare two saved Space URLs.

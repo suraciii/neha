@@ -1496,6 +1496,7 @@ impl RecordBackend for SqliteStore {
         self.marker_guard_bypass.store(false, Ordering::SeqCst);
     }
 
+    #[cfg(test)]
     fn set_min_reader_version(&self, version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             self.writer

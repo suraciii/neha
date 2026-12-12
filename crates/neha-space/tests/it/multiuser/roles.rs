@@ -140,13 +140,15 @@ async fn an_open_client_sees_a_user_join_live() {
         ))
         .await
         .unwrap();
-    let ServerFrame::Snapshot { .. } = next_frame(&mut owner).await else {
+    let ServerFrame::Snapshot { .. } =
+        next_frame(&mut owner, Some(std::time::Duration::from_secs(10))).await
+    else {
         panic!("a subscriber starts with a snapshot");
     };
 
     let (_member, _, _) = member_socket(&running, "Eve").await;
     let event = loop {
-        match next_frame(&mut owner).await {
+        match next_frame(&mut owner, Some(std::time::Duration::from_secs(10))).await {
             ServerFrame::Event { event } if event.kind != EventKind::UserJoined => {}
             ServerFrame::Event { event } => break event,
             ServerFrame::Heartbeat { .. } | ServerFrame::Snapshot { .. } => {}

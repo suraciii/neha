@@ -324,9 +324,125 @@ fn truncate(value: &str, max_chars: usize) -> String {
     truncated
 }
 
+/// The environments `NEHA_ENV` may name.
+const ENVIRONMENTS: [&str; 4] = ["development", "staging", "production", "test"];
+
+/// Reads and validates `NEHA_ENV`, defaulting to `production`.
+///
+/// # Errors
+///
+/// Returns the operator-facing reason when the value is outside the four
+/// environments or is not UTF-8.
+pub fn environment() -> Result<String, String> {
+    match std::env::var("NEHA_ENV") {
+        Ok(value) if ENVIRONMENTS.contains(&value.as_str()) => Ok(value),
+        Ok(value) => Err(format!(
+            "NEHA_ENV must be one of development, staging, production, test, not `{value}`"
+        )),
+        Err(std::env::VarError::NotPresent) => Ok("production".to_owned()),
+        Err(std::env::VarError::NotUnicode(_)) => Err("NEHA_ENV is not valid UTF-8".to_owned()),
+    }
+}
+
+/// Whether every level directive is a plain level or `target=level` pair.
+///
+/// A directive that names a span or field needs the environment filter, which
+/// understands it; this predicate is the cheap gate that keeps a plain list on
+/// the stateless filter.
+#[must_use]
+pub fn plain_directives(directives: &str) -> bool {
+    directives.split(',').all(|directive| {
+        let directive = directive.trim();
+        !directive.is_empty()
+            && !directive.starts_with('=')
+            && !directive.ends_with('=')
+            && directive.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '_' | ':' | '-' | '=')
+            })
+    })
+}
+
+/// Whether a panic should carry captured frames.
+///
+/// `NEHA_LOG_BACKTRACE` decides when it is present; otherwise the legacy
+/// `RUST_BACKTRACE` setting is the fallback.
+#[must_use]
+pub fn backtrace_enabled(neha: Option<&str>, legacy: bool) -> bool {
+    match neha {
+        Some(value) => value == "1",
+        None => legacy,
+    }
+}
+
+/// Captures at most five symbol/file/line frames.
+///
+/// The default backtrace formatter is never printed: it can include absolute
+/// paths and symbol detail beyond the diagnostic allowlist.
+#[must_use]
+pub fn captured_frames() -> Vec<String> {
+    let backtrace = std::backtrace::Backtrace::force_capture();
+    let mut frames = Vec::new();
+    let mut symbol: Option<String> = None;
+    for line in backtrace.to_string().lines() {
+        let line = line.trim();
+        if let Some((index, name)) = line.split_once(": ")
+            && !index.is_empty()
+            && index.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            if name.contains("0x") {
+                symbol = None;
+                continue;
+            }
+            if let Some(previous) = symbol.replace(name.to_owned()) {
+                frames.push(sanitize_frame(&previous));
+                if frames.len() == 5 {
+                    return frames;
+                }
+            }
+        } else if let Some(location) = line.strip_prefix("at ")
+            && let Some(symbol) = &mut symbol
+        {
+            let parts: Vec<&str> = location.rsplitn(3, ':').collect();
+            let (file, line) = match parts.as_slice() {
+                [_, line, file] => (*file, Some(*line)),
+                [line, file] => (*file, Some(*line)),
+                _ => (location, None),
+            };
+            if let Some(file) = std::path::Path::new(file).file_name() {
+                symbol.push_str(" at ");
+                symbol.push_str(&sanitize_frame(&file.to_string_lossy()));
+                if let Some(line) = line {
+                    symbol.push(':');
+                    symbol.push_str(line);
+                }
+            }
+        }
+    }
+    if let Some(symbol) = symbol
+        && frames.len() < 5
+    {
+        frames.push(sanitize_frame(&symbol));
+    }
+    frames
+}
+
+fn sanitize_frame(value: &str) -> String {
+    let mut value: String = value
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(512)
+        .collect();
+    if value.is_empty() {
+        value.push_str("<unknown>");
+    }
+    value
+}
+
 #[cfg(test)]
 mod tests {
-    use super::scrub_error;
+    use super::{
+        backtrace_enabled, captured_frames, plain_directives, sanitize_frame, scrub_error,
+    };
 
     #[test]
     fn an_error_keeps_its_meaning_without_credentials() {
@@ -410,5 +526,45 @@ mod tests {
     fn a_long_error_is_bounded() {
         let long = "a".repeat(4_000);
         assert_eq!(scrub_error(&long).chars().count(), 1024);
+    }
+
+    #[test]
+    fn plain_directives_use_the_stateless_filter() {
+        assert!(plain_directives("info"));
+        assert!(plain_directives("info,neha_space=debug,hyper=off"));
+        assert!(!plain_directives("[span]=debug"));
+        assert!(!plain_directives("info,,debug"));
+        assert!(!plain_directives("=debug"));
+    }
+
+    #[test]
+    fn a_backtrace_keeps_only_five_bounded_symbol_frames() {
+        let frames = captured_frames();
+        assert!(
+            !frames.is_empty(),
+            "the test runtime exposes backtrace symbols"
+        );
+        assert!(frames.len() <= 5);
+        for frame in frames {
+            assert!(frame.len() <= 512);
+            assert!(!frame.contains("/"), "no absolute source path: {frame}");
+            assert!(!frame.contains("0x"), "no frame address: {frame}");
+        }
+    }
+
+    #[test]
+    fn a_frame_drops_control_characters_and_bounds_its_text() {
+        assert_eq!(sanitize_frame("neha::work\nsecret"), "neha::worksecret");
+        assert_eq!(sanitize_frame("").len(), "<unknown>".len());
+        assert_eq!(sanitize_frame(&"x".repeat(600)).len(), 512);
+    }
+
+    #[test]
+    fn the_explicit_backtrace_setting_wins_over_the_legacy_one() {
+        assert!(backtrace_enabled(Some("1"), false));
+        assert!(backtrace_enabled(None, true));
+        assert!(!backtrace_enabled(None, false));
+        assert!(!backtrace_enabled(Some("0"), true));
+        assert!(!backtrace_enabled(Some("yes"), true));
     }
 }

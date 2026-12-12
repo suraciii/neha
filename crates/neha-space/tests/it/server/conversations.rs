@@ -620,7 +620,7 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
         .await
         .unwrap();
     loop {
-        match next_frame(&mut second_socket).await {
+        match next_frame(&mut second_socket, None).await {
             ServerFrame::Accepted { id } => {
                 assert_eq!(id, command_id);
                 break;
@@ -632,7 +632,7 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
         }
     }
     let result = loop {
-        match next_frame(&mut second_socket).await {
+        match next_frame(&mut second_socket, None).await {
             ServerFrame::Confirmed { id, result } => {
                 assert_eq!(id, command_id);
                 break result;

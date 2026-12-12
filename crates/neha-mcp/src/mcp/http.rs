@@ -21,9 +21,8 @@ use tracing::Instrument as _;
 use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error};
 
 use super::{
-    APP_MIME_TYPE, MAX_ANSWER_BYTES, McpAnswer, McpError, McpResource, McpTool, PROTOCOL_VERSION,
-    ToolPages, UI_EXTENSION, answer_from_json, header_class, malformed, protocol_error,
-    resource_from_answer,
+    MAX_ANSWER_BYTES, McpAnswer, McpError, McpResource, McpTool, PROTOCOL_VERSION, ToolPages,
+    answer_from_json, header_class, malformed, protocol_error, resource_from_answer,
 };
 
 /// The header a server names the session it made for the client.
@@ -219,31 +218,15 @@ impl McpClient {
         }
         // The extension tells a server this host renders an app's HTML; a
         // server that offers none still answers the handshake.
-        let mut extensions = serde_json::Map::new();
-        extensions.insert(
-            UI_EXTENSION.to_owned(),
-            json!({"mimeTypes": [APP_MIME_TYPE]}),
-        );
-        let params = json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {"extensions": extensions},
-            "clientInfo": {
-                "name": "neha",
-                "version": env!("CARGO_PKG_VERSION"),
-            },
-        });
+        let params = super::initialize_params(env!("CARGO_PKG_VERSION"));
         let answer = self.rpc("initialize", Some(params)).await?;
         let negotiated = answer
             .result
             .get("protocolVersion")
             .and_then(Value::as_str)
-            .ok_or_else(|| {
-                protocol_error("the MCP server's handshake named no protocol version")
-            })?;
+            .ok_or_else(|| protocol_error(super::VERSION_MISSING))?;
         if negotiated != PROTOCOL_VERSION {
-            return Err(protocol_error(
-                "the MCP server speaks a protocol version this Space does not",
-            ));
+            return Err(protocol_error(super::VERSION_MISMATCH));
         }
         self.session_id = answer.session_id;
         self.negotiated = true;

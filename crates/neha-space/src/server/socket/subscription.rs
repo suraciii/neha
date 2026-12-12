@@ -217,13 +217,7 @@ pub(super) fn spawn_forwarder(
             Ok(Some(cursor)) => cursor,
             Ok(None) => return,
             Err(StreamError::Oversized(event)) => {
-                let _ = out
-                    .send(ServerFrame::ProtocolError {
-                        message: format!("event {event} is larger than the frame limit"),
-                        code: None,
-                        release: None,
-                    })
-                    .await;
+                let _ = out.send(oversized_event_frame(event)).await;
                 return;
             }
             Err(StreamError::Closed) => return,
@@ -250,13 +244,7 @@ pub(super) fn spawn_forwarder(
                     Ok(Some(next)) => cursor = next,
                     Ok(None) => return,
                     Err(StreamError::Oversized(event)) => {
-                        let _ = out
-                            .send(ServerFrame::ProtocolError {
-                                message: format!("event {event} is larger than the frame limit"),
-                                code: None,
-                                release: None,
-                            })
-                            .await;
+                        let _ = out.send(oversized_event_frame(event)).await;
                         break;
                     }
                     Err(StreamError::Store | StreamError::Closed) => break,
@@ -283,15 +271,7 @@ pub(super) fn spawn_forwarder(
                             Ok(Some(next)) => cursor = next,
                             Ok(None) => return,
                             Err(StreamError::Oversized(event)) => {
-                                let _ = out
-                                    .send(ServerFrame::ProtocolError {
-                                        message: format!(
-                                            "event {event} is larger than the frame limit"
-                                        ),
-                                        code: None,
-                                        release: None,
-                                    })
-                                    .await;
+                                let _ = out.send(oversized_event_frame(event)).await;
                                 break;
                             }
                             Err(StreamError::Store | StreamError::Closed) => break,
@@ -321,15 +301,7 @@ pub(super) fn spawn_forwarder(
                             Ok(Some(next)) => cursor = next,
                             Ok(None) => return,
                             Err(StreamError::Oversized(event)) => {
-                                let _ = out
-                                    .send(ServerFrame::ProtocolError {
-                                        message: format!(
-                                            "event {event} is larger than the frame limit"
-                                        ),
-                                        code: None,
-                                        release: None,
-                                    })
-                                    .await;
+                                let _ = out.send(oversized_event_frame(event)).await;
                                 break;
                             }
                             Err(StreamError::Store | StreamError::Closed) => break,
@@ -362,13 +334,7 @@ pub(super) fn spawn_forwarder(
                     };
                     let frame = ServerFrame::Event { event };
                     if !frame_fits(&frame) {
-                        let _ = out
-                            .send(ServerFrame::ProtocolError {
-                                message: format!("event {seq} is larger than the frame limit"),
-                                code: None,
-                                release: None,
-                            })
-                            .await;
+                        let _ = out.send(oversized_event_frame(seq)).await;
                         break;
                     }
                     if out.send(frame).await.is_err() {
@@ -555,6 +521,15 @@ pub(crate) enum StreamError {
 
 fn frame_fits(frame: &ServerFrame) -> bool {
     serde_json::to_vec(frame).is_ok_and(|bytes| bytes.len() + 4096 <= MAX_FRAME_BYTES)
+}
+
+/// Builds the protocol error for one event too large to fit a frame.
+fn oversized_event_frame(event: impl std::fmt::Display) -> ServerFrame {
+    ServerFrame::ProtocolError {
+        message: format!("event {event} is larger than the frame limit"),
+        code: None,
+        release: None,
+    }
 }
 
 /// Sends every recorded page that fits a frame, then returns the cursor.

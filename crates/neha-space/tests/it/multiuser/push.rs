@@ -650,7 +650,7 @@ async fn delivery_hello_validates_time_zone_and_commands_require_their_capabilit
         ))
         .await
         .unwrap();
-    let _ = next_frame(&mut socket).await;
+    let _ = next_frame(&mut socket, Some(std::time::Duration::from_secs(10))).await;
     let authenticated = neha_space::test_support::server::authenticated(&running, &token).await;
     assert_eq!(
         running
@@ -704,7 +704,7 @@ async fn delivery_hello_validates_time_zone_and_commands_require_their_capabilit
         ))
         .await
         .unwrap();
-    let _ = next_frame(&mut invalid).await;
+    let _ = next_frame(&mut invalid, Some(std::time::Duration::from_secs(10))).await;
     let invalid_session = neha_space::test_support::server::authenticated(&running, &token).await;
     assert_eq!(
         running

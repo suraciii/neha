@@ -13,9 +13,8 @@
 //!
 //! Duplicate positional IDs are preserved exactly as the direct reducer's Vec
 //! and order-vector operations produce them. [`StateDelta::duplicate_ids`] is a
-//! diagnostic only: entity/projection materializers in PR-2c2.1b fail fast when
-//! a primary key cannot represent a duplicate. This PR does not add a
-//! pre-commit rejection or change reducer acceptance.
+//! diagnostic only: entity and projection materializers reject a duplicate
+//! their primary key cannot represent. Reducer acceptance is unchanged.
 
 #![allow(dead_code)]
 
@@ -265,8 +264,8 @@ pub(crate) struct VecAppend<T> {
 ///
 /// Duplicate IDs are preserved by position, matching the direct reducer's Vec
 /// semantics. [`VecDelta::duplicate_ids`] is diagnostic only; the entity and
-/// projection materializers in PR-2c2.1b must fail fast when a primary key is
-/// not representable. This PR does not change which records the reducer accepts.
+/// projection materializers reject a primary key they cannot represent.
+/// Which records the reducer accepts is unchanged.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct VecDelta<T> {
     /// Base point updates and removals, ordered by base index.

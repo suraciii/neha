@@ -1213,7 +1213,7 @@ async fn a_denied_quiet_check_publishes_one_terminal_event() {
     }
     let mut socket_terminal = 0;
     loop {
-        let frame = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut subscriber))
+        let frame = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut subscriber, None))
             .await
             .expect("the WebSocket receives the denied check's end");
         if let ServerFrame::Event { event } = frame
@@ -1257,7 +1257,7 @@ async fn a_denied_quiet_check_publishes_one_terminal_event() {
         }
     }
     loop {
-        let frame = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut subscriber))
+        let frame = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut subscriber, None))
             .await
             .expect("the WebSocket receives the marker");
         match frame {

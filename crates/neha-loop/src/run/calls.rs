@@ -159,11 +159,9 @@ pub(super) fn screen_input(parsed: &Result<tools::Call, String>) -> bool {
 fn recorded_arguments(parsed: &Result<tools::Call, String>, raw: &str) -> Value {
     // A call that will run keeps its real arguments in the record.
     // Only a call that is refused may be summarized.
-    match (parsed, raw.len() > MAX_RECORDED_ARGUMENTS) {
-        (Ok(_), _) => serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned())),
-        (Err(_), true) => serde_json::json!({"truncated": true, "bytes": raw.len()}),
-        (Err(_), false) => {
-            serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned()))
-        }
+    if parsed.is_err() && raw.len() > MAX_RECORDED_ARGUMENTS {
+        serde_json::json!({"truncated": true, "bytes": raw.len()})
+    } else {
+        serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned()))
     }
 }
