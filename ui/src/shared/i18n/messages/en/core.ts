@@ -707,6 +707,7 @@ const core = {
   "settings.people.role.done": "Role saved",
   "settings.people.role.makeAdmin": "Make Admin",
   "settings.people.role.makeMember": "Make Member",
+  "settings.people.role.makeMember.hint": "{name} will lose Space Admin permissions.",
   "settings.people.role.member": "Member",
   "settings.people.role.owner": "Owner",
   "settings.protocol.anthropic_messages": "Anthropic Messages",

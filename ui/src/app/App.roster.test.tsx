@@ -138,7 +138,7 @@ describe("App roster", () => {
     expect(plus.getAttribute("aria-label")).toBe("New");
     expect(plus.getAttribute("aria-haspopup")).toBe("menu");
     flush(() => fireEvent.click(plus));
-    const items = [...view.container.querySelectorAll('[role="menuitem"]')].map((item) =>
+    const items = [...view.baseElement.querySelectorAll('[role="menuitem"]')].map((item) =>
       item.textContent?.trim(),
     );
     expect(items).toEqual(["New Bot", "New Group"]);
@@ -159,8 +159,8 @@ describe("App roster", () => {
       "Automations",
       "Plugins",
     ]);
-    expect(view.container.querySelector(".roster .locale-switch")).toBeNull();
-    expect(view.container.querySelector(".roster .notify")).toBeNull();
+    expect(view.baseElement.querySelector(".roster .locale-switch")).toBeNull();
+    expect(view.baseElement.querySelector(".roster .notify")).toBeNull();
     expect(foot.querySelector('button[aria-label="Notifications"]')).toBeNull();
   });
 
@@ -180,7 +180,7 @@ describe("App roster", () => {
     const view = await openChat();
 
     // The roster is the client's primary navigation landmark.
-    expect(view.container.querySelector('nav[aria-label="Primary navigation"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('nav[aria-label="Primary navigation"]')).toBeTruthy();
     // Every Bot the Space lists has a row, in the order the record keeps them.
     expect(rowNames(view)).toEqual(["Scout", "Quill"]);
     // Each row carries the Bot's own picture.
@@ -248,11 +248,11 @@ describe("App roster", () => {
       expect(rosterRow(view, "Scout").querySelector("[data-primary-bot]")).toBeTruthy(),
     );
     // Saving the slot closes the menu over the row it changed.
-    await waitFor(() => expect(view.container.querySelector("[data-bot-menu-panel]")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
 
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
-    expect(view.container.querySelector(`[data-primary-action="${space.bot.id}"]`)).toBeNull();
-    expect(view.container.textContent).not.toContain("Clear Primary Bot");
+    expect(view.baseElement.querySelector(`[data-primary-action="${space.bot.id}"]`)).toBeNull();
+    expect(view.baseElement.textContent).not.toContain("Clear Primary Bot");
     expect(space.frames.filter((frame) => frame.name === "user_primary_bot_set")).toHaveLength(1);
     await drain();
   });
@@ -309,10 +309,10 @@ describe("App roster", () => {
     flush(() => fireEvent.click(set));
     await waitFor(() =>
       expect(
-        view.container.querySelector(".roster__row-menu-panel .field__error")?.textContent,
+        view.baseElement.querySelector("[data-bot-menu-panel] .field__error")?.textContent,
       ).toBe("The Primary Bot could not be changed."),
     );
-    expect(view.container.querySelector("[data-bot-menu-panel]")).toBeTruthy();
+    expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy();
 
     // Choosing another Chat clears the refusal: the next menu never shows the
     // previous Chat's error.
@@ -320,7 +320,7 @@ describe("App roster", () => {
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     flush(() => fireEvent.contextMenu(rosterRow(view, "Quill"), { button: 2 }));
-    expect(view.container.querySelector(".roster__row-menu-panel .field__error")).toBeNull();
+    expect(view.baseElement.querySelector("[data-bot-menu-panel] .field__error")).toBeNull();
 
     // The retry saves, and the menu closes over the row it changed.
     flush(() =>
@@ -328,7 +328,7 @@ describe("App roster", () => {
         element<HTMLButtonElement>(view, `[data-primary-action="${space.otherBot.id}"]`),
       ),
     );
-    await waitFor(() => expect(view.container.querySelector("[data-bot-menu-panel]")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
     await waitFor(() =>
       expect(rosterRow(view, "Quill").querySelector("[data-primary-bot]")).toBeTruthy(),
     );
@@ -350,10 +350,12 @@ describe("App roster", () => {
     // The action still opens the Bot's own menu on the phone.
     flush(() => fireEvent.click(more));
     await waitFor(() =>
-      expect(view.container.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`)).toBeTruthy(),
+      expect(
+        view.baseElement.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`),
+      ).toBeTruthy(),
     );
     expect(
-      view.container.querySelector(`[data-bot-menu-panel="${space.bot.id}"] [role="menuitem"]`)
+      view.baseElement.querySelector(`[data-bot-menu-panel="${space.bot.id}"] [role="menuitem"]`)
         ?.textContent,
     ).toBe("Details");
     await drain();
@@ -364,13 +366,13 @@ describe("App roster", () => {
     const view = await openChat();
 
     expect(rowNames(view)).toEqual(["Scout", "Launch"]);
-    expect(view.container.querySelector("[role='tablist']")).toBeNull();
-    expect(view.container.querySelector("[role='tab']")).toBeNull();
+    expect(view.baseElement.querySelector("[role='tablist']")).toBeNull();
+    expect(view.baseElement.querySelector("[role='tab']")).toBeNull();
     // New Group is an item of the plus's New menu, not a row of its own.
-    expect(view.container.querySelector(".roster__new-group")).toBeNull();
+    expect(view.baseElement.querySelector(".roster__new-group")).toBeNull();
     flush(() => fireEvent.click(element(view, ".roster__new")));
     expect(
-      [...view.container.querySelectorAll('[role="menuitem"]')].map((item) =>
+      [...view.baseElement.querySelectorAll('[role="menuitem"]')].map((item) =>
         item.textContent?.trim(),
       ),
     ).toEqual(["New Bot", "New Group"]);
@@ -629,9 +631,9 @@ describe("App roster", () => {
 
     // There is no icon rail, no attention panel, and no control that names a
     // Needs attention destination: the wait shows on the roster row instead.
-    expect(view.container.querySelector(".rail")).toBeNull();
-    expect(view.container.querySelector(".attention")).toBeNull();
-    expect(view.container.querySelector(".attention__row")).toBeNull();
+    expect(view.baseElement.querySelector(".rail")).toBeNull();
+    expect(view.baseElement.querySelector(".attention")).toBeNull();
+    expect(view.baseElement.querySelector(".attention__row")).toBeNull();
     expect(maybeButton(view, "Needs attention")).toBeNull();
     expect(rowState(view, "Quill")).toContain("Waiting on you");
     await drain();
@@ -676,15 +678,15 @@ describe("App roster", () => {
     const view = await openChat();
     const trigger = element<HTMLButtonElement>(view, ".roster__account");
     flush(() => fireEvent.click(trigger));
-    await waitFor(() => expect(element(view, ".roster__menu")).toBeTruthy());
-    expect(element(view, ".roster__menu-name").textContent).toBe("Ada");
-    expect(element(view, ".roster__menu-role").textContent).toBe("Owner");
+    await waitFor(() => expect(element(view, ".action-menu")).toBeTruthy());
+    expect(element(view, ".action-menu__name").textContent).toBe("Ada");
+    expect(element(view, ".action-menu__role").textContent).toBe("Owner");
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
-    expect(element(view, ".roster__menu").getAttribute("role")).toBe("menu");
+    expect(element(view, ".action-menu").getAttribute("role")).toBe("menu");
 
     // Opening the menu puts the reader on its first item; the arrows move
     // between its items and wrap around.
-    const items = [...view.container.querySelectorAll<HTMLElement>(".roster__menu-item")];
+    const items = [...view.baseElement.querySelectorAll<HTMLElement>(".action-menu__item")];
     const first = items[0];
     const second = items[1];
     if (!first || !second) throw new Error("the account menu does not hold its items");
@@ -696,7 +698,7 @@ describe("App roster", () => {
 
     // Escape closes it and gives focus back to the control that opened it.
     flush(() => fireEvent.keyDown(first, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".roster__menu")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".action-menu")).toBeNull());
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
   });
@@ -705,10 +707,10 @@ describe("App roster", () => {
     const view = await openChat();
     const trigger = element<HTMLButtonElement>(view, ".roster__account");
     flush(() => fireEvent.click(trigger));
-    await waitFor(() => expect(element(view, ".roster__menu")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".action-menu")).toBeTruthy());
 
-    fireEvent.mouseDown(document.body);
-    await waitFor(() => expect(view.container.querySelector(".roster__menu")).toBeNull());
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(view.baseElement.querySelector(".action-menu")).toBeNull());
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
@@ -729,11 +731,11 @@ describe("App roster", () => {
     await openSettingsSurface(view);
     await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
 
     // The account menu offers Settings, Admin Console (for Hosted Operators), and Sign out.
     flush(() => fireEvent.click(element(view, ".roster__account")));
-    const items = Array.from(view.container.querySelectorAll<HTMLElement>(".roster__menu-item"));
+    const items = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".action-menu__item"));
     expect(items.map((item) => item.textContent)).toEqual([
       "Settings",
       "Admin Console",
@@ -749,19 +751,19 @@ describe("App roster", () => {
     fireEvent.click(element(view, ".roster__plugins"));
     await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
     await waitFor(() =>
-      expect(view.container.querySelector('[data-plugins-tab="discover"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('[data-plugins-tab="discover"]')).toBeTruthy(),
     );
 
     fireEvent.click(element(view, '[data-plugins-tab-button="added"]'));
     await waitFor(() =>
-      expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
 
     // Escape walks back through management and then dismisses the directory.
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(element(view, '[data-plugins-tab="discover"]')).toBeTruthy());
     fireEvent.keyDown(document, { key: "Escape" });
-    await waitFor(() => expect(view.container.querySelector(".library-frame")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".library-frame")).toBeNull());
   });
 
   it("names the state in the reader's language", async () => {
@@ -780,7 +782,7 @@ describe("App roster", () => {
     space.groups = [groupFixture()];
     const view = await openChat();
     const selected = () =>
-      Array.from(view.container.querySelectorAll<HTMLElement>('[aria-current="page"]'));
+      Array.from(view.baseElement.querySelectorAll<HTMLElement>('[aria-current="page"]'));
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page");
     expect(selected()).toHaveLength(1);
 

@@ -33,7 +33,6 @@ import { botStateOf } from "@/shared/lib/botState";
 import { compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness } from "@/shared/lib/modelPresentation";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
   type AvatarChangeMeta,
@@ -47,6 +46,7 @@ import BotAvatar, {
 import DialogShell from "@/shared/ui/DialogShell";
 import { Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import Popover from "@/shared/ui/Popover";
 import { GroupRow, NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
 import "./Roster.css";
@@ -390,16 +390,11 @@ export default function Roster(props: RosterProps) {
   // The plus opens the New menu: New Bot and New Group are the two things a
   // User makes from the roster, and one entry keeps the list's top to Search.
   const [newMenuOpen, setNewMenuOpen] = createSignal(false);
-  let newWrap: HTMLDivElement | undefined;
   let newMenu: HTMLDivElement | undefined;
   let list: HTMLDivElement | undefined;
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [botMenu, setBotMenu] = createSignal<string | null>(null);
-  const [botMenuAt, setBotMenuAt] = createSignal({
-    top: 0,
-    left: 0,
-    maxHeight: window.innerHeight - 16,
-  });
+  const [botMenuAnchor, setBotMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
   const [botMuteError, setBotMuteError] = createSignal(false);
   const [botPrimaryError, setBotPrimaryError] = createSignal(false);
   let botMenuTrigger: HTMLElement | undefined;
@@ -603,48 +598,22 @@ export default function Roster(props: RosterProps) {
 
   function openBotMenu(bot: Bot, row: HTMLElement) {
     botMenuTrigger = row;
-    const rect = row.getBoundingClientRect();
-    const width = Math.min(240, window.innerWidth - 16);
-    setBotMenuAt({
-      top: rect.bottom + 4,
-      left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
-      maxHeight: window.innerHeight - 16,
-    });
+    setBotMenuAnchor(row);
     setBotMuteError(false);
     setBotPrimaryError(false);
     setBotMenu(bot.id);
-    queueMicrotask(() => {
-      const panel = document.querySelector<HTMLElement>(`[data-bot-menu-panel="${bot.id}"]`);
-      if (!panel) return;
-      const placed = row.getBoundingClientRect();
-      const owner = bot.owner === props.account.id;
-      const primary = owner && bot.primary !== true && props.onPrimaryBot;
-      const items = 2 + (primary ? 1 : 0) + (owner ? 1 : 0);
-      const measured = panel.offsetHeight || 12 + items * 40 + (owner ? 11 : 0);
-      const margin = 8;
-      const gap = 4;
-      const belowSpace = window.innerHeight - placed.bottom - gap - margin;
-      const aboveSpace = placed.top - gap - margin;
-      const below = belowSpace >= aboveSpace;
-      const available = below ? belowSpace : aboveSpace;
-      const height = Math.min(measured, available);
-      const top = below ? placed.bottom + gap : placed.top - gap - height;
-      const panelWidth = panel.offsetWidth || width;
-      setBotMenuAt({
-        top,
-        left: Math.max(8, Math.min(placed.left, window.innerWidth - panelWidth - 8)),
-        maxHeight: Math.max(0, available),
-      });
-    });
   }
 
-  function closeBotMenu() {
+  function closeBotMenu(returnFocus = true) {
     const id = botMenu();
     setBotMenu(null);
-    if (id !== null) {
+    setBotMenuAnchor(undefined);
+    if (id !== null && returnFocus) {
       const trigger = botMenuTrigger;
       botMenuTrigger = undefined;
       (trigger ?? list?.querySelector<HTMLElement>(`[data-bot-row="${id}"]`))?.focus();
+    } else if (id !== null) {
+      botMenuTrigger = undefined;
     }
   }
 
@@ -712,12 +681,6 @@ export default function Roster(props: RosterProps) {
     action();
   }
 
-  // The New menu is the account menu's kind of surface: Escape closes it and
-  // gives the focus back to the plus.
-  createTrackedEffect(() => {
-    if (!newMenuOpen()) return;
-    return openShortcutLayer({ id: "new-menu", close: closeNewMenu });
-  });
   createEffect(
     () => newMenuOpen(),
     (open) => {
@@ -734,19 +697,6 @@ export default function Roster(props: RosterProps) {
     requestedNewBot = request;
     if (!props.canCreateBot || naming()) return;
     nameBot();
-  });
-
-  // The account menu is a surface the Escape shortcut closes: it registers
-  // while open, so one Escape closes the menu and gives the focus back to the
-  // button that opened it.
-  createTrackedEffect(() => {
-    if (!menuOpen()) return;
-    return openShortcutLayer({ id: "account-menu", close: () => closeMenu() });
-  });
-
-  createTrackedEffect(() => {
-    if (botMenu() === null) return;
-    return openShortcutLayer({ id: "bot-menu", close: closeBotMenu });
   });
 
   createEffect(
@@ -780,13 +730,13 @@ export default function Roster(props: RosterProps) {
   // stayed open over the roster would hide the Bots it leads away from. Opening
   // it puts focus on its first item, Escape gives focus back to the button, and
   // the arrow keys move between the items.
-  let account: HTMLDivElement | undefined;
   let accountButton: HTMLButtonElement | undefined;
   let menu: HTMLDivElement | undefined;
   createEffect(
     () => menuOpen(),
     (open) => {
-      if (open) menu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+      if (open)
+        queueMicrotask(() => menu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
     },
   );
   function closeMenu() {
@@ -835,68 +785,15 @@ export default function Roster(props: RosterProps) {
       }
     };
     document.addEventListener("pointerdown", cancelLongPressElsewhere, true);
-    const dismiss = (event: Event) => {
-      if (
-        event.type === "mousedown" &&
-        longPressMouseDown !== null &&
-        event.target instanceof Node &&
-        longPressMouseDown.contains(event.target)
-      ) {
-        return;
-      }
-      if (
-        botMenu() !== null &&
-        event.target instanceof Element &&
-        !event.target.closest("[data-bot-menu]")
-      ) {
-        setBotMenu(null);
-      }
-      if (
-        newMenuOpen() &&
-        newWrap &&
-        event.target instanceof Node &&
-        !newWrap.contains(event.target)
-      ) {
-        setNewMenuOpen(false);
-      }
-      if (
-        menuOpen() &&
-        account &&
-        event.target instanceof Node &&
-        !account.contains(event.target)
-      ) {
-        setMenuOpen(false);
-      }
-    };
-    const dismissFromIframe = () => {
-      if (document.activeElement?.tagName !== "IFRAME") return;
-      if (botMenu() !== null) setBotMenu(null);
-      if (newMenuOpen()) setNewMenuOpen(false);
-      if (menuOpen()) setMenuOpen(false);
-    };
-    document.addEventListener("pointerdown", dismiss, true);
-    document.addEventListener("mousedown", dismiss, true);
-    window.addEventListener("blur", dismissFromIframe);
     return () => {
       document.removeEventListener("pointerdown", cancelLongPressElsewhere, true);
-      document.removeEventListener("pointerdown", dismiss, true);
-      document.removeEventListener("mousedown", dismiss, true);
-      window.removeEventListener("blur", dismissFromIframe);
     };
   });
 
   return (
     <aside class="roster" aria-label={t("roster.list")}>
       <header class="roster__head">
-        <div
-          class="roster__account-wrap"
-          ref={account}
-          onFocusOut={(event) => {
-            const next = event.relatedTarget;
-            if (!(next instanceof Node)) return;
-            if (!event.currentTarget.contains(next)) setMenuOpen(false);
-          }}
-        >
+        <div class="roster__account-wrap">
           <button
             class="roster__account"
             type="button"
@@ -909,54 +806,67 @@ export default function Roster(props: RosterProps) {
           >
             <Avatar name={props.account.display_name} small />
           </button>
-          <Show when={menuOpen()}>
-            <div
-              class="roster__menu"
-              role="menu"
-              aria-label={t("roster.account")}
-              ref={menu}
-              onKeyDown={onMenuKeydown}
-            >
-              <div class="roster__menu-head">
-                <span class="roster__menu-name">{props.account.display_name}</span>
-                <span class="roster__menu-role">{roleLabel()}</span>
-              </div>
-              <button
-                class="roster__menu-item"
-                type="button"
-                role="menuitem"
-                onClick={() => chooseMenu(props.onSettings)}
-              >
-                <Icon name="settings" size="sm" />
-                {t("roster.settings")}
-              </button>
-              <Show when={!props.hostedSpace && props.adminUrl}>
-                {(url) => (
-                  <a
-                    class="roster__menu-item"
-                    role="menuitem"
-                    href={url()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => setMenuOpen(false)}
-                  >
-                    <Icon name="shield" size="sm" />
-                    {t("settings.adminConsole")}
-                    <Icon name="arrow-up-right" size="sm" />
-                  </a>
-                )}
-              </Show>
-              <button
-                class="roster__menu-item"
-                type="button"
-                role="menuitem"
-                onClick={() => chooseMenu(props.onSignOut)}
-              >
-                <Icon name="arrow-right" size="sm" />
-                {t("roster.signOut")}
-              </button>
+          <Popover
+            anchor={accountButton}
+            open={menuOpen()}
+            onClose={(reason) => (reason === "escape" ? closeMenu() : setMenuOpen(false))}
+            align="start"
+            minWidth={212}
+            maxWidth={260}
+            role="menu"
+            label={t("roster.account")}
+            class="action-menu"
+            panelRef={(element) => {
+              menu = element;
+            }}
+            onKeyDown={onMenuKeydown}
+            onFocusOut={(event) => {
+              const next = event.relatedTarget;
+              if (!(next instanceof Node)) return;
+              if (!event.currentTarget.contains(next) && !accountButton?.contains(next)) {
+                setMenuOpen(false);
+              }
+            }}
+          >
+            <div class="action-menu__head">
+              <span class="action-menu__name">{props.account.display_name}</span>
+              <span class="action-menu__role">{roleLabel()}</span>
             </div>
-          </Show>
+            <button
+              class="action-menu__item"
+              type="button"
+              role="menuitem"
+              onClick={() => chooseMenu(props.onSettings)}
+            >
+              <Icon name="settings" size="sm" />
+              {t("roster.settings")}
+            </button>
+            <Show when={!props.hostedSpace && props.adminUrl}>
+              {(url) => (
+                <a
+                  class="action-menu__item"
+                  role="menuitem"
+                  href={url()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setMenuOpen(false)}
+                >
+                  <Icon name="shield" size="sm" />
+                  {t("settings.adminConsole")}
+                  <Icon name="arrow-up-right" size="sm" />
+                </a>
+              )}
+            </Show>
+            <button
+              class="action-menu__item"
+              type="button"
+              role="menuitem"
+              onClick={() => chooseMenu(props.onSignOut)}
+            >
+              <Icon name="arrow-right" size="sm" />
+              {t("roster.signOut")}
+            </button>
+          </Popover>
         </div>
         <Show when={spaces}>
           <button
@@ -993,15 +903,7 @@ export default function Roster(props: RosterProps) {
           )}
         </Show>
         <Show when={newActions() > 0 && !naming()}>
-          <div
-            class="roster__account-wrap roster__new-wrap"
-            ref={newWrap}
-            onFocusOut={(event) => {
-              const next = event.relatedTarget;
-              if (!(next instanceof Node)) return;
-              if (!event.currentTarget.contains(next)) setNewMenuOpen(false);
-            }}
-          >
+          <div class="roster__account-wrap roster__new-wrap">
             <button
               class="roster__new"
               type="button"
@@ -1014,39 +916,52 @@ export default function Roster(props: RosterProps) {
             >
               <Icon name="plus" />
             </button>
-            <Show when={newMenuOpen()}>
-              <div
-                class="roster__menu roster__menu--end"
-                role="menu"
-                aria-label={t("roster.new")}
-                ref={newMenu}
-                onKeyDown={onMenuKeydown}
-              >
-                <Show when={props.canCreateBot}>
-                  <button
-                    class="roster__menu-item"
-                    type="button"
-                    role="menuitem"
-                    aria-keyshortcuts="Meta+Alt+N Control+Alt+N"
-                    onClick={() => chooseNew(nameBot)}
-                  >
-                    <Icon name="plus" size="sm" />
-                    {t("bots.new")}
-                  </button>
-                </Show>
-                <Show when={props.onCreateGroup}>
-                  <button
-                    class="roster__menu-item"
-                    type="button"
-                    role="menuitem"
-                    onClick={() => chooseNew(openNewGroup)}
-                  >
-                    <Icon name="users" size="sm" />
-                    {t("group.new")}
-                  </button>
-                </Show>
-              </div>
-            </Show>
+            <Popover
+              anchor={newButton}
+              open={newMenuOpen()}
+              onClose={(reason) => (reason === "escape" ? closeNewMenu() : setNewMenuOpen(false))}
+              align="end"
+              minWidth={184}
+              maxWidth={240}
+              role="menu"
+              label={t("roster.new")}
+              class="action-menu"
+              panelRef={(element) => {
+                newMenu = element;
+              }}
+              onKeyDown={onMenuKeydown}
+              onFocusOut={(event) => {
+                const next = event.relatedTarget;
+                if (!(next instanceof Node)) return;
+                if (!event.currentTarget.contains(next) && !newButton?.contains(next)) {
+                  setNewMenuOpen(false);
+                }
+              }}
+            >
+              <Show when={props.canCreateBot}>
+                <button
+                  class="action-menu__item"
+                  type="button"
+                  role="menuitem"
+                  aria-keyshortcuts="Meta+Alt+N Control+Alt+N"
+                  onClick={() => chooseNew(nameBot)}
+                >
+                  <Icon name="plus" size="sm" />
+                  {t("bots.new")}
+                </button>
+              </Show>
+              <Show when={props.onCreateGroup}>
+                <button
+                  class="action-menu__item"
+                  type="button"
+                  role="menuitem"
+                  onClick={() => chooseNew(openNewGroup)}
+                >
+                  <Icon name="users" size="sm" />
+                  {t("group.new")}
+                </button>
+              </Show>
+            </Popover>
           </div>
         </Show>
       </header>
@@ -1318,90 +1233,93 @@ export default function Roster(props: RosterProps) {
                       >
                         <Icon name="more" />
                       </button>
-                      <Show when={botMenu() === bot.id}>
-                        <div
-                          class="roster__row-menu-panel"
-                          id={`bot-menu-${bot.id}`}
-                          role="menu"
-                          aria-label={t("notify.rowMenu", { name: bot.name })}
-                          data-bot-menu={bot.id}
-                          data-bot-menu-panel={bot.id}
-                          style={`top: ${botMenuAt().top}px; left: ${botMenuAt().left}px; max-height: ${botMenuAt().maxHeight}px; overflow-y: auto;`}
-                          onKeyDown={onMenuKeydown}
+                      <Popover
+                        anchor={botMenuAnchor()}
+                        open={botMenu() === bot.id}
+                        onClose={(reason) => closeBotMenu(reason === "escape")}
+                        align="start"
+                        minWidth={200}
+                        maxWidth={248}
+                        role="menu"
+                        label={t("notify.rowMenu", { name: bot.name })}
+                        id={`bot-menu-${bot.id}`}
+                        class="action-menu"
+                        data-bot-menu={bot.id}
+                        data-bot-menu-panel={bot.id}
+                        onKeyDown={onMenuKeydown}
+                      >
+                        <button
+                          class="action-menu__item"
+                          type="button"
+                          role="menuitem"
+                          aria-label={t("roster.menu.detailsFor", { name: bot.name })}
+                          onClick={() => {
+                            closeBotMenu();
+                            props.onDetails(bot);
+                          }}
+                        >
+                          <Icon name="info" size="sm" />
+                          {t("roster.menu.details")}
+                        </button>
+                        <button
+                          class="action-menu__item"
+                          type="button"
+                          role="menuitem"
+                          data-mute-action={bot.id}
+                          disabled={props.notificationBusy({ kind: "bot", bot: bot.id })}
+                          onClick={() => void toggleBotMute(bot)}
+                        >
+                          <Icon name="bell" size="sm" />
+                          {props.notificationMuted({ kind: "bot", bot: bot.id })
+                            ? t("notify.bot.unmute", { name: bot.name })
+                            : t("notify.bot.mute", { name: bot.name })}
+                        </button>
+                        <Show when={botMuteError()}>
+                          <p class="field__error" role="alert">
+                            {t("notify.error")}
+                          </p>
+                        </Show>
+                        <Show
+                          when={
+                            bot.owner === props.account.id &&
+                            bot.primary !== true &&
+                            props.onPrimaryBot
+                          }
                         >
                           <button
-                            class="roster__menu-item"
+                            class="action-menu__item"
                             type="button"
                             role="menuitem"
-                            aria-label={t("roster.menu.detailsFor", { name: bot.name })}
-                            onClick={() => {
-                              closeBotMenu();
-                              props.onDetails(bot);
-                            }}
+                            data-primary-action={bot.id}
+                            aria-label={t("roster.primary.setFor", { name: bot.name })}
+                            onClick={() => void setPrimary(bot)}
                           >
-                            <Icon name="info" size="sm" />
-                            {t("roster.menu.details")}
+                            <Icon name="arrow-up" size="sm" />
+                            {t("roster.primary.set", { name: bot.name })}
                           </button>
-                          <button
-                            class="roster__menu-item"
-                            type="button"
-                            role="menuitem"
-                            data-mute-action={bot.id}
-                            disabled={props.notificationBusy({ kind: "bot", bot: bot.id })}
-                            onClick={() => void toggleBotMute(bot)}
-                          >
-                            <Icon name="bell" size="sm" />
-                            {props.notificationMuted({ kind: "bot", bot: bot.id })
-                              ? t("notify.bot.unmute", { name: bot.name })
-                              : t("notify.bot.mute", { name: bot.name })}
-                          </button>
-                          <Show when={botMuteError()}>
+                          <Show when={botPrimaryError()}>
                             <p class="field__error" role="alert">
-                              {t("notify.error")}
+                              {t("roster.primary.error")}
                             </p>
                           </Show>
-                          <Show
-                            when={
-                              bot.owner === props.account.id &&
-                              bot.primary !== true &&
-                              props.onPrimaryBot
-                            }
+                        </Show>
+                        <Show when={bot.owner === props.account.id}>
+                          <hr class="action-menu__sep" />
+                          <button
+                            class="action-menu__item action-menu__item--danger"
+                            type="button"
+                            role="menuitem"
+                            data-delete-action={bot.id}
+                            onClick={() => {
+                              closeBotMenu();
+                              props.onDelete(bot);
+                            }}
                           >
-                            <button
-                              class="roster__menu-item"
-                              type="button"
-                              role="menuitem"
-                              data-primary-action={bot.id}
-                              aria-label={t("roster.primary.setFor", { name: bot.name })}
-                              onClick={() => void setPrimary(bot)}
-                            >
-                              <Icon name="arrow-up" size="sm" />
-                              {t("roster.primary.set", { name: bot.name })}
-                            </button>
-                            <Show when={botPrimaryError()}>
-                              <p class="field__error" role="alert">
-                                {t("roster.primary.error")}
-                              </p>
-                            </Show>
-                          </Show>
-                          <Show when={bot.owner === props.account.id}>
-                            <hr class="roster__menu-sep" />
-                            <button
-                              class="roster__menu-item roster__menu-item--danger"
-                              type="button"
-                              role="menuitem"
-                              data-delete-action={bot.id}
-                              onClick={() => {
-                                closeBotMenu();
-                                props.onDelete(bot);
-                              }}
-                            >
-                              <Icon name="trash" size="sm" />
-                              {t("roster.menu.delete", { name: bot.name })}
-                            </button>
-                          </Show>
-                        </div>
-                      </Show>
+                            <Icon name="trash" size="sm" />
+                            {t("roster.menu.delete", { name: bot.name })}
+                          </button>
+                        </Show>
+                      </Popover>
                     </div>
                   );
                 }}

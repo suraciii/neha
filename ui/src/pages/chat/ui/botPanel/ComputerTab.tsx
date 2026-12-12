@@ -104,6 +104,7 @@ export default function ComputerTab(props: ComputerTabProps) {
   const [grantChoice, setGrantChoice] = createSignal("");
   const [grantPending, setGrantPending] = createSignal(false);
   const [grantError, setGrantError] = createSignal<string | null>(null);
+  let fullAccessWrap: HTMLDivElement | undefined;
   const grantedIds = () => {
     const known = props.bot().granted_computers ?? [];
     return [
@@ -488,7 +489,7 @@ export default function ComputerTab(props: ComputerTabProps) {
               </p>
             }
           >
-            <div class="detail-list">
+            <div class="detail-list" ref={fullAccessWrap}>
               <Show when={fullOpen() || props.bot().full_access}>
                 <CheckRow
                   label={t("bot.fullAccess.label")}
@@ -519,28 +520,23 @@ export default function ComputerTab(props: ComputerTabProps) {
               </Show>
             </div>
 
-            <Show when={props.armedFull()}>
-              <div class="risk">
-                <p class="risk__text">{t("bot.fullAccess.risk")}</p>
-                <div class="risk__actions">
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    onClick={() => props.patch({ armedFull: false, fullWanted: null })}
-                  >
-                    {t("common.cancel")}
-                  </button>
-                  <button
-                    class="btn btn--primary"
-                    type="button"
-                    disabled={props.busy()}
-                    onClick={() => void props.fullAccess(true)}
-                  >
-                    {t("bot.fullAccess.confirm")}
-                  </button>
-                </div>
-              </div>
-            </Show>
+            <InlineConfirm
+              armed={props.armedFull()}
+              hiddenTrigger
+              tone="danger"
+              label={t("bot.fullAccess.label")}
+              hint={t("bot.fullAccess.risk")}
+              confirmLabel={t("bot.fullAccess.confirm")}
+              disabled={props.busy()}
+              fallback={() =>
+                fullAccessWrap?.querySelector<HTMLElement>('input[name="full_access"]')
+              }
+              onArm={() => props.patch({ armedFull: true, fullWanted: true })}
+              onCancel={() => props.patch({ armedFull: false, fullWanted: null })}
+              onConfirm={async () => {
+                await props.fullAccess(true);
+              }}
+            />
 
             <h3 class="bot-section__sub">{t("bot.folders.title")}</h3>
             <h4 class="bot-section__sub">{t("bot.folders.readWrite")}</h4>

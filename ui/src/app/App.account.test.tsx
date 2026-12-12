@@ -1,7 +1,7 @@
 // What the Account section of Settings shows and does: the clients signed in as
 // the reader, the way to end them, and the password form. The fake Space keeps
 // the sessions and the sign-out route, so a test reads what the page asked of it.
-import { fireEvent, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api, ProtocolError } from "@/shared/api";
@@ -65,7 +65,7 @@ function stamp(microseconds: number): string {
 
 // The session rows the Account panel lists.
 function sessionRows(view: View): HTMLElement[] {
-  return Array.from(view.container.querySelectorAll<HTMLElement>(".rows .row"));
+  return Array.from(view.baseElement.querySelectorAll<HTMLElement>(".rows .row"));
 }
 
 // The row the test names, found by the client it shows.
@@ -79,7 +79,7 @@ function sessionRow(view: View, label: string): HTMLElement {
 
 // The Sessions block, without the passkeys or terminal form beside it.
 function sessionsPanel(view: View): HTMLElement {
-  const heading = Array.from(view.container.querySelectorAll<HTMLElement>("h3")).find(
+  const heading = Array.from(view.baseElement.querySelectorAll<HTMLElement>("h3")).find(
     (known) => known.textContent === "Sessions",
   );
   const panel = heading?.closest<HTMLElement>(".panel__form");
@@ -133,12 +133,12 @@ describe("Settings Account", () => {
 
     await waitFor(() => expect(panelText(view, "Account")).toContain("Your Spaces"));
     expect(panelText(view, "Account")).toContain("Ada · Owner");
-    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
-    expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
-    expect(view.getByRole("link", { name: "Manage Account" }).getAttribute("href")).toBe(
+    expect(screen.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Manage Account" }).getAttribute("href")).toBe(
       "https://neha.test/account",
     );
-    expect(view.getByRole("link", { name: "Open Your Spaces" }).getAttribute("href")).toBe(
+    expect(screen.getByRole("link", { name: "Open Your Spaces" }).getAttribute("href")).toBe(
       "https://neha.test/your-spaces",
     );
     for (const absent of [
@@ -234,7 +234,7 @@ describe("Settings Account", () => {
     fireEvent.click(retry);
     await waitFor(() => expect(sessionRows(view)).toHaveLength(2));
     expect(sessionsPanel(view).textContent).not.toContain("Sessions could not be read.");
-    expect(view.container.querySelector(".banner--error")).toBeNull();
+    expect(view.baseElement.querySelector(".banner--error")).toBeNull();
   });
 
   it("ignores a Sessions answer that arrived after a newer read", async () => {
@@ -268,7 +268,7 @@ describe("Settings Account", () => {
     await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
     expect(space.sessionRevokes).toEqual(["s1"]);
     expect(space.sessions.map((known) => known.id)).toEqual(["s2"]);
-    expect(view.container.textContent).not.toContain("laptop");
+    expect(view.baseElement.textContent).not.toContain("laptop");
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Session signed out"),
     );
@@ -331,12 +331,14 @@ describe("Settings Account", () => {
     fireEvent.keyDown(input, { key: "Escape", isComposing: true });
     flush();
 
-    expect(view.container.querySelector(".settings")).toBeTruthy();
+    expect(view.baseElement.querySelector(".settings")).toBeTruthy();
     expect(field(view, "passkey_rename")).toBe(input);
     fireEvent.compositionEnd(input);
     fireEvent.keyDown(input, { key: "Escape" });
-    await waitFor(() => expect(view.container.querySelector('[name="passkey_rename"]')).toBeNull());
-    expect(view.container.querySelector(".settings")).toBeTruthy();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[name="passkey_rename"]')).toBeNull(),
+    );
+    expect(view.baseElement.querySelector(".settings")).toBeTruthy();
   });
 
   it("leaves the signed-in client when removing its current-session passkey is unauthorized", async () => {
@@ -361,8 +363,8 @@ describe("Settings Account", () => {
     press(view, "Remove passkey?");
 
     await waitFor(() => expect(removePasskey).toHaveBeenCalledWith("pk1"));
-    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
-    expect(view.container.querySelector(".settings")).toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
   });
 
   it("leaves immediately after a current-session passkey removal succeeds without rereading", async () => {
@@ -384,9 +386,9 @@ describe("Settings Account", () => {
     press(view, "Remove passkey?");
 
     await waitFor(() => expect(removePasskey).toHaveBeenCalledWith("pk1"));
-    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     expect(passkeys).toHaveBeenCalledTimes(1);
-    expect(view.container.querySelector(".settings")).toBeNull();
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
   });
 
   it("formats a passkey's added time in the reader's language", async () => {
@@ -412,11 +414,11 @@ describe("Settings Account", () => {
     expect(space.loggedOut).toBeNull();
 
     press(view, "Sign out everywhere?");
-    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     // The HTTP sign-out ended every session, and the page asks for the sign-in
     // screen rather than a workspace it can no longer read.
     expect(space.loggedOut).toBe("all");
-    expect(view.container.querySelector(".settings")).toBeNull();
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
   });
 
   it("signs this client out and keeps the other sessions signed in", async () => {
@@ -424,9 +426,9 @@ describe("Settings Account", () => {
     const view = await openAccount();
 
     press(view, "Sign out this client");
-    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     expect(space.loggedOut).toBe("current");
-    expect(view.container.querySelector(".settings")).toBeNull();
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
   });
 
   it("stays signed in when the Space could not be reached to sign out", async () => {
@@ -436,8 +438,8 @@ describe("Settings Account", () => {
 
     press(view, "Sign out this client");
     await waitFor(() => expect(element(view, ".banner--error")).toBeTruthy());
-    expect(view.container.querySelector(".auth")).toBeNull();
-    expect(view.container.querySelector(".settings__pane")).toBeTruthy();
+    expect(view.baseElement.querySelector(".auth")).toBeNull();
+    expect(view.baseElement.querySelector(".settings__pane")).toBeTruthy();
     expect(space.loggedOut).toBeNull();
   });
 
@@ -482,7 +484,7 @@ describe("Settings Account", () => {
     // The answer ended the other clients: the list now holds this session alone.
     await waitFor(() => expect(sessionRows(view)).toHaveLength(1));
     await waitFor(() =>
-      expect(element(view, '[role="status"]').textContent).toContain(
+      expect(element(view, '.settings [role="status"]').textContent).toContain(
         "Password changed. Other clients were signed out, and this one stays signed in.",
       ),
     );
@@ -499,8 +501,8 @@ describe("Settings Account", () => {
     await openSettingsSection(view, "Account");
     // The refused read takes the page to sign-in instead of leaving a Settings
     // surface that cannot answer.
-    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
-    expect(view.container.querySelector(".settings")).toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
   });
 
   it("leaves the signed-in client when the Passkey read is unauthorized", async () => {
@@ -509,8 +511,8 @@ describe("Settings Account", () => {
     const view = renderApp();
     await openSettingsSection(view, "Account");
 
-    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
-    expect(view.container.querySelector(".settings")).toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
     expect(api.logout).not.toHaveBeenCalled();
   });
 });

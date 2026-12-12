@@ -11,6 +11,7 @@ import { locale, t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import type { ResolvedTheme } from "@/shared/lib/theme";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { clearAppContext, setAppContext } from "../model/appContext";
 import {
   CARD_HOST_INFO,
@@ -967,35 +968,22 @@ export default function AppCard(props: AppCardProps) {
       <Show when={!failed()}>
         <Show when={pendingCall()}>
           {(pending) => (
-            <fieldset class="app-card__confirm">
-              <legend class="app-card__confirm-hint">
-                <span class="app-card__confirm-tool">{pending().label}</span>
-                {" · "}
-                {t("chat.card.confirm.hint")}
-              </legend>
-              <Show when={pending().description !== ""}>
-                <p class="app-card__confirm-description">{pending().description}</p>
-              </Show>
-              <div class="app-card__confirm-actions">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={confirming()}
-                  onClick={cancelCall}
-                >
-                  {t("chat.card.confirm.cancel")}
-                </button>
-                <button
-                  class="btn btn--primary"
-                  type="button"
-                  aria-busy={confirming() ? "true" : undefined}
-                  disabled={confirming()}
-                  onClick={() => void confirmCall()}
-                >
-                  {t("chat.card.confirm.confirm")}
-                </button>
-              </div>
-            </fieldset>
+            <InlineConfirm
+              armed
+              hiddenTrigger
+              tone="danger"
+              class="app-card__confirm"
+              label={pending().label}
+              hint={`${pending().label} · ${t("chat.card.confirm.hint")}`}
+              detail={pending().description || undefined}
+              cancelLabel={t("chat.card.confirm.cancel")}
+              confirmLabel={t("chat.card.confirm.confirm")}
+              working={confirming()}
+              disabled={confirming()}
+              onArm={() => {}}
+              onCancel={cancelCall}
+              onConfirm={confirmCall}
+            />
           )}
         </Show>
         <Show when={authRequired()}>

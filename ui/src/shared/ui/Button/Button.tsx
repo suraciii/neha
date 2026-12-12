@@ -76,7 +76,7 @@ export default function Button(props: ButtonProps) {
   return (
     <button
       {...dataAttrs(props)}
-      ref={props.ref}
+      ref={(element) => props.ref?.(element)}
       class={buttonClass(props)}
       type={props.type ?? "button"}
       form={props.form}

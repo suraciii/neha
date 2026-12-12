@@ -22,12 +22,27 @@ export interface IconButtonProps {
   ariaControls?: string;
   onClick?: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent>;
   onKeyDown?: JSX.EventHandlerUnion<HTMLButtonElement, KeyboardEvent>;
+  [key: `data-${string}`]: string | boolean | undefined;
+}
+
+function dataAttrs(props: IconButtonProps): Record<string, string | boolean | undefined> {
+  const result: Record<string, string | boolean | undefined> = {};
+  for (const key of Object.keys(props)) {
+    if (key.startsWith("data-")) {
+      Object.defineProperty(result, key, {
+        enumerable: true,
+        get: () => props[key as `data-${string}`],
+      });
+    }
+  }
+  return result;
 }
 
 export default function IconButton(props: IconButtonProps) {
   return (
     <button
-      ref={props.ref}
+      {...dataAttrs(props)}
+      ref={(element) => props.ref?.(element)}
       class={[
         "icon-btn",
         props.size === "sm" ? "icon-btn--sm" : "",

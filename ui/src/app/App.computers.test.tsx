@@ -23,7 +23,7 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 }));
 
 async function openComputerMenu(view: Awaited<ReturnType<typeof openSettings>>, name: string) {
-  const row = Array.from(view.container.querySelectorAll<HTMLElement>(".rows .row")).find(
+  const row = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".rows .row")).find(
     (known) => known.querySelector(".row__name")?.textContent === name,
   );
   const trigger = row?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
@@ -53,12 +53,12 @@ describe("App computer management", () => {
     space.computersCapability.desktops = true;
     const view = await openSettings("Personal Computers", "computers");
 
-    const rows = view.container.querySelectorAll(".computer-rows .row");
+    const rows = view.baseElement.querySelectorAll(".computer-rows .row");
     expect(rows).toHaveLength(1);
     expect(rows[0]?.querySelector(".row__name")?.textContent).toBe("Default Computer");
     expect(rows[0]?.textContent).toContain("Default");
     expect(rows[0]?.textContent).toContain("Awake");
-    expect(view.container.textContent).toContain(
+    expect(view.baseElement.textContent).toContain(
       "Bots run on your Default Computer unless you choose another.",
     );
     expect(field<HTMLInputElement>(view, "computer_name")).toBeTruthy();
@@ -93,7 +93,7 @@ describe("App computer management", () => {
     expect(anyPanelText(view, "Personal Computers")).toContain("Shell runs as the machine user");
     // The Bot's own details panel says the same thing about the same Computer.
     flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     flush(() => fireEvent.click(element(view, ".roster__row")));
     await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".chat__name")));
@@ -129,7 +129,7 @@ describe("App computer management", () => {
     );
     // The new Computer is listed with the name and sharing it was given.
     await waitFor(() => {
-      const rows = view.container.querySelectorAll(".computer-rows .row");
+      const rows = view.baseElement.querySelectorAll(".computer-rows .row");
       const created = rows[rows.length - 1];
       expect(created?.querySelector(".row__name")?.textContent).toBe("Build Box");
       expect(created?.textContent).toContain("Hosted Computer");
@@ -147,19 +147,19 @@ describe("App computer management", () => {
     const view = await openSettings("Personal Computers", "computers");
 
     await waitFor(() =>
-      expect(view.container.textContent).toContain(
+      expect(view.baseElement.textContent).toContain(
         "This Space does not run managed Hosted Computers",
       ),
     );
-    expect(view.container.textContent).toContain(
+    expect(view.baseElement.textContent).toContain(
       "Pair a Computer when a Bot needs its own machine.",
     );
-    expect(view.container.textContent).not.toContain(
+    expect(view.baseElement.textContent).not.toContain(
       "Create a Hosted Computer when a Bot needs its own.",
     );
-    expect(view.container.textContent).not.toContain("Create Hosted Computer");
-    expect(view.container.textContent).not.toContain("Hosted Computers used");
-    expect(view.container.textContent).not.toContain("Hosted Computer quotas");
+    expect(view.baseElement.textContent).not.toContain("Create Hosted Computer");
+    expect(view.baseElement.textContent).not.toContain("Hosted Computers used");
+    expect(view.baseElement.textContent).not.toContain("Hosted Computer quotas");
   });
 
   it("lets an Admin set the Space's Hosted Computer quotas", async () => {
@@ -193,7 +193,7 @@ describe("App computer management", () => {
     expect(anyPanelText(view, "Space Computers")).toContain("3 per User · 10 per Space");
     press(view, "Change quotas");
     await waitFor(() =>
-      expect(view.container.querySelector('[name="desktop_quotas_per_user"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('[name="desktop_quotas_per_user"]')).toBeTruthy(),
     );
     await waitFor(() =>
       expect(document.activeElement).toBe(field<HTMLInputElement>(view, "desktop_quotas_per_user")),
@@ -241,16 +241,16 @@ describe("App computer management", () => {
     await waitFor(() =>
       expect(anyPanelText(view, "Personal Computers")).toContain("0 of 3 Hosted Computers used"),
     );
-    expect(view.container.textContent).not.toContain("Hosted Computer quotas");
-    expect(view.container.textContent).not.toContain("Change quotas");
-    expect(view.container.querySelector(".admin-computers")).toBeNull();
+    expect(view.baseElement.textContent).not.toContain("Hosted Computer quotas");
+    expect(view.baseElement.textContent).not.toContain("Change quotas");
+    expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
     // A Member reads Personal Computers, not Space Computers or its inventory.
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(
       settingsSection(view, "Personal Computers", "computers").getAttribute("aria-current"),
     ).toBe("page");
     expect(
-      view.container.querySelector('.settings__item[data-section="space-computers"]'),
+      view.baseElement.querySelector('.settings__item[data-section="space-computers"]'),
     ).toBeNull();
     expect(space.asked).not.toContain("computer_admin_inventory");
   });
@@ -303,9 +303,9 @@ describe("App computer management", () => {
     ];
     const view = await openSettings("Space Computers", "space-computers");
 
-    await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
     const block = () => {
-      const found = view.container.querySelector<HTMLElement>(".admin-computers");
+      const found = view.baseElement.querySelector<HTMLElement>(".admin-computers");
       if (found === null) throw new Error("no Managed Computers block");
       return found;
     };
@@ -354,7 +354,7 @@ describe("App computer management", () => {
     expect(inventoryReads()).toBe(beforeCreate);
     flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await waitFor(() =>
-      expect(view.container.querySelector(".admin-computers")?.textContent).toContain("Work"),
+      expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain("Work"),
     );
     flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
     await waitFor(() => expect(button(view, "Delete").disabled).toBe(false));
@@ -370,7 +370,7 @@ describe("App computer management", () => {
     expect(inventoryReads()).toBe(beforeDelete);
     flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await waitFor(() =>
-      expect(view.container.querySelector(".admin-computers")?.textContent).toContain(
+      expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain(
         "No managed Computers yet.",
       ),
     );
@@ -387,7 +387,7 @@ describe("App computer management", () => {
     };
     space.adminComputers = [];
     const view = await openSettings("Space Computers", "space-computers");
-    await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
 
     space.adminComputers = [
       {
@@ -411,7 +411,9 @@ describe("App computer management", () => {
     });
 
     await waitFor(() =>
-      expect(view.container.querySelector(".admin-computers")?.textContent).toContain("Remote Box"),
+      expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain(
+        "Remote Box",
+      ),
     );
   });
 
@@ -426,10 +428,12 @@ describe("App computer management", () => {
     };
     space.adminComputers = [];
     const view = await openSettings("Space Computers", "space-computers");
-    await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
 
     flush(() => fireEvent.click(settingsSection(view, "Models")));
-    await waitFor(() => expect(view.container.querySelector('[name="computer_name"]')).toBeNull());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull(),
+    );
     space.adminComputers = [
       {
         id: "switched",
@@ -446,7 +450,7 @@ describe("App computer management", () => {
     ];
     flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await waitFor(() =>
-      expect(view.container.querySelector(".admin-computers")?.textContent).toContain(
+      expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain(
         "Switched Box",
       ),
     );
@@ -546,7 +550,7 @@ describe("App computer management", () => {
     await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
     press(view, "Rename");
     await waitFor(() =>
-      expect(view.container.querySelector('[name="computer_rename"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeTruthy(),
     );
     await waitFor(() =>
       expect(document.activeElement).toBe(field<HTMLInputElement>(view, "computer_rename")),
@@ -565,7 +569,7 @@ describe("App computer management", () => {
       expect(space.computerRenames).toEqual([{ computer: "d4", name: "Work 2" }]),
     );
     await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toContain("Work 2"));
-    expect(view.container.querySelector('[name="computer_rename"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(button(view, "Rename")));
   });
 
@@ -594,14 +598,14 @@ describe("App computer management", () => {
     await waitFor(() => expect(button(view, "Rename")).toBeTruthy());
     press(view, "Rename");
     await waitFor(() =>
-      expect(view.container.querySelector('[name="computer_rename"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeTruthy(),
     );
     fireEvent.keyDown(field<HTMLInputElement>(view, "computer_rename"), {
       key: "Escape",
     });
 
     await waitFor(() =>
-      expect(view.container.querySelector('[name="computer_rename"]')).toBeNull(),
+      expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeNull(),
     );
     expect(element(view, ".settings")).toBeTruthy();
     expect(space.computerRenames).toEqual([]);
@@ -623,18 +627,18 @@ describe("App computer management", () => {
 
     await waitFor(() =>
       expect(
-        view.container.querySelector('button[aria-label="Open Hosted Computer Scout"]'),
+        view.baseElement.querySelector('button[aria-label="Open Hosted Computer Scout"]'),
       ).toBeTruthy(),
     );
-    const chip = view.container.querySelector<HTMLButtonElement>(
+    const chip = view.baseElement.querySelector<HTMLButtonElement>(
       'button[aria-label="Open Hosted Computer Scout"]',
     );
     if (chip === null) throw new Error("no Open Hosted Computer Scout button");
     fireEvent.click(chip);
 
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-    await waitFor(() => expect(view.container.querySelector(".chat__screen--open")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".chat__screen--open")).toBeTruthy());
   });
 
   it("makes an exclusive Hosted Computer shared", async () => {
@@ -642,7 +646,7 @@ describe("App computer management", () => {
     space.hostedComputer.sharing = "exclusive";
     const view = await openSettings("Personal Computers", "computers");
 
-    const row = () => view.container.querySelectorAll(".rows .row")[2];
+    const row = () => view.baseElement.querySelectorAll(".rows .row")[2];
     expect(row()?.querySelector(".row__name")?.textContent).toBe("Space Computer");
     expect(row()?.textContent).toContain("Hosted Computer");
     expect(row()?.textContent).toContain("Exclusive");
@@ -661,7 +665,7 @@ describe("App computer management", () => {
       expect(row()?.textContent).not.toContain("Exclusive");
     });
     expect(
-      Array.from(view.container.querySelectorAll("button")).some(
+      Array.from(view.baseElement.querySelectorAll("button")).some(
         (button) => button.textContent?.trim() === "Make shared",
       ),
     ).toBe(false);
@@ -675,7 +679,7 @@ describe("App computer management", () => {
     space.otherComputer.workspace = "";
     const view = await openSettings("Personal Computers", "computers");
 
-    const rows = Array.from(view.container.querySelectorAll(".rows .row"));
+    const rows = Array.from(view.baseElement.querySelectorAll(".rows .row"));
     expect(rows.map((row) => row.querySelector(".row__name")?.textContent)).toEqual([
       "Workstation",
       "Laptop",
@@ -693,7 +697,7 @@ describe("App computer management", () => {
     space.hostedComputer.space = false;
     const view = await openSettings("Personal Computers", "computers");
 
-    const rows = view.container.querySelectorAll(".rows .row");
+    const rows = view.baseElement.querySelectorAll(".rows .row");
     // Only a Hosted Computer offers a reset: a Local one belongs to its machine.
     expect(rows[0]?.textContent).not.toContain("Reset Workspace");
     expect(rows[2]?.querySelector(".row__name")?.textContent).toBe("Space Computer");
@@ -718,7 +722,7 @@ describe("App computer management", () => {
     space.hostedComputer.space = false;
     const view = await openSettings("Personal Computers", "computers");
 
-    const rows = view.container.querySelectorAll(".rows .row");
+    const rows = view.baseElement.querySelectorAll(".rows .row");
     // Only a Local Computer has a credential to revoke.
     expect(
       Array.from(rows[0]?.querySelectorAll<HTMLButtonElement>("button:not([hidden])") ?? []).some(
@@ -751,15 +755,15 @@ describe("App computer management", () => {
     const view = await openSettings("Account");
 
     expect(element(view, ".settings-section__title").textContent).toBe("Account");
-    expect(view.container.querySelector('input[name="device_code"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="device_code"]')).toBeNull();
     expect(() => button(view, "Approve sign-in")).toThrow();
-    expect(view.container.textContent).toContain(
+    expect(view.baseElement.textContent).toContain(
       "Run this command in a terminal that is not signed in.",
     );
-    expect(view.container.querySelector('a[href="/device"]')).toBeNull();
+    expect(view.baseElement.querySelector('a[href="/device"]')).toBeNull();
     flush(() => fireEvent.click(button(view, "Enter a code")));
-    await waitFor(() => expect(view.container.querySelector(".terminal-approval")).toBeTruthy());
-    expect(view.container.querySelector(".settings")).toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector(".terminal-approval")).toBeTruthy());
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
     expect(location.pathname).toBe("/device");
     expect(location.search).toBe("");
     expect(space.deviceApprovals).toEqual([]);
@@ -768,20 +772,20 @@ describe("App computer management", () => {
   it("enters the workspace when Back leaves the device page", async () => {
     const view = await openSettings("Account");
     flush(() => fireEvent.click(button(view, "Enter a code")));
-    await waitFor(() => expect(view.container.querySelector(".terminal-approval")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".terminal-approval")).toBeTruthy());
 
     const release = space.holdCommand("bot_list");
     try {
       history.back();
       await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
       // Back is a real entry: the workspace reads again before its shell shows.
-      expect(view.container.querySelector(".boot")).toBeTruthy();
-      expect(view.container.querySelector(".terminal-approval")).toBeNull();
-      expect(view.container.querySelector(".settings")).toBeNull();
+      expect(view.baseElement.querySelector(".boot")).toBeTruthy();
+      expect(view.baseElement.querySelector(".terminal-approval")).toBeNull();
+      expect(view.baseElement.querySelector(".settings")).toBeNull();
     } finally {
       release();
     }
-    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     expect(location.pathname).toBe("/");
     expect(space.asked).toContain("bot_list");
     expect(space.asked).toContain("chat_list");
@@ -793,21 +797,21 @@ describe("App computer management", () => {
     const view = await openSettings("Account");
     const before = history.length;
     flush(() => fireEvent.click(button(view, "Enter a code")));
-    await waitFor(() => expect(view.container.querySelector(".terminal-approval")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".terminal-approval")).toBeTruthy());
     expect(history.length).toBe(before + 1);
 
     const release = space.holdCommand("bot_list");
     try {
       history.back();
       await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
-      expect(view.container.querySelector(".boot")).toBeTruthy();
+      expect(view.baseElement.querySelector(".boot")).toBeTruthy();
     } finally {
       release();
     }
-    await waitFor(() => expect(view.container.querySelector(".app")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".app")).toBeTruthy());
     expect(location.pathname).toBe("/");
-    expect(view.container.querySelector(".settings")).toBeNull();
-    expect(view.container.querySelector(".terminal-approval")).toBeNull();
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
+    expect(view.baseElement.querySelector(".terminal-approval")).toBeNull();
   });
 
   it("accepts the CLI's user_code alias for the terminal link", async () => {
@@ -819,12 +823,12 @@ describe("App computer management", () => {
     );
     // The whole route owns its entry head and ground; the page body centres
     // the one column inside it.
-    expect(view.container.querySelector(".terminal-approval--standalone")).toBeTruthy();
-    expect(view.container.querySelector(".terminal-approval__head .brand")).toBeTruthy();
-    expect(view.container.querySelector(".terminal-approval__body")).toBeTruthy();
-    expect(view.container.querySelectorAll("main.terminal-approval")).toHaveLength(1);
+    expect(view.baseElement.querySelector(".terminal-approval--standalone")).toBeTruthy();
+    expect(view.baseElement.querySelector(".terminal-approval__head .brand")).toBeTruthy();
+    expect(view.baseElement.querySelector(".terminal-approval__body")).toBeTruthy();
+    expect(view.baseElement.querySelectorAll("main.terminal-approval")).toHaveLength(1);
     expect(location.pathname).toBe("/device");
-    expect(view.container.querySelector("form.composer")).toBeNull();
+    expect(view.baseElement.querySelector("form.composer")).toBeNull();
   });
 
   it("opens terminal approval before the workspace and loads it before Sessions", async () => {
@@ -838,8 +842,8 @@ describe("App computer management", () => {
       expect(space.asked).toContain("device_preview");
     });
     // The link lands on the approval page, not on the workspace or a dialog.
-    expect(view.container.querySelector("form.composer")).toBeNull();
-    expect(view.container.querySelector(".settings")).toBeNull();
+    expect(view.baseElement.querySelector("form.composer")).toBeNull();
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
     expect(space.asked).not.toContain("bot_list");
     expect(space.asked).not.toContain("chat_list");
     expect(space.asked).not.toContain("computer_list");
@@ -862,15 +866,15 @@ describe("App computer management", () => {
       await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
       // Leaving loads the workspace first; Settings must not render against
       // lists that have never been read.
-      expect(view.container.querySelector(".boot")).toBeTruthy();
-      expect(view.container.querySelector(".settings")).toBeNull();
+      expect(view.baseElement.querySelector(".boot")).toBeTruthy();
+      expect(view.baseElement.querySelector(".settings")).toBeNull();
     } finally {
       release();
     }
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
     await waitFor(() => expect(space.asked).toContain("session_list"));
     expect(element(view, ".settings-section__title").textContent).toBe("Account");
-    expect(view.container.querySelector(".terminal-approval")).toBeNull();
+    expect(view.baseElement.querySelector(".terminal-approval")).toBeNull();
     expect(space.asked).toContain("bot_list");
     expect(space.asked).toContain("chat_list");
     expect(space.asked).toContain("computer_list");
@@ -896,8 +900,8 @@ describe("App computer management", () => {
     await waitFor(() =>
       expect(element(view, ".select-chat h2").textContent).toBe("Could not read the Space"),
     );
-    expect(view.container.querySelector(".settings")).toBeNull();
-    expect(view.container.querySelector(".terminal-approval")).toBeNull();
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
+    expect(view.baseElement.querySelector(".terminal-approval")).toBeNull();
     expect(location.pathname).toBe("/");
   });
 });

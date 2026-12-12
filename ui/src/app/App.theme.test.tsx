@@ -22,7 +22,7 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 function choices(view: View): HTMLButtonElement[] {
   return Array.from(
-    view.container.querySelectorAll<HTMLButtonElement>('fieldset[aria-label="Theme"] button'),
+    view.baseElement.querySelectorAll<HTMLButtonElement>('fieldset[aria-label="Theme"] button'),
   );
 }
 

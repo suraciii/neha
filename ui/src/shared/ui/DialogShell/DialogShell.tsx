@@ -1,19 +1,21 @@
 import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
-import { createEffect, createUniqueId, Show } from "solid-js";
+import { createEffect, createUniqueId, onSettled, Show } from "solid-js";
 
 import { firstFocusable, holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 
-// The one modal shell: a compact (440px), medium (520px), or wide (1000x720,
-// Settings only) dialog with a 56px head and a foot whose Cancel stays left of
-// the primary or destructive action. Compact and medium size to their content.
+// The one modal shell: a compact (440px), medium (520px), or wide (1000x720)
+// dialog with a 52px head and a foot whose Cancel stays left of the primary or
+// destructive action. Compact and medium size to their content.
 export type DialogSize = "sm" | "md" | "lg";
 
-export default function DialogShell(props: {
-  title: string;
+export interface DialogShellProps {
+  title?: string;
+  titleId?: string;
+  ariaLabel?: string;
   closeLabel: string;
   size?: DialogSize;
   // A confirmation that interrupts the surface underneath may announce itself
@@ -21,13 +23,37 @@ export default function DialogShell(props: {
   role?: "dialog" | "alertdialog";
   describedBy?: string;
   busy?: boolean;
+  /** Override whether the header Close button is disabled (defaults to `busy`). */
+  closeDisabled?: boolean;
   class?: string;
+  layerClass?: string;
+  bodyClass?: string;
   footerClass?: string;
+  /** Skip the default padded `.dialog__body` wrapper when the caller owns its layout chrome. */
+  rawBody?: boolean;
+  /** Register an Escape shortcut layer (default true; pass false when a router already owns it). */
+  escapeLayer?: boolean;
+  /** Mark sibling elements of the dialog layer inert while open. */
+  inertSiblings?: boolean;
+  headerStart?: JSX.Element;
+  headerContent?: () => JSX.Element;
+  headerActions?: JSX.Element;
+  customFooter?: JSX.Element;
+  panelRef?: (element: HTMLDivElement) => void;
+  closeRef?: (element: HTMLButtonElement) => void;
+  cancelRef?: (element: HTMLButtonElement) => void;
+  confirmRef?: (element: HTMLButtonElement) => void;
+  initialFocus?: () => HTMLElement | undefined;
+  restoreFocus?: HTMLElement | null | (() => HTMLElement | undefined);
   onClose: () => void;
   onSubmit?: (event: SubmitEvent) => void;
   children?: JSX.Element;
   footer?: {
-    cancel?: { label: string; onClick: () => void; disabled?: boolean };
+    cancel?: {
+      label: string;
+      onClick: () => void;
+      disabled?: boolean;
+    };
     confirm?: {
       label: string;
       onClick?: () => void;
@@ -35,51 +61,78 @@ export default function DialogShell(props: {
       disabled?: boolean;
     };
   };
-}) {
-  const titleId = createUniqueId();
+}
+
+export default function DialogShell(props: DialogShellProps) {
+  const generatedTitleId = createUniqueId();
+  const titleId = () => props.titleId ?? generatedTitleId;
   const formId = createUniqueId();
+  const closeDisabled = () => props.closeDisabled ?? props.busy;
+  let layer: HTMLDivElement | undefined;
   let panel: HTMLDivElement | undefined;
   // Captured during render, before focus moves into the dialog.
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   // A modal takes the keyboard when it opens and gives it back to the control
-  // that opened it when it closes.
-  createEffect(
-    () => undefined,
-    () => {
-      queueMicrotask(() => {
-        if (panel && !panel.contains(document.activeElement)) {
-          (firstFocusable(panel) ?? panel).focus();
-        }
-      });
-      return () => {
-        if (opener?.isConnected) opener.focus();
-      };
-    },
-  );
+  // that opened it when it closes. `onSettled` runs once the Portal has
+  // inserted the layer into document.body, so `.focus()` and sibling `inert`
+  // both act on connected elements.
+  onSettled(() => {
+    const focusInitial = () => {
+      if (panel?.isConnected && !panel.contains(document.activeElement)) {
+        (props.initialFocus?.() ?? firstFocusable(panel) ?? panel).focus({
+          preventScroll: true,
+        });
+      }
+    };
+    focusInitial();
+    queueMicrotask(focusInitial);
+    const covered: HTMLElement[] = [];
+    const host = layer?.parentElement;
+    if (props.inertSiblings && layer && host) {
+      for (const child of Array.from(host.children)) {
+        if (child === layer || !(child instanceof HTMLElement) || child.inert) continue;
+        child.inert = true;
+        covered.push(child);
+      }
+    }
+    return () => {
+      for (const element of covered) element.inert = false;
+      const target =
+        typeof props.restoreFocus === "function"
+          ? props.restoreFocus()
+          : props.restoreFocus !== undefined
+            ? props.restoreFocus
+            : opener;
+      if (target?.isConnected) target.focus();
+    };
+  });
 
   createEffect(
-    () => props.busy,
-    (busy) => {
+    () => [props.busy, props.escapeLayer] as const,
+    ([busy, escapeLayer]) => {
       const releaseTrap = holdFocusIn({
         panel: () => panel,
-        fallback: () => firstFocusable(panel),
+        fallback: () => props.initialFocus?.() ?? firstFocusable(panel),
       });
+      if (escapeLayer === false) {
+        return () => releaseTrap();
+      }
       let releaseLayer = () => {};
-      const layer = {
+      const shortcutLayer = {
         id: "dialog",
         close: () => {
           if (busy) {
             // The shortcut layer pops before it asks, so a refusal has to put
             // the dialog back on top; otherwise the next Escape closes the
             // surface underneath.
-            releaseLayer = openShortcutLayer(layer);
+            releaseLayer = openShortcutLayer(shortcutLayer);
             return;
           }
           props.onClose();
         },
       };
-      releaseLayer = openShortcutLayer(layer);
+      releaseLayer = openShortcutLayer(shortcutLayer);
       return () => {
         releaseTrap();
         releaseLayer();
@@ -87,54 +140,80 @@ export default function DialogShell(props: {
     },
   );
 
+  const bodyClasses = () => ["dialog__body", props.bodyClass ?? ""].filter(Boolean).join(" ");
+
   return (
     <Portal>
       <div
-        class="dialog-layer"
+        ref={layer}
+        class={["dialog-layer", props.layerClass ?? ""].filter(Boolean).join(" ")}
         onPointerDown={(event) => {
           if (event.target === event.currentTarget && !props.busy) props.onClose();
         }}
       >
         {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is the caller's (dialog or alertdialog), and both support aria-modal, aria-labelledby and aria-describedby. */}
         <div
-          ref={panel}
+          ref={(element) => {
+            panel = element;
+            props.panelRef?.(element);
+          }}
           class={["dialog", `dialog--${props.size ?? "md"}`, props.class ?? ""]
             .filter(Boolean)
             .join(" ")}
           role={props.role ?? "dialog"}
+          tabindex={-1}
           aria-modal="true"
-          aria-labelledby={titleId}
+          aria-busy={props.busy === undefined ? undefined : props.busy ? "true" : "false"}
+          aria-labelledby={props.headerContent ? undefined : titleId()}
+          aria-label={props.headerContent ? (props.ariaLabel ?? props.title) : props.ariaLabel}
           aria-describedby={props.describedBy}
-          data-focus-owner={titleId}
+          data-focus-owner={titleId()}
         >
           <header class="dialog__head">
-            <h2 class="dialog__title" id={titleId}>
-              {props.title}
-            </h2>
+            {props.headerStart}
+            <Show
+              when={props.headerContent}
+              fallback={
+                <h2 class="dialog__title" id={titleId()}>
+                  {props.title}
+                </h2>
+              }
+            >
+              {(renderHeader) => <>{renderHeader()()}</>}
+            </Show>
+            {props.headerActions}
             <IconButton
+              ref={(element) => props.closeRef?.(element)}
               icon="x"
               label={props.closeLabel}
               class="dialog__close"
               shape="square"
-              disabled={props.busy}
+              disabled={closeDisabled()}
               onClick={() => {
-                if (!props.busy) props.onClose();
+                if (!closeDisabled()) props.onClose();
               }}
             />
           </header>
-          <Show when={props.onSubmit} fallback={<div class="dialog__body">{props.children}</div>}>
-            {(submit) => (
-              <form class="dialog__body" id={formId} onSubmit={(event) => submit()(event)}>
-                {props.children}
-              </form>
-            )}
+          <Show when={!props.rawBody} fallback={props.children}>
+            <Show
+              when={props.onSubmit}
+              fallback={<div class={bodyClasses()}>{props.children}</div>}
+            >
+              {(submit) => (
+                <form class={bodyClasses()} id={formId} onSubmit={(event) => submit()(event)}>
+                  {props.children}
+                </form>
+              )}
+            </Show>
           </Show>
+          {props.customFooter}
           <Show when={props.footer}>
             <footer class={["dialog__foot", props.footerClass ?? ""].filter(Boolean).join(" ")}>
               <Show when={props.footer?.cancel}>
                 <Button
+                  ref={(element) => props.cancelRef?.(element)}
                   variant="quiet"
-                  disabled={props.footer?.cancel?.disabled}
+                  disabled={props.footer?.cancel?.disabled ?? props.busy}
                   onClick={() => props.footer?.cancel?.onClick()}
                 >
                   {props.footer?.cancel?.label}
@@ -142,6 +221,7 @@ export default function DialogShell(props: {
               </Show>
               <Show when={props.footer?.confirm}>
                 <Button
+                  ref={(element) => props.confirmRef?.(element)}
                   variant={props.footer?.confirm?.tone === "danger" ? "danger" : "primary"}
                   type={props.onSubmit ? "submit" : "button"}
                   form={props.onSubmit ? formId : undefined}

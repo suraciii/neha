@@ -12,6 +12,7 @@ import {
 } from "@/shared/lib/vault";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
+import TabBar from "@/shared/ui/TabBar";
 import VaultFieldForm from "@/shared/ui/VaultFieldForm";
 
 interface CredentialCardProps {
@@ -200,24 +201,26 @@ export default function CredentialCard(props: CredentialCardProps) {
           }
         >
           <Show when={candidates().length > 0}>
-            <fieldset class="credential__modes" aria-label={t("chat.credential.choose")}>
+            <TabBar class="credential__modes" label={t("chat.credential.choose")}>
               <button
-                class={`tab-pill${activeMode() === "new" ? " is-active" : ""}`}
+                class="tab-pill"
                 type="button"
-                aria-pressed={activeMode() === "new" ? "true" : "false"}
+                role="tab"
+                aria-selected={activeMode() === "new" ? "true" : "false"}
                 onClick={() => setMode("new")}
               >
                 {t("chat.credential.tab.new")}
               </button>
               <button
-                class={`tab-pill${activeMode() === "existing" ? " is-active" : ""}`}
+                class="tab-pill"
                 type="button"
-                aria-pressed={activeMode() === "existing" ? "true" : "false"}
+                role="tab"
+                aria-selected={activeMode() === "existing" ? "true" : "false"}
                 onClick={() => setMode("existing")}
               >
                 {t("chat.credential.tab.existing")}
               </button>
-            </fieldset>
+            </TabBar>
           </Show>
           <Show when={activeMode() === "new"}>
             <p class="credential__warning">

@@ -799,6 +799,8 @@ const app = {
   "model.field.tools": "Tools",
   "model.metadata.defaultTools": "The default Model must call tools, so this switch stays on.",
   "model.metadata.restoreAll": "Restore defaults",
+  "model.metadata.restoreAll.hint":
+    "Clear every custom override and return this Model to its defaults.",
   "notify.bot.label": "Notifications",
   "notify.bot.mute": "Mute notifications",
   "notify.bot.note": "Receive this Bot's notifications on all your devices.",
@@ -1698,6 +1700,8 @@ const app = {
   "settings.spaceUsage.credit.split": "Models {models} · Computers {computers}",
   "settings.spaceUsage.credit.title": "Deployment credit balance",
   "settings.spaceUsage.defaultLimit.clear": "Set unlimited",
+  "settings.spaceUsage.defaultLimit.clearHint":
+    "Remove the default monthly limit for Members without a custom cap.",
   "settings.spaceUsage.defaultLimit.hint":
     "Applies to every Member without an override. Resets on the 1st of each UTC month. Only the Space Owner can edit.",
   "settings.spaceUsage.defaultLimit.placeholder": "Unlimited",

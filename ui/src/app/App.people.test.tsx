@@ -38,7 +38,7 @@ function pendingInvitation(id = "inv7", label = ""): SpaceInvitation {
 
 // The invitation label field in the Members section's Invitations form.
 function inviteLabel(view: View): HTMLInputElement {
-  const input = view.container.querySelector<HTMLInputElement>(".settings-invite-form input");
+  const input = view.baseElement.querySelector<HTMLInputElement>(".settings-invite-form input");
   if (!input) throw new Error("no invitation label field");
   return input;
 }
@@ -50,7 +50,7 @@ function press(view: View, text: string) {
 
 // The row one User's name labels.
 function userRow(view: View, name: string): HTMLElement {
-  const row = Array.from(view.container.querySelectorAll<HTMLElement>(".row")).find((known) =>
+  const row = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".row")).find((known) =>
     (known.querySelector(".row__name")?.textContent ?? "").includes(name),
   );
   if (!row) throw new Error(`no ${name} row in the view`);
@@ -59,13 +59,15 @@ function userRow(view: View, name: string): HTMLElement {
 
 // The First Bot checkbox the General section shows an Admin.
 function firstBot(view: View): HTMLInputElement {
-  const input = view.container.querySelector<HTMLInputElement>('input[name="welcome_bot"]');
+  const input = view.baseElement.querySelector<HTMLInputElement>('input[name="welcome_bot"]');
   if (!input) throw new Error("no First Bot checkbox in the view");
   return input;
 }
 
 function standingWorkPaused(view: View): HTMLInputElement {
-  const input = view.container.querySelector<HTMLInputElement>('input[name="automations_running"]');
+  const input = view.baseElement.querySelector<HTMLInputElement>(
+    'input[name="automations_running"]',
+  );
   if (!input) throw new Error("no Automations pause checkbox in the view");
   return input;
 }
@@ -156,7 +158,7 @@ describe("Settings Members and Invitations", () => {
     await openSettingsSection(view, "General");
 
     expect(panelText(view, "General")).toContain("Loading");
-    expect(view.container.querySelector('input[name="welcome_bot"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="welcome_bot"]')).toBeNull();
     release();
     await waitFor(() => expect(firstBot(view).checked).toBe(true));
   });
@@ -168,8 +170,8 @@ describe("Settings Members and Invitations", () => {
     const view = await openSettings("General");
 
     await waitFor(() => expect(panelText(view, "General")).toContain("This could not be read."));
-    expect(view.container.querySelector('input[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('input[name="standing_work_paused"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="welcome_bot"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="standing_work_paused"]')).toBeNull();
   });
 
   it("lists labelled and unlabelled invitations and creates a labelled link", async () => {
@@ -219,12 +221,12 @@ describe("Settings Members and Invitations", () => {
     await waitFor(() => expect(space.invitationSeq).toBe(1));
     // The link is this Space's invitation page carrying the one-time secret.
     await waitFor(() =>
-      expect(view.container.querySelector(".invite__link")?.textContent).toBe(
+      expect(view.baseElement.querySelector(".invite__link")?.textContent).toBe(
         `${location.origin}/space-invite#secret1`,
       ),
     );
     // The QR code is an inline SVG drawing the code's own modules.
-    const qr = view.container.querySelector('svg[role="img"]');
+    const qr = view.baseElement.querySelector('svg[role="img"]');
     expect(qr?.getAttribute("aria-label")).toBe("Invitation QR code");
     expect(qr?.querySelector("path")?.getAttribute("d")).not.toBe("");
     // The answer says the link is one-time and admits a Member.
@@ -236,7 +238,7 @@ describe("Settings Members and Invitations", () => {
     expect(panel).toMatch(/Expires .+ · 12:00/);
     expect(() => button(view, "Revoke")).not.toThrow();
     // One create answers with one panel.
-    expect(view.container.querySelectorAll(".invite")).toHaveLength(1);
+    expect(view.baseElement.querySelectorAll(".invite")).toHaveLength(1);
   });
 
   it("uses the common working label while an invitation is being created", async () => {
@@ -253,21 +255,21 @@ describe("Settings Members and Invitations", () => {
     const view = await openSettings("Invitations");
     press(view, "Create invitation");
     await waitFor(() =>
-      expect(view.container.querySelector(".invite__link")?.textContent).toBe(
+      expect(view.baseElement.querySelector(".invite__link")?.textContent).toBe(
         `${location.origin}/space-invite#secret1`,
       ),
     );
 
     press(view, "Create invitation");
     await waitFor(() =>
-      expect(view.container.querySelector(".invite__link")?.textContent).toBe(
+      expect(view.baseElement.querySelector(".invite__link")?.textContent).toBe(
         `${location.origin}/space-invite#secret2`,
       ),
     );
     // The first answer left with the second create, while both links remain
     // pending.
-    expect(view.container.querySelectorAll(".invite")).toHaveLength(1);
-    expect(view.container.querySelectorAll(".invite__qr")).toHaveLength(1);
+    expect(view.baseElement.querySelectorAll(".invite")).toHaveLength(1);
+    expect(view.baseElement.querySelectorAll(".invite__qr")).toHaveLength(1);
     expect(panelText(view, "Members")).not.toContain("secret1");
     expect(space.invitations).toHaveLength(2);
   });
@@ -281,7 +283,7 @@ describe("Settings Members and Invitations", () => {
     try {
       const view = await openSettings("Invitations");
       press(view, "Create invitation");
-      await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
+      await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeTruthy());
 
       press(view, "Copy link");
       await waitFor(() =>
@@ -299,18 +301,18 @@ describe("Settings Members and Invitations", () => {
     press(view, "Create invitation");
 
     await waitFor(() =>
-      expect(view.container.textContent).toContain(
+      expect(view.baseElement.textContent).toContain(
         "That link was already shown and cannot be shown again.",
       ),
     );
-    expect(view.container.querySelector(".invite__link")).toBeNull();
-    expect(view.container.querySelector('svg[role="img"]')).toBeNull();
+    expect(view.baseElement.querySelector(".invite__link")).toBeNull();
+    expect(view.baseElement.querySelector('svg[role="img"]')).toBeNull();
   });
 
   it("draws the QR code the link makes, with a quiet zone", async () => {
     const view = await openSettings("Invitations");
     press(view, "Create invitation");
-    await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeTruthy());
 
     const link = `${location.origin}/space-invite#secret1`;
     const expected = qrcode(0, "M");
@@ -324,7 +326,7 @@ describe("Settings Members and Invitations", () => {
         if (expected.isDark(row, col)) modules.push(`M${col + quiet} ${row + quiet}h1v1h-1z`);
       }
     }
-    const svg = view.container.querySelector('svg[role="img"]');
+    const svg = view.baseElement.querySelector('svg[role="img"]');
     expect(svg?.getAttribute("viewBox")).toBe(`0 0 ${count + quiet * 2} ${count + quiet * 2}`);
     expect(svg?.querySelector("path")?.getAttribute("d")).toBe(modules.join(""));
   });
@@ -332,25 +334,25 @@ describe("Settings Members and Invitations", () => {
   it("drops the one-time panel when another Admin revokes its invitation", async () => {
     const view = await openSettings("Invitations");
     press(view, "Create invitation");
-    await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeTruthy());
 
     // Another Admin revokes the invitation this page created while leaving a
     // different one pending; the event makes this client read People again.
     space.invitations = [pendingInvitation("inv8")];
     record("neha.invitation.changed", {});
-    await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeNull());
     expect(panelText(view, "Members")).toContain("Pending invitation");
   });
 
   it("drops the one-time panel when another Admin revokes the invitation", async () => {
     const view = await openSettings("Invitations");
     press(view, "Create invitation");
-    await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeTruthy());
 
     space.invitations = [];
     record("neha.invitation.changed", {});
-    await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeNull());
-    await waitFor(() => expect(view.container.textContent).not.toContain("Pending invitation"));
+    await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeNull());
+    await waitFor(() => expect(view.baseElement.textContent).not.toContain("Pending invitation"));
   });
 
   it("warns that a Local Space's link reaches only nearby devices", async () => {
@@ -364,14 +366,14 @@ describe("Settings Members and Invitations", () => {
   it("hides the one-time panel when its invitation is revoked", async () => {
     const view = await openSettings("Invitations");
     press(view, "Create invitation");
-    await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeTruthy());
 
     await waitFor(() => expect(button(view, "Revoke")).toBeTruthy());
     press(view, "Revoke");
     await waitFor(() => expect(button(view, "Confirm revoke")).toBeTruthy());
     press(view, "Confirm revoke");
     await waitFor(() => expect(space.invitationRevokes).toHaveLength(1));
-    await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeNull());
   });
 
   it("shows each pending invitation's expiry and revokes only the named one", async () => {
@@ -437,7 +439,7 @@ describe("Settings Members and Invitations", () => {
     // the previous section's note.
     await waitFor(() => expect(button(view, "Create invitation")).toBeTruthy());
     flush(() => fireEvent.click(settingsSection(view, "General")));
-    await waitFor(() => expect(view.container.querySelector(".dialog__note")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".dialog__note")).toBeNull());
   });
 
   it("keeps the last note while a transfer is armed and cancelled", async () => {
@@ -487,7 +489,7 @@ describe("Settings Members and Invitations", () => {
 
     expect(userRow(view, "Ada").textContent).toContain("(you)");
     expect(userRow(view, "Grace").textContent).toContain("Owner");
-    expect(view.container.querySelector(".dialog__error")).toBeNull();
+    expect(view.baseElement.querySelector(".dialog__error")).toBeNull();
     // A Member neither sees nor asks for the invitation controls: their
     // Settings lists no Invitations section at all.
     expect(() => settingsSection(view, "Invitations")).toThrow();
@@ -498,8 +500,8 @@ describe("Settings Members and Invitations", () => {
     expect(space.asked).toContain("space_settings");
     flush(() => fireEvent.click(settingsSection(view, "General")));
     await waitFor(() => expect(panelText(view, "General")).toContain("First Bot"));
-    expect(view.container.querySelector('input[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('input[name="standing_work_paused"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="welcome_bot"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="standing_work_paused"]')).toBeNull();
     expect(space.invitationReads).toBe(0);
     expect(space.invitationCreates).toHaveLength(0);
   });

@@ -948,11 +948,11 @@ describe("HostApp invitations", () => {
     mockHostApi({ account: { ...account, space_quota: 7 }, quota: 5 });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.container.textContent).toContain("Space quota: 7 to 7"));
-    expect(view.container.textContent).toContain(
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Space quota: 7 to 7"));
+    expect(view.baseElement.textContent).toContain(
       "Your quota is already high enough. This invitation is still valid.",
     );
-    expect(buttonByText(view.container, "Accept invitation")).toBeUndefined();
+    expect(buttonByText(view.baseElement, "Accept invitation")).toBeUndefined();
   });
 
   it("reports when the acceptance response did not consume the invitation", async () => {
@@ -960,14 +960,17 @@ describe("HostApp invitations", () => {
     mockHostApi({ account, quota: 5, consumed: false });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(buttonByText(view.container, "Accept invitation")).toBeTruthy());
+    await waitFor(() => expect(buttonByText(view.baseElement, "Accept invitation")).toBeTruthy());
     flush(() =>
       fireEvent.click(
-        required(buttonByText(view.container, "Accept invitation"), "the Accept action is missing"),
+        required(
+          buttonByText(view.baseElement, "Accept invitation"),
+          "the Accept action is missing",
+        ),
       ),
     );
     await waitFor(() =>
-      expect(view.container.textContent).toContain(
+      expect(view.baseElement.textContent).toContain(
         "Your quota is already high enough. The invitation was not consumed.",
       ),
     );
@@ -983,8 +986,8 @@ describe("HostApp invitations", () => {
     });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(buttonByText(view.container, "Send code")).toBeTruthy());
-    const form = required(view.container.querySelector("form"), "the invitation form is missing");
+    await waitFor(() => expect(buttonByText(view.baseElement, "Send code")).toBeTruthy());
+    const form = required(view.baseElement.querySelector("form"), "the invitation form is missing");
     flush(() =>
       fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
         target: { value: "member@example.test" },
@@ -1002,12 +1005,12 @@ describe("HostApp invitations", () => {
     );
     flush(() =>
       fireEvent.click(
-        required(buttonByText(view.container, "Send code"), "the Send code action is missing"),
+        required(buttonByText(view.baseElement, "Send code"), "the Send code action is missing"),
       ),
     );
 
     await waitFor(() =>
-      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
+      expect(inputBySelector(view.baseElement, 'input[autocomplete="one-time-code"]')).toBeTruthy(),
     );
     expect(fetchSpy).toHaveBeenCalledWith(
       "/api/host/invitations/verify",
@@ -1016,16 +1019,16 @@ describe("HostApp invitations", () => {
         body: JSON.stringify({ token: "invite-secret", email: "member@example.test" }),
       }),
     );
-    expect(view.container.textContent).toContain("Code sent to member@example.test");
+    expect(view.baseElement.textContent).toContain("Code sent to member@example.test");
 
     flush(() =>
-      fireEvent.input(inputBySelector(view.container, 'input[autocomplete="one-time-code"]'), {
+      fireEvent.input(inputBySelector(view.baseElement, 'input[autocomplete="one-time-code"]'), {
         target: { value: "654321" },
       }),
     );
     flush(() => fireEvent.submit(form));
 
-    await waitFor(() => expect(view.container.textContent).toContain("Your Account is ready."));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Your Account is ready."));
     expect(fetchSpy).toHaveBeenCalledWith(
       "/api/host/invitations/redeem",
       expect.objectContaining({
@@ -1057,9 +1060,9 @@ describe("HostApp invitations", () => {
     });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(buttonByText(view.container, "Create account")).toBeTruthy());
-    expect(buttonByText(view.container, "Send code")).toBeUndefined();
-    const form = required(view.container.querySelector("form"), "the invitation form is missing");
+    await waitFor(() => expect(buttonByText(view.baseElement, "Create account")).toBeTruthy());
+    expect(buttonByText(view.baseElement, "Send code")).toBeUndefined();
+    const form = required(view.baseElement.querySelector("form"), "the invitation form is missing");
     flush(() =>
       fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
         target: { value: "member@example.test" },
@@ -1077,8 +1080,8 @@ describe("HostApp invitations", () => {
     );
     flush(() => fireEvent.submit(form));
 
-    await waitFor(() => expect(view.container.textContent).toContain("Your Account is ready."));
-    expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Your Account is ready."));
+    expect(view.baseElement.querySelector('input[autocomplete="one-time-code"]')).toBeNull();
     expect(fetchSpy).toHaveBeenCalledWith(
       "/api/host/invitations/redeem",
       expect.objectContaining({
@@ -1127,7 +1130,7 @@ describe("HostApp Space invitation management", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const row = spaceRowByText(view.container, space.name);
+    const row = spaceRowByText(view.baseElement, space.name);
     expect(row.textContent).toContain("Member");
     expect(
       required(buttonByText(row, "Leave Space"), "the Leave Space action is missing").getAttribute(
@@ -1153,8 +1156,8 @@ describe("HostApp Space invitation management", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.container.textContent).toContain("0 of 0 Spaces");
-    expect(spaceRowByText(view.container, space.name).textContent).toContain("Member");
+    expect(view.baseElement.textContent).toContain("0 of 0 Spaces");
+    expect(spaceRowByText(view.baseElement, space.name).textContent).toContain("Member");
   });
 });
 
@@ -1196,7 +1199,7 @@ describe("HostApp Space deletion", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const row = spaceRowByText(view.container, space.name);
+    const row = spaceRowByText(view.baseElement, space.name);
     flush(() =>
       fireEvent.click(required(rowAction(row, "Rename"), "the Rename action is missing")),
     );
@@ -1213,19 +1216,21 @@ describe("HostApp Space deletion", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     const remove = required(
-      rowAction(spaceRowByText(view.container, space.name), "Delete Space"),
+      rowAction(spaceRowByText(view.baseElement, space.name), "Delete Space"),
       "the Delete Space action is missing",
     );
     expect(remove.getAttribute("aria-label")).toBe("Delete Space Work");
-    expect(buttonByText(spaceRowByText(view.container, space.name), "Leave Space")).toBeUndefined();
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(
+      buttonByText(spaceRowByText(view.baseElement, space.name), "Leave Space"),
+    ).toBeUndefined();
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it("closes the Space actions menu with Escape through the Host's dispatcher", async () => {
     mockHostApi({ account, quota: 1, spaces: [space] });
     const view = render(() => <HostApp />);
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const row = spaceRowByText(view.container, space.name);
+    const row = spaceRowByText(view.baseElement, space.name);
     const trigger = required(
       row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]'),
       "the actions trigger is missing",
@@ -1244,7 +1249,7 @@ describe("HostApp Space deletion", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const first = openDeleteDialog(view.container);
+    const first = openDeleteDialog(view.baseElement);
     expect(first.dialog.getAttribute("aria-modal")).toBe("true");
     expect(first.dialog.textContent).toContain("Delete Work?");
     expect(first.dialog.textContent).toContain("stops the Space immediately");
@@ -1259,16 +1264,16 @@ describe("HostApp Space deletion", () => {
         required(buttonByText(first.dialog, "Cancel"), "the Cancel action is missing"),
       ),
     );
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(first.trigger));
 
-    const second = openDeleteDialog(view.container);
+    const second = openDeleteDialog(view.baseElement);
     flush(() =>
       fireEvent.keyDown(inputBySelector(second.dialog, "#host-space-delete-name"), {
         key: "Escape",
       }),
     );
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(second.trigger));
   });
 
@@ -1277,7 +1282,7 @@ describe("HostApp Space deletion", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = openDeleteDialog(view.container);
+    const { dialog } = openDeleteDialog(view.baseElement);
     const name = inputBySelector(dialog, "#host-space-delete-name");
     flush(() => fireEvent.input(name, { target: { value: "work" } }));
     flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
@@ -1290,7 +1295,7 @@ describe("HostApp Space deletion", () => {
     expect(name.getAttribute("aria-invalid")).toBe("true");
     expect(document.activeElement).toBe(name);
     expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/delete"))).toHaveLength(0);
-    expect(view.container.textContent).toContain("1 of 2 Spaces");
+    expect(view.baseElement.textContent).toContain("1 of 2 Spaces");
   });
 
   it("keeps the dialog and confirmation after a server name mismatch", async () => {
@@ -1304,7 +1309,7 @@ describe("HostApp Space deletion", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = openDeleteDialog(view.container);
+    const { dialog } = openDeleteDialog(view.baseElement);
     const name = inputBySelector(dialog, "#host-space-delete-name");
     flush(() => fireEvent.input(name, { target: { value: space.name } }));
     flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
@@ -1314,10 +1319,10 @@ describe("HostApp Space deletion", () => {
         "The name does not match. Type Work exactly to confirm.",
       ),
     );
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBe(dialog);
     expect(name.value).toBe(space.name);
     expect(document.activeElement).toBe(name);
-    expect(view.container.textContent).toContain("1 of 2 Spaces");
+    expect(view.baseElement.textContent).toContain("1 of 2 Spaces");
     await waitFor(() =>
       expect(
         required(buttonByText(dialog, "Delete Space"), "the Delete Space action is missing")
@@ -1337,7 +1342,7 @@ describe("HostApp Space deletion", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = openDeleteDialog(view.container);
+    const { dialog } = openDeleteDialog(view.baseElement);
     const name = inputBySelector(dialog, "#host-space-delete-name");
     flush(() => fireEvent.input(name, { target: { value: space.name } }));
     flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
@@ -1347,10 +1352,10 @@ describe("HostApp Space deletion", () => {
         "This Space no longer exists. Refresh the page to see your current Spaces.",
       ),
     );
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBe(dialog);
     expect(buttonByText(dialog, "Refresh")).toBeTruthy();
     expect(buttonByText(dialog, "Delete Space")).toBeUndefined();
-    expect(view.container.textContent).toContain("1 of 2 Spaces");
+    expect(view.baseElement.textContent).toContain("1 of 2 Spaces");
   });
 
   it("keeps the dialog and confirmation after a network failure", async () => {
@@ -1363,7 +1368,7 @@ describe("HostApp Space deletion", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = openDeleteDialog(view.container);
+    const { dialog } = openDeleteDialog(view.baseElement);
     const name = inputBySelector(dialog, "#host-space-delete-name");
     flush(() => fireEvent.input(name, { target: { value: space.name } }));
     flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
@@ -1371,9 +1376,9 @@ describe("HostApp Space deletion", () => {
     await waitFor(() =>
       expect(dialog.textContent).toContain("The Space could not be deleted. Try again."),
     );
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBe(dialog);
     expect(name.value).toBe(space.name);
-    expect(view.container.textContent).toContain("1 of 2 Spaces");
+    expect(view.baseElement.textContent).toContain("1 of 2 Spaces");
     await waitFor(() =>
       expect(
         required(buttonByText(dialog, "Delete Space"), "the Delete Space action is missing")
@@ -1419,7 +1424,7 @@ describe("HostApp Space leaving", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const first = openLeaveDialog(view.container);
+    const first = openLeaveDialog(view.baseElement);
     expect(first.dialog.getAttribute("aria-modal")).toBe("true");
     expect(first.dialog.textContent).toContain("Leave Work?");
     expect(first.dialog.textContent).toContain("access to this Space immediately");
@@ -1441,16 +1446,16 @@ describe("HostApp Space leaving", () => {
     );
 
     flush(() => fireEvent.click(cancel));
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(first.trigger));
 
-    const second = openLeaveDialog(view.container);
+    const second = openLeaveDialog(view.baseElement);
     flush(() =>
       fireEvent.keyDown(required(buttonByText(second.dialog, "Cancel"), "Cancel is missing"), {
         key: "Escape",
       }),
     );
-    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(second.trigger));
   });
 
@@ -1466,8 +1471,8 @@ describe("HostApp Space leaving", () => {
     });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.container.textContent).toContain("0 of 2 Spaces"));
-    const { dialog } = openLeaveDialog(view.container);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("0 of 2 Spaces"));
+    const { dialog } = openLeaveDialog(view.baseElement);
     await waitFor(() => expect(dialog.textContent).toContain("The impact is unknown."));
     expect(required(buttonByText(dialog, "Leave Space"), "Leave Space is missing").disabled).toBe(
       false,
@@ -1484,24 +1489,24 @@ describe("HostApp Space leaving", () => {
     flush(() =>
       fireEvent.click(required(buttonByText(dialog, "Leave Space"), "Leave Space is missing")),
     );
-    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
-    expect(view.container.textContent).toContain("Work was removed from Your Spaces.");
+    await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull());
+    expect(view.baseElement.textContent).toContain("Work was removed from Your Spaces.");
   });
 
   it("treats cleanup_pending as a successful leave and removes the row", async () => {
     mockHostApi({ account, quota: 1, spaces: [space], spaceLeaveStatus: 503 });
     const view = render(() => <HostApp />);
-    await waitFor(() => expect(view.container.textContent).toContain("0 of 2 Spaces"));
-    const { dialog } = openLeaveDialog(view.container);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("0 of 2 Spaces"));
+    const { dialog } = openLeaveDialog(view.baseElement);
     const form = required(dialog.querySelector("form"), "the leaving form is missing");
     flush(() => fireEvent.submit(form));
-    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull());
     expect(
-      [...view.container.querySelectorAll<HTMLLIElement>("li.host__space")].some((row) =>
+      [...view.baseElement.querySelectorAll<HTMLLIElement>("li.host__space")].some((row) =>
         row.textContent?.includes(space.name),
       ),
     ).toBe(false);
-    expect(view.container.textContent).toContain(
+    expect(view.baseElement.textContent).toContain(
       "You left; cleanup will finish in the background.",
     );
   });
@@ -1534,14 +1539,14 @@ describe("HostApp Space leaving", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const { dialog } = openLeaveDialog(view.container);
+    const { dialog } = openLeaveDialog(view.baseElement);
     const form = required(dialog.querySelector("form"), "the leaving form is missing");
     flush(() => fireEvent.submit(form));
 
     await waitFor(() => expect(dialog.textContent).toContain(message));
-    expect(view.container.querySelector('[role="dialog"]')).toBe(dialog);
-    expect(spaceRowByText(view.container, space.name).textContent).toContain("Work");
-    expect(view.container.textContent).toContain("0 of 2 Spaces");
+    expect(view.baseElement.querySelector('[role="dialog"]')).toBe(dialog);
+    expect(spaceRowByText(view.baseElement, space.name).textContent).toContain("Work");
+    expect(view.baseElement.textContent).toContain("0 of 2 Spaces");
     const confirm = required(
       buttonByText(dialog, "Leave Space"),
       "the Leave Space action is missing",
@@ -1558,13 +1563,13 @@ describe("HostApp Space leaving", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "你的 Space" })).toBeTruthy());
     const leave = required(
-      buttonByText(spaceRowByText(view.container, space.name), "离开 Space"),
+      buttonByText(spaceRowByText(view.baseElement, space.name), "离开 Space"),
       "the localized Leave Space action is missing",
     );
     expect(leave.getAttribute("aria-label")).toBe("离开 Space Work");
     flush(() => fireEvent.click(leave));
     const dialog = required(
-      view.container.querySelector<HTMLElement>('[role="dialog"]'),
+      view.baseElement.querySelector<HTMLElement>('[role="dialog"]'),
       "the localized leaving dialog is missing",
     );
     expect(dialog.textContent).toContain("离开 Work？");
@@ -1687,7 +1692,7 @@ describe("HostApp email verification", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull();
-    expect(buttonByText(view.container, "Send code")).toBeUndefined();
+    expect(buttonByText(view.baseElement, "Send code")).toBeUndefined();
   });
 
   it("does not prompt or request a code when email verification is not configured", async () => {
@@ -1696,7 +1701,7 @@ describe("HostApp email verification", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull();
-    expect(buttonByText(view.container, "Send code")).toBeUndefined();
+    expect(buttonByText(view.baseElement, "Send code")).toBeUndefined();
     expect(
       fetchSpy.mock.calls.some(([url]) => String(url).startsWith("/api/host/email/verify")),
     ).toBe(false);
@@ -1717,33 +1722,38 @@ describe("HostApp email verification", () => {
     try {
       flush(() =>
         fireEvent.click(
-          required(buttonByText(view.container, "发送验证码"), "the Send code action is missing"),
+          required(buttonByText(view.baseElement, "发送验证码"), "the Send code action is missing"),
         ),
       );
       await settle();
-      const codeInput = inputBySelector(view.container, 'input[autocomplete="one-time-code"]');
+      const codeInput = inputBySelector(view.baseElement, 'input[autocomplete="one-time-code"]');
       flush(() => fireEvent.input(codeInput, { target: { value: "000000" } }));
-      const verify = required(buttonByText(view.container, "验证"), "the Verify action is missing");
+      const verify = required(
+        buttonByText(view.baseElement, "验证"),
+        "the Verify action is missing",
+      );
       expect(verify.disabled).toBe(false);
       flush(() =>
-        fireEvent.submit(formWithInput(view.container, 'input[autocomplete="one-time-code"]')),
+        fireEvent.submit(formWithInput(view.baseElement, 'input[autocomplete="one-time-code"]')),
       );
       await settle();
 
-      expect(view.container.textContent).toContain("验证码无效或已过期。请重新发送验证码后再试。");
-      expect(inputBySelector(view.container, 'input[autocomplete="one-time-code"]')).toBe(
+      expect(view.baseElement.textContent).toContain(
+        "验证码无效或已过期。请重新发送验证码后再试。",
+      );
+      expect(inputBySelector(view.baseElement, 'input[autocomplete="one-time-code"]')).toBe(
         codeInput,
       );
 
       // The resend waits out the window the first send opened.
       const cooling = required(
-        buttonByText(view.container, "重新发送验证码 (60s)"),
+        buttonByText(view.baseElement, "重新发送验证码 (60s)"),
         "the cooling Resend code action is missing",
       );
       expect(cooling.disabled).toBe(true);
       await settle(60_000);
       const resend = required(
-        buttonByText(view.container, "重新发送验证码"),
+        buttonByText(view.baseElement, "重新发送验证码"),
         "the Resend code action is missing",
       );
       expect(resend.disabled).toBe(false);
@@ -1759,11 +1769,11 @@ describe("HostApp email verification", () => {
       flush(() => fireEvent.input(codeInput, { target: { value: "654321" } }));
       expect(verify.disabled).toBe(false);
       flush(() =>
-        fireEvent.submit(formWithInput(view.container, 'input[autocomplete="one-time-code"]')),
+        fireEvent.submit(formWithInput(view.baseElement, 'input[autocomplete="one-time-code"]')),
       );
       await settle();
 
-      expect(view.container.textContent).toContain("邮箱已验证。");
+      expect(view.baseElement.textContent).toContain("邮箱已验证。");
       expect(view.queryByRole("heading", { name: "验证邮箱" })).toBeNull();
     } finally {
       vi.useRealTimers();
@@ -1777,7 +1787,7 @@ describe("HostApp email verification", () => {
     await waitFor(() =>
       expect(view.getByRole("heading", { name: "Verify your email" })).toBeTruthy(),
     );
-    expect(view.container.textContent).toContain(
+    expect(view.baseElement.textContent).toContain(
       "Verify your email to reset your password and claim your initial Deployment credit.",
     );
   });
@@ -1794,17 +1804,20 @@ describe("HostApp email verification", () => {
     await waitFor(() =>
       expect(view.getByRole("heading", { name: "Verify your email" })).toBeTruthy(),
     );
-    const send = required(buttonByText(view.container, "Send code"), "the Send code action");
+    const send = required(buttonByText(view.baseElement, "Send code"), "the Send code action");
     flush(() => fireEvent.click(send));
     await waitFor(() =>
-      expect(view.container.textContent).toContain("The code could not be sent. Try again."),
+      expect(view.baseElement.textContent).toContain("The code could not be sent. Try again."),
     );
 
-    const retry = required(buttonByText(view.container, "Send code"), "the Send code retry action");
+    const retry = required(
+      buttonByText(view.baseElement, "Send code"),
+      "the Send code retry action",
+    );
     expect(retry.disabled).toBe(false);
     flush(() => fireEvent.click(retry));
     await waitFor(() =>
-      expect(view.container.querySelector('input[autocomplete="one-time-code"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('input[autocomplete="one-time-code"]')).toBeTruthy(),
     );
     expect(
       fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/email/verify/request")
@@ -1830,7 +1843,7 @@ describe("HostApp email verification", () => {
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Invitations" })).toBeTruthy());
     const banner = required(
-      view.container.querySelector<HTMLElement>(".banner[role='status']"),
+      view.baseElement.querySelector<HTMLElement>(".banner[role='status']"),
       "the verification banner is missing",
     );
     expect(banner.textContent).toContain("Verify your Operator email");
@@ -1859,7 +1872,7 @@ describe("HostApp email verification", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Invitations" })).toBeTruthy());
-    expect(view.container.querySelector(".banner")).toBeNull();
+    expect(view.baseElement.querySelector(".banner")).toBeNull();
   });
 });
 
@@ -1888,7 +1901,7 @@ describe("HostApp administration", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Invitations" })).toBeTruthy());
-    const tabs = [...view.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const tabs = [...view.baseElement.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
     expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
       "Invitations",
       "Accounts",
@@ -1927,9 +1940,9 @@ describe("HostApp administration", () => {
     });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.container.textContent).toContain("Operator access required"));
-    expect(view.container.textContent).toContain("Your Spaces");
-    expect(view.container.querySelector('[role="tab"]')).toBeNull();
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Operator access required"));
+    expect(view.baseElement.textContent).toContain("Your Spaces");
+    expect(view.baseElement.querySelector('[role="tab"]')).toBeNull();
     for (const [url] of fetchSpy.mock.calls) {
       expect(String(url)).not.toContain("/api/host/admin/");
     }
@@ -1958,16 +1971,16 @@ describe("HostApp administration", () => {
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
-    await waitFor(() => expect(view.container.textContent).toContain(member.email));
+    await waitFor(() => expect(view.baseElement.textContent).toContain(member.email));
 
-    const protectedRow = rowByText(view.container, operator.email);
+    const protectedRow = rowByText(view.baseElement, operator.email);
     expect(protectedRow.querySelector("button")).toBeNull();
     expect(protectedRow.textContent).toContain("This is your Account");
-    const otherOperatorRow = rowByText(view.container, "other-operator@example.test");
+    const otherOperatorRow = rowByText(view.baseElement, "other-operator@example.test");
     expect(otherOperatorRow.querySelector("button")).toBeNull();
     expect(otherOperatorRow.textContent).toContain("Operator Accounts cannot be disabled");
 
-    const row = rowByText(view.container, member.email);
+    const row = rowByText(view.baseElement, member.email);
     const disable = required(row.querySelector("button"), "the Disable action is missing");
     flush(() => fireEvent.click(disable));
     const confirmDisable = required(
@@ -1980,26 +1993,26 @@ describe("HostApp administration", () => {
 
     flush(() => fireEvent.click(confirmDisable));
     await waitFor(() =>
-      expect(rowByText(view.container, member.email).textContent).toContain("Disabled"),
+      expect(rowByText(view.baseElement, member.email).textContent).toContain("Disabled"),
     );
-    expect(view.container.textContent).toContain("member@example.test was disabled.");
+    expect(view.baseElement.textContent).toContain("member@example.test was disabled.");
     expect(fetchSpy).toHaveBeenCalledWith(
       `/api/host/admin/accounts/${member.id}`,
       expect.objectContaining({ method: "PATCH", body: JSON.stringify({ disabled: true }) }),
     );
 
     const resume = required(
-      rowByText(view.container, member.email).querySelector("button"),
+      rowByText(view.baseElement, member.email).querySelector("button"),
       "the Resume action is missing",
     );
     flush(() => fireEvent.click(resume));
     const confirmResume = required(
-      buttonByText(rowByText(view.container, member.email), "Confirm resume"),
+      buttonByText(rowByText(view.baseElement, member.email), "Confirm resume"),
       "the resume confirmation is missing",
     );
     flush(() => fireEvent.click(confirmResume));
     await waitFor(() =>
-      expect(rowByText(view.container, member.email).textContent).toContain("Active"),
+      expect(rowByText(view.baseElement, member.email).textContent).toContain("Active"),
     );
     expect(fetchSpy).toHaveBeenCalledWith(
       `/api/host/admin/accounts/${member.id}`,
@@ -2014,19 +2027,21 @@ describe("HostApp administration", () => {
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
-    await waitFor(() => expect(view.container.textContent).toContain(member.email));
+    await waitFor(() => expect(view.baseElement.textContent).toContain(member.email));
     const disable = required(
-      rowByText(view.container, member.email).querySelector("button"),
+      rowByText(view.baseElement, member.email).querySelector("button"),
       "the Disable action is missing",
     );
     flush(() => fireEvent.click(disable));
-    expect(rowByText(view.container, member.email).querySelector(".inline-confirm")).not.toBeNull();
+    expect(
+      rowByText(view.baseElement, member.email).querySelector(".inline-confirm"),
+    ).not.toBeNull();
 
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
-    await waitFor(() => expect(view.container.textContent).toContain(member.email));
+    await waitFor(() => expect(view.baseElement.textContent).toContain(member.email));
     const again = required(
-      rowByText(view.container, member.email).querySelector("button"),
+      rowByText(view.baseElement, member.email).querySelector("button"),
       "the Disable action is missing",
     );
     expect(again.textContent?.trim()).toBe("Disable");
@@ -2057,17 +2072,17 @@ describe("HostApp administration", () => {
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
-    await waitFor(() => expect(view.container.textContent).toContain(member.email));
+    await waitFor(() => expect(view.baseElement.textContent).toContain(member.email));
 
-    const selfRow = rowByText(view.container, operator.email);
+    const selfRow = rowByText(view.baseElement, operator.email);
     expect(selfRow.textContent).toContain("Authenticator on");
     expect(selfRow.querySelector("button")).toBeNull();
 
-    const otherOperatorRow = rowByText(view.container, otherOperator.email);
+    const otherOperatorRow = rowByText(view.baseElement, otherOperator.email);
     expect(otherOperatorRow.textContent).toContain("Operator Accounts cannot be disabled");
     expect(buttonByText(otherOperatorRow, "Reset Authenticator")).toBeDefined();
 
-    const memberRow = rowByText(view.container, member.email);
+    const memberRow = rowByText(view.baseElement, member.email);
     expect(memberRow.textContent).toContain("Authenticator on");
     const resetButton = required(
       buttonByText(memberRow, "Reset Authenticator"),
@@ -2084,11 +2099,13 @@ describe("HostApp administration", () => {
 
     flush(() => fireEvent.click(confirmReset));
     await waitFor(() =>
-      expect(rowByText(view.container, member.email).textContent).not.toContain("Authenticator on"),
+      expect(rowByText(view.baseElement, member.email).textContent).not.toContain(
+        "Authenticator on",
+      ),
     );
-    expect(view.container.textContent).toContain(`Authenticator reset for ${member.email}.`);
+    expect(view.baseElement.textContent).toContain(`Authenticator reset for ${member.email}.`);
     expect(
-      buttonByText(rowByText(view.container, member.email), "Reset Authenticator"),
+      buttonByText(rowByText(view.baseElement, member.email), "Reset Authenticator"),
     ).toBeUndefined();
     expect(fetchSpy).toHaveBeenCalledWith(
       `/api/host/admin/accounts/${member.id}/reset-authenticator`,
@@ -2116,9 +2133,9 @@ describe("HostApp administration", () => {
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
-    await waitFor(() => expect(view.container.textContent).toContain("work.example.test"));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("work.example.test"));
 
-    const row = rowByText(view.container, space.name);
+    const row = rowByText(view.baseElement, space.name);
     const disable = required(row.querySelector("button"), "the Disable action is missing");
     flush(() => fireEvent.click(disable));
     const confirmDisable = required(
@@ -2131,26 +2148,26 @@ describe("HostApp administration", () => {
 
     flush(() => fireEvent.click(confirmDisable));
     await waitFor(() =>
-      expect(rowByText(view.container, space.name).textContent).toContain("Disabled"),
+      expect(rowByText(view.baseElement, space.name).textContent).toContain("Disabled"),
     );
-    expect(view.container.textContent).toContain("Work was disabled.");
+    expect(view.baseElement.textContent).toContain("Work was disabled.");
     expect(fetchSpy).toHaveBeenCalledWith(
       `/api/host/admin/spaces/${space.id}`,
       expect.objectContaining({ method: "PATCH", body: JSON.stringify({ disabled: true }) }),
     );
 
     const resume = required(
-      rowByText(view.container, space.name).querySelector("button"),
+      rowByText(view.baseElement, space.name).querySelector("button"),
       "the Resume action is missing",
     );
     flush(() => fireEvent.click(resume));
     const confirmResume = required(
-      buttonByText(rowByText(view.container, space.name), "Confirm resume"),
+      buttonByText(rowByText(view.baseElement, space.name), "Confirm resume"),
       "the resume confirmation is missing",
     );
     flush(() => fireEvent.click(confirmResume));
     await waitFor(() =>
-      expect(rowByText(view.container, space.name).textContent).toContain("Active"),
+      expect(rowByText(view.baseElement, space.name).textContent).toContain("Active"),
     );
     expect(fetchSpy).toHaveBeenCalledWith(
       `/api/host/admin/spaces/${space.id}`,
@@ -2191,9 +2208,9 @@ describe("HostApp administration", () => {
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
-    await waitFor(() => expect(view.container.textContent).toContain(deleted.name));
+    await waitFor(() => expect(view.baseElement.textContent).toContain(deleted.name));
 
-    const deletedRow = rowByText(view.container, deleted.name);
+    const deletedRow = rowByText(view.baseElement, deleted.name);
     expect(deletedRow.querySelector(".host__status")?.textContent?.trim()).toBe("Deleted");
     const deletedTime = new Intl.DateTimeFormat("en-US", {
       dateStyle: "medium",
@@ -2216,10 +2233,10 @@ describe("HostApp administration", () => {
       expect(buttonByText(deletedRow, action)).toBeUndefined();
     }
 
-    const activeRow = rowByText(view.container, active.name);
+    const activeRow = rowByText(view.baseElement, active.name);
     expect(buttonByText(activeRow, "Disable")).toBeTruthy();
     expect(buttonByText(activeRow, "Restore")).toBeUndefined();
-    const disabledRow = rowByText(view.container, disabled.name);
+    const disabledRow = rowByText(view.baseElement, disabled.name);
     expect(buttonByText(disabledRow, "Resume")).toBeTruthy();
     expect(buttonByText(disabledRow, "Restore")).toBeUndefined();
   });
@@ -2245,23 +2262,23 @@ describe("HostApp administration", () => {
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
-    await waitFor(() => expect(view.container.textContent).toContain(deleted.name));
+    await waitFor(() => expect(view.baseElement.textContent).toContain(deleted.name));
     const restore = required(
-      buttonByText(rowByText(view.container, deleted.name), "Restore"),
+      buttonByText(rowByText(view.baseElement, deleted.name), "Restore"),
       "the Restore action is missing",
     );
     flush(() => fireEvent.click(restore));
     flush(() =>
       fireEvent.click(
         required(
-          buttonByText(rowByText(view.container, deleted.name), "Confirm restore"),
+          buttonByText(rowByText(view.baseElement, deleted.name), "Confirm restore"),
           "the restore confirmation is missing",
         ),
       ),
     );
 
     await waitFor(() =>
-      expect(view.container.textContent).toContain(
+      expect(view.baseElement.textContent).toContain(
         "The retention period has passed or this Space has been cleared.",
       ),
     );
@@ -2275,8 +2292,8 @@ describe("HostApp administration", () => {
           String(url) === "/api/host/admin/spaces" && (init?.method ?? "GET") === "GET",
       ),
     ).toHaveLength(2);
-    await waitFor(() => expect(view.container.textContent).not.toContain(deleted.name));
-    expect(buttonByText(view.container, "Restore")).toBeUndefined();
+    await waitFor(() => expect(view.baseElement.textContent).not.toContain(deleted.name));
+    expect(buttonByText(view.baseElement, "Restore")).toBeUndefined();
   });
 
   it("links Operators to Admin from the Your Spaces header without duplicating invitations", async () => {
@@ -2285,11 +2302,11 @@ describe("HostApp administration", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     const admin = required(
-      view.container.querySelector('a[href="/admin"]'),
+      view.baseElement.querySelector('a[href="/admin"]'),
       "the Admin link is missing",
     );
     expect(admin.textContent?.trim()).toBe("Admin");
-    expect(view.container.textContent).not.toContain("Generate invitation");
+    expect(view.baseElement.textContent).not.toContain("Generate invitation");
     expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/invitations")).toBe(
       false,
     );
@@ -2302,13 +2319,13 @@ describe("HostApp administration", () => {
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Models" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Models" })));
-    await waitFor(() => expect(view.container.textContent).toContain("GPT-4o mini"));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("GPT-4o mini"));
     expect(
-      rowByText(view.container, "GPT-4o mini").querySelector(".host__badge.badge"),
+      rowByText(view.baseElement, "GPT-4o mini").querySelector(".host__badge.badge"),
     ).toBeTruthy();
 
     // Unpriced Model cannot be published until pricing is configured.
-    const modelRow = rowByText(view.container, "GPT-4o mini");
+    const modelRow = rowByText(view.baseElement, "GPT-4o mini");
     const publishBefore = required(
       buttonByText(modelRow, "Publish"),
       "the Publish button is missing",
@@ -2343,7 +2360,7 @@ describe("HostApp administration", () => {
       ),
     );
     await waitFor(() =>
-      expect(buttonByText(rowByText(view.container, "GPT-4o mini"), "Publish")?.disabled).toBe(
+      expect(buttonByText(rowByText(view.baseElement, "GPT-4o mini"), "Publish")?.disabled).toBe(
         false,
       ),
     );
@@ -2352,7 +2369,7 @@ describe("HostApp administration", () => {
     // price schedule, so hidden rates survive.
     flush(() =>
       fireEvent.click(
-        required(buttonByText(rowByText(view.container, "GPT-4o mini"), "Edit"), "Edit"),
+        required(buttonByText(rowByText(view.baseElement, "GPT-4o mini"), "Edit"), "Edit"),
       ),
     );
     const specDialog = required(document.querySelector<HTMLElement>(".dialog"), "dialog");
@@ -2390,16 +2407,16 @@ describe("HostApp administration", () => {
     // Global emergency pause requires inline confirmation.
     flush(() =>
       fireEvent.click(
-        required(buttonByText(view.container, "Pause globally"), "Pause globally missing"),
+        required(buttonByText(view.baseElement, "Pause globally"), "Pause globally missing"),
       ),
     );
     flush(() =>
       fireEvent.click(
-        required(buttonByText(view.container, "Confirm pause"), "Confirm pause missing"),
+        required(buttonByText(view.baseElement, "Confirm pause"), "Confirm pause missing"),
       ),
     );
     await waitFor(() =>
-      expect(view.container.textContent).toContain("Hosted Models are paused globally"),
+      expect(view.baseElement.textContent).toContain("Hosted Models are paused globally"),
     );
   });
 
@@ -2412,24 +2429,26 @@ describe("HostApp administration", () => {
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Models" })));
     flush(() => fireEvent.click(view.getByRole("button", { name: "Custom endpoint" })));
     flush(() =>
-      fireEvent.input(inputBySelector(view.container, 'input[name="deployment_provider_url"]'), {
+      fireEvent.input(inputBySelector(view.baseElement, 'input[name="deployment_provider_url"]'), {
         target: { value: "https://gateway.example.test/v1" },
       }),
     );
     flush(() =>
-      fireEvent.input(inputBySelector(view.container, 'input[name="deployment_provider_key"]'), {
+      fireEvent.input(inputBySelector(view.baseElement, 'input[name="deployment_provider_key"]'), {
         target: { value: "sk-custom-secret" },
       }),
     );
     flush(() =>
       fireEvent.click(
-        required(buttonByText(view.container, "Fetch available models"), "fetch button"),
+        required(buttonByText(view.baseElement, "Fetch available models"), "fetch button"),
       ),
     );
     await waitFor(() => expect(view.getByLabelText("atlas")).toBeTruthy());
     flush(() => fireEvent.click(view.getByLabelText("atlas")));
     flush(() =>
-      fireEvent.click(required(buttonByText(view.container, "Connect Provider"), "connect button")),
+      fireEvent.click(
+        required(buttonByText(view.baseElement, "Connect Provider"), "connect button"),
+      ),
     );
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -2457,10 +2476,10 @@ describe("HostApp administration", () => {
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Credits" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Credits" })));
-    await waitFor(() => expect(view.container.textContent).toContain("Alpha Space"));
-    expect(view.container.textContent).toContain("$15.00");
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Alpha Space"));
+    expect(view.baseElement.textContent).toContain("$15.00");
 
-    const row = rowByText(view.container, "Alpha Space");
+    const row = rowByText(view.baseElement, "Alpha Space");
     const amount = required(
       row.querySelector<HTMLInputElement>('input[placeholder="USD"]'),
       "USD amount input missing",
@@ -2480,21 +2499,23 @@ describe("HostApp administration", () => {
       ),
     );
     await waitFor(() =>
-      expect(rowByText(view.container, "Alpha Space").textContent).toContain("$115.00"),
+      expect(rowByText(view.baseElement, "Alpha Space").textContent).toContain("$115.00"),
     );
 
     flush(() =>
       fireEvent.click(
         required(
-          buttonByText(rowByText(view.container, "Alpha Space"), "Ledger"),
+          buttonByText(rowByText(view.baseElement, "Alpha Space"), "Ledger"),
           "Ledger missing",
         ),
       ),
     );
-    await waitFor(() => expect(view.container.textContent).toContain("Enterprise starter credit"));
-    expect(view.container.textContent).toContain("+$100.00");
+    await waitFor(() =>
+      expect(view.baseElement.textContent).toContain("Enterprise starter credit"),
+    );
+    expect(view.baseElement.textContent).toContain("+$100.00");
     expect(
-      view.container.querySelector(".host__ledger-item .host__badge.badge")?.textContent?.trim(),
+      view.baseElement.querySelector(".host__ledger-item .host__badge.badge")?.textContent?.trim(),
     ).toBe("Grant");
   });
 
@@ -2519,9 +2540,9 @@ describe("HostApp administration", () => {
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Spaces" })).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Spaces" })));
-    await waitFor(() => expect(view.container.textContent).toContain("Retired Space"));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Retired Space"));
 
-    const row = rowByText(view.container, "Retired Space");
+    const row = rowByText(view.baseElement, "Retired Space");
     flush(() =>
       fireEvent.click(required(buttonByText(row, "Release address"), "Release address missing")),
     );
@@ -2534,14 +2555,16 @@ describe("HostApp administration", () => {
         expect.objectContaining({ method: "POST" }),
       ),
     );
-    await waitFor(() => expect(view.container.textContent).toContain("Released address retired."));
+    await waitFor(() =>
+      expect(view.baseElement.textContent).toContain("Released address retired."),
+    );
 
     flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));
-    await waitFor(() => expect(view.container.textContent).toContain("PostgreSQL"));
-    expect(view.container.textContent).toContain("SMTP · noreply@example.test");
+    await waitFor(() => expect(view.baseElement.textContent).toContain("PostgreSQL"));
+    expect(view.baseElement.textContent).toContain("SMTP · noreply@example.test");
 
     const mailInput = required(
-      view.container.querySelector<HTMLInputElement>('input[name="test_mail_to"]'),
+      view.baseElement.querySelector<HTMLInputElement>('input[name="test_mail_to"]'),
       "test email input missing",
     );
     flush(() => fireEvent.input(mailInput, { target: { value: "ops@example.test" } }));
@@ -2553,7 +2576,7 @@ describe("HostApp administration", () => {
       ),
     );
     await waitFor(() =>
-      expect(view.container.textContent).toContain("Test email sent to ops@example.test."),
+      expect(view.baseElement.textContent).toContain("Test email sent to ops@example.test."),
     );
   });
 
@@ -2575,12 +2598,12 @@ describe("HostApp administration", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
-    const tabs = [...view.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const tabs = [...view.baseElement.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
     expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(["Accounts", "Access", "System"]);
     expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
-    expect(view.container.textContent).toContain("Back to Space");
-    expect(view.container.querySelector('a[href="/account"]')).toBeNull();
-    expect(view.container.textContent).not.toContain("Space quota");
+    expect(view.baseElement.textContent).toContain("Back to Space");
+    expect(view.baseElement.querySelector('a[href="/account"]')).toBeNull();
+    expect(view.baseElement.textContent).not.toContain("Space quota");
 
     // Multi-Space endpoints must never be called in Standalone single-Space mode.
     for (const [url] of fetchSpy.mock.calls) {
@@ -2591,13 +2614,13 @@ describe("HostApp administration", () => {
 
     // Access tab edits Registration mode without Space quota.
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Access" })));
-    await waitFor(() => expect(view.container.textContent).toContain("Registration"));
-    expect(view.container.textContent).not.toContain("Default Space quota");
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Registration"));
+    expect(view.baseElement.textContent).not.toContain("Default Space quota");
 
     // System tab includes Hosted Compute controls when workers are enabled.
     flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));
-    await waitFor(() => expect(view.container.textContent).toContain("Hosted Compute"));
-    expect(view.container.textContent).toContain("$0.50/hr");
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Hosted Compute"));
+    expect(view.baseElement.textContent).toContain("$0.50/hr");
   });
 });
 
@@ -2620,16 +2643,16 @@ describe("HostApp joining a Space from Your Spaces", () => {
   };
 
   function openJoinPanel(view: ReturnType<typeof render>) {
-    if (view.container.querySelector('input[name="invitation_link"]') !== null) return;
+    if (view.baseElement.querySelector('input[name="invitation_link"]') !== null) return;
     const trigger = required(
-      buttonByText(view.container, "Join a Space"),
+      buttonByText(view.baseElement, "Join a Space"),
       "the Join a Space trigger is missing",
     );
     flush(() => fireEvent.click(trigger));
   }
 
   function joinField(view: ReturnType<typeof render>): HTMLInputElement {
-    return inputBySelector(view.container, 'input[name="invitation_link"]');
+    return inputBySelector(view.baseElement, 'input[name="invitation_link"]');
   }
 
   function submitJoin(view: ReturnType<typeof render>, value: string) {
@@ -2647,10 +2670,10 @@ describe("HostApp joining a Space from Your Spaces", () => {
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     expect(view.getByRole("heading", { name: "Join a Space" })).toBeTruthy();
     expect(joinField(view)).toBeTruthy();
-    expect(view.container.querySelector(".host__create form")).toBeNull();
-    expect(buttonByText(view.container, "Make a Space")).toBeUndefined();
-    expect(view.container.textContent).toContain("You have no Space quota right now.");
-    expect(view.container.textContent).toContain(
+    expect(view.baseElement.querySelector(".host__create form")).toBeNull();
+    expect(buttonByText(view.baseElement, "Make a Space")).toBeUndefined();
+    expect(view.baseElement.textContent).toContain("You have no Space quota right now.");
+    expect(view.baseElement.textContent).toContain(
       "No Space yet. Use Join a Space to paste an invitation link.",
     );
   });
@@ -2660,38 +2683,40 @@ describe("HostApp joining a Space from Your Spaces", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.container.querySelector(".host__create form")).not.toBeNull();
+    expect(view.baseElement.querySelector(".host__create form")).not.toBeNull();
 
     // Opening Join and closing via Cancel / Escape works once a Space exists.
-    const nameInput = inputBySelector(view.container, '.host__create input[placeholder="Work"]');
+    const nameInput = inputBySelector(view.baseElement, '.host__create input[placeholder="Work"]');
     flush(() => fireEvent.input(nameInput, { target: { value: "Work" } }));
     const createForm = required(nameInput.closest("form"), "the Make a Space form is missing");
     flush(() => fireEvent.submit(createForm));
 
     await waitFor(() => {
-      const trigger = view.container.querySelector<HTMLButtonElement>(
+      const trigger = view.baseElement.querySelector<HTMLButtonElement>(
         '.host__space [aria-haspopup="menu"]',
       );
       expect(trigger).not.toBeNull();
       expect(trigger?.disabled).toBe(false);
     });
-    expect(view.container.querySelector(".host__create form")).toBeNull();
+    expect(view.baseElement.querySelector(".host__create form")).toBeNull();
 
     // Delete the sole Space: returning to zero Spaces re-opens Make a Space.
     const deleteAction = required(
-      rowAction(spaceRowByText(view.container, "Work"), "Delete Space"),
+      rowAction(spaceRowByText(view.baseElement, "Work"), "Delete Space"),
       "the Delete Space action is missing",
     );
     flush(() => fireEvent.click(deleteAction));
     const dialog = required(
-      view.container.querySelector<HTMLElement>('[role="dialog"]'),
+      view.baseElement.querySelector<HTMLElement>('[role="dialog"]'),
       "the Space deletion dialog is missing",
     );
     const confirmInput = inputBySelector(dialog, "#host-space-delete-name");
     flush(() => fireEvent.input(confirmInput, { target: { value: "Work" } }));
     flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
 
-    await waitFor(() => expect(view.container.querySelector(".host__create form")).not.toBeNull());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".host__create form")).not.toBeNull(),
+    );
   });
 
   it("hides a create that a full quota would refuse", async () => {
@@ -2699,9 +2724,9 @@ describe("HostApp joining a Space from Your Spaces", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.container.querySelector(".host__create form")).toBeNull();
-    expect(buttonByText(view.container, "Make a Space")).toBeUndefined();
-    expect(view.container.textContent).toContain("You have used all 1 of your 1 Spaces.");
+    expect(view.baseElement.querySelector(".host__create form")).toBeNull();
+    expect(buttonByText(view.baseElement, "Make a Space")).toBeUndefined();
+    expect(view.baseElement.textContent).toContain("You have used all 1 of your 1 Spaces.");
   });
 
   it("keeps create and join collapsed until toggled and restores focus on Cancel and Escape", async () => {
@@ -2709,40 +2734,40 @@ describe("HostApp joining a Space from Your Spaces", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(view.container.querySelector(".host__create form")).toBeNull();
-    expect(view.container.querySelector(".host__join-space")).toBeNull();
+    expect(view.baseElement.querySelector(".host__create form")).toBeNull();
+    expect(view.baseElement.querySelector(".host__join-space")).toBeNull();
 
     const makeTrigger = required(
-      buttonByText(view.container, "Make a Space"),
+      buttonByText(view.baseElement, "Make a Space"),
       "the Make a Space trigger is missing",
     );
     expect(makeTrigger.getAttribute("aria-controls")).toBeNull();
     flush(() => fireEvent.click(makeTrigger));
     expect(makeTrigger.getAttribute("aria-controls")).toBe("host-create-space-panel");
-    expect(view.container.querySelector(".host__create form")).not.toBeNull();
-    expect(view.container.querySelector(".host__join-space")).toBeNull();
+    expect(view.baseElement.querySelector(".host__create form")).not.toBeNull();
+    expect(view.baseElement.querySelector(".host__join-space")).toBeNull();
 
     const cancelCreate = required(
       buttonByText(
-        required(view.container.querySelector(".host__create"), "create card"),
+        required(view.baseElement.querySelector(".host__create"), "create card"),
         "Cancel",
       ),
       "the Cancel button is missing",
     );
     flush(() => fireEvent.click(cancelCreate));
-    expect(view.container.querySelector(".host__create form")).toBeNull();
+    expect(view.baseElement.querySelector(".host__create form")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(makeTrigger));
 
     const joinTrigger = required(
-      buttonByText(view.container, "Join a Space"),
+      buttonByText(view.baseElement, "Join a Space"),
       "the Join a Space trigger is missing",
     );
     flush(() => fireEvent.click(joinTrigger));
     expect(joinTrigger.getAttribute("aria-controls")).toBe("host-join-space-panel");
-    expect(view.container.querySelector(".host__join-space")).not.toBeNull();
+    expect(view.baseElement.querySelector(".host__join-space")).not.toBeNull();
 
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    expect(view.container.querySelector(".host__join-space")).toBeNull();
+    expect(view.baseElement.querySelector(".host__join-space")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(joinTrigger));
   });
 
@@ -2795,7 +2820,7 @@ describe("HostApp joining a Space from Your Spaces", () => {
     submitJoin(view, "https://evil.example/space-invite#secret");
 
     expect(window.location.pathname).toBe("/");
-    expect(view.container.textContent).toContain(
+    expect(view.baseElement.textContent).toContain(
       "Paste a Space or Account invitation link from localhost:3000.",
     );
     expect(joinField(view).getAttribute("aria-invalid")).toBe("true");

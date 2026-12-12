@@ -236,6 +236,17 @@ export default function AccountSection(props: {
     setEmailChangeOpen(true);
   }
 
+  function cancelEmailChange() {
+    setEmailChangeOpen(false);
+    setEmailCodeSent(false);
+    setNewEmail("");
+    setEmailPassword("");
+    setEmailTotp("");
+    setEmailCode("");
+    setEmailError(null);
+    emailCooldown.reset();
+  }
+
   // The request body carries only the credentials this Account has: the current
   // password when one exists, and the Authenticator code when it is on.
   function emailChangeBody(): { email: string; password?: string; totp?: string } {
@@ -598,14 +609,6 @@ export default function AccountSection(props: {
               </label>
               <div class="row__actions">
                 <button
-                  class="btn btn--primary"
-                  type="button"
-                  disabled={verifyBusy() || verifyCode().trim() === ""}
-                  onClick={() => void confirmEmailVerification()}
-                >
-                  {t("host.verify.action")}
-                </button>
-                <button
                   class="btn btn--quiet"
                   type="button"
                   disabled={verifyBusy() || verifyCooldown.active()}
@@ -614,6 +617,14 @@ export default function AccountSection(props: {
                   {verifyCooldown.active()
                     ? `${t("host.verify.resend")} (${verifyCooldown.remaining()}s)`
                     : t("host.verify.resend")}
+                </button>
+                <button
+                  class="btn btn--primary"
+                  type="button"
+                  disabled={verifyBusy() || verifyCode().trim() === ""}
+                  onClick={() => void confirmEmailVerification()}
+                >
+                  {t("host.verify.action")}
                 </button>
               </div>
             </Show>
@@ -736,8 +747,13 @@ export default function AccountSection(props: {
                   />
                 </label>
                 <div class="panel__foot panel__foot--end">
-                  <button class="btn btn--primary" type="submit" disabled={!emailConfirmReady()}>
-                    {emailBusy() ? t("common.working") : t("settings.account.email.confirm")}
+                  <button
+                    class="btn btn--quiet"
+                    type="button"
+                    disabled={emailBusy()}
+                    onClick={cancelEmailChange}
+                  >
+                    {t("common.cancel")}
                   </button>
                   <button
                     class="btn btn--quiet"
@@ -749,10 +765,21 @@ export default function AccountSection(props: {
                       ? `${t("settings.account.email.send")} (${emailCooldown.remaining()}s)`
                       : t("settings.account.email.send")}
                   </button>
+                  <button class="btn btn--primary" type="submit" disabled={!emailConfirmReady()}>
+                    {emailBusy() ? t("common.working") : t("settings.account.email.confirm")}
+                  </button>
                 </div>
               </Show>
               <Show when={!emailCodeSent()}>
                 <div class="panel__foot panel__foot--end">
+                  <button
+                    class="btn btn--quiet"
+                    type="button"
+                    disabled={emailBusy()}
+                    onClick={cancelEmailChange}
+                  >
+                    {t("common.cancel")}
+                  </button>
                   <button class="btn btn--primary" type="submit" disabled={!emailRequestReady()}>
                     {emailBusy()
                       ? t("common.working")

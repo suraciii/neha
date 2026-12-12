@@ -378,19 +378,19 @@ export default function PageViewer(props: PageViewerProps) {
               onInput={(event) => setTitleDraft(event.currentTarget.value)}
             />
             <button
-              class="btn btn--primary"
-              type="submit"
-              disabled={savingRename() || titleDraft().trim() === ""}
-            >
-              {savingRename() ? t("common.working") : t("common.save")}
-            </button>
-            <button
               class="btn btn--quiet"
               type="button"
               disabled={savingRename()}
               onClick={cancelRename}
             >
               {t("common.cancel")}
+            </button>
+            <button
+              class="btn btn--primary"
+              type="submit"
+              disabled={savingRename() || titleDraft().trim() === ""}
+            >
+              {savingRename() ? t("common.working") : t("common.save")}
             </button>
           </form>
         </Show>

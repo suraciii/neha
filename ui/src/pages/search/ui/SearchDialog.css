@@ -26,17 +26,19 @@
 
   .search__field:focus-within {
     border-color: var(--accent);
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
   }
 
   .search__input {
     flex: 1;
     min-width: 0;
-    min-height: 44px;
+    min-height: var(--h-ctl-md);
     border: 0;
     background: transparent;
     color: var(--ink);
     font: inherit;
-    font-size: var(--text-base);
+    font-size: var(--text-md);
     outline: none;
   }
 
@@ -208,9 +210,9 @@
       font-size: 16px;
     }
     .search__field {
-      height: 44px;
-      padding: 0 16px;
-      border-radius: 999px;
+      height: var(--h-ctl-md);
+      padding: 0 12px;
+      border-radius: var(--r-md);
     }
     .search__filters {
       padding: var(--sp-3) var(--sp-4) 0;

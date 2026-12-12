@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush, onCleanup } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FileSummary } from "@/shared/api";
@@ -126,10 +126,10 @@ describe("FileCard", () => {
     const view = renderCard(image());
     const trigger = openLightbox(view, keyboard);
     await waitFor(() =>
-      expect(document.activeElement).toBe(element(view.container, ".dialog__close")),
+      expect(document.activeElement).toBe(element(view.baseElement, ".dialog__close")),
     );
 
-    const dialog = view.getByRole("dialog");
+    const dialog = screen.getByRole("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     const original = element<HTMLImageElement>(dialog, "img");
     expect(original.getAttribute("src")).toBe("/api/files/f1?inline=1");
@@ -139,8 +139,8 @@ describe("FileCard", () => {
     expect(download.download).toBe("photo.png");
     expect(download.textContent).toContain("Download photo.png");
 
-    fireEvent.click(dialog);
-    expect(view.container.querySelector('[role="dialog"]')).not.toBeNull();
+    fireEvent.pointerDown(dialog);
+    expect(view.baseElement.querySelector('[role="dialog"]')).not.toBeNull();
     expect(trigger.isConnected).toBe(true);
   });
 
@@ -148,10 +148,10 @@ describe("FileCard", () => {
     const view = renderCard(image());
     const trigger = openLightbox(view);
     await waitFor(() =>
-      expect(document.activeElement).toBe(element(view.container, ".dialog__close")),
+      expect(document.activeElement).toBe(element(view.baseElement, ".dialog__close")),
     );
-    const close = element<HTMLButtonElement>(view.container, ".dialog__close");
-    const download = element<HTMLAnchorElement>(view.container, ".file-lightbox__download");
+    const close = element<HTMLButtonElement>(view.baseElement, ".dialog__close");
+    const download = element<HTMLAnchorElement>(view.baseElement, ".file-lightbox__download");
 
     download.focus();
     flush(() => fireEvent.keyDown(download, { key: "Tab" }));
@@ -161,7 +161,7 @@ describe("FileCard", () => {
     expect(document.activeElement).toBe(download);
 
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
@@ -169,18 +169,18 @@ describe("FileCard", () => {
     const view = renderCard(image());
     const firstTrigger = openLightbox(view);
     await waitFor(() =>
-      expect(document.activeElement).toBe(element(view.container, ".dialog__close")),
+      expect(document.activeElement).toBe(element(view.baseElement, ".dialog__close")),
     );
-    fireEvent.click(element(view.container, ".dialog__close"));
-    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
+    fireEvent.click(element(view.baseElement, ".dialog__close"));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(firstTrigger));
 
     const secondTrigger = openLightbox(view);
     await waitFor(() =>
-      expect(document.activeElement).toBe(element(view.container, ".dialog__close")),
+      expect(document.activeElement).toBe(element(view.baseElement, ".dialog__close")),
     );
-    fireEvent.click(element(view.container, ".dialog-layer"));
-    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
+    fireEvent.pointerDown(element(view.baseElement, ".dialog-layer"));
+    await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(secondTrigger));
   });
 });

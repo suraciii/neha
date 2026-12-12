@@ -429,15 +429,8 @@
   /* The Card's two ways in: filling a new entry, or choosing a saved one. */
 
   .credential__modes {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    min-inline-size: 0;
     margin: 14px 0 0;
     padding-top: 14px;
-    padding-inline: 0;
-    padding-bottom: 0;
-    border: 0;
     border-top: 1px solid var(--line);
   }
 

@@ -80,10 +80,10 @@ describe("App Run details", () => {
     await openSettingsSection(view, "Preferences", "preferences");
     const input = element<HTMLInputElement>(view, 'input[name="run_details"]');
     const group = input.closest(".settings-preferences__group");
-    const language = view.container
+    const language = view.baseElement
       .querySelector('select[name="language"]')
       ?.closest(".settings-preferences__group");
-    const sending = view.container
+    const sending = view.baseElement
       .querySelector('[name="in_flight_mode"]')
       ?.closest(".settings-preferences__group");
     expect(group).toBeTruthy();
@@ -101,7 +101,7 @@ describe("App Run details", () => {
     expect(localStorage.getItem("neha.run_details")).toBe("true");
     expect(space.frames.some((frame) => frame.name === "preference_set")).toBe(false);
     flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(view.container.querySelector(".chat__run-entry")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".chat__run-entry")).toBeTruthy());
   });
 
   it("keeps every entry and Run read out of the default client", async () => {
@@ -111,10 +111,10 @@ describe("App Run details", () => {
     space.activeRuns[space.chat.id] = null;
     const view = await openChat();
 
-    expect(view.container.querySelector(".chat__run-entry")).toBeNull();
-    expect(view.container.querySelector(".activity__details")).toBeNull();
+    expect(view.baseElement.querySelector(".chat__run-entry")).toBeNull();
+    expect(view.baseElement.querySelector(".activity__details")).toBeNull();
     await openBotPanel(view);
-    expect(view.container.querySelector(".bot-recent-runs")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-recent-runs")).toBeNull();
     expect(inspectionFrames()).toEqual([]);
   });
 
@@ -132,7 +132,7 @@ describe("App Run details", () => {
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
 
-    const entries = view.container.querySelectorAll<HTMLButtonElement>(".chat__run-entry");
+    const entries = view.baseElement.querySelectorAll<HTMLButtonElement>(".chat__run-entry");
     expect(entries).toHaveLength(1);
     expect(entries[0]?.textContent).toBe("View process");
     expect(entries[0]?.closest("[data-message]")?.getAttribute("data-message")).toBe("m3");
@@ -148,7 +148,7 @@ describe("App Run details", () => {
     ]);
 
     flush(() => fireEvent.click(element(view, ".run-details__back")));
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(document.activeElement).toBe(trigger);
   });
 
@@ -160,15 +160,15 @@ describe("App Run details", () => {
     space.activeRuns[space.chat.id] = null;
     space.runTraces.r1 = runTraceResult(runListItem({ status: "cancelled" }));
     const view = await openChat();
-    await waitFor(() => expect(view.container.querySelector(".activity--stopped")).toBeTruthy());
-    expect(view.container.querySelector(".activity__details")).toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector(".activity--stopped")).toBeTruthy());
+    expect(view.baseElement.querySelector(".activity__details")).toBeNull();
 
     flush(() => fireEvent.click(element(view, ".activity__head")));
     const trigger = element<HTMLButtonElement>(view, ".activity__details");
     expect(trigger.textContent).toBe("View details");
     flush(() => fireEvent.click(trigger));
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeTruthy());
-    expect(view.container.querySelector(".activity--stopped")).toBeTruthy();
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
+    expect(view.baseElement.querySelector(".activity--stopped")).toBeTruthy();
   });
 
   it("places Recent runs between the current Run and Usage and opens a row", async () => {
@@ -182,14 +182,14 @@ describe("App Run details", () => {
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
     await openBotPanel(view);
-    await waitFor(() => expect(view.container.querySelector(".bot-recent-runs")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".bot-recent-runs")).toBeTruthy());
 
     const headings = Array.from(
-      view.container.querySelectorAll(".bot-tabpanel:not([hidden]) .bot-section > h2"),
+      view.baseElement.querySelectorAll(".bot-tabpanel:not([hidden]) .bot-section > h2"),
     ).map((heading) => heading.textContent);
     expect(headings).toEqual(["Run", "Recent runs", "Usage"]);
     expect(inspectionFrames()).toEqual([{ name: "run_list", args: { bot: "b1", limit: 20 } }]);
-    const rows = Array.from(view.container.querySelectorAll(".bot-recent-runs__row"));
+    const rows = Array.from(view.baseElement.querySelectorAll(".bot-recent-runs__row"));
     expect(rows.map((row) => row.querySelector(".bot-recent-runs__origin")?.textContent)).toEqual([
       "Chat",
       "Group",
@@ -203,11 +203,11 @@ describe("App Run details", () => {
     const trigger = rows[0] as HTMLButtonElement;
     trigger.focus();
     flush(() => fireEvent.click(trigger));
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeTruthy());
-    expect(view.container.querySelector(".bot-panel")).toBeTruthy();
-    expect(view.container.querySelector(".bot-recent-runs")).toBeTruthy();
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
+    expect(view.baseElement.querySelector(".bot-panel")).toBeTruthy();
+    expect(view.baseElement.querySelector(".bot-recent-runs")).toBeTruthy();
     flush(() => fireEvent.click(element(view, ".run-details__back")));
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(document.activeElement).toBe(trigger);
   });
 
@@ -220,10 +220,12 @@ describe("App Run details", () => {
     space.runListPages.older = { runs: [runListItem({ run: "r2" })] };
     const view = await openChat();
     await openBotPanel(view);
-    await waitFor(() => expect(view.container.querySelector(".bot-recent-runs__row")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".bot-recent-runs__row")).toBeTruthy(),
+    );
     flush(() => fireEvent.click(element(view, ".bot-recent-runs__more")));
     await waitFor(() =>
-      expect(view.container.querySelectorAll(".bot-recent-runs__row")).toHaveLength(2),
+      expect(view.baseElement.querySelectorAll(".bot-recent-runs__row")).toHaveLength(2),
     );
     expect(inspectionFrames()).toEqual([
       { name: "run_list", args: { bot: "b1", limit: 20 } },
@@ -237,13 +239,17 @@ describe("App Run details", () => {
     const view = await openChat();
     expect(inspectionFrames()).toEqual([]);
     await openBotPanel(view);
-    await waitFor(() => expect(view.container.querySelector(".bot-recent-runs__row")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".bot-recent-runs__row")).toBeTruthy(),
+    );
     expect(inspectionFrames()).toHaveLength(1);
     await openBotTab(view, "info");
-    expect(view.container.querySelector(".bot-recent-runs")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-recent-runs")).toBeNull();
     expect(inspectionFrames()).toHaveLength(1);
     await openBotTab(view, "activity");
-    await waitFor(() => expect(view.container.querySelector(".bot-recent-runs__row")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".bot-recent-runs__row")).toBeTruthy(),
+    );
     expect(inspectionFrames()).toHaveLength(2);
   });
 
@@ -253,13 +259,15 @@ describe("App Run details", () => {
     const view = await openChat();
     await openBotPanel(view);
     await waitFor(() =>
-      expect(view.container.querySelector(".bot-recent-runs__error")).toBeTruthy(),
+      expect(view.baseElement.querySelector(".bot-recent-runs__error")).toBeTruthy(),
     );
     space.refuse.run_list = null;
     space.runList = [runListItem()];
     flush(() => fireEvent.click(element(view, ".bot-recent-runs__retry")));
-    await waitFor(() => expect(view.container.querySelector(".bot-recent-runs__row")).toBeTruthy());
-    expect(view.container.querySelector(".bot-recent-runs__error")).toBeNull();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".bot-recent-runs__row")).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector(".bot-recent-runs__error")).toBeNull();
   });
 
   it("keeps the Chat's scroll and restores focus after Back", async () => {
@@ -273,10 +281,10 @@ describe("App Run details", () => {
     trigger.focus();
     const historyLength = history.length;
     flush(() => fireEvent.click(trigger));
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
     expect(history.length).toBe(historyLength);
     flush(() => fireEvent.click(element(view, ".run-details__back")));
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(element(view, ".chat__stream")).toBe(stream);
     expect(stream.scrollTop).toBe(240);
     expect(document.activeElement).toBe(trigger);
@@ -289,7 +297,7 @@ describe("App Run details", () => {
     space.extraBots.push(space.otherBot);
     const view = await openChat();
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__run-entry")));
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
     // The reader covers the main area only; the roster is still the app's
     // navigation and keeps the reader inside the Chat's column.
     expect(element(view, ".main").contains(element(view, ".run-details"))).toBe(true);
@@ -308,14 +316,14 @@ describe("App Run details", () => {
     space.extraBots.push(space.otherBot);
     const view = await openChat();
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__run-entry")));
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
 
     // Another Bot is an explicit navigation beneath the reader: its Run belongs
     // to the Chat being left, so the reader leaves with it.
     const other = rosterRow(view, "Quill");
     if (!other) throw new Error("no other Bot row");
     flush(() => fireEvent.click(other));
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(rosterRow(view, "Quill")?.classList.contains("is-active")).toBe(true);
   });
 
@@ -330,30 +338,32 @@ describe("App Run details", () => {
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     flush(() => fireEvent.click(element(view, ".chat__name")));
-    await waitFor(() => expect(view.container.querySelector(".bot-recent-runs__row")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".bot-recent-runs__row")).toBeTruthy(),
+    );
     const body = element<HTMLElement>(view, ".bot-panel .page__body");
     body.scrollTop = 180;
     const trigger = element<HTMLButtonElement>(view, ".bot-recent-runs__row");
     trigger.focus();
     const before = history.length;
     flush(() => fireEvent.click(trigger));
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
     expect(history.length).toBe(before + 1);
     expect(history.state?.nehaRunDetails).toBe("r1");
 
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeNull());
-    expect(view.container.querySelector(".bot-panel")).toBeTruthy();
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
+    expect(view.baseElement.querySelector(".bot-panel")).toBeTruthy();
     expect(element(view, ".bot-panel .page__body")).toBe(body);
     expect(body.scrollTop).toBe(180);
     expect(document.activeElement).toBe(trigger);
     expect(element(view, '[data-bot-tab="activity"]').getAttribute("aria-selected")).toBe("true");
 
     history.forward();
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
     expect(history.length).toBe(before + 1);
     flush(() => fireEvent.click(element(view, ".run-details__back")));
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(history.state?.nehaRunDetails).toBeUndefined();
   });
 
@@ -369,14 +379,14 @@ describe("App Run details", () => {
     await waitFor(() =>
       expect(inspectionFrames().filter((frame) => frame.name === "run_trace")).toHaveLength(2),
     );
-    expect(view.container.querySelector('[data-run-details-subagent="r2"]')).toBeNull();
+    expect(view.baseElement.querySelector('[data-run-details-subagent="r2"]')).toBeNull();
     flush(() => fireEvent.click(element(view, "[data-run-details-back]")));
     await waitFor(() => expect(element(view, '[data-run-details-subagent="r2"]')).toBeTruthy());
     // The parent remounts, so its stable Back is the focus fallback for the
     // child row's disconnected node.
     expect(document.activeElement).toBe(element(view, "[data-run-details-back]"));
     flush(() => fireEvent.click(element(view, "[data-run-details-back]")));
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(document.activeElement).toBe(trigger);
   });
 
@@ -405,7 +415,7 @@ describe("App Run details", () => {
     expect(history.length).toBe(before);
     expect(history.state?.nehaRunDetails).toBe("r1");
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".run-details")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(document.activeElement).toBe(trigger);
   });
 

@@ -39,6 +39,7 @@ import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAva
 import CheckRow from "@/shared/ui/CheckRow";
 import Icon from "@/shared/ui/Icon";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import TabBar from "@/shared/ui/TabBar";
 import type { MemorySave } from "../model/botPage";
 import { accepted, type Draft, draftOf, inUse, nearestLevel } from "../model/botPanel";
 import { computerIsOwnMachine, sshState } from "../model/computer";
@@ -713,7 +714,7 @@ export default function BotPanel(props: BotPanelProps) {
         {(bot) => (
           <>
             <div class="bot-panel__tabs-wrap">
-              <div class="bot-panel__tabs" role="tablist" aria-label={t("bot.tabs")}>
+              <TabBar class="bot-panel__tabs" label={t("bot.tabs")}>
                 <For each={tabs()}>
                   {(name, index) => (
                     <button
@@ -732,7 +733,7 @@ export default function BotPanel(props: BotPanelProps) {
                     </button>
                   )}
                 </For>
-              </div>
+              </TabBar>
             </div>
 
             <div class="page__body">

@@ -108,36 +108,7 @@
   }
 
   .chat__group-view {
-    display: inline-flex;
     flex: none;
-    align-items: center;
-    height: 32px;
-    padding: 2px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    background: var(--sunken);
-  }
-
-  .chat__group-view-button {
-    min-height: 26px;
-    padding: 0 10px;
-    border-radius: 999px;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    line-height: 1;
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
-  }
-
-  .chat__group-view-button:hover {
-    color: var(--ink);
-  }
-
-  .chat__group-view-button[aria-selected="true"] {
-    background: var(--raised);
-    color: var(--ink);
   }
 
   /* A Canvas with something written in it marks its tab with one quiet dot.
@@ -951,11 +922,6 @@
 
   .chat__group-more:active:not(:disabled) {
     transform: translateY(1px);
-  }
-
-  .chat__group-menu {
-    inset-inline-start: auto;
-    inset-inline-end: 0;
   }
 
   /* The screen toggle is part of the header's quiet control group: the reference

@@ -776,6 +776,7 @@ const app: Record<AppKey, string> = {
   "model.field.tools": "调用工具",
   "model.metadata.defaultTools": "默认模型需要能调用工具，因此这个开关保持开启。",
   "model.metadata.restoreAll": "恢复默认值",
+  "model.metadata.restoreAll.hint": "清除所有自定义设置，将此模型恢复为默认值。",
   "notify.bot.label": "通知",
   "notify.bot.mute": "静音通知",
   "notify.bot.note": "在所有设备上接收这个 Bot 的通知。",
@@ -1629,6 +1630,7 @@ const app: Record<AppKey, string> = {
   "settings.spaceUsage.credit.split": "模型 {models} · 计算机 {computers}",
   "settings.spaceUsage.credit.title": "托管额度",
   "settings.spaceUsage.defaultLimit.clear": "设为无限制",
+  "settings.spaceUsage.defaultLimit.clearHint": "移除未单独设限成员的默认月度限额。",
   "settings.spaceUsage.defaultLimit.hint":
     "适用于所有未单独设置的成员，按每月 UTC 1 日重置。仅 Space 所有者可修改。",
   "settings.spaceUsage.defaultLimit.placeholder": "无限制",

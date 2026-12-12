@@ -3,7 +3,9 @@ import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { firstFocusable, holdFocusIn } from "@/shared/lib/focusTrap";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 
 // Docking changes the same surface's bounds and keyboard ownership. Replacing
 // its children here would discard a manual add draft or a pending sign-in.
@@ -96,52 +98,41 @@ export default function LibraryFrame(props: {
         <header class="library__head">
           <div class="library__head-inner">
             <Show when={props.nested || props.added || !floating()}>
-              <button
-                class="icon-btn page__back"
-                type="button"
-                title={t("common.back")}
+              <IconButton
+                icon="chevron-left"
+                label={t("common.back")}
+                class="page__back"
                 onClick={props.onBack}
-                aria-label={t("common.back")}
-                data-plugins-back
-              >
-                <Icon name="chevron-left" size="sm" />
-              </button>
+                data-plugins-back=""
+              />
             </Show>
             <h1 id={titleId}>{props.title}</h1>
             <Show when={props.added && !props.nested}>
-              <button
-                class="btn btn--ghost btn--sm"
-                type="button"
-                data-plugins-manual-add
+              <Button
+                variant="ghost"
+                size="sm"
+                data-plugins-manual-add=""
                 onClick={props.onManualAdd}
               >
                 <Icon name="plus" size="sm" />
                 {t("plugins.manual.add")}
-              </button>
+              </Button>
             </Show>
             <Show when={!props.mobile}>
-              <button
-                class="icon-btn"
-                type="button"
-                title={resizeLabel()}
-                aria-label={resizeLabel()}
-                data-plugins-resize
+              <IconButton
+                icon={expanded() ? "collapse" : "expand"}
+                label={resizeLabel()}
                 onClick={() => setExpanded(!expanded())}
-              >
-                <Icon name={expanded() ? "collapse" : "expand"} />
-              </button>
+                data-plugins-resize=""
+              />
             </Show>
             <Show when={floating()}>
-              <button
-                class="icon-btn"
-                type="button"
-                aria-label={t("common.close")}
-                title={t("common.close")}
-                data-plugins-close
+              <IconButton
+                icon="x"
+                label={t("common.close")}
                 onClick={props.onClose}
-              >
-                <Icon name="x" />
-              </button>
+                data-plugins-close=""
+              />
             </Show>
           </div>
         </header>

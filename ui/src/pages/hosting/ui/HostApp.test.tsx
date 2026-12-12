@@ -134,8 +134,8 @@ describe("the Deployment root", () => {
 
     await waitFor(() => expect(view.getByText("Shared Work")).toBeTruthy());
     flush(() => fireEvent.click(view.getByRole("button", { name: /Leave/ })));
-    await waitFor(() => expect(view.container.querySelector(".host__space-leave")).toBeTruthy());
-    const dialog = view.container.querySelector(".host__space-leave");
+    await waitFor(() => expect(view.baseElement.querySelector(".host__space-leave")).toBeTruthy());
+    const dialog = view.baseElement.querySelector(".host__space-leave");
     if (!dialog) throw new Error("no leave dialog");
     const leave = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).find(
       (known) => known.textContent?.trim() === "Leave Space",
@@ -144,7 +144,7 @@ describe("the Deployment root", () => {
     flush(() => fireEvent.click(leave!));
 
     await waitFor(() => expect(view.queryByText("Shared Work")).toBeNull());
-    expect(view.container.textContent).toContain("Shared Work was removed from Your Spaces.");
+    expect(view.baseElement.textContent).toContain("Shared Work was removed from Your Spaces.");
   });
 
   it("opens a Space through the root handoff URL", async () => {
@@ -240,7 +240,7 @@ describe("the Deployment root", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer({ ...config, account: null }));
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     expect(location.pathname).toBe("/login");
     expect(new URLSearchParams(location.search).get("return_to")).toBe("/device?code=ABCD-2345");
   });
@@ -267,11 +267,11 @@ describe("the Deployment root", () => {
       fireEvent.input(view.getByLabelText("Display name"), { target: { value: "Grace" } }),
     );
     flush(() =>
-      fireEvent.input(view.container.querySelector('input[name="password"]')!, {
+      fireEvent.input(view.baseElement.querySelector('input[name="password"]')!, {
         target: { value: "correct horse battery" },
       }),
     );
-    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+    flush(() => fireEvent.submit(view.baseElement.querySelector("form")!));
 
     await waitFor(() =>
       expect(assign).toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff"),
@@ -312,7 +312,7 @@ describe("the Deployment root", () => {
         target: { value: "correct horse battery" },
       }),
     );
-    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+    flush(() => fireEvent.submit(view.baseElement.querySelector("form")!));
 
     await waitFor(() =>
       expect(assign).toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff"),
@@ -350,13 +350,13 @@ describe("the Deployment root", () => {
         target: { value: "correct horse battery" },
       }),
     );
-    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+    flush(() => fireEvent.submit(view.baseElement.querySelector("form")!));
 
     await waitFor(() => expect(view.getByLabelText("Name in this Space")).toBeTruthy());
     flush(() =>
       fireEvent.input(view.getByLabelText("Name in this Space"), { target: { value: "Ada H" } }),
     );
-    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+    flush(() => fireEvent.submit(view.baseElement.querySelector("form")!));
 
     await waitFor(() =>
       expect(assign).toHaveBeenCalledWith("http://localhost:3000/__auth?code=handoff"),
@@ -399,7 +399,7 @@ describe("the Deployment root", () => {
         target: { value: "correct horse battery" },
       }),
     );
-    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+    flush(() => fireEvent.submit(view.baseElement.querySelector("form")!));
 
     await waitFor(() => expect(view.getByText("Space quota: 1 to 2")).toBeTruthy());
     expect(
@@ -440,10 +440,10 @@ describe("the Deployment root", () => {
         target: { value: "correct horse battery" },
       }),
     );
-    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+    flush(() => fireEvent.submit(view.baseElement.querySelector("form")!));
 
     await waitFor(() =>
-      expect(view.container.querySelector(".terminal-approval__code")?.textContent).toBe(
+      expect(view.baseElement.querySelector(".terminal-approval__code")?.textContent).toBe(
         "ABCD-2345",
       ),
     );
@@ -453,7 +453,7 @@ describe("the Deployment root", () => {
     await waitFor(() => expect(allow.disabled).toBe(false));
     flush(() => fireEvent.click(allow));
     await waitFor(() =>
-      expect(view.container.querySelector(".terminal-approval__title")?.textContent).toBe(
+      expect(view.baseElement.querySelector(".terminal-approval__title")?.textContent).toBe(
         "Terminal signed in",
       ),
     );
@@ -526,17 +526,17 @@ describe("the Deployment root", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() =>
-      expect(view.container.querySelector(".terminal-approval__code")?.textContent).toBe(
+      expect(view.baseElement.querySelector(".terminal-approval__code")?.textContent).toBe(
         "ABCD-2345",
       ),
     );
-    expect(view.container.querySelector(".terminal-approval__body")).toBeTruthy();
-    expect(view.container.querySelector("main.terminal-approval")).toBeNull();
-    expect(view.container.querySelector(".host__main > .terminal-approval")).toBeTruthy();
-    expect(view.container.querySelector(".terminal-approval .brand")).toBeNull();
-    expect(view.container.querySelector(".host__bar")).toBeTruthy();
-    expect(view.container.querySelectorAll("header")).toHaveLength(1);
-    expect(view.container.querySelectorAll("main")).toHaveLength(1);
+    expect(view.baseElement.querySelector(".terminal-approval__body")).toBeTruthy();
+    expect(view.baseElement.querySelector("main.terminal-approval")).toBeNull();
+    expect(view.baseElement.querySelector(".host__main > .terminal-approval")).toBeTruthy();
+    expect(view.baseElement.querySelector(".terminal-approval .brand")).toBeNull();
+    expect(view.baseElement.querySelector(".host__bar")).toBeTruthy();
+    expect(view.baseElement.querySelectorAll("header")).toHaveLength(1);
+    expect(view.baseElement.querySelectorAll("main")).toHaveLength(1);
   });
 
   it("renders a single entry header on signed-out AuthShell routes", async () => {
@@ -550,9 +550,9 @@ describe("the Deployment root", () => {
     });
     const view = render(() => <HostApp />);
 
-    await waitFor(() => expect(view.container.querySelector(".auth__head")).toBeTruthy());
-    expect(view.container.querySelector(".host__bar")).toBeNull();
-    expect(view.container.querySelectorAll("header")).toHaveLength(1);
+    await waitFor(() => expect(view.baseElement.querySelector(".auth__head")).toBeTruthy());
+    expect(view.baseElement.querySelector(".host__bar")).toBeNull();
+    expect(view.baseElement.querySelectorAll("header")).toHaveLength(1);
   });
 
   it("reads Authenticator state from Host me on the root Account page", async () => {
@@ -570,9 +570,9 @@ describe("the Deployment root", () => {
     const view = render(() => <HostApp />);
 
     await waitFor(() => expect(view.getByRole("button", { name: "Remove" })).toBeTruthy());
-    expect(view.container.textContent).toContain("Ada · ada@example.test");
-    expect(view.container.textContent).toContain("Operator");
-    expect(view.container.textContent).not.toContain("Ada · Owner");
+    expect(view.baseElement.textContent).toContain("Ada · ada@example.test");
+    expect(view.baseElement.textContent).toContain("Operator");
+    expect(view.baseElement.textContent).not.toContain("Ada · Owner");
     // HostAccountPage keeps the real subdomain config and opts into inline
     // management via surface="host-root", without rendering Subdomain links.
     expect(view.queryByRole("link", { name: "Manage Account" })).toBeNull();

@@ -7,6 +7,7 @@ import { t } from "@/shared/i18n";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
+import TabBar from "@/shared/ui/TabBar";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import { invitationTime, statusLabel } from "../model/hostFormat";
 import type { AdminAccount, AdminSpace, AdminSystemView, AdminTab } from "../model/hostTypes";
@@ -181,13 +182,12 @@ export default function AdminView(props: AdminViewProps) {
         </div>
       </Show>
 
-      <div
+      <TabBar
         ref={(element) => {
           adminTabsElement = element;
         }}
         class="host__tabs"
-        role="tablist"
-        aria-label={t("host.admin.tabs_label")}
+        label={t("host.admin.tabs_label")}
         onKeyDown={keydown}
       >
         <For each={tabs()}>
@@ -206,7 +206,7 @@ export default function AdminView(props: AdminViewProps) {
             </button>
           )}
         </For>
-      </div>
+      </TabBar>
 
       <Show when={!props.singleSpace && activeTab() === "invitations"}>
         <div

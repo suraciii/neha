@@ -37,14 +37,15 @@
     z-index: var(--z-dialog);
     align-items: center;
     justify-content: center;
+    padding: var(--sp-6);
     background: var(--scrim);
   }
 
   .library-layer--floating .library-frame {
     --library-gutter: clamp(28px, 3vw, 36px);
-    width: min(948px, 100% - 96px);
-    height: min(684px, 100% - 88px);
-    border-radius: var(--r-sheet);
+    width: min(100%, 1000px);
+    height: min(100%, 720px);
+    border-radius: var(--r-xl);
     background: var(--raised);
     box-shadow: var(--dialog-shadow);
   }
@@ -63,8 +64,7 @@
   }
 
   .library-layer--floating .library__head {
-    margin-top: var(--sp-4);
-    border-bottom: 0;
+    margin-top: 0;
   }
 
   .library__head-inner {
@@ -767,28 +767,7 @@
    index means, then the command runs only on the Admin's Confirm. */
 
   .package-detail__confirm {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px;
-    margin-top: 18px;
-    padding: 14px 0;
-    border-top: 1px solid var(--line);
-    border-bottom: 1px solid var(--line);
-  }
-
-  .package-detail__confirm p {
-    flex: 1 1 300px;
-    max-width: 68ch;
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-    text-wrap: pretty;
-  }
-
-  .package-detail__confirm .library__actions {
-    flex: none;
+    margin-top: var(--sp-4);
   }
 
   /* The intro's marks share one line with a quiet gap, so a state and an

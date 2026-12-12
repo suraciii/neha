@@ -5,13 +5,14 @@
 // names this Space alone and sends the reader to Your Spaces for the rest. It
 // also takes an invitation link for a second Space, checked against the
 // deployment root before the browser leaves this origin.
-import { createEffect, createSignal, createTrackedEffect, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, createTrackedEffect, Show } from "solid-js";
 import { spaceInitial } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
 import { browserLocation } from "@/shared/lib/navigation";
 import { openShortcutLayer, type ShortcutLayer } from "@/shared/lib/shortcuts";
 import Icon from "@/shared/ui/Icon";
+import Popover from "@/shared/ui/Popover";
 
 export interface HostedSpaceChipProps {
   // The name the deployment directory gives the Space, or null until the read
@@ -32,7 +33,7 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
   const [joining, setJoining] = createSignal(false);
   const [draft, setDraft] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
-  let wrap: HTMLDivElement | undefined;
+  let menuPanel: HTMLDivElement | undefined;
   let chip: HTMLButtonElement | undefined;
   let joinButton: HTMLButtonElement | undefined;
   let field: HTMLInputElement | undefined;
@@ -83,12 +84,18 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
     return () => remove();
   });
 
+  function closeMenu() {
+    setOpen(false);
+    setJoining(false);
+    setError(null);
+  }
+
   // The menu takes the keyboard when it opens, on its first action.
   createEffect(
     () => open(),
     (shown) => {
       if (!shown) return;
-      queueMicrotask(() => wrap?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
+      queueMicrotask(() => menuPanel?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
     },
   );
 
@@ -99,30 +106,6 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
       if (shown) queueMicrotask(() => field?.focus());
     },
   );
-
-  onSettled(() => {
-    const closeMenu = () => {
-      setOpen(false);
-      setJoining(false);
-      setError(null);
-    };
-    const dismiss = (event: Event) => {
-      if (!open() || !wrap) return;
-      if (event.target instanceof Node && wrap.contains(event.target)) return;
-      closeMenu();
-    };
-    const dismissFromIframe = () => {
-      if (open() && document.activeElement?.tagName === "IFRAME") closeMenu();
-    };
-    document.addEventListener("pointerdown", dismiss, true);
-    document.addEventListener("mousedown", dismiss, true);
-    window.addEventListener("blur", dismissFromIframe);
-    return () => {
-      document.removeEventListener("pointerdown", dismiss, true);
-      document.removeEventListener("mousedown", dismiss, true);
-      window.removeEventListener("blur", dismissFromIframe);
-    };
-  });
 
   function startJoin() {
     setError(null);
@@ -170,21 +153,7 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
   }
 
   return (
-    <div
-      class="spacechip-wrap"
-      ref={wrap}
-      onFocusOut={(event) => {
-        const next = event.relatedTarget;
-        // A removed node and a window that loses focus report no related
-        // target. Neither means the reader tabbed out of the menu, and the
-        // menu's own Escape path removes the focused field.
-        if (!(next instanceof Node)) return;
-        if (event.currentTarget.contains(next)) return;
-        setOpen(false);
-        setJoining(false);
-        setError(null);
-      }}
-    >
+    <div class="spacechip-wrap">
       <button
         class="spacechip"
         type="button"
@@ -201,107 +170,120 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
         <span class="spacechip__label">{name()}</span>
         <Icon name="chevron-down" size="sm" class="spacechip__caret" />
       </button>
-      <Show when={open()}>
-        <div
-          class="roster__menu spacechip__menu"
-          role="menu"
-          aria-label={t("spaces.hosted.menu")}
-          onKeyDown={onMenuKeydown}
-        >
-          <div class="roster__menu-head spacechip__head">
-            <span class="spacechip__heading">
-              <span class="spacemark spacemark--current" aria-hidden="true">
-                {spaceInitial(name())}
-              </span>
-              <span class="roster__menu-name spacechip__name">{name()}</span>
+      <Popover
+        anchor={chip}
+        open={open()}
+        onClose={closeMenu}
+        escapeLayer={false}
+        minWidth={240}
+        maxWidth={288}
+        role="menu"
+        label={t("spaces.hosted.menu")}
+        class="action-menu spacechip__menu"
+        panelRef={(element) => {
+          menuPanel = element;
+        }}
+        onKeyDown={onMenuKeydown}
+        onFocusOut={(event) => {
+          const next = event.relatedTarget;
+          if (!(next instanceof Node)) return;
+          if (menuPanel?.contains(next) || chip?.contains(next)) return;
+          closeMenu();
+        }}
+      >
+        <div class="action-menu__head spacechip__head">
+          <span class="spacechip__heading">
+            <span class="spacemark spacemark--current" aria-hidden="true">
+              {spaceInitial(name())}
             </span>
-            <span class="roster__menu-role">
-              {t("spaces.hosted.subtitle", { host: host(), role: props.role })}
-            </span>
-          </div>
-          <a
-            class="roster__menu-item"
-            role="menuitem"
-            href={props.yourSpacesUrl}
-            onClick={() => setOpen(false)}
-          >
-            <Icon name="repeat" size="sm" />
-            {t("spaces.hosted.yourSpaces")}
-          </a>
-          <button
-            class="roster__menu-item"
-            type="button"
-            role="menuitem"
-            ref={joinButton}
-            aria-expanded={joining() ? "true" : "false"}
-            onClick={startJoin}
-          >
-            <Icon name="plus" size="sm" />
-            {t("spaces.hosted.join")}
-          </button>
-          <Show when={joining()}>
-            <form class="spacejoin" onSubmit={submitJoin}>
-              <input
-                class="input spacejoin__input"
-                type="text"
-                inputmode="url"
-                autocomplete="off"
-                spellcheck={false}
-                ref={field}
-                aria-label={t("spaces.join.placeholder")}
-                aria-invalid={error() === null ? undefined : "true"}
-                placeholder={t("spaces.join.placeholder")}
-                value={draft()}
-                onInput={(event) => {
-                  setDraft(event.currentTarget.value);
-                  setError(null);
-                }}
-              />
-              <Show when={error()}>
-                <p class="spacejoin__error" role="alert">
-                  {error()}
-                </p>
-              </Show>
-              <div class="spacejoin__actions">
-                <button class="btn btn--quiet" type="button" onClick={closeJoin}>
-                  {t("common.cancel")}
-                </button>
-                <button class="btn btn--primary" type="submit">
-                  {t("spaces.join.action")}
-                </button>
-              </div>
-            </form>
-          </Show>
-          <button
-            class="roster__menu-item"
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              props.onSettings();
-            }}
-          >
-            <Icon name="settings" size="sm" />
-            {t("spaces.hosted.settings")}
-          </button>
-          <Show when={props.adminUrl}>
-            {(url) => (
-              <a
-                class="roster__menu-item"
-                role="menuitem"
-                href={url()}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => setOpen(false)}
-              >
-                <Icon name="shield" size="sm" />
-                {t("settings.adminConsole")}
-                <Icon name="arrow-up-right" size="sm" />
-              </a>
-            )}
-          </Show>
+            <span class="action-menu__name spacechip__name">{name()}</span>
+          </span>
+          <span class="action-menu__role">
+            {t("spaces.hosted.subtitle", { host: host(), role: props.role })}
+          </span>
         </div>
-      </Show>
+        <a
+          class="action-menu__item"
+          role="menuitem"
+          href={props.yourSpacesUrl}
+          onClick={() => setOpen(false)}
+        >
+          <Icon name="repeat" size="sm" />
+          {t("spaces.hosted.yourSpaces")}
+        </a>
+        <button
+          class="action-menu__item"
+          type="button"
+          role="menuitem"
+          ref={joinButton}
+          aria-expanded={joining() ? "true" : "false"}
+          onClick={startJoin}
+        >
+          <Icon name="plus" size="sm" />
+          {t("spaces.hosted.join")}
+        </button>
+        <Show when={joining()}>
+          <form class="spacejoin" onSubmit={submitJoin}>
+            <input
+              class="input spacejoin__input"
+              type="text"
+              inputmode="url"
+              autocomplete="off"
+              spellcheck={false}
+              ref={field}
+              aria-label={t("spaces.join.placeholder")}
+              aria-invalid={error() === null ? undefined : "true"}
+              placeholder={t("spaces.join.placeholder")}
+              value={draft()}
+              onInput={(event) => {
+                setDraft(event.currentTarget.value);
+                setError(null);
+              }}
+            />
+            <Show when={error()}>
+              <p class="spacejoin__error" role="alert">
+                {error()}
+              </p>
+            </Show>
+            <div class="spacejoin__actions">
+              <button class="btn btn--quiet" type="button" onClick={closeJoin}>
+                {t("common.cancel")}
+              </button>
+              <button class="btn btn--primary" type="submit">
+                {t("spaces.join.action")}
+              </button>
+            </div>
+          </form>
+        </Show>
+        <button
+          class="action-menu__item"
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setOpen(false);
+            props.onSettings();
+          }}
+        >
+          <Icon name="settings" size="sm" />
+          {t("spaces.hosted.settings")}
+        </button>
+        <Show when={props.adminUrl}>
+          {(url) => (
+            <a
+              class="action-menu__item"
+              role="menuitem"
+              href={url()}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setOpen(false)}
+            >
+              <Icon name="shield" size="sm" />
+              {t("settings.adminConsole")}
+              <Icon name="arrow-up-right" size="sm" />
+            </a>
+          )}
+        </Show>
+      </Popover>
     </div>
   );
 }

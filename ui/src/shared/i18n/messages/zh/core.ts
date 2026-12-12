@@ -660,6 +660,7 @@ const core: Record<CoreKey, string> = {
   "settings.people.role.done": "角色已更新",
   "settings.people.role.makeAdmin": "设为管理员",
   "settings.people.role.makeMember": "设为成员",
+  "settings.people.role.makeMember.hint": "{name} 将失去 Space 管理员权限。",
   "settings.people.role.member": "成员",
   "settings.people.role.owner": "所有者",
   "settings.protocol.anthropic_messages": "Anthropic Messages",

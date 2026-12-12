@@ -108,6 +108,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
   const hasContents = () => view().servers.length > 0 || view().skills.length > 0;
   const bots = () => ownedBots(props.bots, props.accountId);
   const [confirming, setConfirming] = createSignal(false);
+  let installButton: HTMLButtonElement | undefined;
   const [removeArmed, setRemoveArmed] = createSignal(false);
   // Tools stay collapsed per server: the first screen names each server and
   // what it brought, and a reader opens the list when they need it.
@@ -206,6 +207,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           <div class="library__actions">
             <Show when={preview() && !confirming()}>
               <button
+                ref={installButton}
                 class="btn btn--primary"
                 type="button"
                 disabled={props.installBusy}
@@ -248,28 +250,23 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
         </Show>
       </header>
 
-      <Show when={confirming() && props.onInstall !== undefined}>
-        <section class="package-detail__confirm" aria-label={t("package.install")}>
-          <p>{t("package.install.trust")}</p>
-          <div class="library__actions">
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={props.installBusy}
-              onClick={() => setConfirming(false)}
-            >
-              {t("package.install.cancel")}
-            </button>
-            <button
-              class="btn btn--primary"
-              type="button"
-              disabled={props.installBusy}
-              onClick={() => void confirmInstall()}
-            >
-              {props.installBusy ? t("package.installing") : t("package.install.confirm")}
-            </button>
-          </div>
-        </section>
+      <Show when={props.onInstall !== undefined}>
+        <InlineConfirm
+          armed={confirming()}
+          hiddenTrigger
+          tone="neutral"
+          class="package-detail__confirm"
+          label={t("package.install")}
+          hint={t("package.install.trust")}
+          cancelLabel={t("package.install.cancel")}
+          confirmLabel={props.installBusy ? t("package.installing") : t("package.install.confirm")}
+          working={props.installBusy}
+          disabled={props.installBusy}
+          fallback={() => installButton}
+          onArm={askInstall}
+          onCancel={() => setConfirming(false)}
+          onConfirm={confirmInstall}
+        />
       </Show>
 
       <div class="facts package-detail__facts">

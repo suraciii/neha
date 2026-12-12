@@ -894,14 +894,8 @@
     gap: var(--sp-4);
   }
 
-  .usage-periods {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-    min-width: 0;
-    margin: 0;
-    padding: 0;
-    border: 0;
+  .usage-section > .segmented {
+    justify-self: start;
   }
 
   .usage-kpis {

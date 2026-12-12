@@ -89,13 +89,6 @@
     padding-top: var(--sp-4);
   }
 
-  .bot-panel__tabs {
-    display: flex;
-    gap: var(--sp-1);
-    min-width: 0;
-    overflow-x: auto;
-  }
-
   .bot-panel .page__body {
     display: flex;
     flex: 1;

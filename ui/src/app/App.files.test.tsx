@@ -31,12 +31,12 @@ function attach(view: ReturnType<typeof render>, file: File) {
 }
 
 function alertText(view: ReturnType<typeof render>): string | undefined {
-  return view.container.querySelector('[role="alert"]')?.textContent ?? undefined;
+  return view.baseElement.querySelector('[role="alert"]')?.textContent ?? undefined;
 }
 
 // What the Chat says about the Run it waits for.
 function queueText(view: ReturnType<typeof render>): string | undefined {
-  return view.container.querySelector(".composer__queue")?.textContent ?? undefined;
+  return view.baseElement.querySelector(".composer__queue")?.textContent ?? undefined;
 }
 
 function type(view: ReturnType<typeof render>, text: string) {
@@ -158,7 +158,7 @@ describe("App with Files", () => {
     expect(card.getAttribute("href")).toBe("/api/files/f9");
     expect(card.textContent).toContain("report.pdf");
     expect(card.textContent).toContain("2.0 MiB");
-    expect(view.container.querySelector(".chat__text")?.textContent).toBe("Here it is.");
+    expect(view.baseElement.querySelector(".chat__text")?.textContent).toBe("Here it is.");
   });
 
   it("previews a delivered image and opens its original in the Chat", async () => {
@@ -189,13 +189,13 @@ describe("App with Files", () => {
     expect(preview.alt).toBe("diagram.png");
     const trigger = element<HTMLButtonElement>(view, ".file-card__preview");
     fireEvent.click(trigger);
-    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeTruthy());
     expect(element(view, ".file-lightbox__image").getAttribute("src")).toBe(
       "/api/files/f10?inline=1",
     );
 
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector('[role="dialog"]')).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
@@ -209,11 +209,11 @@ describe("App with Files", () => {
     const file = new File(["hello"], "notes.txt", { type: "text/plain" });
     attach(view, file);
     await waitFor(() =>
-      expect(view.container.querySelector(".attachment")?.textContent).toContain("5 B"),
+      expect(view.baseElement.querySelector(".attachment")?.textContent).toContain("5 B"),
     );
 
     submit(view);
-    await waitFor(() => expect(view.container.querySelector(".file-card")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".file-card")).toBeTruthy());
     // The Message is accepted at once and its Run waits. The composer stays
     // live: a Message sent now queues behind the active Runs.
     await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
@@ -234,8 +234,8 @@ describe("App with Files", () => {
     expect(card.textContent).toContain("notes.txt");
     expect(card.textContent).toContain("5 B");
     // A File alone is a Message, without an empty text.
-    expect(view.container.querySelectorAll(".chat__text")).toHaveLength(0);
-    expect(view.container.querySelector(".attachment")).toBeNull();
+    expect(view.baseElement.querySelectorAll(".chat__text")).toHaveLength(0);
+    expect(view.baseElement.querySelector(".attachment")).toBeNull();
   });
 
   it("keeps the Message and says why when the Space refuses the upload", async () => {
@@ -244,7 +244,7 @@ describe("App with Files", () => {
       new ApiError(413, "invalid_argument", "the File is too large"),
     );
     attach(view, new File(["hello"], "notes.txt", { type: "text/plain" }));
-    await waitFor(() => expect(view.container.querySelector(".attachment")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".attachment")).toBeTruthy());
     type(view, "please summarize");
     submit(view);
 
@@ -253,7 +253,7 @@ describe("App with Files", () => {
     await waitFor(() =>
       expect(element<HTMLTextAreaElement>(view, "textarea").value).toBe("please summarize"),
     );
-    expect(view.container.querySelector(".attachment")?.textContent).toContain("notes.txt");
+    expect(view.baseElement.querySelector(".attachment")?.textContent).toContain("notes.txt");
     expect(space.sent).toEqual([]);
   });
 
@@ -261,7 +261,7 @@ describe("App with Files", () => {
     const view = await openChat();
     const upload = vi.spyOn(api, "uploadFile");
     attach(view, new File([new Uint8Array(MAX_FILE_BYTES + 1)], "big.bin"));
-    await waitFor(() => expect(view.container.querySelector(".attachment")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".attachment")).toBeTruthy());
     submit(view);
 
     await waitFor(() => expect(alertText(view)).toBe("big.bin is larger than 32 MiB."));
@@ -273,13 +273,13 @@ describe("App with Files", () => {
     const view = await openChat();
     vi.spyOn(api, "uploadFile").mockRejectedValue(new ApiError(500, "internal", "boom"));
     attach(view, new File(["hello"], "notes.txt"));
-    await waitFor(() => expect(view.container.querySelector(".attachment")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".attachment")).toBeTruthy());
     submit(view);
 
     await waitFor(() => expect(alertText(view)).toBe("The file could not be uploaded. Try again."));
     expect(space.sent).toEqual([]);
     await waitFor(() =>
-      expect(view.container.querySelector(".attachment")?.textContent).toContain("notes.txt"),
+      expect(view.baseElement.querySelector(".attachment")?.textContent).toContain("notes.txt"),
     );
 
     flush(() => setLocale("zh-CN"));
@@ -318,9 +318,9 @@ describe("App with Files", () => {
 
     await waitFor(() => expect(release).toBeDefined());
     release?.();
-    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
-    await waitFor(() => expect(view.container.textContent).toContain("new live"));
-    expect(view.container.textContent).not.toContain("old preview");
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.textContent).toContain("new live"));
+    expect(view.baseElement.textContent).not.toContain("old preview");
   });
 
   it("keeps a live preview when a later load races an existing preview", async () => {
@@ -337,7 +337,7 @@ describe("App with Files", () => {
       file: null,
     });
     const view = await openChat();
-    await waitFor(() => expect(view.container.textContent).toContain("old preview"));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("old preview"));
 
     let release: (() => void) | undefined;
     let h2Reads = 0;
@@ -369,8 +369,8 @@ describe("App with Files", () => {
     } as unknown as RecordEvent);
     release?.();
 
-    await waitFor(() => expect(view.container.textContent).toContain("new live"));
-    expect(view.container.textContent).not.toContain("old preview");
+    await waitFor(() => expect(view.baseElement.textContent).toContain("new live"));
+    expect(view.baseElement.textContent).not.toContain("old preview");
   });
 
   it("does not unlock the active Chat when another Run finishes", async () => {
@@ -414,7 +414,7 @@ describe("App with Files", () => {
       data: { chat: "h1", message: "m-live", text: "Live reply", file: null, run: null },
     } as unknown as RecordEvent);
 
-    await waitFor(() => expect(view.container.textContent).toContain("Live reply"));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Live reply"));
   });
 
   it("shows how many requests are ahead while the Run waits", async () => {
@@ -446,11 +446,11 @@ describe("App with Files", () => {
     // A waiting Run is unfinished: its place shows, and the composer stays
     // live so a new Message can queue behind it.
     await waitFor(() => expect(queueText(view)).toBe("Waiting behind 2 requests"));
-    expect(view.container.querySelector(".activity")).toBeNull();
+    expect(view.baseElement.querySelector(".activity")).toBeNull();
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     expect(element<HTMLButtonElement>(view, ".composer__attach").disabled).toBe(false);
     // The queue place says enough; the composer adds no extra send caption beside it.
-    expect(view.container.querySelector(".composer__pending")).toBeNull();
+    expect(view.baseElement.querySelector(".composer__pending")).toBeNull();
 
     finishRun("r9");
     await waitFor(() => expect(queueText(view)).toBeUndefined());
@@ -482,19 +482,19 @@ describe("App with Files", () => {
     submit(view);
     await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
     // A Run waiting in the queue has done nothing yet, so no activity shows.
-    expect(view.container.querySelector(".activity")).toBeNull();
+    expect(view.baseElement.querySelector(".activity")).toBeNull();
 
     startRun("r1");
     await waitFor(() => expect(element(view, ".activity").textContent).toContain("Working"));
     expect(queueText(view)).toBeUndefined();
     // The Chat works, and the composer stays live without a per-Message mode.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
-    expect(view.container.querySelector(".composer__mode")).toBeNull();
-    expect(view.container.querySelector(".composer__pending")).toBeNull();
+    expect(view.baseElement.querySelector(".composer__mode")).toBeNull();
+    expect(view.baseElement.querySelector(".composer__pending")).toBeNull();
 
     finishRun("r1", reply("m2", "h1", "r1", "Here is the answer."));
-    await waitFor(() => expect(view.container.querySelector(".activity")).toBeNull());
-    await waitFor(() => expect(view.container.textContent).toContain("Here is the answer."));
+    await waitFor(() => expect(view.baseElement.querySelector(".activity")).toBeNull());
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Here is the answer."));
     // The Run answered, so the composer opens again.
     await waitFor(() =>
       expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false),
@@ -560,7 +560,7 @@ describe("App with Files", () => {
       file: null,
       run: "r1",
     });
-    await waitFor(() => expect(view.container.textContent).toContain("first done"));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("first done"));
     // The reply's read asks the record about the Run the page follows.
     await waitFor(() => expect(space.runShows.slice(showsBefore)).toContain("r1"));
 
@@ -572,7 +572,7 @@ describe("App with Files", () => {
       usage: null,
       error: null,
     });
-    await waitFor(() => expect(view.container.querySelector(".activity")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".activity")).toBeNull());
     expect(queueText(view)).toBeUndefined();
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
   });
@@ -629,8 +629,8 @@ describe("App with Files", () => {
     });
     await drain();
     openCard(view);
-    expect(view.container.querySelector(".activity .file-card")).toBeNull();
-    expect(view.container.querySelector(".activity")?.textContent ?? "").not.toContain(
+    expect(view.baseElement.querySelector(".activity .file-card")).toBeNull();
+    expect(view.baseElement.querySelector(".activity")?.textContent ?? "").not.toContain(
       "theirs.txt",
     );
 
@@ -643,8 +643,10 @@ describe("App with Files", () => {
       file: "f1",
       run: "r1",
     });
-    await waitFor(() => expect(view.container.querySelector(".activity .file-card")).toBeTruthy());
-    const card = view.container.querySelector(".activity")?.textContent ?? "";
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".activity .file-card")).toBeTruthy(),
+    );
+    const card = view.baseElement.querySelector(".activity")?.textContent ?? "";
     expect(card).toContain("mine.txt");
     expect(card).not.toContain("theirs.txt");
   });
@@ -669,7 +671,7 @@ describe("App with Files", () => {
     expect(space.sent).toHaveLength(2);
 
     finishRun("r1", reply("m2", "h1", "r1", "the answer"));
-    await waitFor(() => expect(view.container.textContent).toContain("the answer"));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("the answer"));
     // The Run answered, so the composer opens again.
     await waitFor(() =>
       expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false),
@@ -696,7 +698,7 @@ describe("App with Files", () => {
       usage: null,
       error: null,
     });
-    await waitFor(() => expect(view.container.querySelector(".activity")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".activity")).toBeNull());
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     // The draft waited in the composer.
     expect(element<HTMLTextAreaElement>(view, "textarea").value).toBe("a draft");
@@ -735,8 +737,8 @@ describe("App with Files", () => {
     await drain();
 
     expect(queueText(view)).toBeUndefined();
-    expect(view.container.querySelector(".activity")).toBeNull();
-    await waitFor(() => expect(view.container.textContent).toContain("done already"));
+    expect(view.baseElement.querySelector(".activity")).toBeNull();
+    await waitFor(() => expect(view.baseElement.textContent).toContain("done already"));
   });
 
   it("does not revive a Run that finished while its answer was in flight", async () => {
@@ -757,12 +759,12 @@ describe("App with Files", () => {
       usage: null,
       error: null,
     });
-    await waitFor(() => expect(view.container.querySelector(".activity")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".activity")).toBeNull());
 
     space.runHolds["r1"]?.release();
     await drain();
     // The late answer names a Run that already ended, so it revives nothing.
-    expect(view.container.querySelector(".activity")).toBeNull();
+    expect(view.baseElement.querySelector(".activity")).toBeNull();
     expect(queueText(view)).toBeUndefined();
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
   });
@@ -826,7 +828,7 @@ describe("App with Computers", () => {
 
     // The Chat header is one quiet identity line now; the Computer facts live
     // in the Bot's details panel and the Computer panel.
-    expect(view.container.querySelector(".chat__sub")).toBeNull();
+    expect(view.baseElement.querySelector(".chat__sub")).toBeNull();
     await openBotPanel(view);
     expect(element(view, ".bot-panel .page__sub").textContent).toContain("Local Computer");
     flush(() => setLocale("zh-CN"));

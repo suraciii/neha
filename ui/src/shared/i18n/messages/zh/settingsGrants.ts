@@ -15,6 +15,8 @@ const settingsGrants: Record<SettingsGrantsKey, string> = {
   "settingsGrants.grant.done": "已授权 Bot",
   // 撤销一个已授权 Bot 的访问。
   "settingsGrants.revoke.label": "撤销 {name} 对 {computer} 的访问",
+  "settingsGrants.revoke.hint": "{name} 将无法再使用 {computer}。",
+  "settingsGrants.revoke.confirm": "撤销访问",
   "settingsGrants.revoke.done": "已撤销访问",
 };
 

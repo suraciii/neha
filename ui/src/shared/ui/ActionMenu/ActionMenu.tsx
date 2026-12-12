@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";
@@ -17,6 +18,7 @@ export interface ActionMenuItem {
 export default function ActionMenu(props: {
   label: string;
   items: ActionMenuItem[];
+  header?: JSX.Element;
   disabled?: boolean;
   actionClass?: string;
   onTrigger?: (trigger: HTMLButtonElement) => void;
@@ -111,6 +113,9 @@ export default function ActionMenu(props: {
         class="action-menu"
       >
         <div ref={list} id={id} role="menu" aria-label={props.label} onKeyDown={onKeyDown}>
+          <Show when={props.header}>
+            <div class="action-menu__head">{props.header}</div>
+          </Show>
           <For each={props.items}>
             {(item) => (
               <button

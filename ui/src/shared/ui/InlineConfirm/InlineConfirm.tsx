@@ -10,8 +10,11 @@ export default function InlineConfirm(props: {
   armed: boolean;
   label: string;
   ariaLabel?: string;
+  cancelLabel?: string;
   confirmLabel: string;
   hint: string;
+  detail?: string;
+  class?: string;
   disabled?: boolean;
   working?: boolean;
   tone?: "danger" | "neutral";
@@ -140,11 +143,20 @@ export default function InlineConfirm(props: {
           group = element;
           ownerDialog = element.closest<HTMLElement>(".dialog");
         }}
-        class={`inline-confirm${props.tone === "neutral" ? " inline-confirm--neutral" : ""}`}
+        class={[
+          "inline-confirm",
+          props.tone === "neutral" ? "inline-confirm--neutral" : "",
+          props.class ?? "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
       >
         <legend class="inline-confirm__hint" id={hintId}>
           {props.hint}
         </legend>
+        <Show when={props.detail}>
+          {(detail) => <p class="inline-confirm__detail">{detail()}</p>}
+        </Show>
         <div class="inline-confirm__actions">
           <button
             ref={cancelButton}
@@ -154,7 +166,7 @@ export default function InlineConfirm(props: {
             disabled={working() || props.working}
             onClick={cancel}
           >
-            {t("common.cancel")}
+            {props.cancelLabel ?? t("common.cancel")}
           </button>
           <button
             ref={confirmButton}

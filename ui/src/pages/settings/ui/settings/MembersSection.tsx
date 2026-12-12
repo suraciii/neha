@@ -55,6 +55,8 @@ export default function MembersSection(
   const {
     armedTransfer,
     setArmedTransfer,
+    armedDemote,
+    setArmedDemote,
     armedRemove,
     setArmedRemove,
     removeImpact,
@@ -87,8 +89,10 @@ export default function MembersSection(
   async function changeRole(member: SpaceMember, role: "admin" | "member") {
     if (props.busy) return;
     props.onNote(null);
-    if (await props.onSetRole(member.local_user_id, role))
+    if (await props.onSetRole(member.local_user_id, role)) {
+      if (role === "member") setArmedDemote(null);
       props.onNote("settings.people.role.done");
+    }
   }
 
   async function transfer(member: SpaceMember) {
@@ -104,6 +108,7 @@ export default function MembersSection(
     if (props.busy || !canRemove(member)) return;
     props.onNote(null);
     setArmedTransfer(null);
+    setArmedDemote(null);
     const impact = await props.onRemoveImpact(member.local_user_id);
     if (impact === null) return;
     setRemoveImpact(impact);
@@ -127,6 +132,7 @@ export default function MembersSection(
   async function armLeave() {
     if (props.busy || props.account.role === "owner") return;
     props.onNote(null);
+    setArmedDemote(null);
     const impact = await props.onLeaveImpact();
     if (impact === null) return;
     setLeaveImpact(impact);
@@ -202,18 +208,40 @@ export default function MembersSection(
                       owns() && member.role !== "owner" && member.local_user_id !== props.account.id
                     }
                   >
-                    <button
-                      class="btn btn--quiet"
-                      type="button"
-                      disabled={props.busy}
-                      onClick={() =>
-                        void changeRole(member, member.role === "admin" ? "member" : "admin")
+                    <Show
+                      when={member.role === "admin"}
+                      fallback={
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          disabled={props.busy}
+                          onClick={() => void changeRole(member, "admin")}
+                        >
+                          {t("settings.people.role.makeAdmin")}
+                        </button>
                       }
                     >
-                      {member.role === "admin"
-                        ? t("settings.people.role.makeMember")
-                        : t("settings.people.role.makeAdmin")}
-                    </button>
+                      <InlineConfirm
+                        armed={armedDemote() === member.local_user_id}
+                        label={t("settings.people.role.makeMember")}
+                        ariaLabel={t("settings.rowAction", {
+                          action: t("settings.people.role.makeMember"),
+                          name: member.display_name,
+                        })}
+                        confirmLabel={t("settings.people.role.makeMember")}
+                        hint={t("settings.people.role.makeMember.hint", {
+                          name: member.display_name,
+                        })}
+                        disabled={props.busy}
+                        onArm={() => {
+                          setArmedRemove(null);
+                          setArmedTransfer(null);
+                          setArmedDemote(member.local_user_id);
+                        }}
+                        onCancel={() => setArmedDemote(null)}
+                        onConfirm={() => changeRole(member, "member")}
+                      />
+                    </Show>
                   </Show>
                   <Show when={canRemove(member)}>
                     <InlineConfirm
@@ -271,7 +299,10 @@ export default function MembersSection(
                   })}
                   hint={t("settings.people.transfer.hint", { name: member().display_name })}
                   disabled={props.busy}
-                  onArm={() => setArmedTransfer(member().local_user_id)}
+                  onArm={() => {
+                    setArmedDemote(null);
+                    setArmedTransfer(member().local_user_id);
+                  }}
                   onCancel={() => setArmedTransfer(null)}
                   onConfirm={() => transfer(member())}
                 />

@@ -97,7 +97,7 @@ describe("the Settings dialog", () => {
 
     // Escape closes the dialog and gives the account menu the focus back.
     flush(() => fireEvent.keyDown(last() as HTMLElement, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
   });
 
@@ -113,7 +113,7 @@ describe("the Settings dialog", () => {
     expect(document.activeElement).toBe(element(view, ".dialog__close"));
     (document.activeElement as HTMLElement).blur();
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
   });
 
@@ -124,7 +124,7 @@ describe("the Settings dialog", () => {
     element<HTMLElement>(view, ".roster__new").focus();
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".dialog__close")));
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
   });
 
   it("closes from its Close control and remembers the section", async () => {
@@ -137,7 +137,7 @@ describe("the Settings dialog", () => {
     expect(panelText(view, "Members")).toContain("Linus");
 
     flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
 
     // The dialog reopens on the section this User chose last.
@@ -145,7 +145,7 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(panelText(view, "Members")).toBeTruthy());
     expect(settingsSection(view, "Members").getAttribute("aria-current")).toBe("page");
     // The pane shows one section, and it is the remembered one.
-    expect(view.container.querySelectorAll(".settings__pane .settings-section")).toHaveLength(1);
+    expect(view.baseElement.querySelectorAll(".settings__pane .settings-section")).toHaveLength(1);
   });
 
   it("keeps the keyboard when the phone's list leaves the screen", async () => {
@@ -162,7 +162,7 @@ describe("the Settings dialog", () => {
     expect(element(view, ".settings").contains(document.activeElement)).toBe(true);
     (document.activeElement as HTMLElement).blur();
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
   });
 
   it("gives the account menu its focus back when the sheet closes on a phone", async () => {
@@ -172,7 +172,7 @@ describe("the Settings dialog", () => {
     await openSettingsSurface(view);
     // The sheet's Close is the dialog's own step back on a phone.
     flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
   });
 
@@ -183,7 +183,7 @@ describe("the Settings dialog", () => {
     await openSettingsSurface(view);
     // The list's head names the surface itself, and no Back leads out of it.
     expect(element(view, ".dialog__title").textContent).toBe("Settings");
-    expect(view.container.querySelector(".dialog__head .settings__back")).toBeNull();
+    expect(view.baseElement.querySelector(".dialog__head .settings__back")).toBeNull();
 
     flush(() => fireEvent.click(settingsSection(view, "Members")));
     await waitFor(() => expect(panelText(view, "Members")).toContain("Ada"));
@@ -197,7 +197,7 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".settings__back")));
 
     flush(() => fireEvent.click(element(view, ".settings__back")));
-    await waitFor(() => expect(view.container.querySelector(".settings__back")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings__back")).toBeNull());
     expect(element(view, ".dialog__title").textContent).toBe("Settings");
     // The list takes the keyboard back on the row that opened the pane, so a
     // keyboard reader is not left on a control that left the screen.
@@ -214,11 +214,11 @@ describe("the Settings dialog", () => {
     flush(() => fireEvent.click(settingsSection(view, "Members")));
     await waitFor(() => expect(panelText(view, "Members")).toContain("Ada"));
     flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
 
     await openSettingsSurface(view);
     await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
-    expect(view.container.querySelector(".settings__pane")).toBeNull();
+    expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
   });
 
   it("opens every section it lists, with no dead panel", async () => {
@@ -248,7 +248,7 @@ describe("the Settings dialog", () => {
       expect(settingsSection(view, name, id).getAttribute("aria-current")).toBe("page");
     }
     // Every section stays on the list, including the last one chosen.
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(names.length);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(names.length);
   });
 
   it("groups the section list by the context each section serves", async () => {
@@ -256,14 +256,14 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    const listed = Array.from(view.container.querySelectorAll<HTMLElement>(".settings__group")).map(
-      (group) => ({
-        title: group.querySelector(".settings__group-title")?.textContent,
-        sections: Array.from(group.querySelectorAll(".settings__item")).map((item) =>
-          item.textContent?.trim(),
-        ),
-      }),
-    );
+    const listed = Array.from(
+      view.baseElement.querySelectorAll<HTMLElement>(".settings__group"),
+    ).map((group) => ({
+      title: group.querySelector(".settings__group-title")?.textContent,
+      sections: Array.from(group.querySelectorAll(".settings__item")).map((item) =>
+        item.textContent?.trim(),
+      ),
+    }));
     expect(listed).toEqual([
       {
         title: "Personal",
@@ -296,7 +296,7 @@ describe("the Settings dialog", () => {
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Usage", "usage")));
     const chip = (label: string) => {
-      const group = view.container.querySelector<HTMLElement>('[aria-label="Usage family"]');
+      const group = view.baseElement.querySelector<HTMLElement>('[aria-label="Usage family"]');
       const found = [...(group?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
         (button) => button.textContent?.trim() === label,
       );
@@ -330,20 +330,20 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    const groups = Array.from(view.container.querySelectorAll<HTMLElement>(".settings__group"));
+    const groups = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".settings__group"));
     expect(groups).toHaveLength(2);
     const spaceGroup = groups.find(
       (group) => group.querySelector(".settings__group-title")?.textContent === "Space",
     );
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(
       Array.from(spaceGroup?.querySelectorAll(".settings__item") ?? []).map((item) =>
         item.textContent?.trim(),
       ),
     ).toEqual(["General", "Models", "Members"]);
-    expect(view.container.querySelector('[data-section="space-usage"]')).toBeNull();
-    expect(view.container.querySelector('[data-section="space-computers"]')).toBeNull();
-    expect(view.container.querySelector('[data-section="invitations"]')).toBeNull();
+    expect(view.baseElement.querySelector('[data-section="space-usage"]')).toBeNull();
+    expect(view.baseElement.querySelector('[data-section="space-computers"]')).toBeNull();
+    expect(view.baseElement.querySelector('[data-section="invitations"]')).toBeNull();
 
     flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
     await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
@@ -413,7 +413,9 @@ describe("the Settings dialog", () => {
     // The fresh read is held too, so a stale answer cannot be hidden by it.
     flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await drain();
-    expect(view.container.querySelector(".admin-computers")?.textContent).not.toContain("Late Box");
+    expect(view.baseElement.querySelector(".admin-computers")?.textContent).not.toContain(
+      "Late Box",
+    );
     second.resolve();
     await waitFor(() =>
       expect(space.asked.filter((command) => command === "computer_admin_inventory")).toHaveLength(
@@ -451,7 +453,9 @@ describe("the Settings dialog", () => {
     await drain();
     second.resolve();
     await waitFor(() =>
-      expect(view.container.querySelector(".admin-computers")?.textContent).toContain("Newest Box"),
+      expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain(
+        "Newest Box",
+      ),
     );
 
     space.adminComputers = [adminComputer("old", "Stale Box")];
@@ -462,8 +466,8 @@ describe("the Settings dialog", () => {
       ),
     );
     await drain();
-    expect(view.container.querySelector(".admin-computers")?.textContent).toContain("Newest Box");
-    expect(view.container.querySelector(".admin-computers")?.textContent).not.toContain(
+    expect(view.baseElement.querySelector(".admin-computers")?.textContent).toContain("Newest Box");
+    expect(view.baseElement.querySelector(".admin-computers")?.textContent).not.toContain(
       "Stale Box",
     );
   });
@@ -472,7 +476,7 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await waitFor(() => expect(space.asked).toContain("bot_show"));
-    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".chat__loading")).toBeNull());
     const before = space.asked.filter((command) => command === "computer_list").length;
     const releaseSettings = space.holdCommand("computer_list");
     await openSettingsSurface(view);
@@ -505,7 +509,7 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await waitFor(() => expect(space.asked).toContain("bot_show"));
-    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".chat__loading")).toBeNull());
     const base = space.computers[0];
     if (!base) throw new Error("no Computer to update");
     const before = space.asked.filter((command) => command === "computer_list").length;
@@ -540,7 +544,7 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await waitFor(() => expect(space.asked).toContain("bot_show"));
-    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".chat__loading")).toBeNull());
     space.refuse.computer_list = new Error("offline");
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
@@ -580,9 +584,9 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(12);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(12);
     flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
-    await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
     const inventoryReads = () =>
       space.asked.filter((command) => command === "computer_admin_inventory").length;
     expect(inventoryReads()).toBeGreaterThan(0);
@@ -597,9 +601,9 @@ describe("the Settings dialog", () => {
 
     await waitFor(() => expect(panelText(view, "Preferences")).toBeTruthy());
     expect(settingsSection(view, "Preferences").getAttribute("aria-current")).toBe("page");
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(10);
-    expect(view.container.querySelector('[data-section="space-computers"]')).toBeNull();
-    expect(view.container.querySelector(".admin-computers")).toBeNull();
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
+    expect(view.baseElement.querySelector('[data-section="space-computers"]')).toBeNull();
+    expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
     expect(inventoryReads()).toBe(before);
   });
 });

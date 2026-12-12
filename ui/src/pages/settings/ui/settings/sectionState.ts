@@ -28,6 +28,10 @@ export function createComputersSectionState() {
   const [computerSharing, setComputerSharing] = createSignal<Computer["sharing"]>("exclusive");
   const [pairingCode, setPairingCode] = createSignal("");
   const [armedComputerRevoke, setArmedComputerRevoke] = createSignal<string | null>(null);
+  const [armedBotGrantRevoke, setArmedBotGrantRevoke] = createSignal<{
+    computer: string;
+    bot: string;
+  } | null>(null);
   // The SSH form is a disclosure: it starts folded and keeps the User's drafts
   // while the dialog stays open. `sshEditing` names the Computer it changes, so
   // the same form adds a new one and edits a listed one.
@@ -68,6 +72,8 @@ export function createComputersSectionState() {
     setPairingCode,
     armedComputerRevoke,
     setArmedComputerRevoke,
+    armedBotGrantRevoke,
+    setArmedBotGrantRevoke,
     sshOpen,
     setSshOpen,
     sshEditing,
@@ -146,6 +152,7 @@ export function createInvitationsSectionState() {
 
 export function createMembersSectionState() {
   const [armedTransfer, setArmedTransfer] = createSignal<string | null>(null);
+  const [armedDemote, setArmedDemote] = createSignal<string | null>(null);
   const [armedRemove, setArmedRemove] = createSignal<string | null>(null);
   const [removeImpact, setRemoveImpact] = createSignal<DepartureImpact | null>(null);
   const [armedLeave, setArmedLeave] = createSignal(false);
@@ -154,6 +161,8 @@ export function createMembersSectionState() {
   return {
     armedTransfer,
     setArmedTransfer,
+    armedDemote,
+    setArmedDemote,
     armedRemove,
     setArmedRemove,
     removeImpact,
@@ -193,10 +202,12 @@ export function disarmSettingsConfirmations(state: ReturnType<typeof createSetti
   state.computers.setArmedDesktopDelete(null);
   state.computers.setArmedDesktopStop(null);
   state.computers.setArmedComputerRevoke(null);
+  state.computers.setArmedBotGrantRevoke(null);
   state.computers.setArmedSshDelete(null);
   state.spaceComputers.setArmedAdminStop(null);
   state.invitations.setArmedRevoke(null);
   state.members.setArmedTransfer(null);
+  state.members.setArmedDemote(null);
   state.members.setArmedRemove(null);
   state.members.setRemoveImpact(null);
   state.members.setArmedLeave(false);

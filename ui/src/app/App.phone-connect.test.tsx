@@ -80,7 +80,7 @@ describe("the desktop Connect phone entry", () => {
     signedIn();
     const view = render(() => <App />);
 
-    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     // The fragment is consumed at boot, so a refresh opens the plain Space.
     expect(location.hash).toBe("");
     await waitFor(() => expect(screen.getByRole("dialog", { name: "Connect phone" })).toBeTruthy());
@@ -88,7 +88,7 @@ describe("the desktop Connect phone entry", () => {
       expect(screen.getByRole("img", { name: "Connection QR code" })).toBeTruthy(),
     );
     // The pane underneath is the Account section, where the entry lives.
-    expect(view.container.textContent).toContain("Sessions");
+    expect(view.baseElement.textContent).toContain("Sessions");
   });
 
   it("opens the same dialog from the shell's menu event on an open Space", async () => {
@@ -107,7 +107,7 @@ describe("the desktop Connect phone entry", () => {
     signedIn();
     const view = render(() => <App />);
 
-    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     await waitFor(() => expect(request).toBeTruthy());
     request?.();
 
@@ -120,7 +120,7 @@ describe("the desktop Connect phone entry", () => {
     vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
     const view = render(() => <App />);
 
-    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     // Ignoring the request still spends the fragment, so a refresh is quiet too.
     expect(location.hash).toBe("");
     expect(screen.queryByRole("dialog")).toBeNull();

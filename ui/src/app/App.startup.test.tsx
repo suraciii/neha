@@ -2,7 +2,7 @@
 // travels in a frame the Space's own decoder accepts. The fake Space refuses a
 // frame whose args shape the real decoder would refuse, so a call site that
 // names the wrong shape cannot reach its first Chat.
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -94,7 +94,7 @@ describe("App startup", () => {
       answer({ client: "pluto · pts-2", expires_in: 900 }),
     );
     const view = render(() => <App />);
-    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     expect(location.pathname).toBe("/login");
     expect(new URLSearchParams(location.search).get("return_to")).toBe("/device?code=ABCD-2345");
     flush(() => {
@@ -198,7 +198,7 @@ describe("App startup", () => {
       .mockResolvedValueOnce(space.account);
     vi.spyOn(api, "login").mockResolvedValue(hostAccount);
     const view = render(() => <App />);
-    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     flush(() => {
       fireEvent.input(element(view, 'input[name="identifier"]'), {
         target: { value: "Ada" },
@@ -226,7 +226,7 @@ describe("App startup", () => {
       .mockResolvedValueOnce(space.account);
     vi.spyOn(api, "login").mockResolvedValue(hostAccount);
     const view = render(() => <App />);
-    await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     const release = space.holdCommand("bot_list");
     try {
       flush(() => {
@@ -239,13 +239,13 @@ describe("App startup", () => {
       });
       flush(() => fireEvent.click(button(view, "Sign in")));
       await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
-      expect(view.container.querySelector(".boot")).toBeTruthy();
-      expect(view.container.querySelector(".app")).toBeNull();
-      expect(view.container.querySelector(".setup")).toBeNull();
+      expect(view.baseElement.querySelector(".boot")).toBeTruthy();
+      expect(view.baseElement.querySelector(".app")).toBeNull();
+      expect(view.baseElement.querySelector(".setup")).toBeNull();
     } finally {
       release();
     }
-    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
   });
 
   it("shows a Space invitation even when the browser is already signed in", async () => {
@@ -264,10 +264,10 @@ describe("App startup", () => {
     );
     const view = renderApp();
     try {
-      await waitFor(() => expect(view.container.querySelector(".auth")).toBeTruthy());
-      expect(view.container.textContent).toContain("Join this Space");
+      await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
+      expect(view.baseElement.textContent).toContain("Join this Space");
       await waitFor(() => expect(view.getByRole("button", { name: "Join Space" })).toBeTruthy());
-      expect(view.container.querySelector(".roster")).toBeNull();
+      expect(view.baseElement.querySelector(".roster")).toBeNull();
     } finally {
       history.replaceState({}, "", "/");
     }
@@ -294,7 +294,7 @@ describe("App startup", () => {
   it("keeps a SingleOrigin default Space at the root", async () => {
     const view = renderApp();
 
-    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     expect(location.pathname).toBe("/");
   });
 
@@ -305,14 +305,14 @@ describe("App startup", () => {
     const view = renderApp();
     const hostConfig = vi.mocked(api.deploymentConfig);
 
-    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
-    expect(view.container.querySelector(".offline")).toBeNull();
-    expect(view.container.querySelector(".spacechip-wrap")?.textContent).toContain("Work");
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
+    expect(view.baseElement.querySelector(".offline")).toBeNull();
+    expect(view.baseElement.querySelector(".spacechip-wrap")?.textContent).toContain("Work");
     await openSettingsSection(view, "Members");
-    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe("Members");
+    expect(view.baseElement.querySelector(".settings-section__title")?.textContent).toBe("Members");
     flush(() => fireEvent.click(settingsSection(view, "Account")));
-    expect(view.getByRole("link", { name: "Manage Account" })).toBeTruthy();
-    expect(view.container.querySelector('[name="current_password"]')).toBeNull();
+    expect(screen.getByRole("link", { name: "Manage Account" })).toBeTruthy();
+    expect(view.baseElement.querySelector('[name="current_password"]')).toBeNull();
     expect(hostConfig).not.toHaveBeenCalled();
   });
 
@@ -348,7 +348,7 @@ describe("App startup", () => {
 
     const view = render(() => <App />);
 
-    await waitFor(() => expect(view.container.querySelector(".offline")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".offline")).toBeTruthy());
     expect(me).not.toHaveBeenCalled();
     expect(space.asked).toEqual([]);
   });
@@ -359,9 +359,9 @@ describe("App startup", () => {
     const view = renderApp();
     const hostConfig = vi.mocked(api.deploymentConfig);
 
-    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     await openSettingsSection(view, "Account");
-    expect(view.container.querySelector('[name="current_password"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('[name="current_password"]')).toBeTruthy();
     expect(view.queryByRole("link", { name: "Manage Account" })).toBeNull();
     expect(hostConfig).toHaveBeenCalled();
   });
@@ -386,7 +386,7 @@ describe("App startup", () => {
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
     expect(location.pathname).toBe("/your-spaces");
-    expect(view.container.querySelector(".roster")).toBeNull();
+    expect(view.baseElement.querySelector(".roster")).toBeNull();
   });
 
   it("loads the workspace through frames the Space's decoder accepts", async () => {
@@ -402,8 +402,8 @@ describe("App startup", () => {
       "chat_list",
     ]);
     // The lists loaded: the Chat they named is open and nothing failed.
-    expect(view.container.querySelector("form.composer")).toBeTruthy();
-    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.baseElement.querySelector("form.composer")).toBeTruthy();
+    expect(view.baseElement.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("opens the automatic Neha Chat after the first Provider connection", async () => {
@@ -428,8 +428,8 @@ describe("App startup", () => {
     flush(() => fireEvent.click(button(view, "Connect Provider")));
 
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Neha"));
-    expect(view.container.querySelector(".setup")).toBeNull();
-    expect(view.container.querySelector('input[name="bot_name"]')).toBeNull();
+    expect(view.baseElement.querySelector(".setup")).toBeNull();
+    expect(view.baseElement.querySelector('input[name="bot_name"]')).toBeNull();
     expect(space.primaryBot).not.toBeNull();
     expect(space.chats[0]?.bot).toBe(space.primaryBot);
     await drain();
@@ -442,14 +442,14 @@ describe("App startup", () => {
       await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
       // The account is known, but the lists are not. Painting the signed-in
       // frame now would show first-run setup before the real roster arrives.
-      expect(view.container.querySelector(".boot")).toBeTruthy();
-      expect(view.container.querySelector(".app")).toBeNull();
-      expect(view.container.querySelector(".setup")).toBeNull();
+      expect(view.baseElement.querySelector(".boot")).toBeTruthy();
+      expect(view.baseElement.querySelector(".app")).toBeNull();
+      expect(view.baseElement.querySelector(".setup")).toBeNull();
     } finally {
       release();
     }
-    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
-    expect(view.container.querySelector(".boot")).toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
+    expect(view.baseElement.querySelector(".boot")).toBeNull();
   });
 
   it("restores a phone's Chat before painting its roster", async () => {
@@ -460,13 +460,13 @@ describe("App startup", () => {
     try {
       try {
         await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
-        expect(view.container.querySelector(".boot")).toBeTruthy();
-        expect(view.container.querySelector(".roster")).toBeNull();
+        expect(view.baseElement.querySelector(".boot")).toBeTruthy();
+        expect(view.baseElement.querySelector(".roster")).toBeNull();
       } finally {
         release();
       }
       await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-      expect(view.container.querySelector(".boot")).toBeNull();
+      expect(view.baseElement.querySelector(".boot")).toBeNull();
     } finally {
       history.replaceState(null, "", "/");
     }
@@ -483,8 +483,8 @@ describe("App startup", () => {
     };
     const view = renderApp();
     try {
-      await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
-      expect(view.container.querySelector(".boot")).toBeNull();
+      await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
+      expect(view.baseElement.querySelector(".boot")).toBeNull();
     } finally {
       releasePreview();
       space.chatDelay = null;
@@ -498,15 +498,15 @@ describe("App startup", () => {
       await waitFor(() =>
         expect(element(view, ".select-chat h2").textContent).toBe("Could not read the Space"),
       );
-      expect(view.container.querySelector(".setup")).toBeNull();
-      expect(view.container.textContent).toContain("Could not read Bots.");
+      expect(view.baseElement.querySelector(".setup")).toBeNull();
+      expect(view.baseElement.textContent).toContain("Could not read Bots.");
 
       space.refuse = {};
-      const retry = view.container.querySelector<HTMLButtonElement>(".select-chat .btn--primary");
+      const retry = view.baseElement.querySelector<HTMLButtonElement>(".select-chat .btn--primary");
       expect(retry?.textContent).toBe("Try again");
       flush(() => retry && fireEvent.click(retry));
-      await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
-      expect(view.container.querySelector(".select-chat")).toBeNull();
+      await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
+      expect(view.baseElement.querySelector(".select-chat")).toBeNull();
     } finally {
       space.refuse = {};
     }
@@ -517,12 +517,12 @@ describe("App startup", () => {
     space.helloRelease = "space-b";
     const view = renderApp();
     try {
-      await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+      await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
       // A compatible build change opens no prompt, reloads nothing, and leaves
       // the workspace the User is in working.
-      expect(view.container.querySelector('[role="dialog"]')).toBeNull();
-      expect(view.container.textContent).not.toContain("Space version changed");
-      expect(view.container.querySelector(".roster")).toBeTruthy();
+      expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
+      expect(view.baseElement.textContent).not.toContain("Space version changed");
+      expect(view.baseElement.querySelector(".roster")).toBeTruthy();
     } finally {
       document.querySelector('meta[name="neha-build"]')?.remove();
       space.helloRelease = null;
@@ -534,13 +534,13 @@ describe("App startup", () => {
     const view = renderApp();
     try {
       await waitFor(() =>
-        expect(view.container.querySelector(".offline__title")?.textContent).toBe(
+        expect(view.baseElement.querySelector(".offline__title")?.textContent).toBe(
           "This page needs a reload",
         ),
       );
-      expect(view.container.querySelector(".setup")).toBeNull();
-      expect(view.container.querySelector(".roster")).toBeNull();
-      expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+      expect(view.baseElement.querySelector(".setup")).toBeNull();
+      expect(view.baseElement.querySelector(".roster")).toBeNull();
+      expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull();
     } finally {
       space.outdatedRelease = null;
     }
@@ -558,12 +558,12 @@ describe("App startup", () => {
       data: { provider: space.providers[0]?.id ?? "p1" },
     } as unknown as RecordEvent);
     try {
-      await waitFor(() => expect(view.container.querySelector(".banner__retry")).toBeTruthy());
+      await waitFor(() => expect(view.baseElement.querySelector(".banner__retry")).toBeTruthy());
       expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
       space.refuse = {};
       flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".banner__retry")));
-      await waitFor(() => expect(view.container.querySelector(".banner__retry")).toBeNull());
-      expect(view.container.querySelector("form.composer")).toBeTruthy();
+      await waitFor(() => expect(view.baseElement.querySelector(".banner__retry")).toBeNull());
+      expect(view.baseElement.querySelector("form.composer")).toBeTruthy();
     } finally {
       space.refuse = {};
     }
@@ -614,12 +614,14 @@ describe("App startup", () => {
         data: { provider: "p1" },
       } as unknown as RecordEvent);
       await waitFor(() =>
-        expect(view.container.querySelector(".setup .banner__retry")).toBeTruthy(),
+        expect(view.baseElement.querySelector(".setup .banner__retry")).toBeTruthy(),
       );
       space.refuse = {};
       flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".setup .banner__retry")));
-      await waitFor(() => expect(view.container.querySelector(".setup .banner__retry")).toBeNull());
-      expect(view.container.querySelector(".setup")).toBeTruthy();
+      await waitFor(() =>
+        expect(view.baseElement.querySelector(".setup .banner__retry")).toBeNull(),
+      );
+      expect(view.baseElement.querySelector(".setup")).toBeTruthy();
     } finally {
       space.refuse = {};
     }
@@ -672,7 +674,9 @@ describe("App startup", () => {
       ) as Record<string, Error>;
       release();
       await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-      await waitFor(() => expect(view.container.querySelector('[data-message="m1"]')).toBeTruthy());
+      await waitFor(() =>
+        expect(view.baseElement.querySelector('[data-message="m1"]')).toBeTruthy(),
+      );
       // The link names the Message, so opening the Chat lands on it rather than
       // merely rendering it somewhere in the stream.
       await waitFor(() => expect(scroll).toHaveBeenCalled());
@@ -734,7 +738,7 @@ describe("App startup", () => {
       // With no configuration the page still names the neutral title and never
       // opens the workspace's command socket.
       expect(view.getByText("Connecting to Neha")).toBeTruthy();
-      expect(view.container.querySelector(".offline")).toBeNull();
+      expect(view.baseElement.querySelector(".offline")).toBeNull();
       expect(me).not.toHaveBeenCalled();
     } finally {
       history.replaceState({}, "", "/");
@@ -783,7 +787,7 @@ describe("App startup", () => {
     const view = render(() => <App />);
     try {
       await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
-      expect(view.container.querySelector(".auth")).toBeNull();
+      expect(view.baseElement.querySelector(".auth")).toBeNull();
     } finally {
       history.replaceState({}, "", "/");
     }

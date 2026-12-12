@@ -138,7 +138,7 @@ export function openaiPreview(): CatalogPreview {
 // The field the test names, by its name. The Settings dialog overlays the
 // shell, so its own fields win over the setup form a first run shows behind it.
 export function field<T extends HTMLElement>(view: View, name: string): T {
-  const scope = view.container.querySelector(".settings") ?? view.container;
+  const scope = view.baseElement.querySelector(".settings") ?? view.baseElement;
   const found = scope.querySelector<T>(`[name="${name}"]`);
   if (!found) throw new Error(`no [name="${name}"] in the view`);
   return found;
@@ -148,7 +148,7 @@ export function field<T extends HTMLElement>(view: View, name: string): T {
 // reads the answer rather than every word the section holds.
 export function rowValue(view: View, heading: string, label: string): string {
   const section = Array.from(
-    view.container.querySelectorAll<HTMLElement>(".bot-section, .settings-section, .panel"),
+    view.baseElement.querySelectorAll<HTMLElement>(".bot-section, .settings-section, .panel"),
   ).find((known) => known.querySelector("h2")?.textContent === heading);
   if (!section) throw new Error(`no ${heading} section in the view`);
   const row = Array.from(section.querySelectorAll<HTMLElement>(".detail-row")).find(
@@ -178,7 +178,7 @@ export function choose(view: View, name: string, value: string) {
 // with `waitFor` when it reads the screen back. The Settings dialog's own
 // button wins over one with the same words behind it.
 export function press(view: View, text: string) {
-  const scope = view.container.querySelector(".settings") ?? view.container;
+  const scope = view.baseElement.querySelector(".settings") ?? view.baseElement;
   const found = Array.from(scope.querySelectorAll<HTMLButtonElement>("button")).find(
     (known) => known.textContent?.trim() === text,
   );
@@ -310,7 +310,7 @@ export async function openSettings(section = "Models", id?: string): Promise<Vie
 // Opens one Provider's card in the Model section: the card opens in place, and
 // the card is found by the name the section gives it.
 export function openProvider(view: View, name: string) {
-  const card = Array.from(view.container.querySelectorAll<HTMLElement>(".provider-card")).find(
+  const card = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".provider-card")).find(
     (known) => known.querySelector(".provider-card__name")?.textContent?.startsWith(name),
   );
   if (!card) throw new Error(`no ${name} Provider card in the view`);

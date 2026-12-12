@@ -21,16 +21,19 @@ import { FakeCommands, space } from "./fakeSpace";
 export type View = ReturnType<typeof render>;
 
 export function element<T extends Element>(view: View, selector: string): T {
-  const found = view.container.querySelector<T>(selector);
+  const found =
+    view.container.querySelector<T>(selector) ?? view.baseElement.querySelector<T>(selector);
   if (!found) throw new Error(`no ${selector} in the view`);
   return found;
 }
 
 // The button the test names, found by what it says.
 export function button(view: View, text: string): HTMLButtonElement {
-  const found = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
-    (known) => known.textContent?.trim() === text,
-  );
+  const match = (root: ParentNode) =>
+    Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
+      (known) => known.textContent?.trim() === text,
+    );
+  const found = match(view.container) ?? match(view.baseElement);
   if (!found) throw new Error(`no ${text} button in the view`);
   return found;
 }
@@ -40,11 +43,13 @@ export function button(view: View, text: string): HTMLButtonElement {
 // Bot's section counts only in the tab that is on screen, so an assertion is
 // about the tab the test chose rather than about a pane the panel keeps hidden.
 export function panelText(view: View, heading: string): string {
-  const panel = Array.from(
-    view.container.querySelectorAll<HTMLElement>(
-      ".panel, .settings-section, .bot-tabpanel:not([hidden]) .bot-section",
-    ),
-  ).find((known) => known.querySelector("h2")?.textContent === heading);
+  const match = (root: ParentNode) =>
+    Array.from(
+      root.querySelectorAll<HTMLElement>(
+        ".panel, .settings-section, .bot-tabpanel:not([hidden]) .bot-section",
+      ),
+    ).find((known) => known.querySelector("h2")?.textContent === heading);
+  const panel = match(view.container) ?? match(view.baseElement);
   if (!panel) throw new Error(`no ${heading} panel in the view`);
   return panel.textContent ?? "";
 }
@@ -54,9 +59,11 @@ export function panelText(view: View, heading: string): string {
 // names every pane the client holds; the tab switch itself is not part of what
 // it checks.
 export function anyPanelText(view: View, heading: string): string {
-  const panel = Array.from(
-    view.container.querySelectorAll<HTMLElement>(".panel, .settings-section, .bot-section"),
-  ).find((known) => known.querySelector("h2")?.textContent === heading);
+  const match = (root: ParentNode) =>
+    Array.from(root.querySelectorAll<HTMLElement>(".panel, .settings-section, .bot-section")).find(
+      (known) => known.querySelector("h2")?.textContent === heading,
+    );
+  const panel = match(view.container) ?? match(view.baseElement);
   if (!panel) throw new Error(`no ${heading} panel in the view`);
   return panel.textContent ?? "";
 }
@@ -294,11 +301,11 @@ export function rosterRow(view: View, name: string): HTMLElement {
 // The button the test names, found by what it says, or none when the view holds
 // none.
 export function maybeButton(view: View, text: string): HTMLButtonElement | null {
-  return (
-    Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+  const match = (root: ParentNode) =>
+    Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
       (known) => known.textContent?.trim() === text,
-    ) ?? null
-  );
+    );
+  return match(view.container) ?? match(view.baseElement) ?? null;
 }
 
 // Opens the account menu and chooses Settings: the shell's only way into the
@@ -314,7 +321,7 @@ export async function openSettingsSurface(view: View): Promise<void> {
 // The section the Settings dialog lists under the name the test gives.
 export function settingsSection(view: View, name: string, id?: string): HTMLButtonElement {
   const found = Array.from(
-    view.container.querySelectorAll<HTMLButtonElement>(".settings__item"),
+    view.baseElement.querySelectorAll<HTMLButtonElement>(".settings__item"),
   ).find(
     (known) =>
       (id === undefined || known.dataset.section === id) && known.textContent?.trim() === name,
