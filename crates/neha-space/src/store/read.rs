@@ -932,7 +932,8 @@ pub(crate) struct DeliveryContextQuery {
     ///
     /// A Board Task spends its own budget: an ordinary delivery beside it
     /// records no predecessor and is not the Task's wake-up. A Chat or Group
-    /// Thread counts every delivery.
+    /// Thread counts only those ordinary deliveries, so neither side's wake-ups
+    /// can starve the other at a limit.
     pub(crate) claim_deliveries_only: bool,
 }
 

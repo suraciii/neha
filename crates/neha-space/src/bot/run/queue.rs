@@ -2983,9 +2983,10 @@ fn delivery_needed(
         })
     });
     // A User Run already queued behind the parent reads the finished child
-    // when it starts; a separate delivery Run would only duplicate it. In a
-    // Board Task Thread only the binding Run or a delivery Run reads answers,
-    // so an ordinary User Run must not suppress the delivery.
+    // when it starts; a separate delivery Run would only duplicate it. Whether
+    // it may read the child is the same question the other two branches ask,
+    // so a Task's claim never suppresses an ordinary result and an ordinary Run
+    // never suppresses the claim's.
     let user_queued = active_runs.iter().any(|id| {
         state.runs.get(id).is_some_and(|run| {
             run.origin == RunOrigin::User
