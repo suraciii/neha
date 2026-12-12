@@ -86,7 +86,7 @@ impl ProcessTasks {
     ///
     /// Only a test uses this: production teardown aborts the tasks instead of
     /// waiting for a read that may sit out its thirty-second bound.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) async fn join_all(&self) {
         let handles: Vec<JoinHandle<()>> = {
             let mut handles = self
@@ -417,7 +417,9 @@ fn session_answer(id: u64, result: Result<crate::ProcessReply, String>) -> Devic
     }
 }
 
-#[cfg(all(test, feature = "test-support"))]
+// The cases drive a POSIX shell: Windows serves its managed sessions over
+// pipes and its own Job, which `local::process_sessions` covers instead.
+#[cfg(all(test, unix, feature = "test-support"))]
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;

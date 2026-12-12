@@ -53,7 +53,7 @@ pub use process_sessions::{
     Owner as ProcessOwner, ProcessCall, ProcessInfo, ProcessListReply, ProcessManager,
     ProcessReply, SessionEnded, StartRequest as ProcessStartRequest, StartTicket,
 };
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use process_sessions::{wait_for_exit, wait_for_pid};
 pub use read_isolation::{ReadIsolation, machine_home, protected_paths, toolchain_read_roots};
 

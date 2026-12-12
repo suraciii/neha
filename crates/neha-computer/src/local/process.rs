@@ -467,6 +467,7 @@ pub(super) enum Identity<T> {
     /// No such process exists, or it is not the one the caller recorded.
     Gone,
     /// The platform could not answer.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     Unknown,
 }
 

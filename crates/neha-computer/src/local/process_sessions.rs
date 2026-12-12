@@ -591,10 +591,12 @@ impl Session {
     fn kill(&self) {
         match self.leader() {
             Identity::Live(()) => {
+                #[cfg(unix)]
                 self.settle_kill();
                 self.signal_tree();
             }
             Identity::Gone => {
+                #[cfg(unix)]
                 self.settle_kill();
                 self.disarm();
             }
@@ -2597,6 +2599,127 @@ mod tests {
         assert!(alive, "the probe process was not signalled");
     }
 
+    /// Windows has no terminal for a managed session: the request falls back
+    /// to pipes, the answer says so, and the session still reads what it is
+    /// written.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_terminal_request_falls_back_to_pipes_and_says_so() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    // A filter that answers the lines it is given.
+                    command: "findstr x",
+                    pty: true,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts over pipes");
+        assert!(!reply.pty, "the session has no terminal");
+        assert!(
+            reply
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("no terminal")),
+            "the answer says the session runs over pipes: {:?}",
+            reply.note
+        );
+        manager
+            .write(owner, &reply.session, Some("xenon\n"), None)
+            .await
+            .expect("the session receives input");
+        // The end-of-file ends the filter, so its output is complete.
+        manager
+            .write(owner, &reply.session, None, Some(ProcessSignal::Eof))
+            .await
+            .expect("the session receives end-of-file");
+        let mut cursors = Cursors::default();
+        let mut text = reply.stdout.text.clone();
+        for _ in 0..20 {
+            let reply = manager
+                .read(owner, &reply.session, cursors, Duration::from_secs(5))
+                .await
+                .expect("the session reads");
+            text.push_str(&reply.stdout.text);
+            cursors.stdout = reply.stdout.next_cursor;
+            if reply.exited {
+                break;
+            }
+        }
+        assert!(text.contains("xenon"), "the filter saw the input: {text:?}");
+    }
+
+    /// A Windows leader that exits leaves its background child to the
+    /// session's Job: the exit closes the Job, and kill-on-close ends the
+    /// child. The child names itself first, so its end is observed rather than
+    /// assumed.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_ended_windows_session_ends_its_descendants() {
+        use base64::Engine as _;
+
+        let (directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let pid_file = directory.path().join("pid");
+        // The inner PowerShell starts a background ping and names it. Its
+        // encoded form is one plain word, so it reads the same through
+        // whichever shell this Computer resolved.
+        let script = format!(
+            "$p = Start-Process cmd -ArgumentList '/C','ping -n 30 127.0.0.1' -WindowStyle Hidden -PassThru; \
+             Set-Content -Path '{}' -Value $p.Id; exit 0",
+            pid_file.display()
+        );
+        let units: Vec<u8> = script
+            .encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect();
+        let command = format!(
+            "powershell -NoProfile -EncodedCommand {}",
+            base64::engine::general_purpose::STANDARD.encode(units)
+        );
+        manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: &command,
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !manager.list(owner).await.sessions[0].exited {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the session's leader exits at once"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let pid = wait_for_pid(&pid_file).await;
+        wait_for_exit(pid).await;
+    }
+
     /// A Windows session's Job is closed when the wait observes the leader's
     /// exit, so kill-on-close ends the descendants the wait cannot see.
     #[cfg(windows)]
@@ -3310,6 +3433,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_terminal_session_reads_input_and_stops_on_interrupt() {
         let (_directory, runtime) = workspace();
