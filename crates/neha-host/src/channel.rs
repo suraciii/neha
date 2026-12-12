@@ -46,6 +46,13 @@ const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(60);
 const BACKOFF_SECONDS: [u64; 5] = [2, 5, 15, 30, 60];
 /// How long a connection stays paused after its client could not be built.
 const CLIENT_PAUSE_US: i64 = 60 * 1_000_000;
+/// How long a stopping poll task may finish its in-flight delivery before it is
+/// aborted.
+///
+/// A poll task records one message receipt before delivery and finalizes it
+/// after, so aborting at the cancel signal could leave the receipt `inflight`
+/// forever. The bounded grace lets the delivery finish or roll back first.
+const STOP_GRACE: Duration = Duration::from_secs(2);
 
 /// Starts the deployment's channel manager.
 ///
@@ -68,7 +75,7 @@ pub(crate) fn spawn(hosting: Weak<DeploymentRuntime>) -> JoinHandle<()> {
         };
         loop {
             let Some(hosting) = manager.hosting.upgrade() else {
-                manager.stop_all();
+                manager.stop_all().await;
                 tracing::info!(
                     target: "neha::channel",
                     event = "channel.manager.stopped",
@@ -128,9 +135,17 @@ struct Manager {
 impl Manager {
     /// Reconciles the running poll tasks with the deployment's connections.
     async fn reconcile(&mut self, hosting: &Arc<DeploymentRuntime>) -> Result<(), HostingError> {
-        if !enabled_from_env() || !hosting.placement.hosts_spaces() || hosting.cp.is_shutting_down()
-        {
-            self.stop_all();
+        // Fencing outranks draining: a fenced Pod must not fetch a page it can
+        // no longer acknowledge, and a draining Pod hands its connections to
+        // the next Owner instead of keeping them until the process exits.
+        let fenced_or_draining = hosting.cluster_fenced_or_draining();
+        if !enabled_from_env() || !hosting.placement.hosts_spaces() || fenced_or_draining {
+            let pod_id = pod_id(hosting);
+            let draining = pod_is_draining(hosting);
+            self.stop_all().await;
+            if draining {
+                self.release_poller_leases(&pod_id).await;
+            }
             self.offline.clear();
             return Ok(());
         }
@@ -148,7 +163,7 @@ impl Manager {
         // key occupied; the next pass decides whether to start a new one.
         self.tasks.retain(|_, task| !task.task.is_finished());
         let pod_id = pod_id(hosting);
-        let pods = cluster_pods(hosting).await;
+        let (pods, db_now) = cluster_pods(hosting).await;
         let mut desired: HashMap<(Id, Id), DesiredPoll> = HashMap::new();
         for space in &spaces {
             let Some(offline) = self.offline_space(hosting, space.id).await else {
@@ -185,7 +200,7 @@ impl Manager {
                 if !pollable(&row.status, row.paused_until, now) {
                     continue;
                 }
-                if !this_pod_polls(&pod_id, &pods, row.id, &row) {
+                if !this_pod_polls(&pod_id, &pods, row.id, &row, db_now) {
                     continue;
                 }
                 match offline.secret(&secret_name(row.id)).await {
@@ -226,7 +241,7 @@ impl Manager {
             .map(|(key, _)| *key)
             .collect::<Vec<_>>();
         for key in stale {
-            self.stop_task(&key);
+            self.stop_task(&key).await;
         }
         for (key, next) in desired {
             if self.tasks.contains_key(&key) {
@@ -293,10 +308,19 @@ impl Manager {
     }
 
     /// Stops one connection's poll task.
-    fn stop_task(&mut self, key: &(Id, Id)) {
-        if let Some(task) = self.tasks.remove(key) {
+    async fn stop_task(&mut self, key: &(Id, Id)) {
+        if let Some(mut task) = self.tasks.remove(key) {
             let _ = task.cancel.send(true);
-            task.task.abort();
+            // Wait the bounded grace before aborting: an in-flight delivery
+            // must finish or roll back its receipt instead of being killed
+            // mid-commit and leaving the message permanently `inflight`.
+            if tokio::time::timeout(STOP_GRACE, &mut task.task)
+                .await
+                .is_err()
+            {
+                task.task.abort();
+                let _ = task.task.await;
+            }
             tracing::info!(
                 target: "neha::channel",
                 event = "channel.manager.poll_stopped",
@@ -308,9 +332,51 @@ impl Manager {
     }
 
     /// Stops every poll task, leaving the rows untouched.
-    fn stop_all(&mut self) {
+    async fn stop_all(&mut self) {
         for key in self.tasks.keys().copied().collect::<Vec<_>>() {
-            self.stop_task(&key);
+            self.stop_task(&key).await;
+        }
+    }
+
+    /// Releases every poller lease this Pod holds for its current token
+    /// generations.
+    ///
+    /// The manager calls this once it observes a drain, so another live Pod can
+    /// take over each connection on its next pass rather than waiting for the
+    /// lease TTL to run out.
+    async fn release_poller_leases(&self, pod_id: &str) {
+        for (space, offline) in &self.offline {
+            let rows = match offline.connections().await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.lease_release_failed",
+                        space = %space,
+                        error = %error,
+                        "a draining Pod could not read its channel leases"
+                    );
+                    continue;
+                }
+            };
+            for row in rows
+                .iter()
+                .filter(|row| row.poller_pod_id.as_deref() == Some(pod_id))
+            {
+                if let Err(error) = offline
+                    .release_poll(row.id, pod_id, row.token_generation)
+                    .await
+                {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.lease_release_failed",
+                        space = %space,
+                        connection = %row.id,
+                        error = %error,
+                        "a draining Pod could not release a channel lease"
+                    );
+                }
+            }
         }
     }
 }
@@ -386,7 +452,12 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
     // connection must not fetch a page it cannot acknowledge.
     match spec
         .offline
-        .claim(spec.connection, &spec.pod_id, POLLER_LEASE_US)
+        .claim_generation(
+            spec.connection,
+            spec.generation,
+            &spec.pod_id,
+            POLLER_LEASE_US,
+        )
         .await
     {
         Ok(true) => {}
@@ -417,9 +488,18 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
     let mut claim = tokio::time::interval(CLAIM_INTERVAL);
     claim.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        if spec.hosting.strong_count() == 0 {
+        let Some(hosting) = spec.hosting.upgrade() else {
+            return;
+        };
+        if hosting.cluster_fenced_or_draining() {
+            // A draining Pod hands its leases to the next Owner instead of
+            // fetching a page it will not be allowed to deliver.
+            if pod_is_draining(&hosting) {
+                release_poll_lease(&spec).await;
+            }
             return;
         }
+        drop(hosting);
         let cursor = spec.cursor.clone();
         let poll = client.get_updates(&cursor, std::time::Duration::from_millis(timeout_ms));
         tokio::pin!(poll);
@@ -429,7 +509,7 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                 _ = claim.tick() => {
                     match spec
                         .offline
-                        .claim(spec.connection, &spec.pod_id, POLLER_LEASE_US)
+                        .claim_generation(spec.connection, spec.generation, &spec.pod_id, POLLER_LEASE_US)
                         .await
                     {
                         Ok(true) => {}
@@ -483,7 +563,12 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                     // can claim the connection mid-page.
                     match spec
                         .offline
-                        .claim(spec.connection, &spec.pod_id, POLLER_LEASE_US)
+                        .claim_generation(
+                            spec.connection,
+                            spec.generation,
+                            &spec.pod_id,
+                            POLLER_LEASE_US,
+                        )
                         .await
                     {
                         Ok(true) => {}
@@ -539,7 +624,7 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                             _ = renew.tick() => {
                                 match spec
                                     .offline
-                                    .claim(spec.connection, &spec.pod_id, POLLER_LEASE_US)
+                                    .claim_generation(spec.connection, spec.generation, &spec.pod_id, POLLER_LEASE_US)
                                     .await
                                 {
                                     Ok(true) => {}
@@ -690,9 +775,16 @@ async fn wait_with_lease(
 ) -> bool {
     let deadline = tokio::time::Instant::now() + duration;
     loop {
-        if spec.hosting.strong_count() == 0 {
+        let Some(hosting) = spec.hosting.upgrade() else {
+            return false;
+        };
+        if hosting.cluster_fenced_or_draining() {
+            if pod_is_draining(&hosting) {
+                release_poll_lease(spec).await;
+            }
             return false;
         }
+        drop(hosting);
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return true;
@@ -704,7 +796,12 @@ async fn wait_with_lease(
         }
         match spec
             .offline
-            .claim(spec.connection, &spec.pod_id, POLLER_LEASE_US)
+            .claim_generation(
+                spec.connection,
+                spec.generation,
+                &spec.pod_id,
+                POLLER_LEASE_US,
+            )
             .await
         {
             Ok(true) => {}
@@ -721,6 +818,23 @@ async fn wait_with_lease(
                 return false;
             }
         }
+    }
+}
+
+/// Releases one poll task's lease so another Pod can take it over.
+async fn release_poll_lease(spec: &PollSpec) {
+    if let Err(error) = spec
+        .offline
+        .release_poll(spec.connection, &spec.pod_id, spec.generation)
+        .await
+    {
+        tracing::warn!(
+            target: "neha::channel",
+            event = "channel.manager.lease_release_failed",
+            connection = %spec.connection,
+            error = %error,
+            "a draining Pod could not release a channel lease"
+        );
     }
 }
 
@@ -895,26 +1009,44 @@ fn route_outcome_unknown(error: &HostingError) -> bool {
     matches!(error, HostingError::ChannelUnknown)
 }
 
-/// Returns the Pod addresses that currently own Cluster Spaces.
+/// Returns whether this Pod is draining: it stopped opening Spaces or the
+/// deployment is shutting down.
+fn pod_is_draining(hosting: &DeploymentRuntime) -> bool {
+    hosting.placement.is_node_draining() || hosting.cp.is_shutting_down()
+}
+
+/// Returns the Pod ids that currently own Cluster Spaces, and the database
+/// clock their poller leases are judged by.
+///
+/// The election key is the `pod_id` UUID text, the exact domain [`pod_id`]
+/// writes onto a claimed connection; a `pod_addr` (`IP:port`) could never match
+/// it. The database clock is returned so lease expiry is never decided with a
+/// Pod's local clock.
 #[cfg(feature = "postgres")]
-async fn cluster_pods(hosting: &Arc<DeploymentRuntime>) -> Vec<String> {
+pub(crate) async fn cluster_pods(hosting: &Arc<DeploymentRuntime>) -> (Vec<String>, Option<i64>) {
     let Some(pool) = hosting.cp.store.control_pool() else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT pod_addr FROM cluster_nodes \
+    let pods = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT pod_id::text FROM cluster_nodes \
           WHERE last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
-            AND NOT draining AND pod_addr <> ''"
+            AND NOT draining AND pod_id::text <> '' \
+          ORDER BY pod_id"
     )))
     .fetch_all(&pool)
     .await
-    .unwrap_or_default()
+    .unwrap_or_default();
+    let now = sqlx::query_scalar::<_, i64>("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+        .fetch_one(&pool)
+        .await
+        .ok();
+    (pods, now)
 }
 
 /// A Local or Standalone deployment has one poller and no election.
 #[cfg(not(feature = "postgres"))]
-async fn cluster_pods(_hosting: &Arc<DeploymentRuntime>) -> Vec<String> {
-    Vec::new()
+async fn cluster_pods(_hosting: &Arc<DeploymentRuntime>) -> (Vec<String>, Option<i64>) {
+    (Vec::new(), None)
 }
 
 /// Returns this connection's highest-scoring live Pod.
@@ -935,18 +1067,35 @@ fn rendezvous_winner(connection: Id, pods: &[String]) -> Option<&str> {
 /// Returns whether this Pod should poll one connection now.
 ///
 /// The database lease still arbitrates; the rendezvous only keeps every Pod
-/// from racing for a connection another live Pod should own. An expired lease
-/// admits any Pod, so a live-but-stuck preferred Pod cannot starve a takeover.
-fn this_pod_polls(
+/// from racing for a fresh connection another live Pod should own. A live lease
+/// held by another Pod is never stolen, and its expiry is judged with the
+/// database clock. An expired lease admits any live Pod, so a live-but-stuck
+/// preferred Pod cannot starve a takeover.
+pub(crate) fn this_pod_polls(
     pod_id: &str,
     pods: &[String],
     connection: Id,
     row: &neha_space::store::StoredChannelConnection,
+    db_now: Option<i64>,
 ) -> bool {
-    let Some(winner) = rendezvous_winner(connection, pods) else {
+    if row.poller_pod_id.as_deref() == Some(pod_id) {
+        // This Pod already owns the database lease; renewing it is its job.
         return true;
-    };
-    winner == pod_id || row.poller_pod_id.as_deref() == Some(pod_id)
+    }
+    match (row.poller_pod_id.as_deref(), row.poller_lease_until) {
+        // A lease that recorded no expiry can never be renewed, so any live Pod
+        // may claim it; the claiming UPDATE still arbitrates.
+        (Some(_), None) => true,
+        (Some(_), Some(until)) => match db_now {
+            Some(now) if until <= now => true,
+            // Without the database clock, a lease others may still hold stays
+            // untouched: a Pod never trusts its own clock to steal it.
+            Some(_) | None => false,
+        },
+        // A connection no Pod has claimed goes to the rendezvous winner first,
+        // so a fresh connection does not make every Pod race the database.
+        (None, _) => rendezvous_winner(connection, pods).is_none_or(|winner| winner == pod_id),
+    }
 }
 
 /// Returns the poller identity this Pod writes on a claimed connection.
@@ -1021,11 +1170,10 @@ impl DeploymentRuntime {
 
     /// Ends every channel connection of one Space and removes its credentials.
     pub(crate) async fn disable_space_channels(&self, space: Id) -> Result<(), HostingError> {
-        let runtime = self
-            .spaces
-            .try_lock()
-            .ok()
-            .and_then(|spaces| spaces.get(&space).cloned());
+        // The lock is entered normally: `try_lock` silently skipped an open
+        // Space whenever a reconciliation held the map, leaving its in-memory
+        // token live after the database row was revoked.
+        let runtime = self.spaces.lock().await.get(&space).cloned();
         if let Some(runtime) = runtime {
             let mut users = runtime
                 .server
@@ -1054,7 +1202,7 @@ impl DeploymentRuntime {
         let rows = offline.connections().await.map_err(HostingError::Message)?;
         for row in rows {
             offline
-                .disable_connection_with_secret(row.id)
+                .delete_connection_with_secret(row.id)
                 .await
                 .map_err(HostingError::Message)?;
         }
@@ -1071,11 +1219,9 @@ impl DeploymentRuntime {
         let Some(user) = self.local_space_user(space, host_user).await else {
             return Ok(());
         };
-        let runtime = self
-            .spaces
-            .try_lock()
-            .ok()
-            .and_then(|spaces| spaces.get(&space).cloned());
+        // Enter the map lock normally: a frozen Account's live token must be
+        // revoked in the open Space as well as in the Record.
+        let runtime = self.spaces.lock().await.get(&space).cloned();
         if let Some(runtime) = runtime {
             runtime.server.channels.disable_user(user).await?;
             return Ok(());
@@ -1084,7 +1230,7 @@ impl DeploymentRuntime {
         let rows = offline.connections().await.map_err(HostingError::Message)?;
         for row in rows.iter().filter(|row| row.user_id == user) {
             offline
-                .disable_connection_with_secret(row.id)
+                .delete_connection_with_secret(row.id)
                 .await
                 .map_err(HostingError::Message)?;
         }
@@ -1093,7 +1239,7 @@ impl DeploymentRuntime {
 
     /// Delivers one message to a Space runtime on this Pod, opening it first
     /// when this Pod owns it.
-    async fn deliver_channel_inbound_local(
+    pub(crate) async fn deliver_channel_inbound_local(
         self: &Arc<Self>,
         space: Id,
         inbound: ChannelInbound,
@@ -1240,21 +1386,20 @@ impl DeploymentRuntime {
 
     /// Returns the offline backend for one Space, from the deployment's pools.
     async fn offline_backend(&self, space: Id) -> Result<OfflineBackend, String> {
-        let path = self.space_path(space);
         #[cfg(feature = "postgres")]
         if let Some(pool) = self.cp.cluster_pool.as_ref() {
-            tokio::fs::create_dir_all(&path)
-                .await
-                .map_err(|error| error.to_string())?;
-            let home = Home::resolve(path).map_err(|error| error.to_string())?;
+            // A PostgreSQL Space keeps every channel row and every sealed
+            // secret in the shared pools, so the offline handle needs no home
+            // directory. Resolving one would make a stateless Host Pod write
+            // to its disk (and fail on a read-only root) just to revoke a
+            // credential.
             return Ok(OfflineBackend::Postgres {
-                home,
                 pool: pool.clone(),
                 space,
             });
         }
-        let home = Home::resolve(path).map_err(|error| error.to_string())?;
-        Ok(OfflineBackend::Sqlite { home })
+        let home = Home::resolve(self.space_path(space)).map_err(|error| error.to_string())?;
+        Ok(OfflineBackend::Sqlite { home, space })
     }
 
     /// Opens one Space's Record without a runtime.
@@ -1267,5 +1412,91 @@ impl DeploymentRuntime {
             .await
             .map(Arc::new)
             .map_err(HostingError::Message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use neha::id::Id;
+    use neha_space::config::Storage;
+    use tokio::sync::watch;
+    use tokio::task::JoinHandle;
+
+    use super::{Manager, PollTask};
+    use crate::runtime::Hosting;
+    use crate::store::HostStore;
+    use crate::types::Config;
+
+    /// A poll task that records the cancel signal and then finishes after a
+    /// short in-flight tail.
+    fn cancellable_task(
+        finished: Arc<AtomicBool>,
+        tail: Duration,
+    ) -> (watch::Sender<bool>, JoinHandle<()>) {
+        let (cancel, mut cancelled) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            let _ = cancelled.changed().await;
+            if !tail.is_zero() {
+                tokio::time::sleep(tail).await;
+            }
+            finished.store(true, Ordering::SeqCst);
+        });
+        (cancel, task)
+    }
+
+    /// A draining manager stops every poll task before reading connections, and
+    /// a task already finishing one delivery gets its bounded grace instead of
+    /// an immediate abort that could leave a receipt `inflight`.
+    #[tokio::test]
+    async fn a_draining_manager_stops_poll_tasks_without_aborting_in_flight_work() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let finished = Arc::new(AtomicBool::new(false));
+        let (cancel, task) = cancellable_task(Arc::clone(&finished), Duration::from_millis(50));
+        let mut manager = Manager {
+            hosting: Arc::downgrade(&hosting),
+            tasks: HashMap::new(),
+            offline: HashMap::new(),
+        };
+        manager.tasks.insert(
+            (Id::new(), Id::new()),
+            PollTask {
+                generation: 1,
+                cancel,
+                task,
+            },
+        );
+
+        hosting.cp.begin_shutdown();
+        manager
+            .reconcile(&hosting)
+            .await
+            .expect("the draining reconcile succeeds");
+        assert!(manager.tasks.is_empty(), "the poll task was stopped");
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "the poll task finished inside its grace instead of being aborted"
+        );
     }
 }

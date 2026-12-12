@@ -22,6 +22,10 @@ use tokio::sync::Notify;
 use super::execute_test_command;
 use super::single_origin::SingleFixture;
 
+/// The mock iLink API base and the enabled manager are process-global, so the
+/// end-to-end channel tests that install them cannot overlap.
+static CHANNEL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Default)]
 struct MockIlink {
     batches: Mutex<VecDeque<Vec<Value>>>,
@@ -149,9 +153,8 @@ async fn wait_for_sent_where(
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
-    // 1. A process-local iLink server whose status is already confirmed.
+/// Starts a process-local iLink server whose QR status is already confirmed.
+async fn start_mock_ilink() -> (Arc<MockIlink>, tokio::task::JoinHandle<()>) {
     let ilink = Arc::new(MockIlink::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -161,11 +164,19 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
     let router = Router::new()
         .fallback(mock_ilink)
         .with_state(Arc::clone(&ilink));
-    let mock_server = tokio::spawn(async move {
+    let server = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
-    neha_space::channel::service::set_test_api_base(Some(mock_base.clone()));
+    neha_space::channel::service::set_test_api_base(Some(mock_base));
     crate::channel::enable_manager_for_test();
+    (ilink, server)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
+    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
+    // 1. A process-local iLink server whose status is already confirmed.
+    let (ilink, mock_server) = start_mock_ilink().await;
 
     // 2. A Local deployment with its default Space and owner.
     let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
@@ -393,4 +404,392 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
 
     neha_space::channel::service::set_test_api_base(None);
     mock_server.abort();
+}
+
+/// Confirms one QR login against the mock iLink and returns the connection id.
+async fn bind_confirmed_connection(
+    fixture: &SingleFixture,
+    cookie: &str,
+    server: &Arc<neha_space::server::SpaceServer>,
+) -> Id {
+    let started = fixture
+        .post("/api/channels/weixin/auth/start", Some(cookie), json!({}))
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("the started login");
+    let auth: Id = started["auth_id"]
+        .as_str()
+        .expect("an auth id")
+        .parse()
+        .expect("an auth id");
+    let confirmed = fixture
+        .get(&format!("/api/channels/weixin/auth/{auth}"), Some(cookie))
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    let confirmed: Value = confirmed.json().await.expect("the confirmed login");
+    assert_eq!(confirmed["status"], "confirmed");
+    server
+        .channels
+        .connections()
+        .first()
+        .map(|connection| connection.id)
+        .expect("one confirmed connection")
+}
+
+/// One connection row as the offline election reads it.
+fn stored_connection(
+    id: Id,
+    poller_pod_id: Option<&str>,
+    poller_lease_until: Option<i64>,
+) -> neha_space::store::StoredChannelConnection {
+    neha_space::store::StoredChannelConnection {
+        id,
+        user_id: Id::new(),
+        channel_kind: "weixin".to_owned(),
+        target_bot_id: None,
+        external_bot_id: "mock-bot".to_owned(),
+        external_user_id: "wx-user".to_owned(),
+        base_url: "http://127.0.0.1:1".to_owned(),
+        sync_cursor: String::new(),
+        last_context_token: String::new(),
+        last_inbound_at: None,
+        sync_mode: "smart".to_owned(),
+        status: "active".to_owned(),
+        token_generation: 1,
+        paused_until: None,
+        last_error: None,
+        poller_pod_id: poller_pod_id.map(str::to_owned),
+        poller_lease_until,
+        created_at: 0,
+        updated_at: 0,
+    }
+}
+
+/// The election key is the Poller's `pod_id` UUID text, and lease expiry is
+/// decided by the database clock rather than by the local Pod.
+#[test]
+fn channel_election_uses_pod_id_text_and_the_database_clock() {
+    let connection = Id::new();
+    let this = Id::new().to_string();
+    let other = Id::new().to_string();
+    let now = 1_700_000_000_000_000_i64;
+    let polls = |this: &str, pods: &[String], row: &neha_space::store::StoredChannelConnection| {
+        crate::channel::this_pod_polls(this, pods, connection, row, Some(now))
+    };
+
+    // A never-claimed connection goes to the rendezvous winner: the same
+    // `pod_id::text` value the database returns.
+    let unclaimed = stored_connection(connection, None, None);
+    assert!(polls(&this, std::slice::from_ref(&this), &unclaimed));
+    assert!(!polls(&other, std::slice::from_ref(&this), &unclaimed));
+
+    // A live lease held by another Pod is never stolen, and a Pod without the
+    // database clock never decides that lease has expired.
+    let fresh = stored_connection(connection, Some(&other), Some(now + 20_000_000));
+    assert!(!polls(&this, &[this.clone(), other.clone()], &fresh));
+    assert!(!crate::channel::this_pod_polls(
+        &this,
+        &[this.clone(), other.clone()],
+        connection,
+        &fresh,
+        None,
+    ));
+
+    // An expired lease admits any live Pod: the claiming UPDATE arbitrates and
+    // a live-but-stuck preferred Pod cannot starve the connection.
+    let expired = stored_connection(connection, Some(&other), Some(now - 1));
+    assert!(polls(&this, &[this.clone(), other.clone()], &expired));
+
+    // The Pod that already holds the lease keeps renewing it.
+    let held = stored_connection(connection, Some(&this), Some(now + 20_000_000));
+    assert!(polls(&this, std::slice::from_ref(&other), &held));
+}
+
+/// A cold Space has no runtime to revoke channels in, so the lifecycle control
+/// deletes each connection and its sealed token through the offline Record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
+    use crate::runtime::control::{ControlDelivery, ControlRequest, Owner};
+
+    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
+    let (_ilink, mock_server) = start_mock_ilink().await;
+    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let cookie = fixture.set_up(false).await;
+    let space_id = fixture
+        ._running
+        .hosting
+        .cp
+        .default_space_id()
+        .await
+        .expect("the default Space lookup")
+        .expect("the default Space id");
+    let space = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space(space_id)
+        .await
+        .expect("the Space row")
+        .expect("the default Space");
+    let server = fixture
+        ._running
+        .space_server_for_test(space_id)
+        .expect("the default Space is open");
+    let subject = fixture
+        ._running
+        .hosting
+        .cp
+        .subject(space_id, space.owner_account_id);
+    let owner = server
+        .identity
+        .delegated_account(neha_space::server::DELEGATED_ISSUER, &subject)
+        .await
+        .expect("the Owner identity")
+        .expect("the Owner joined the default Space");
+    let created = execute_test_command(
+        &server,
+        &owner,
+        CommandCall::BotCreate(BotCreate {
+            name: "WeChat Bot".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await
+    .expect("the Bot");
+    let bot: Id = created["bot"]["id"].as_str().unwrap().parse().unwrap();
+    execute_test_command(
+        &server,
+        &owner,
+        CommandCall::UserPrimaryBotSet { bot: Some(bot) },
+    )
+    .await
+    .expect("the Primary Bot");
+    let connection = bind_confirmed_connection(&fixture, &cookie, &server).await;
+    drop(server);
+
+    // A frozen Account's offline cleanup must find the Space-local user through
+    // the directory and delete the connection + token without waking the Space.
+    fixture._running.hosting.stop_space_runtime(space_id).await;
+    let account = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .account(space.owner_account_id)
+        .await
+        .expect("the Owner Account")
+        .expect("the Owner Account");
+    let delivery = fixture
+        ._running
+        .hosting
+        .deliver_control_to(
+            ControlRequest::AccountFreeze {
+                space_id,
+                account_id: account.id,
+            },
+            Owner::Cold { epoch: 0 },
+            false,
+        )
+        .await
+        .expect("the cold Account freeze is delivered");
+    assert_eq!(delivery, ControlDelivery::Cold);
+    let offline = fixture
+        ._running
+        .hosting
+        .offline_space(space_id)
+        .await
+        .expect("the offline Record");
+    assert!(
+        offline
+            .connections()
+            .await
+            .expect("the connections")
+            .is_empty(),
+        "the cold Account freeze deleted the connection row"
+    );
+    assert!(
+        offline
+            .secret(&neha_space::channel::secret_name(connection))
+            .await
+            .expect("the sealed token read")
+            .is_none(),
+        "the cold Account freeze deleted the sealed token"
+    );
+    drop(offline);
+
+    // A second connection proves the Freeze control removes a whole Space's
+    // rows while it stays cold.
+    let server = fixture
+        ._running
+        .hosting
+        .open_runtime("default")
+        .await
+        .expect("the Space reopens");
+    let second = bind_confirmed_connection(&fixture, &cookie, &server.server).await;
+    drop(server);
+    fixture._running.hosting.stop_space_runtime(space_id).await;
+    let delivery = fixture
+        ._running
+        .hosting
+        .deliver_control_to(
+            ControlRequest::Freeze { space_id, epoch: 9 },
+            Owner::Cold { epoch: 9 },
+            false,
+        )
+        .await
+        .expect("the cold Freeze is delivered");
+    assert_eq!(delivery, ControlDelivery::Completed);
+    let offline = fixture
+        ._running
+        .hosting
+        .offline_space(space_id)
+        .await
+        .expect("the offline Record");
+    assert!(
+        offline
+            .connections()
+            .await
+            .expect("the connections")
+            .is_empty(),
+        "the cold Freeze deleted the connection row"
+    );
+    assert!(
+        offline
+            .secret(&neha_space::channel::secret_name(second))
+            .await
+            .expect("the sealed token read")
+            .is_none(),
+        "the cold Freeze deleted the sealed token"
+    );
+
+    // Reopening loads no connection, so the revoked connection cannot come
+    // back as `connected: true` after a restart.
+    let reopened = fixture
+        ._running
+        .hosting
+        .open_runtime("default")
+        .await
+        .expect("the Space opens after the freeze");
+    assert!(reopened.server.channels.connections().is_empty());
+
+    neha_space::channel::service::set_test_api_base(None);
+    mock_server.abort();
+}
+
+/// PostgreSQL stores the Pod's UUID in `cluster_nodes.pod_id`; the election must
+/// read that column, keep only fresh non-draining Pods, and return the database
+/// clock used to judge poller leases.
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_channel_election_reads_pod_ids_and_skips_stale_or_draining_nodes() {
+    let Some(database_url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL Channel election test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&database_url)
+        .await
+        .expect("an isolated PostgreSQL schema");
+    let control = neha_space::postgres::control_pool_from(&pool)
+        .await
+        .expect("a control pool");
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a listener");
+    let running = crate::Hosting::start_postgres_for_test(
+        crate::Config {
+            root: directory.path().to_path_buf(),
+            storage: neha_space::config::Storage::Local,
+            domain: "neha.test".to_owned(),
+            origin: "https://neha.test".to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        },
+        listener,
+        crate::Role::Space,
+        (*pool).clone(),
+        control.clone(),
+        [1; 32],
+        "election-gateway-secret",
+        "127.0.0.1/32",
+    )
+    .await
+    .expect("a Cluster Space Pod starts");
+    let node = running
+        .hosting
+        .placement
+        .cluster_node()
+        .expect("a Cluster node")
+        .pod_id();
+    let live = uuid::Uuid::new_v4();
+    let stale = uuid::Uuid::new_v4();
+    let draining = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
+         VALUES ($1, $2, now(), false)",
+    )
+    .bind(live)
+    .bind("127.0.0.1:7001")
+    .execute(&control)
+    .await
+    .expect("a live second Pod");
+    sqlx::query(
+        "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
+         VALUES ($1, $2, now() - interval '120 seconds', false)",
+    )
+    .bind(stale)
+    .bind("127.0.0.1:7002")
+    .execute(&control)
+    .await
+    .expect("a stale Pod");
+    sqlx::query(
+        "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
+         VALUES ($1, $2, now(), true)",
+    )
+    .bind(draining)
+    .bind("127.0.0.1:7003")
+    .execute(&control)
+    .await
+    .expect("a draining Pod");
+
+    let (pods, db_now) = crate::channel::cluster_pods(&running.hosting).await;
+    assert!(
+        pods.contains(&node.to_string()),
+        "the Pod's own UUID text is elected"
+    );
+    assert!(
+        pods.contains(&live.to_string()),
+        "a fresh second Pod is elected"
+    );
+    assert!(
+        !pods.contains(&stale.to_string()),
+        "a stale heartbeat is not elected"
+    );
+    assert!(
+        !pods.contains(&draining.to_string()),
+        "a draining Pod is not elected"
+    );
+    let mut sorted = pods.clone();
+    sorted.sort();
+    assert_eq!(pods, sorted, "the election order is deterministic");
+    let now = db_now.expect("the database clock");
+    assert!(
+        now > 1_600_000_000_000_000,
+        "the database clock is returned in Unix microseconds: {now}"
+    );
+
+    sqlx::query("DELETE FROM cluster_nodes WHERE pod_id = ANY($1)")
+        .bind(vec![live, stale, draining])
+        .execute(&control)
+        .await
+        .expect("the temporary nodes are removed");
+    drop(running);
 }

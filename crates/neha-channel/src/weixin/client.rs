@@ -18,6 +18,7 @@ use reqwest::Url;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
 
 use super::protocol::{
     BaseInfo, CdnMedia, GetConfigRequest, GetConfigResponse, GetUpdatesRequest, ImageItem,
@@ -67,6 +68,9 @@ const UPLOAD_URL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The timeout of one CDN upload attempt.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The timeout of one CDN media download.
+pub(crate) const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How many times a failed CDN upload is retried.
 const UPLOAD_RETRIES: u32 = 3;
@@ -184,8 +188,9 @@ impl WeixinClient {
 
     /// Polls one QR login.
     ///
-    /// A timeout, a network failure, or a non-401 HTTP failure means `wait`:
-    /// the caller keeps polling. A 401 means the login is over.
+    /// A timeout, a network failure, or a 5xx answer means `wait`: the caller
+    /// keeps polling. A 401 means the login is over, a 429 is reported as rate
+    /// limiting, and any other 4xx is reported as an HTTP error.
     pub async fn poll_qr(&self, qrcode: &str) -> Result<QrStatus, ChannelError> {
         let mut url = self.api_url("/ilink/bot/get_qrcode_status")?;
         url.query_pairs_mut().append_pair("qrcode", qrcode);
@@ -208,10 +213,14 @@ impl WeixinClient {
                 return Ok(QrStatus::Wait);
             }
         };
-        if response.status().as_u16() == 401 {
-            return Err(ChannelError::StaleToken);
-        }
         if !response.status().is_success() {
+            // A timeout, a network failure, or a server error means the login
+            // may still proceed and the caller keeps polling. A client error
+            // is final: a 401 ends the login, a 429 asks us to slow down, and
+            // any other 4xx is the endpoint refusing the request.
+            if response.status().is_client_error() {
+                return Err(qr_http_error(response.status()));
+            }
             return Ok(QrStatus::Wait);
         }
         let bytes = match response.bytes().await {
@@ -221,7 +230,7 @@ impl WeixinClient {
         let response: QrStatusResponse = serde_json::from_slice(&bytes).map_err(|_| {
             ChannelError::Protocol("the QR status response is not valid JSON".to_owned())
         })?;
-        qr_status(response)
+        self.qr_status(response)
     }
 
     /// Long-polls for inbound messages.
@@ -251,9 +260,15 @@ impl WeixinClient {
             Err(error) => return Err(error),
         };
         check_status(response.status())?;
-        let bytes = response.bytes().await.map_err(|error| {
-            ChannelError::Transport(format!("the update body could not be read: {error}"))
-        })?;
+        // The long-poll timer can expire after the status line arrived but
+        // before the whole body did. That is the same empty answer as a
+        // request timeout, so keep the cursor. Any other body failure is
+        // reported through the transport mapping, which never repeats the URL.
+        let bytes = match response.bytes().await {
+            Ok(bytes) => bytes,
+            Err(error) if error.is_timeout() => return Ok(empty_updates(cursor)),
+            Err(error) => return Err(transport_error(error)),
+        };
         let response: UpdatesResponse = serde_json::from_slice(&bytes).map_err(|_| {
             ChannelError::Protocol("the update response is not valid JSON".to_owned())
         })?;
@@ -326,7 +341,7 @@ impl WeixinClient {
             .await?;
         let target = self.upload_target(upload, &filekey)?;
         let encrypt_query_param = self.upload_ciphertext(&target, &ciphertext).await?;
-        let item = outgoing_media_item(media, &key, &encrypt_query_param);
+        let item = outgoing_media_item(media, &key, &encrypt_query_param, ciphertext.len() as u64);
         let client_id = unique_client_id();
         let body = SendMessageRequest {
             msg: OutgoingMessage {
@@ -397,9 +412,15 @@ impl WeixinClient {
     /// Downloads and decrypts one inbound media item.
     pub async fn download(&self, media: &InboundMedia) -> Result<DownloadedMedia, ChannelError> {
         let url = self.check_request_url(&media.url)?;
-        let response = self.http.get(url).send().await.map_err(transport_error)?;
+        let response = self
+            .http
+            .get(url)
+            .timeout(DOWNLOAD_TIMEOUT)
+            .send()
+            .await
+            .map_err(transport_error)?;
         if !response.status().is_success() {
-            return Err(http_error(response.status()));
+            return Err(cdn_http_error(response.status()));
         }
         if media
             .plain_size
@@ -502,14 +523,16 @@ impl WeixinClient {
     fn json_headers(&self) -> Result<HeaderMap, ChannelError> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        headers.insert(HEADER_AUTH_TYPE, HeaderValue::from_static(API_AUTH_TYPE));
         headers.insert(HEADER_UIN, header_value(&wechat_uin())?);
         headers.insert(HEADER_APP_ID, HeaderValue::from_static(API_APP_ID));
         headers.insert(
             HEADER_APP_VERSION,
             HeaderValue::from_static(API_APP_VERSION),
         );
+        // Login and QR requests carry no token; only then may the request
+        // claim the bot-token authentication scheme.
         if let Some(token) = &self.bot_token {
+            headers.insert(HEADER_AUTH_TYPE, HeaderValue::from_static(API_AUTH_TYPE));
             headers.insert(AUTHORIZATION, header_value(&format!("Bearer {token}"))?);
         }
         Ok(headers)
@@ -685,14 +708,16 @@ impl WeixinClient {
             return None;
         }
         let sender_id = non_empty(message.from_user_id)?;
-        let external_message_id = non_empty(message.message_id)
-            .or_else(|| non_empty(message.client_id))
-            .or_else(|| non_empty(message.seq).map(|seq| format!("seq-{seq}")))
-            .unwrap_or_else(|| format!("seq-{index}"));
-        let context_token = non_empty(message.context_token);
         // Keep an absent timestamp absent: the idempotent command id must not
         // change between two deliveries of the same protocol message.
         let received_at_ms = message.create_time_ms.unwrap_or(0);
+        let external_message_id = non_empty(message.message_id)
+            .or_else(|| non_empty(message.client_id))
+            .or_else(|| non_empty(message.seq).map(|seq| format!("seq-{seq}")))
+            .unwrap_or_else(|| {
+                fallback_message_id(&sender_id, received_at_ms, &message.item_list, index)
+            });
+        let context_token = non_empty(message.context_token);
         let mut text = None;
         let mut files = Vec::new();
         let mut quoted_text = message.ref_msg.as_ref().and_then(quoted_from_ref);
@@ -862,59 +887,90 @@ fn upload_result(response: reqwest::Response) -> Result<String, UploadFailure> {
         });
     }
     Err(UploadFailure {
-        error: http_error(status),
+        error: cdn_http_error(status),
         retry: status.is_server_error(),
     })
 }
 
-/// Maps a QR status response onto the caller's model.
-fn qr_status(response: QrStatusResponse) -> Result<QrStatus, ChannelError> {
-    let status = response
-        .status
-        .as_deref()
-        .map(str::trim)
-        .filter(|status| !status.is_empty())
-        .map(|status| status.to_ascii_lowercase());
-    let Some(status) = status else {
+impl WeixinClient {
+    /// Maps a QR status response onto the caller's model.
+    ///
+    /// A non-zero `ret` or `errcode` fails the poll even when the response
+    /// names a status, and a confirmed or redirected login is only accepted
+    /// when its server-supplied URL passes the host policy.
+    fn qr_status(&self, response: QrStatusResponse) -> Result<QrStatus, ChannelError> {
         check_business(
             response.ret,
             response.errcode,
             response.errmsg.as_deref(),
             "QR status",
         )?;
-        return Err(ChannelError::Protocol(
-            "the QR status response has no status".to_owned(),
-        ));
-    };
-    Ok(match status.as_str() {
-        "wait" => QrStatus::Wait,
-        "scaned" | "scanned" => QrStatus::Scanned,
-        "confirmed" => QrStatus::Confirmed(credentials(response)?),
-        "expired" => QrStatus::Expired,
-        "binded_redirect" => QrStatus::AlreadyBound,
-        "scaned_but_redirect" => {
-            QrStatus::Redirect(non_empty(response.redirect_host).ok_or_else(|| {
-                ChannelError::Protocol("the QR status response names no redirect host".to_owned())
-            })?)
-        }
-        "verify_code_blocked" => QrStatus::Blocked,
-        status if status.contains("need_verifycode") => QrStatus::NeedsVerify,
-        status => QrStatus::Unknown(status.to_owned()),
-    })
-}
+        let status = response
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|status| !status.is_empty())
+            .map(|status| status.to_ascii_lowercase());
+        let Some(status) = status else {
+            return Err(ChannelError::Protocol(
+                "the QR status response has no status".to_owned(),
+            ));
+        };
+        Ok(match status.as_str() {
+            "wait" => QrStatus::Wait,
+            "scaned" | "scanned" => QrStatus::Scanned,
+            "confirmed" => QrStatus::Confirmed(self.credentials(response)?),
+            "expired" => QrStatus::Expired,
+            "binded_redirect" => QrStatus::AlreadyBound,
+            "scaned_but_redirect" => {
+                QrStatus::Redirect(self.redirect_host(response.redirect_host)?)
+            }
+            "verify_code_blocked" => QrStatus::Blocked,
+            status if status.contains("need_verifycode") => QrStatus::NeedsVerify,
+            status => QrStatus::Unknown(status.to_owned()),
+        })
+    }
 
-/// Reads the credentials of a confirmed QR login.
-fn credentials(response: QrStatusResponse) -> Result<WeixinCredentials, ChannelError> {
-    let field = |value: Option<String>, name: &str| {
-        non_empty(value)
-            .ok_or_else(|| ChannelError::Protocol(format!("the confirmed QR login has no {name}")))
-    };
-    Ok(WeixinCredentials {
-        bot_token: field(response.bot_token, "bot_token")?,
-        bot_id: field(response.ilink_bot_id, "ilink_bot_id")?,
-        user_id: field(response.ilink_user_id, "ilink_user_id")?,
-        base_url: field(response.baseurl, "baseurl")?,
-    })
+    /// Reads the credentials of a confirmed QR login.
+    fn credentials(&self, response: QrStatusResponse) -> Result<WeixinCredentials, ChannelError> {
+        let field = |value: Option<String>, name: &str| {
+            non_empty(value).ok_or_else(|| {
+                ChannelError::Protocol(format!("the confirmed QR login has no {name}"))
+            })
+        };
+        Ok(WeixinCredentials {
+            bot_token: field(response.bot_token, "bot_token")?,
+            bot_id: field(response.ilink_bot_id, "ilink_bot_id")?,
+            user_id: field(response.ilink_user_id, "ilink_user_id")?,
+            base_url: self.confirmed_base_url(response.baseurl)?,
+        })
+    }
+
+    /// Validates the base URL a confirmed login hands out.
+    fn confirmed_base_url(&self, raw: Option<String>) -> Result<String, ChannelError> {
+        let base = non_empty(raw).ok_or_else(|| {
+            ChannelError::Protocol("the confirmed QR login has no baseurl".to_owned())
+        })?;
+        policy::check_origin(&base, self.allow_loopback).map_err(|error| {
+            ChannelError::Protocol(format!(
+                "the confirmed QR login base URL is not permitted: {error}"
+            ))
+        })?;
+        Ok(base)
+    }
+
+    /// Validates the host a scanned login redirects later polls to.
+    fn redirect_host(&self, raw: Option<String>) -> Result<String, ChannelError> {
+        let host = non_empty(raw).ok_or_else(|| {
+            ChannelError::Protocol("the QR status response names no redirect host".to_owned())
+        })?;
+        policy::check_redirect_host(&host, self.allow_loopback).map_err(|error| {
+            ChannelError::Protocol(format!(
+                "the QR status redirect host is not permitted: {error}"
+            ))
+        })?;
+        Ok(host)
+    }
 }
 
 /// Builds the outbound item that references one uploaded media file.
@@ -922,6 +978,7 @@ fn outgoing_media_item(
     media: &OutboundMedia,
     key: &[u8; 16],
     encrypt_query_param: &str,
+    ciphertext_len: u64,
 ) -> OutgoingItem {
     let reference = OutgoingMediaRef {
         encrypt_query_param: encrypt_query_param.to_owned(),
@@ -931,12 +988,20 @@ fn outgoing_media_item(
     match media.kind {
         MediaKind::Image => OutgoingItem {
             item_type: 2,
-            image_item: Some(OutgoingMediaItem { media: reference }),
+            image_item: Some(OutgoingMediaItem {
+                media: reference,
+                mid_size: Some(ciphertext_len),
+                video_size: None,
+            }),
             ..OutgoingItem::default()
         },
         MediaKind::Voice => OutgoingItem {
             item_type: 3,
-            voice_item: Some(OutgoingMediaItem { media: reference }),
+            voice_item: Some(OutgoingMediaItem {
+                media: reference,
+                mid_size: None,
+                video_size: None,
+            }),
             ..OutgoingItem::default()
         },
         MediaKind::File => OutgoingItem {
@@ -950,7 +1015,11 @@ fn outgoing_media_item(
         },
         MediaKind::Video => OutgoingItem {
             item_type: 5,
-            video_item: Some(OutgoingMediaItem { media: reference }),
+            video_item: Some(OutgoingMediaItem {
+                media: reference,
+                mid_size: None,
+                video_size: Some(ciphertext_len),
+            }),
             ..OutgoingItem::default()
         },
     }
@@ -980,13 +1049,50 @@ fn media_key(media: Option<&CdnMedia>, item_key: Option<&str>) -> Option<[u8; 16
 
 /// Reads the quoted text of one referenced message.
 fn quoted_from_ref(reference: &RefMessage) -> Option<String> {
-    non_empty(reference.title.clone()).or_else(|| {
-        reference
-            .message_item
-            .as_deref()
-            .and_then(|item| item.text_item.as_ref())
-            .and_then(|text| non_empty(text.text.clone()))
-    })
+    non_empty(reference.title.clone())
+        .or_else(|| reference.message_item.as_deref().and_then(text_item_text))
+        .or_else(|| {
+            reference
+                .message_item
+                .as_deref()
+                .and_then(|item| item.file_item.as_ref())
+                .and_then(|file| non_empty(file.file_name.clone()))
+        })
+}
+
+/// Returns the text of one text item.
+fn text_item_text(item: &WeixinItem) -> Option<String> {
+    item.text_item
+        .as_ref()
+        .and_then(|text| non_empty(text.text.clone()))
+}
+
+/// Returns a stable identifier for a message that carries no server identifier.
+///
+/// The digest covers the sender, the send time, the whole item list, and the
+/// item's position in this batch, so two different messages never share a
+/// fallback id while a redelivered message keeps the one it had.
+fn fallback_message_id(
+    sender_id: &str,
+    create_time_ms: u64,
+    item_list: &[WeixinItem],
+    index: usize,
+) -> String {
+    let items = serde_json::to_string(item_list).unwrap_or_default();
+    let time = create_time_ms.to_be_bytes();
+    let position = (index as u64).to_be_bytes();
+    let mut hasher = Sha256::new();
+    for part in [
+        sender_id.as_bytes(),
+        time.as_slice(),
+        items.as_bytes(),
+        position.as_slice(),
+    ] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
+    let digest = HEXLOWER.encode(hasher.finalize().as_slice());
+    format!("fallback-{create_time_ms}-{}", &digest[..16])
 }
 
 /// Trims one value and treats an empty result as absent.
@@ -1044,6 +1150,31 @@ fn check_status(status: reqwest::StatusCode) -> Result<(), ChannelError> {
 fn http_error(status: reqwest::StatusCode) -> ChannelError {
     match status.as_u16() {
         401 => ChannelError::StaleToken,
+        429 => ChannelError::RateLimited,
+        code => ChannelError::Http(code),
+    }
+}
+
+/// Maps a non-success CDN status onto the caller's error.
+///
+/// A CDN credential is scoped to one media item, so a CDN 401 must never
+/// retire the bot token: it is a single failed media operation, not a stale
+/// login.
+/// Maps a QR-login status failure without retiring a bot token.
+///
+/// A QR login is not authenticated by a bot token; a 401 answers that this
+/// login failed, not that a stored token is stale.
+fn qr_http_error(status: reqwest::StatusCode) -> ChannelError {
+    match status.as_u16() {
+        401 => ChannelError::Http(401),
+        429 => ChannelError::RateLimited,
+        code => ChannelError::Http(code),
+    }
+}
+
+fn cdn_http_error(status: reqwest::StatusCode) -> ChannelError {
+    match status.as_u16() {
+        401 => ChannelError::Http(401),
         429 => ChannelError::RateLimited,
         code => ChannelError::Http(code),
     }

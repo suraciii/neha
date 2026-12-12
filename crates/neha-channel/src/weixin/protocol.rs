@@ -121,7 +121,7 @@ pub(crate) struct WeixinMessage {
 }
 
 /// One content item of a message.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub(crate) struct WeixinItem {
     /// The item kind: 1 text, 2 image, 3 voice, 4 file, 5 video.
     #[serde(rename = "type", default, deserialize_with = "scalar_i64")]
@@ -147,14 +147,14 @@ pub(crate) struct WeixinItem {
 }
 
 /// A text item.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub(crate) struct TextItem {
     /// The text itself.
     pub text: Option<String>,
 }
 
 /// An image item.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub(crate) struct ImageItem {
     /// The encrypted CDN reference.
     pub media: Option<CdnMedia>,
@@ -168,7 +168,7 @@ pub(crate) struct ImageItem {
 }
 
 /// A voice item.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub(crate) struct VoiceItem {
     /// The encrypted CDN reference.
     pub media: Option<CdnMedia>,
@@ -177,7 +177,7 @@ pub(crate) struct VoiceItem {
 }
 
 /// A file item.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub(crate) struct FileItem {
     /// The encrypted CDN reference.
     pub media: Option<CdnMedia>,
@@ -189,7 +189,7 @@ pub(crate) struct FileItem {
 }
 
 /// A video item.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub(crate) struct VideoItem {
     /// The encrypted CDN reference.
     pub media: Option<CdnMedia>,
@@ -199,7 +199,7 @@ pub(crate) struct VideoItem {
 }
 
 /// The encrypted CDN reference of a media item.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub(crate) struct CdnMedia {
     /// The encrypted download parameter.
     pub encrypt_query_param: Option<String>,
@@ -210,7 +210,7 @@ pub(crate) struct CdnMedia {
 }
 
 /// A referenced message.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub(crate) struct RefMessage {
     /// A short title the service shows for the reference.
     pub title: Option<String>,
@@ -282,6 +282,12 @@ pub(crate) struct OutgoingText {
 pub(crate) struct OutgoingMediaItem {
     /// The CDN reference.
     pub media: OutgoingMediaRef,
+    /// The ciphertext byte count of an image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mid_size: Option<u64>,
+    /// The ciphertext byte count of a video.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_size: Option<u64>,
 }
 
 /// An outbound file item.

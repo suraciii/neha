@@ -11,7 +11,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::Subcommand;
 use neha::id::Id;
+use neha::surface::CommandCall;
 use neha::time::Timestamp;
+use neha_space::commands::responses::BotListEntry;
 use neha_space_api::channel::{ChannelSummary, ChannelsResponse};
 use qrcodegen::{QrCode, QrCodeEcc};
 
@@ -26,9 +28,6 @@ const NOT_CONNECTED: &str = "未连接微信（ClawBot）。运行 `neha channel
 
 /// How often `connect` asks whether the phone finished the login.
 const AUTH_POLL_INTERVAL: Duration = Duration::from_secs(2);
-
-/// How long `connect` waits for the phone before it gives up.
-const AUTH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// The external channel kinds this CLI can bind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,9 +66,8 @@ pub(super) enum ChannelCommand {
     },
     /// Show the connection state of one channel.
     Status {
-        /// The channel to describe; defaults to wechat.
-        #[arg(default_value = "wechat")]
-        channel: String,
+        /// The channel to describe; without one every connected channel prints.
+        channel: Option<String>,
     },
     /// Change the Bot a connected channel posts to without scanning again.
     Target {
@@ -88,9 +86,11 @@ pub(super) enum ChannelCommand {
     },
     /// Disconnect a channel and forget its credentials.
     Disconnect {
-        /// The channel to disconnect; defaults to wechat.
-        #[arg(default_value = "wechat")]
+        /// The channel to disconnect.
         channel: String,
+        /// Disconnect without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -100,10 +100,10 @@ pub(super) async fn run(command: ChannelCommand) -> Result<()> {
     match command {
         ChannelCommand::List { json } => list(&credential, json).await,
         ChannelCommand::Connect { bot, .. } => connect(&credential, bot).await,
-        ChannelCommand::Status { channel } => status(&credential, &channel).await,
+        ChannelCommand::Status { channel } => status(&credential, channel.as_deref()).await,
         ChannelCommand::Target { channel, bot } => target(&credential, &channel, &bot).await,
         ChannelCommand::Set { channel, sync } => set(&credential, &channel, &sync).await,
-        ChannelCommand::Disconnect { channel } => disconnect(&credential, &channel).await,
+        ChannelCommand::Disconnect { channel, yes } => disconnect(&credential, &channel, yes).await,
     }
 }
 
@@ -116,7 +116,10 @@ async fn list(credential: &Credential, json: bool) -> Result<()> {
     }
     write_availability(&response);
     if response.channels.is_empty() {
-        println!("{NOT_CONNECTED}");
+        // A Space that turned the channel off has no connect action to offer.
+        if response.enabled {
+            println!("{NOT_CONNECTED}");
+        }
         return Ok(());
     }
     for summary in &response.channels {
@@ -134,18 +137,45 @@ async fn list(credential: &Credential, json: bool) -> Result<()> {
 }
 
 /// Shows one connection's state, target, sync mode, and last failure.
-async fn status(credential: &Credential, channel: &str) -> Result<()> {
-    ensure_channel(channel)?;
+///
+/// Without a channel, every connection of the signed-in User prints.
+async fn status(credential: &Credential, channel: Option<&str>) -> Result<()> {
+    if let Some(channel) = channel {
+        ensure_channel(channel)?;
+    }
     let response = client::channels(credential).await?;
     write_availability(&response);
-    let Some(summary) = response
+    let connected: Vec<&ChannelSummary> = response
         .channels
         .iter()
-        .find(|summary| matches!(summary.kind.as_str(), "weixin" | "wechat"))
-    else {
-        println!("{NOT_CONNECTED}");
-        return Ok(());
+        .filter(|summary| summary.connected)
+        .collect();
+    let shown: Vec<&ChannelSummary> = match channel {
+        Some(_) => connected
+            .iter()
+            .copied()
+            .filter(|summary| matches!(summary.kind.as_str(), "weixin" | "wechat"))
+            .collect(),
+        None => connected,
     };
+    if shown.is_empty() {
+        if response.enabled {
+            println!("{NOT_CONNECTED}");
+        }
+        return Ok(());
+    }
+    for (index, summary) in shown.iter().enumerate() {
+        if index > 0 {
+            println!();
+        }
+        write_status(summary);
+    }
+
+    Ok(())
+}
+
+/// Prints one connection's detail block.
+fn write_status(summary: &ChannelSummary) {
     println!("{}：{}", kind_label(&summary.kind), status_label(summary));
     println!("  目标 Bot：{}", target_label(summary));
     println!("  同步模式：{}", sync_label(&summary.sync_mode));
@@ -153,14 +183,12 @@ async fn status(credential: &Credential, channel: &str) -> Result<()> {
     if let Some(error) = &summary.last_error {
         println!("  最近错误：{}", escape_text(error));
     }
-
-    Ok(())
 }
 
 /// Binds one channel by showing its QR login and waiting for the phone.
 async fn connect(credential: &Credential, bot: Option<String>) -> Result<()> {
     println!("连接微信（ClawBot）前请确认：");
-    println!("  - 微信版本为 8.0.70 或更高，并已在微信中开启 ClawBot");
+    println!("  - 微信版本为 8.0.70 或更高，并已在「我 → 设置 → 插件 → 微信ClawBot」中启用");
     println!("  - 消息与文件会经腾讯微信服务器传输");
     println!("  - Vault 中的密钥不会通过微信传输");
     println!();
@@ -173,14 +201,20 @@ async fn connect(credential: &Credential, bot: Option<String>) -> Result<()> {
     println!("用微信扫描二维码，或在手机上打开：");
     println!("  {}", started.qrcode_content);
     println!("等待扫码…（按 Ctrl-C 取消）");
-    let deadline = tokio::time::Instant::now() + AUTH_TIMEOUT;
+    // The Space reports the code's lifetime in seconds; consume that unit and
+    // never accept a zero or negative lifetime as an instant expiry.
+    let lifetime = qr_lifetime(started.expires_in);
+    let deadline = tokio::time::Instant::now() + lifetime;
     // The login state whose sentence was already printed, so a repeated poll
     // does not flood the terminal.
     let mut shown = "wait";
     loop {
         tokio::time::sleep(AUTH_POLL_INTERVAL).await;
         if tokio::time::Instant::now() >= deadline {
-            bail!("等待扫码超时（5 分钟）；请重新运行 `neha channel connect wechat`");
+            bail!(
+                "等待扫码超时（{} 秒）；请重新运行 `neha channel connect wechat`",
+                lifetime.as_secs()
+            );
         }
         let polled = match client::channel_auth_poll(credential, started.auth_id).await {
             Ok(polled) => polled,
@@ -243,13 +277,37 @@ async fn set(credential: &Credential, channel: &str, sync: &str) -> Result<()> {
 }
 
 /// Disconnects the channel and forgets its credentials.
-async fn disconnect(credential: &Credential, channel: &str) -> Result<()> {
+async fn disconnect(credential: &Credential, channel: &str, yes: bool) -> Result<()> {
     ensure_channel(channel)?;
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            bail!("断开微信连接需要确认：stdin 不是终端；使用 --yes 可直接断开");
+        }
+        confirm_disconnect(&mut std::io::stdin().lock(), &mut std::io::stdout())?;
+    }
     // Disconnecting a User who has no binding already succeeded.
     client::channel_disconnect(credential).await?;
     println!("已断开微信连接。");
 
     Ok(())
+}
+
+/// Prints what a disconnect removes and accepts only an explicit yes.
+pub(super) fn confirm_disconnect(
+    input: &mut impl std::io::BufRead,
+    output: &mut impl std::io::Write,
+) -> Result<()> {
+    write!(
+        output,
+        "断开微信连接会删除连接、令牌与来源记录。继续？[y/N] "
+    )?;
+    output.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        return Ok(());
+    }
+    bail!("已取消断开微信连接。")
 }
 
 /// Rejects a channel kind this CLI does not serve.
@@ -262,20 +320,37 @@ fn ensure_channel(channel: &str) -> Result<()> {
 
 /// Resolves the target Bot the channel API takes.
 ///
-/// The HTTP surface takes an identifier only, so a name is resolved through
-/// the command surface's Bot list, the same id-or-name rule other commands
-/// use.
+/// The HTTP surface takes an identifier only, so a name is read first through
+/// the command surface's Bot list; only an unanswered name falls back to the
+/// identifier form.
 async fn resolve_bot(credential: &Credential, bot: &str) -> Result<Id> {
-    if let Ok(id) = bot.trim().parse::<Id>() {
-        return Ok(id);
+    match client::command_typed::<Vec<BotListEntry>>(credential, CommandCall::BotList).await {
+        Ok(entries) => bot_id_by_name_or_id(&entries, bot),
+        // A Bot list that cannot be read leaves the identifier form usable.
+        Err(error) => bot
+            .trim()
+            .parse::<Id>()
+            .with_context(|| format!("无法读取 Bot 列表：{error}")),
     }
-    let named = [bot.to_owned()];
-    let (_, bots) = super::chats::resolve_group_members(credential, &[], &named)
-        .await
-        .with_context(|| format!("无法把 {bot:?} 解析为 Bot；请改为传入 Bot ID"))?;
-    bots.first()
-        .copied()
-        .context("Space 没有返回目标 Bot；请改为传入 Bot ID")
+}
+
+/// Reads one Bot name-or-identifier: a name first, then an identifier.
+pub(super) fn bot_id_by_name_or_id(entries: &[BotListEntry], value: &str) -> Result<Id> {
+    let wanted = value.trim();
+    let mut named = entries.iter().filter(|entry| entry.bot.name == wanted);
+    match (named.next(), named.next()) {
+        (Some(entry), None) => return Ok(entry.bot.id),
+        (Some(_), Some(_)) => bail!("有多个 Bot 都叫 {wanted:?}；请改为传入 Bot ID"),
+        (None, _) => {}
+    }
+    wanted
+        .parse::<Id>()
+        .map_err(|_| anyhow!("没有名为 {wanted:?} 的 Bot；请传入名称或 Bot ID"))
+}
+
+/// Returns the QR lifetime the Space names, in seconds, with a one-second floor.
+pub(super) fn qr_lifetime(expires_in: i64) -> Duration {
+    Duration::from_secs(u64::try_from(expires_in).unwrap_or(0).max(1))
 }
 
 /// Prints the sentence a Space that disabled the channel needs.
@@ -294,13 +369,15 @@ fn kind_label(kind: &str) -> String {
 }
 
 /// Returns the Chinese sentence for one connection state.
-fn status_label(summary: &ChannelSummary) -> String {
+pub(super) fn status_label(summary: &ChannelSummary) -> String {
     if !summary.connected {
         return "未连接".to_owned();
     }
     match summary.status.as_str() {
         "active" => "已连接".to_owned(),
-        "paused" => "主动推送休眠".to_owned(),
+        // A paused connection is a delivery interruption, not a closed 24-hour
+        // window; the window prints on its own line beside it.
+        "paused" => "暂时中断".to_owned(),
         "reauth_required" => "需重新扫码".to_owned(),
         "disabled" => "已禁用".to_owned(),
         other => escape_text(other),

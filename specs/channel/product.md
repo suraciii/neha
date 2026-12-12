@@ -37,7 +37,7 @@ An inbound attachment larger than 32 MiB is refused and records no File. A voice
 
 ## Binding WeChat
 
-A User connects one WeChat account in Settings or with [the CLI](../cli/product.md#chat-channels). WeChat 8.0.70 or later is required, and the QR code stays valid for five minutes.
+A User connects one WeChat account in Settings or with [the CLI](../cli/product.md#chat-channels). WeChat 8.0.70 or later is required, with ClawBot enabled under Me → Settings → Plugins, and the QR code stays valid for five minutes.
 
 The connection is one `(Space, User, wechat)` triple. A later scan replaces the connection's token and keeps its target Bot and sync mode.
 
@@ -50,7 +50,7 @@ A Run learns the connection that sent its request, so a long task still answers 
 | State | What it means | What ends it |
 | --- | --- | --- |
 | `active` | The connection polls and delivers | A failure, a disconnect, or a lifecycle end |
-| `paused` | A temporary failure holds delivery; the token stays valid | A successful poll, or a disconnect |
+| `paused` | A temporary failure holds delivery; the token stays valid | A successful poll, a new WeChat message, or a disconnect |
 | `reauth_required` | WeChat rejected the token with `-14` or HTTP 401, so polling stops | The User scans the QR code again |
 | `disabled` | The User disconnected or a lifecycle event revoked the connection | The User connects WeChat again |
 
@@ -68,7 +68,16 @@ The User MAY disconnect WeChat at any time. A disconnect removes the connection,
 | `/status` | Reports the connection and the work that waits, and repeats the waiting cards' tags |
 | `/stop` | Stops the Run working for the Chat |
 
-An Approval card carries a short `#A<n>` number that belongs to the Chat. A reply of `1 #A<n>`, `2 #A<n>`, or `0 #A<n>` answers that card with Allow once, Always allow, or Deny.
+An Approval card names the Bot, carries a short `#A<n>` number that belongs to the Chat, and shows the tool, a summary, the working directory, and the action's cautions.
+
+| Card part | What it shows |
+| --- | --- |
+| Title | The Bot's name and the card's tag, such as `[Ada] 审批请求 (#A2)` |
+| Content | The tool, a summary of at most 500 characters, and the working directory when one exists |
+| Cautions | An action that cannot be undone, changes security, or shares data outside the Chat |
+| Option `2` | The lasting scope it would cover, only when the Approval supports a lasting rule |
+
+A reply of `1 #A<n>`, `2 #A<n>`, or `0 #A<n>` answers that card with Allow once, Always allow, or Deny.
 
 The tag is stored with its Approval in the Space. A restart keeps the tag bound to its own request, and an unknown or expired tag is refused.
 
@@ -89,10 +98,14 @@ When exactly one item waits, these words answer it:
 
 | Waiting item | Words |
 | --- | --- |
-| Approval | `1`, `允许`, or `allow` allows once; `2`, `总是允许`, or `always` always allows; `全部允许` always allows; `0`, `拒绝`, or `deny` denies |
+| Approval | `1`, `允许`, or `allow` allows once; `2`, `总是允许`, or `always` always allows; `全部允许` allows every waiting Approval once; `0`, `拒绝`, or `deny` denies |
 | Question | `/skip` skips; free text answers |
 | Control request | `0`, `暂不`, or `skip` declines |
 | Credential request | `0`, `拒绝`, or `decline` declines; the value is entered in a Neha client |
+
+When one Approval waits, `1`, `2`, or `0` answers it directly. When several wait, a reply names the tag, such as `1 #A2`, or says `全部允许` to answer every waiting Approval of the Chat with Allow once.
+
+`全部允许` creates no lasting rule. A reply of `2`, `总是允许`, or `always` creates the lasting rule its scope names.
 
 ## Media and formatting
 
@@ -110,17 +123,23 @@ The connection has two sync modes. `smart` is the default, and `wechat_only` del
 | --- | --- | --- |
 | A WeChat Run completes or fails | Sent | Sent |
 | A WeChat Run waits on a card | Sent | Sent |
+| An Automation or Standing Work result, at any duration | Sent when the window is open and no fresh [Active lease](../messaging/notification/product.md#desktop-activity) or Mute covers it | Not sent |
 | A non-WeChat User Run runs 120 seconds or less | Not sent | Not sent |
-| A non-WeChat User Run runs longer than 120 seconds | Sent when no fresh [Active lease](../messaging/notification/product.md#desktop-activity) names the Chat and no Mute covers it | Not sent |
-| An Automation or Standing Work result | The long-task rule above | Not sent |
-| A non-WeChat immediate reply | Sent only inside the 24-hour window | Not sent |
+| A non-WeChat User Run runs longer than 120 seconds | Sent when the window is open and no fresh [Active lease](../messaging/notification/product.md#desktop-activity) names the Chat and no Mute covers it | Not sent |
 | Progress, a tool call, or reasoning | Never sent | Never sent |
+
+The 120-second boundary is exact: a non-WeChat User Run of 120 seconds or less is not sent, and a longer one follows the long-task rule. An Automation or Standing Work result is pushed however short it ran, because the User was not at the desk.
 
 A WeChat-started result or Waiting card is sent even when an Active lease or a Mute would suppress another notification. The matrix decides notifications; the Chat records every Message whether or not WeChat receives a notice.
 
 A proactive message is one the WeChat account did not just ask for. It MUST have a `last_inbound_at` within 24 hours and a non-empty token. A message outside that window is skipped, not queued, and Web Push or the desktop app remains the fallback.
 
-Settings states `主动推送窗口已休眠：在微信发任意消息即可恢复未来 24h 推送` when the window is closed. Any WeChat message opens a new 24-hour window.
+A healthy connection stays `已连接` while the window is closed, and Settings only adds a quiet line under it.
+
+- The line reads `主动推送已暂时休眠` and asks the User to send any message in WeChat to reopen the window.
+- Before the first message, Settings asks the User to send `你好`; a connection that needs a new scan or is paused shows no window line.
+
+Any WeChat message opens a new 24-hour window.
 
 ## Privacy and trust boundaries
 

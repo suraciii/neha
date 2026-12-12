@@ -72,7 +72,7 @@ pub(crate) async fn auth_start(
     Ok(Json(ChannelAuthStarted {
         auth_id: started.auth_id,
         qrcode_content: started.qrcode_content,
-        expires_in: started.expires_in_ms,
+        expires_in: started.expires_in_seconds,
     }))
 }
 
@@ -108,6 +108,7 @@ pub(crate) async fn patch(
     Json(body): Json<ChannelPatchBody>,
 ) -> Result<Json<ChannelSummary>, ApiError> {
     ensure_kind(&kind)?;
+    server.channels.require_enabled()?;
     if body.target_bot_id.is_none() && body.sync_mode.is_none() {
         return Err(ApiError::invalid_argument("no channel setting named"));
     }
@@ -122,16 +123,12 @@ pub(crate) async fn patch(
     if let Some(bot) = body.target_bot_id {
         ensure_target(&server, account.id, bot)?;
     }
-    let mut connection = server
+    // One update carries both fields, so an invalid mode or a failed second
+    // write cannot leave a half-applied patch.
+    let connection = server
         .channels
-        .connection_for(account.id)
-        .ok_or_else(|| ApiError::not_found("no WeChat connection"))?;
-    if let Some(bot) = body.target_bot_id {
-        connection = server.channels.set_target(account.id, Some(bot)).await?;
-    }
-    if let Some(mode) = mode {
-        connection = server.channels.set_sync_mode(account.id, mode).await?;
-    }
+        .apply_settings(account.id, body.target_bot_id.map(Some), mode)
+        .await?;
     Ok(Json(summary(&server, &connection)))
 }
 
@@ -142,6 +139,7 @@ pub(crate) async fn disconnect(
     Path(kind): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     ensure_kind(&kind)?;
+    server.channels.require_enabled()?;
     server.channels.disconnect(account.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -174,21 +172,28 @@ fn default_target(server: &Arc<SpaceServer>, user: Id) -> Option<Id> {
 }
 
 fn summary(server: &Arc<SpaceServer>, connection: &ChannelConnection) -> ChannelSummary {
-    let (target_bot_name, now) = match server.state.read() {
-        Ok(state) => (
-            connection
+    let (target, target_bot_name, now) = match server.state.read() {
+        Ok(state) => {
+            // A target Bot the User may no longer use is not a target: report
+            // it absent, as an inbound message already reports it
+            // unavailable, so the client offers the chooser again.
+            let target = connection
                 .target_bot_id
-                .and_then(|bot| bot_name(&state, bot)),
-            now_micros(),
-        ),
-        Err(_) => (None, now_micros()),
+                .filter(|bot| bot_usable(&state, connection.user_id, *bot));
+            (
+                target,
+                target.and_then(|bot| bot_name(&state, bot)),
+                now_micros(),
+            )
+        }
+        Err(_) => (None, None, now_micros()),
     };
     ChannelSummary {
         kind: connection.kind.as_str().to_owned(),
         connected: true,
         status: connection.status.as_str().to_owned(),
         sync_mode: connection.sync_mode.as_str().to_owned(),
-        target_bot_id: connection.target_bot_id,
+        target_bot_id: target,
         target_bot_name,
         proactive_window_active: connection.proactive_window_open(now),
         last_inbound_at: connection.last_inbound_at,

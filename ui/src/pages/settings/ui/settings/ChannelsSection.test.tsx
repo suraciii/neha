@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, ChannelAuthPoll, ChannelSummary, ChannelsResponse } from "@/shared/api";
@@ -80,7 +80,9 @@ describe("the WeChat channel section", () => {
       ),
     ).toBeTruthy();
     expect(
-      view.getByText("Requires WeChat 8.0.70 or later with WeChat ClawBot enabled."),
+      view.getByText(
+        "First, on your phone, open WeChat 8.0.70 or later and enable WeChat ClawBot under Me → Settings → Plugins. Then scan to confirm.",
+      ),
     ).toBeTruthy();
     expect(view.getByRole("button", { name: "Connect WeChat" })).toBeTruthy();
     expect(read).toHaveBeenCalledTimes(1);
@@ -129,7 +131,7 @@ describe("the WeChat channel section", () => {
     const start = vi.spyOn(api, "startChannelAuth").mockResolvedValue({
       auth_id: "a1",
       qrcode_content: "weixin://qr/a1",
-      expires_in: 300_000_000,
+      expires_in: 300,
     });
     const poll = vi.spyOn(api, "pollChannelAuth").mockResolvedValue({
       status: "wait",
@@ -143,7 +145,7 @@ describe("the WeChat channel section", () => {
     await waitFor(() => expect(document.body.textContent).toContain("Waiting for scan…"));
     expect(start).toHaveBeenCalledWith({});
     expect(document.body.textContent).toContain(
-      "Requires WeChat 8.0.70 or later with WeChat ClawBot enabled.",
+      "First, on your phone, open WeChat 8.0.70 or later and enable WeChat ClawBot under Me → Settings → Plugins. Then scan to confirm.",
     );
     expect(document.body.textContent).toContain(
       "Messages and files pass through Tencent's WeChat servers. Vault keys are never sent through WeChat.",
@@ -152,6 +154,123 @@ describe("the WeChat channel section", () => {
     expect(qr).toBeTruthy();
     // The first poll follows the two-second interval, not the start request.
     expect(poll).not.toHaveBeenCalled();
+  });
+
+  it("saves the shown code as a PNG for a single-phone scan", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+    vi.spyOn(api, "startChannelAuth").mockResolvedValue({
+      auth_id: "a1",
+      qrcode_content: "weixin://qr/a1",
+      expires_in: 300,
+    });
+    vi.spyOn(api, "pollChannelAuth").mockResolvedValue({ status: "wait", connection: null });
+    const context = { fillStyle: "", fillRect: vi.fn() };
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue(context as unknown as CanvasRenderingContext2D);
+    const toBlob = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((callback: BlobCallback) => {
+        callback(new Blob(["png"], { type: "image/png" }));
+      });
+    const downloads: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloads.push(this.download);
+    });
+    const createObjectURL = vi.fn(() => "blob:wechat-qr");
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURL,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeObjectURL,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const view = renderSection();
+      fireEvent.click(await waitFor(() => view.getByRole("button", { name: "Connect WeChat" })));
+
+      const save = await waitFor(() =>
+        within(document.body).getByRole("button", { name: "Save QR code image" }),
+      );
+      fireEvent.click(save);
+
+      expect(getContext).toHaveBeenCalled();
+      expect(toBlob).toHaveBeenCalled();
+      expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+      expect(downloads).toEqual(["wechat-clawbot-qr.png"]);
+      expect(click).toHaveBeenCalled();
+      await new Promise((done) => setTimeout(done, 0));
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:wechat-qr");
+    } finally {
+      delete (URL as unknown as { createObjectURL?: unknown }).createObjectURL;
+      delete (URL as unknown as { revokeObjectURL?: unknown }).revokeObjectURL;
+    }
+  });
+
+  it("keeps the dialog open and replaces an expired code after a refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+      const refreshed = deferred<{
+        auth_id: string;
+        qrcode_content: string;
+        expires_in: number;
+      }>();
+      const start = vi
+        .spyOn(api, "startChannelAuth")
+        .mockResolvedValueOnce({
+          auth_id: "a1",
+          qrcode_content: "weixin://qr/a1",
+          expires_in: 2,
+        })
+        .mockReturnValueOnce(refreshed.promise);
+      const poll = vi.spyOn(api, "pollChannelAuth");
+      const view = renderSection();
+
+      await vi.advanceTimersByTimeAsync(0);
+      fireEvent.click(view.getByRole("button", { name: "Connect WeChat" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.body.textContent).toContain("Waiting for scan…");
+      expect(document.querySelector(".dialog")).toBeTruthy();
+
+      // The Space names the lifetime in seconds, so a two-second code expires
+      // after two seconds rather than lasting two milliseconds.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(document.body.textContent).toContain("The QR code expired. Refresh it to try again.");
+      expect(
+        within(document.body).queryByRole("button", { name: "Save QR code image" }),
+      ).toBeNull();
+      expect(poll).not.toHaveBeenCalled();
+
+      fireEvent.click(within(document.body).getByRole("button", { name: "Refresh QR code" }));
+      await vi.advanceTimersByTimeAsync(0);
+      // The dialog never leaves while the new code is requested.
+      expect(document.querySelector(".dialog")).toBeTruthy();
+      expect(document.body.textContent).toContain("Creating QR code…");
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(start).toHaveBeenLastCalledWith({});
+
+      // The new code takes the old one's place in the same dialog.
+      refreshed.resolve({ auth_id: "a2", qrcode_content: "weixin://qr/a2", expires_in: 300 });
+      await vi.advanceTimersByTimeAsync(0);
+      await waitFor(() =>
+        expect(
+          within(document.body).getByRole("button", { name: "Save QR code image" }),
+        ).toBeTruthy(),
+      );
+      expect(document.body.textContent).not.toContain(
+        "The QR code expired. Refresh it to try again.",
+      );
+      expect(document.body.textContent).toContain("Waiting for scan…");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows a connected channel with its target Bot and sync mode", async () => {
@@ -194,7 +313,7 @@ describe("the WeChat channel section", () => {
     vi.spyOn(api, "startChannelAuth").mockResolvedValue({
       auth_id: "a1",
       qrcode_content: "weixin://qr/a1",
-      expires_in: 300_000_000,
+      expires_in: 300,
     });
     vi.spyOn(api, "pollChannelAuth").mockResolvedValue({ status: "wait", connection: null });
     const view = renderSection();
@@ -234,17 +353,95 @@ describe("the WeChat channel section", () => {
     expect(view.container.querySelector('select[name="channel_target_bot"]')).toBeNull();
   });
 
-  it("marks a dormant proactive window and says how to reopen it", async () => {
+  it("keeps a healthy connection green and leads the first step in WeChat", async () => {
     vi.spyOn(api, "channels").mockResolvedValue({
       enabled: true,
-      channels: [connected({ proactive_window_active: false })],
+      channels: [connected({ last_inbound_at: null, proactive_window_active: false })],
     });
     const view = renderSection();
 
-    await waitFor(() => expect(view.container.textContent).toContain("Proactive push asleep"));
+    await waitFor(() => expect(view.container.textContent).toContain("Connected"));
+    const pill = view.container.querySelector(".state-pill");
+    expect(pill?.className).toContain("state-pill--connected");
     expect(view.container.textContent).toContain(
-      "Proactive push is asleep: send any message in WeChat to restore delivery for the next 24 hours.",
+      "Send “Hello” in WeChat ClawBot to start the conversation",
     );
+    expect(view.container.textContent).not.toContain("Proactive push is asleep");
+  });
+
+  it("keeps an expired 24-hour window a quiet line under a connected pill", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      channels: [
+        connected({
+          last_inbound_at: Date.now() * 1_000 - 25 * 60 * 60 * 1_000,
+          proactive_window_active: false,
+        }),
+      ],
+    });
+    const view = renderSection();
+
+    await waitFor(() => expect(view.container.textContent).toContain("Connected"));
+    const pill = view.container.querySelector(".state-pill");
+    expect(pill?.className).toContain("state-pill--connected");
+    expect(view.container.textContent).toContain(
+      "Proactive push is asleep for now. Send any message in WeChat to restore delivery for the next 24 hours.",
+    );
+  });
+
+  it("hides the 24-hour line when WeChat needs a new scan and leads with it", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      channels: [
+        connected({
+          status: "reauth_required",
+          last_inbound_at: Date.now() * 1_000 - 25 * 60 * 60 * 1_000,
+          proactive_window_active: false,
+        }),
+      ],
+    });
+    const view = renderSection();
+
+    await waitFor(() => expect(view.container.textContent).toContain("Scan required"));
+    expect(view.container.textContent).not.toContain("Proactive push is asleep");
+    const rescan = view.getByRole("button", { name: "Scan again" });
+    expect(rescan.className).toContain("btn--primary");
+  });
+
+  it("names a paused connection without borrowing the 24-hour words", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      channels: [
+        connected({
+          status: "paused",
+          last_inbound_at: Date.now() * 1_000 - 25 * 60 * 60 * 1_000,
+          proactive_window_active: false,
+        }),
+      ],
+    });
+    const view = renderSection();
+
+    await waitFor(() => expect(view.container.textContent).toContain("Temporarily interrupted"));
+    expect(view.container.textContent).not.toContain("Proactive push is asleep");
+  });
+
+  it("explains the chosen sync mode in plain words", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [connected()] });
+    vi.spyOn(api, "patchChannel").mockImplementation(async (_kind, values) => connected(values));
+    const view = renderSection();
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Messages you send in WeChat always get an answer.",
+      ),
+    );
+    expect(view.container.textContent).toContain("ordinary desktop chats do not flood it");
+
+    fireEvent.click(view.getByRole("button", { name: "WeChat only" }));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Replies only to messages you send in WeChat."),
+    );
+    expect(view.container.textContent).not.toContain("ordinary desktop chats do not flood it");
   });
 
   it("names the last error the Space recorded", async () => {
@@ -290,7 +487,7 @@ describe("the WeChat channel section", () => {
       vi.spyOn(api, "startChannelAuth").mockResolvedValue({
         auth_id: "a1",
         qrcode_content: "weixin://qr/a1",
-        expires_in: 300_000_000,
+        expires_in: 300,
       });
       const answer = deferred<ChannelAuthPoll>();
       vi.spyOn(api, "pollChannelAuth").mockReturnValue(answer.promise);
@@ -332,7 +529,7 @@ describe("the WeChat channel section", () => {
     fireEvent.click(button);
     expect(disconnect).not.toHaveBeenCalled();
 
-    started.resolve({ auth_id: "a2", qrcode_content: "weixin://qr/a2", expires_in: 300_000_000 });
+    started.resolve({ auth_id: "a2", qrcode_content: "weixin://qr/a2", expires_in: 300 });
     await waitFor(() => expect(document.body.textContent).toContain("Waiting for scan…"));
   });
 

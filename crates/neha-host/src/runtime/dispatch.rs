@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::http::header::HOST;
 use axum::http::{Request, StatusCode};
@@ -15,11 +15,20 @@ use neha::routing::{
     RequestTarget, RoutingTopology, classify_request, classify_single_origin_path,
     is_internal_path, is_ip_authority, is_probe_path, normalize_domain,
 };
+use neha_space::channel::ChannelInbound;
 use tower::ServiceExt as _;
 
+#[cfg(feature = "postgres")]
+use crate::runtime::control::Owner;
 use crate::types::HostingError;
 
 use super::*;
+
+/// The largest body one signed internal channel message may carry.
+///
+/// One message names at most a few attachments; their bytes are downloaded by
+/// the Space itself, never carried by the poller's request.
+const CHANNEL_INBOUND_BODY_LIMIT: usize = 1024 * 1024;
 
 impl DeploymentRuntime {
     /// Returns the root domain's router: Control Plane endpoints plus the
@@ -255,7 +264,87 @@ impl DeploymentRuntime {
                 Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
             };
         }
+        if request.method() == axum::http::Method::POST
+            && let Some(id) = request
+                .uri()
+                .path()
+                .strip_prefix("/internal/spaces/")
+                .and_then(|path| path.strip_suffix("/channel-inbound"))
+                .map(str::to_owned)
+        {
+            return self.dispatch_channel_inbound(&id, request).await;
+        }
         self.handle_control_request(request).await
+    }
+
+    /// Delivers one inbound channel message forwarded by the poller Pod.
+    ///
+    /// The signed Gateway request already authenticated the sender and only a
+    /// Pod that serves the internal control surface reaches this handler. This
+    /// method answers for the Space: `204` when the message was delivered,
+    /// `421` when another Pod owns it, `404` for a Space no longer present, and
+    /// `503` for a delivery the poller should retry.
+    async fn dispatch_channel_inbound(
+        self: &Arc<Self>,
+        raw_id: &str,
+        request: Request<Body>,
+    ) -> Response {
+        let Ok(id) = raw_id.parse::<Id>() else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        match self.cp.store.space(id).await {
+            Ok(Some(space)) if space.deleted_at.is_none() && space.status != "deleted" => {}
+            // A deleted or unknown Space never accepts another message; the
+            // poller must not retry a delivery that can never succeed.
+            Ok(_) => return StatusCode::NOT_FOUND.into_response(),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+        // A Cluster Poller may be any Pod while the Space Owner is another, so
+        // this Pod must not deliver on a lease it does not hold. Local and
+        // Standalone deployments never reach the internal route; a Pod without
+        // a Cluster control pool (unit fixtures) has no lease to check.
+        #[cfg(feature = "postgres")]
+        if self.cp.cluster_pool.is_some() {
+            match self.owner(id).await {
+                Ok(Owner::Local { .. }) | Ok(Owner::Cold { .. }) => {}
+                Ok(Owner::Remote { address }) => {
+                    return Self::owner_moved_response_with(Some(address));
+                }
+                Ok(Owner::Unavailable) | Err(_) => {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+            }
+        }
+        let bytes = match to_bytes(request.into_body(), CHANNEL_INBOUND_BODY_LIMIT).await {
+            Ok(bytes) => bytes,
+            Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        };
+        let Ok(inbound) = serde_json::from_slice::<ChannelInbound>(&bytes) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        tracing::info!(
+            target: "neha::cluster",
+            event = "cluster.channel_inbound.received",
+            space = %id,
+            connection = %inbound.connection,
+            message = %inbound.message_id,
+            "a Space Pod received an internal channel inbound request"
+        );
+        match self.deliver_channel_inbound_local(id, inbound).await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(HostingError::OwnerMoved) => self.owner_moved_response(id).await,
+            Err(HostingError::NotFound(_)) => StatusCode::NOT_FOUND.into_response(),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::cluster",
+                    event = "cluster.channel_inbound.failed",
+                    space = %id,
+                    error = %error,
+                    "an internal channel inbound request failed; the poller retries"
+                );
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        }
     }
 
     async fn dispatch_single_origin_space(
@@ -434,5 +523,198 @@ impl DeploymentRuntime {
                 .into_response(),
             None => StatusCode::MISDIRECTED_REQUEST.into_response(),
         }
+    }
+}
+
+#[cfg(test)]
+mod channel_inbound_route_tests {
+    use std::net::SocketAddr;
+
+    use axum::extract::ConnectInfo;
+    use axum::http::header::HOST;
+    use axum::http::{Method, Uri};
+    use neha::id::Id;
+    use neha_space::config::Storage;
+
+    use super::*;
+
+    fn config(root: &std::path::Path) -> Config {
+        Config {
+            root: root.to_path_buf(),
+            storage: Storage::Local,
+            domain: "neha.example.com".to_owned(),
+            origin: "https://neha.example.com".to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        }
+    }
+
+    /// Builds one active Space owned by a fresh Account.
+    async fn hosting_with_space(
+        directory: &std::path::Path,
+    ) -> (Arc<DeploymentRuntime>, HostSpace) {
+        let store = HostStore::open(directory).await.expect("the Host store");
+        let hosting = Hosting::for_test(config(directory), store);
+        let owner = hosting
+            .cp
+            .store
+            .create_account("owner@example.com", "Owner", "unused", true, 1)
+            .await
+            .expect("the Owner Account");
+        let space = hosting
+            .cp
+            .store
+            .insert_space(Id::new(), "cluster-space", "Cluster Space", owner.id)
+            .await
+            .expect("the Space row");
+        hosting
+            .cp
+            .store
+            .activate_space(space.id)
+            .await
+            .expect("an active Space");
+        (hosting, space)
+    }
+
+    /// Makes one Hosting answer the signed internal surface as a Space Pod.
+    fn serve_internal_control(hosting: &mut Arc<DeploymentRuntime>) {
+        crate::runtime::with_runtime_mut(hosting, |runtime| {
+            runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
+        });
+        crate::runtime::with_control_plane_mut(hosting, |cp| {
+            cp.proxy =
+                neha_space::proxy::ProxyConfig::cluster_for_test("gateway-secret", "127.0.0.1/32")
+                    .expect("the Cluster proxy policy");
+        });
+    }
+
+    fn inbound_body(connection: Id) -> Body {
+        Body::from(
+            serde_json::json!({
+                "connection": connection,
+                "sender_id": "wx-user",
+                "message_id": "message-1",
+                "text": "hello",
+                "files": [],
+                "quoted_text": null,
+                "context_token": "context-1",
+                "received_at_ms": 1_700_000_000_000_i64,
+            })
+            .to_string(),
+        )
+    }
+
+    async fn send(hosting: &Arc<DeploymentRuntime>, path: &str, body: Body) -> StatusCode {
+        send_with_signature(hosting, path, body, true).await
+    }
+
+    async fn send_with_signature(
+        hosting: &Arc<DeploymentRuntime>,
+        path: &str,
+        body: Body,
+        signed: bool,
+    ) -> StatusCode {
+        let uri = path.parse::<Uri>().expect("the request URI");
+        let signature = signed.then(|| {
+            hosting
+                .cp
+                .proxy
+                .sign_internal(&Method::POST, &uri, "neha.example.com")
+        });
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(HOST, "neha.example.com");
+        if let Some(Some(signature)) = signature {
+            request = request.header(neha::cluster::GATEWAY_SIGNATURE_HEADER, signature);
+        }
+        let mut request = request.body(body).expect("the request");
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_001))));
+        hosting
+            .deployment_router()
+            .oneshot(request)
+            .await
+            .expect("the router answers")
+            .status()
+    }
+
+    /// A Local or Standalone deployment has no internal control surface at all.
+    #[tokio::test]
+    async fn an_in_process_deployment_answers_the_channel_inbound_route_with_404() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let (hosting, space) = hosting_with_space(directory.path()).await;
+        let path = format!("/internal/spaces/{}/channel-inbound", space.id);
+        assert_eq!(
+            send(&hosting, &path, inbound_body(Id::new())).await,
+            StatusCode::NOT_FOUND,
+        );
+        assert_eq!(
+            send(
+                &hosting,
+                "/internal/spaces/not-an-id/channel-inbound",
+                Body::empty()
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cluster_space_pod_checks_the_signature_and_maps_channel_inbound_statuses() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let (mut hosting, space) = hosting_with_space(directory.path()).await;
+        serve_internal_control(&mut hosting);
+        let path = format!("/internal/spaces/{}/channel-inbound", space.id);
+
+        // Without the Gateway signature every internal path is forbidden.
+        assert_eq!(
+            send_with_signature(&hosting, &path, inbound_body(Id::new()), false).await,
+            StatusCode::FORBIDDEN,
+        );
+        // Parameters and bodies that can never become a delivery are refused.
+        assert_eq!(
+            send(
+                &hosting,
+                "/internal/spaces/not-an-id/channel-inbound",
+                Body::empty(),
+            )
+            .await,
+            StatusCode::BAD_REQUEST,
+        );
+        assert_eq!(
+            send(&hosting, &path, Body::from("{")).await,
+            StatusCode::BAD_REQUEST,
+        );
+        let unknown = format!("/internal/spaces/{}/channel-inbound", Id::new());
+        assert_eq!(
+            send(&hosting, &unknown, inbound_body(Id::new())).await,
+            StatusCode::NOT_FOUND,
+        );
+
+        // An already-open Space on this Pod takes the message; an unknown
+        // connection is acknowledged without action, exactly as the local
+        // delivery path reports it.
+        hosting
+            .open_runtime("cluster-space")
+            .await
+            .expect("the Space opens on this Pod");
+        assert_eq!(
+            send(&hosting, &path, inbound_body(Id::new())).await,
+            StatusCode::NO_CONTENT,
+        );
+
+        // A drain that began after the runtime was released moves the
+        // request to the next Owner instead of retrying here.
+        hosting.stop_space_runtime(space.id).await;
+        hosting.cp.begin_shutdown();
+        assert_eq!(
+            send(&hosting, &path, inbound_body(Id::new())).await,
+            StatusCode::MISDIRECTED_REQUEST,
+        );
     }
 }

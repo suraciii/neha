@@ -16,6 +16,11 @@ pub const MESSAGE_CHAR_LIMIT: usize = 3500;
 /// Blank-line runs collapse to one blank line, leading and trailing blank
 /// lines are dropped, and every result line loses trailing whitespace.
 pub fn markdown_to_plain(markdown: &str) -> String {
+    collapse_blank_lines(&plain_lines(markdown, false))
+}
+
+/// Returns the downgraded lines, optionally keeping code-fence marker lines.
+fn plain_lines(markdown: &str, keep_fences: bool) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut fence: Option<&'static str> = None;
     for raw_line in markdown.lines() {
@@ -23,6 +28,9 @@ pub fn markdown_to_plain(markdown: &str) -> String {
         if let Some(marker) = fence {
             if trimmed.starts_with(marker) {
                 fence = None;
+                if keep_fences {
+                    lines.push(marker.to_owned());
+                }
             } else {
                 // Code keeps its body and indentation verbatim.
                 lines.push(raw_line.trim_end().to_owned());
@@ -31,6 +39,9 @@ pub fn markdown_to_plain(markdown: &str) -> String {
         }
         if let Some(marker) = opening_fence(trimmed) {
             fence = Some(marker);
+            if keep_fences {
+                lines.push(marker.to_owned());
+            }
             continue;
         }
         if is_table_separator(raw_line) || is_horizontal_rule(trimmed) {
@@ -46,7 +57,7 @@ pub fn markdown_to_plain(markdown: &str) -> String {
         }
         lines.push(strip_inline(content).trim_end().to_owned());
     }
-    collapse_blank_lines(&lines)
+    lines
 }
 
 /// Splits `text` into pages of at most `limit` Unicode characters.
@@ -63,9 +74,11 @@ pub fn split_message(text: &str, limit: usize) -> Vec<String> {
     }
     let mut pages = Vec::new();
     let mut rest = text;
+    let mut fence = None;
     while rest.chars().count() > limit {
-        let cut = split_point(rest, limit);
+        let cut = split_point(rest, limit, fence);
         let (left, right) = rest.split_at(cut);
+        fence = fence_after(left, fence);
         let page = left.trim_end();
         if !page.is_empty() {
             pages.push(page.to_owned());
@@ -88,12 +101,15 @@ pub fn split_message(text: &str, limit: usize) -> Vec<String> {
 /// footer and the content is re-split so the footer never pushes a page past
 /// [`MESSAGE_CHAR_LIMIT`].
 pub fn paginate(markdown: &str) -> Vec<String> {
-    let plain = markdown_to_plain(markdown);
-    if plain.is_empty() {
+    // Keep the code-fence boundaries as marker lines while splitting: they are
+    // not part of the plain text, but they tell the splitter where a code
+    // block starts and ends so a page break never falls inside one.
+    let protected = collapse_blank_lines(&plain_lines(markdown, true));
+    if protected.is_empty() {
         return Vec::new();
     }
     let mut limit = MESSAGE_CHAR_LIMIT;
-    let mut pages = split_message(&plain, limit);
+    let mut pages = paginate_pages(&protected, limit);
     for _ in 0..16 {
         if pages.len() <= 1 {
             return pages;
@@ -104,7 +120,7 @@ pub fn paginate(markdown: &str) -> Vec<String> {
             break;
         }
         limit = next;
-        pages = split_message(&plain, limit);
+        pages = paginate_pages(&protected, limit);
     }
     if pages.len() <= 1 {
         return pages;
@@ -120,6 +136,41 @@ pub fn paginate(markdown: &str) -> Vec<String> {
         .collect()
 }
 
+/// Splits downgraded text and strips the code-fence marker lines from each page.
+fn paginate_pages(text: &str, limit: usize) -> Vec<String> {
+    let mut fence = None;
+    split_message(text, limit)
+        .into_iter()
+        .filter_map(|page| {
+            let page = strip_fence_lines(&page, &mut fence);
+            (!page.trim().is_empty()).then_some(page)
+        })
+        .collect()
+}
+
+/// Strips one page's fence marker lines, carrying the open-block state across
+/// page boundaries because a code block longer than the limit spans pages.
+fn strip_fence_lines(page: &str, fence: &mut Option<&'static str>) -> String {
+    let mut kept = Vec::new();
+    for line in page.lines() {
+        let trimmed = line.trim_start();
+        match *fence {
+            Some(marker) => {
+                if trimmed.starts_with(marker) {
+                    *fence = None;
+                } else {
+                    kept.push(line);
+                }
+            }
+            None => match opening_fence(trimmed) {
+                Some(marker) => *fence = Some(marker),
+                None => kept.push(line),
+            },
+        }
+    }
+    kept.join("\n")
+}
+
 /// Returns the byte offset just past the first `limit` characters.
 fn char_prefix_end(text: &str, limit: usize) -> usize {
     text.char_indices()
@@ -128,13 +179,14 @@ fn char_prefix_end(text: &str, limit: usize) -> usize {
 }
 
 /// Chooses the byte offset at which one page ends.
-fn split_point(text: &str, limit: usize) -> usize {
+fn split_point(text: &str, limit: usize, opening: Option<&'static str>) -> usize {
     let prefix_end = char_prefix_end(text, limit);
-    let mut in_code = false;
-    let mut fence: Option<&'static str> = None;
+    let mut in_code = opening.is_some();
+    let mut fence = opening;
     let mut blank_cut = 0;
     let mut fence_cut = 0;
     let mut newline_cut = 0;
+    let mut code_line_cut = 0;
     let mut offset = 0;
     for segment in text.split_inclusive('\n') {
         let start = offset;
@@ -152,6 +204,10 @@ fn split_point(text: &str, limit: usize) -> usize {
                 if end <= prefix_end {
                     fence_cut = end;
                 }
+            } else if end <= prefix_end && !trimmed.is_empty() {
+                // A block longer than one page still splits on its own line
+                // boundaries rather than in the middle of a word.
+                code_line_cut = end;
             }
             continue;
         }
@@ -177,9 +233,29 @@ fn split_point(text: &str, limit: usize) -> usize {
         fence_cut
     } else if newline_cut > 0 {
         newline_cut
+    } else if code_line_cut > 0 {
+        code_line_cut
     } else {
         prefix_end
     }
+}
+
+/// Returns the fence state at the end of `text`.
+fn fence_after(text: &str, opening: Option<&'static str>) -> Option<&'static str> {
+    let mut fence = opening;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        match fence {
+            Some(marker) if trimmed.starts_with(marker) => fence = None,
+            None => {
+                if let Some(marker) = opening_fence(trimmed) {
+                    fence = Some(marker);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    fence
 }
 
 /// Returns the fence marker that opens a fenced code block on this line.
@@ -268,30 +344,40 @@ fn table_row(trimmed: &str) -> Option<String> {
 
 /// Drops Markdown inline markers, keeping code spans and link targets.
 fn strip_inline(text: &str) -> String {
-    let chars = text.chars().collect::<Vec<_>>();
-    let mut out = String::with_capacity(text.len());
+    strip_markers(&text.chars().collect::<Vec<_>>(), true)
+}
+
+/// Drops emphasis markers only, for text nested inside a link label.
+fn strip_emphasis_markers(text: &str) -> String {
+    strip_markers(&text.chars().collect::<Vec<_>>(), false)
+}
+
+/// Drops the inline syntax `text` carries, recursing into emphasis pairs.
+///
+/// `links` also enables code spans, images, and links; a link label passes
+/// `false` and loses only its emphasis markers.
+fn strip_markers(chars: &[char], links: bool) -> String {
+    let mut out = String::with_capacity(chars.len());
     let mut index = 0;
     while index < chars.len() {
         match chars[index] {
-            '\\' if index + 1 < chars.len() => {
+            '\\' if escape_target(chars, index).is_some() => {
                 out.push(chars[index + 1]);
                 index += 2;
             }
-            '`' => {
-                let run = count_run(&chars, index, '`');
-                if let Some(end) = find_code_span_end(&chars, index + run, run) {
+            '`' if links => {
+                let run = count_run(chars, index, '`');
+                if let Some(end) = find_code_span_end(chars, index + run, run) {
                     let inner = chars[index + run..end].iter().collect::<String>();
                     out.push_str(strip_code_padding(&inner));
                     index = end + run;
                 } else {
-                    for _ in 0..run {
-                        out.push('`');
-                    }
+                    out.extend(chars[index..index + run].iter());
                     index += run;
                 }
             }
-            '!' if chars.get(index + 1) == Some(&'[') => {
-                if let Some((label, url, end)) = parse_link(&chars, index + 1) {
+            '!' if links && chars.get(index + 1) == Some(&'[') => {
+                if let Some((label, url, end)) = parse_link(chars, index + 1) {
                     push_link(&mut out, &label, &url);
                     index = end;
                 } else {
@@ -299,8 +385,8 @@ fn strip_inline(text: &str) -> String {
                     index += 1;
                 }
             }
-            '[' => {
-                if let Some((label, url, end)) = parse_link(&chars, index) {
+            '[' if links => {
+                if let Some((label, url, end)) = parse_link(chars, index) {
                     push_link(&mut out, &label, &url);
                     index = end;
                 } else {
@@ -308,35 +394,17 @@ fn strip_inline(text: &str) -> String {
                     index += 1;
                 }
             }
-            '*' => {
-                let run = count_run(&chars, index, '*');
-                if run >= 2 {
-                    index += run;
-                } else {
-                    if !toggles_emphasis(&chars, index) {
-                        out.push('*');
+            marker @ ('*' | '_' | '~') => {
+                let run = count_run(chars, index, marker);
+                match emphasis_close(chars, index, marker, run) {
+                    Some(close) if !is_code_identifier(chars, index, marker, run, close) => {
+                        out.push_str(&strip_markers(&chars[index + run..close], links));
+                        index = close + run;
                     }
-                    index += 1;
-                }
-            }
-            '_' => {
-                let run = count_run(&chars, index, '_');
-                if run >= 2 {
-                    index += run;
-                } else {
-                    if is_intra_word(&chars, index) {
-                        out.push('_');
+                    _ => {
+                        out.extend(chars[index..index + run].iter());
+                        index += run;
                     }
-                    index += 1;
-                }
-            }
-            '~' => {
-                let run = count_run(&chars, index, '~');
-                if run >= 2 {
-                    index += run;
-                } else {
-                    out.push('~');
-                    index += 1;
                 }
             }
             character => {
@@ -348,51 +416,110 @@ fn strip_inline(text: &str) -> String {
     out
 }
 
-/// Drops emphasis markers only, for text nested inside a link label.
-fn strip_emphasis_markers(text: &str) -> String {
-    let chars = text.chars().collect::<Vec<_>>();
-    let mut out = String::with_capacity(text.len());
-    let mut index = 0;
+/// Returns the escaped character when `index` starts a Markdown escape.
+fn escape_target(chars: &[char], index: usize) -> Option<char> {
+    let next = chars.get(index + 1)?;
+    next.is_ascii_punctuation().then_some(*next)
+}
+
+/// Finds the closing run of a Markdown emphasis pair.
+///
+/// A run opens only at a word boundary and closes only at one; this keeps
+/// identifiers (`foo_bar`), globs (`*.rs`), and arithmetic (`5*10`) literal
+/// instead of swallowing their markers.
+fn emphasis_close(chars: &[char], open: usize, marker: char, run: usize) -> Option<usize> {
+    if run == 0 || open + run >= chars.len() {
+        return None;
+    }
+    if marker == '~' && run < 2 {
+        return None;
+    }
+    if chars[open + run].is_whitespace() {
+        return None;
+    }
+    if open > 0 && is_ascii_word(chars[open - 1]) {
+        return None;
+    }
+    let mut index = open + run;
     while index < chars.len() {
-        match chars[index] {
-            '*' => {
-                let run = count_run(&chars, index, '*');
-                if run >= 2 {
-                    index += run;
-                } else {
-                    if !toggles_emphasis(&chars, index) {
-                        out.push('*');
-                    }
-                    index += 1;
-                }
+        if chars[index] == '\\' && escape_target(chars, index).is_some() {
+            index += 2;
+            continue;
+        }
+        if chars[index] == marker {
+            let close_run = count_run(chars, index, marker);
+            let after = chars.get(index + close_run);
+            if close_run == run
+                && !chars[index - 1].is_whitespace()
+                && !after.is_some_and(|character| is_ascii_word(*character))
+            {
+                return Some(index);
             }
-            '_' => {
-                let run = count_run(&chars, index, '_');
-                if run >= 2 {
-                    index += run;
-                } else {
-                    if is_intra_word(&chars, index) {
-                        out.push('_');
-                    }
-                    index += 1;
-                }
-            }
-            '~' => {
-                let run = count_run(&chars, index, '~');
-                if run >= 2 {
-                    index += run;
-                } else {
-                    out.push('~');
-                    index += 1;
-                }
-            }
-            character => {
-                out.push(character);
-                index += 1;
-            }
+            index += close_run;
+        } else {
+            index += 1;
         }
     }
-    out
+    None
+}
+
+/// Returns whether an underscore pair spells a code identifier, not emphasis.
+///
+/// A dunder name such as `__init__` is a literal token in prose; stripping its
+/// underscores would corrupt it. `__bold__` still loses its markers.
+fn is_code_identifier(chars: &[char], open: usize, marker: char, run: usize, close: usize) -> bool {
+    if marker != '_' || run < 2 {
+        return false;
+    }
+    let name = &chars[open + run..close];
+    if name.is_empty()
+        || !name
+            .iter()
+            .all(|character| character.is_ascii_alphanumeric() || *character == '_')
+    {
+        return false;
+    }
+    let name = name.iter().collect::<String>();
+    name.contains('_') || is_dunder_name(&name)
+}
+
+/// Returns whether `name` is a common double-underscore code identifier.
+fn is_dunder_name(name: &str) -> bool {
+    matches!(
+        name,
+        "init"
+            | "main"
+            | "name"
+            | "file"
+            | "class"
+            | "dict"
+            | "str"
+            | "repr"
+            | "doc"
+            | "all"
+            | "slots"
+            | "module"
+            | "new"
+            | "del"
+            | "call"
+            | "iter"
+            | "next"
+            | "enter"
+            | "exit"
+            | "eq"
+            | "hash"
+            | "bool"
+            | "len"
+            | "getitem"
+            | "setitem"
+            | "post_init"
+            | "init_subclass"
+    )
+}
+
+/// Returns whether a character belongs to an ASCII identifier word.
+fn is_ascii_word(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
 }
 
 /// Counts the run of `target` at `start`.
@@ -432,26 +559,6 @@ fn strip_code_padding(inner: &str) -> &str {
     }
 }
 
-/// Returns whether a single emphasis marker at `index` can open or close.
-fn toggles_emphasis(chars: &[char], index: usize) -> bool {
-    let previous = index
-        .checked_sub(1)
-        .and_then(|position| chars.get(position));
-    let next = chars.get(index + 1);
-    next.is_some_and(|character| !character.is_whitespace())
-        || previous.is_some_and(|character| !character.is_whitespace())
-}
-
-/// Returns whether an underscore at `index` sits inside a word.
-fn is_intra_word(chars: &[char], index: usize) -> bool {
-    let previous = index
-        .checked_sub(1)
-        .and_then(|position| chars.get(position));
-    let next = chars.get(index + 1);
-    previous.is_some_and(|character| character.is_alphanumeric())
-        && next.is_some_and(|character| character.is_alphanumeric())
-}
-
 /// Parses `[label](target)` starting at the opening bracket.
 fn parse_link(chars: &[char], open: usize) -> Option<(String, String, usize)> {
     if chars.get(open) != Some(&'[') {
@@ -477,7 +584,7 @@ fn find_unescaped(chars: &[char], start: usize, target: char) -> Option<usize> {
     let mut index = start;
     while index < chars.len() {
         match chars[index] {
-            '\\' => index += 2,
+            '\\' if escape_target(chars, index).is_some() => index += 2,
             character if character == target => return Some(index),
             _ => index += 1,
         }
@@ -650,5 +757,111 @@ mod tests {
     fn paginate_of_an_all_markdown_document_has_no_empty_pages() {
         let pages = paginate("# Title\n\n**bold** text");
         assert_eq!(pages, vec!["Title\n\nbold text".to_owned()]);
+    }
+
+    #[test]
+    fn identifiers_globs_and_windows_paths_stay_literal() {
+        assert_eq!(
+            markdown_to_plain("call __init__ and __main__ then foo__bar and _unused"),
+            "call __init__ and __main__ then foo__bar and _unused"
+        );
+        assert_eq!(
+            markdown_to_plain("match *.rs, *.toml and 5*10 = 50"),
+            "match *.rs, *.toml and 5*10 = 50"
+        );
+        assert_eq!(
+            markdown_to_plain(r"open C:\Users\new\file.txt"),
+            r"open C:\Users\new\file.txt"
+        );
+        assert_eq!(
+            markdown_to_plain("**bold**, __strong__, *italic*, _slanted_, ~~struck~~"),
+            "bold, strong, italic, slanted, struck"
+        );
+        // Only a backslash before Markdown punctuation is an escape.
+        assert_eq!(markdown_to_plain(r"\*literal\*"), "*literal*");
+    }
+
+    #[test]
+    fn multibyte_text_survives_downgrade_and_pagination() {
+        assert_eq!(
+            markdown_to_plain("# 标题\n\n**中文** 与 😀 _斜体_"),
+            "标题\n\n中文 与 😀 斜体"
+        );
+        let text = "中😀".repeat(200);
+        let pages = split_message(&text, 250);
+        assert!(pages.len() > 1);
+        for page in &pages {
+            assert!(page.chars().count() <= 250, "{page:?}");
+        }
+        assert_eq!(pages.join(""), text);
+    }
+
+    #[test]
+    fn split_message_splits_an_oversized_code_block_on_line_boundaries() {
+        let code = (0..20)
+            .map(|index| format!("let value_{index} = \"{}\";", "z".repeat(40)))
+            .collect::<Vec<_>>();
+        let text = format!("```\n{}\n```", code.join("\n"));
+        let pages = split_message(&text, 220);
+        assert!(pages.len() >= 2);
+        for page in &pages {
+            assert!(page.chars().count() <= 220, "{page:?}");
+            for line in page.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed == "```" {
+                    continue;
+                }
+                assert!(
+                    code.iter().any(|code_line| code_line == trimmed),
+                    "split a code line: {line:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn paginate_coordinates_fences_with_the_downgrade() {
+        let code = (0..100)
+            .map(|index| format!("let value_{index} = \"{}\";", "y".repeat(48)))
+            .collect::<Vec<_>>();
+        let markdown = format!("intro\n\n```rust\n{}\n```\n\noutro", code.join("\n"));
+        let pages = paginate(&markdown);
+        assert!(pages.len() >= 2);
+        let plain = markdown_to_plain(&markdown);
+        let plain_lines = plain.lines().collect::<Vec<_>>();
+        for page in &pages {
+            assert!(page.chars().count() <= MESSAGE_CHAR_LIMIT);
+            let content = without_footer(page);
+            assert!(!content.contains("```"), "{content:?}");
+            for line in content.lines().filter(|line| !line.is_empty()) {
+                assert!(
+                    plain_lines.contains(&line),
+                    "paginate cut a line in half: {line:?}"
+                );
+            }
+        }
+    }
+
+    /// Removes the ` [i/N]` footer `paginate` appends to a page.
+    fn without_footer(page: &str) -> &str {
+        let Some((content, footer)) = page.rsplit_once(" [") else {
+            return page;
+        };
+        let Some(inner) = footer.strip_suffix(']') else {
+            return page;
+        };
+        let mut parts = inner.split('/');
+        let index = parts.next().unwrap_or_default();
+        let total = parts.next().unwrap_or_default();
+        if parts.next().is_none()
+            && !index.is_empty()
+            && !total.is_empty()
+            && index.chars().all(|character| character.is_ascii_digit())
+            && total.chars().all(|character| character.is_ascii_digit())
+        {
+            content
+        } else {
+            page
+        }
     }
 }

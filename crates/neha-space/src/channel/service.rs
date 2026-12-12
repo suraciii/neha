@@ -13,8 +13,9 @@ use neha_channel::weixin::{WeixinClient, WeixinConfig};
 use neha_channel::{ChannelError, ChannelKind};
 
 use super::{
-    AUTH_TTL_US, STATUS_ACTIVE, STATUS_DISABLED, STATUS_PAUSED, STATUS_REAUTH_REQUIRED, SYNC_SMART,
-    SYNC_WECHAT_ONLY, enabled_from_env, now_micros, secret_name,
+    AUTH_TTL_SECONDS, AUTH_TTL_US, MAX_PENDING_AUTH_PER_USER, STATUS_ACTIVE, STATUS_DISABLED,
+    STATUS_PAUSED, STATUS_REAUTH_REQUIRED, SYNC_SMART, SYNC_WECHAT_ONLY, enabled_from_env,
+    now_micros, secret_name,
 };
 use crate::error::ApiError;
 use crate::secrets::{Secrets, SecretsError};
@@ -159,10 +160,17 @@ impl ChannelConnection {
         }
     }
 
-    /// Whether a proactive message may still use this context token.
+    /// Whether a proactive message may still reach this connection.
+    ///
+    /// This is the one authoritative predicate the API and outbound delivery
+    /// share: the connection polls, holds a context token, and heard from its
+    /// User within the 24-hour window.
     pub(crate) fn proactive_window_open(&self, now: i64) -> bool {
-        self.last_inbound_at
-            .is_some_and(|at| now.saturating_sub(at) <= super::PROACTIVE_WINDOW_US)
+        self.status == ChannelStatus::Active
+            && !self.last_context_token.trim().is_empty()
+            && self
+                .last_inbound_at
+                .is_some_and(|at| now.saturating_sub(at) <= super::PROACTIVE_WINDOW_US)
     }
 }
 
@@ -181,6 +189,28 @@ struct ChannelState {
     pending: HashMap<Id, PendingAuth>,
 }
 
+/// Drops every expired QR login and the oldest ones beyond one User's bound.
+///
+/// Expired entries belong to no User any more, so cleaning only the caller's
+/// entries would let another User's abandoned scans stay in memory forever.
+fn prune_pending_auth(state: &mut ChannelState, user: Id, now: i64) {
+    state
+        .pending
+        .retain(|_, pending| now.saturating_sub(pending.started_at) < AUTH_TTL_US);
+    let mut held = state
+        .pending
+        .iter()
+        .filter(|(_, pending)| pending.user == user)
+        .map(|(id, pending)| (pending.started_at, *id))
+        .collect::<Vec<_>>();
+    held.sort_unstable();
+    // The new scan replaces the oldest one when the bound is reached.
+    while held.len() >= MAX_PENDING_AUTH_PER_USER {
+        let (_, oldest) = held.remove(0);
+        state.pending.remove(&oldest);
+    }
+}
+
 /// A 64-bit FNV-1a seed for one Approval's persisted tag.
 fn approval_seed(connection: Id, approval: Id) -> u64 {
     let seed = format!("{connection}:{approval}");
@@ -196,7 +226,8 @@ fn approval_seed(connection: Id, approval: Id) -> u64 {
 pub(crate) struct StartedAuth {
     pub auth_id: Id,
     pub qrcode_content: String,
-    pub expires_in_ms: i64,
+    /// The QR code's remaining life, in seconds.
+    pub expires_in_seconds: i64,
 }
 
 /// The result of polling one QR login.
@@ -212,6 +243,8 @@ pub struct Channels {
     http: Option<reqwest::Client>,
     enabled: bool,
     state: RwLock<ChannelState>,
+    /// The typing ticket of each connection, fetched once and reused.
+    typing_tickets: RwLock<HashMap<Id, String>>,
 }
 
 impl Channels {
@@ -221,6 +254,15 @@ impl Channels {
     /// but cannot deliver from this process; the row keeps its generation so a
     /// re-scan repairs it.
     pub(crate) async fn open(store: Arc<Store>, secrets: Arc<Secrets>) -> Arc<Self> {
+        Self::open_with_enabled(store, secrets, enabled_from_env()).await
+    }
+
+    /// Opens the channel state with an explicit operator switch.
+    pub(crate) async fn open_with_enabled(
+        store: Arc<Store>,
+        secrets: Arc<Secrets>,
+        enabled: bool,
+    ) -> Arc<Self> {
         let rows = match store.channel_connections().await {
             Ok(rows) => rows,
             Err(error) => {
@@ -237,6 +279,12 @@ impl Channels {
         let mut connections = HashMap::with_capacity(rows.len());
         for row in rows {
             let connection = ChannelConnection::from_stored(row);
+            // A row a lifecycle end or an older build left `disabled` is not a
+            // connection: it must never report `connected: true` after a
+            // restart.
+            if connection.status == ChannelStatus::Disabled {
+                continue;
+            }
             connections.insert(connection.id, connection);
         }
         let mut state = ChannelState {
@@ -261,8 +309,9 @@ impl Channels {
             store,
             secrets,
             http: super::http::build_http_client().ok(),
-            enabled: enabled_from_env(),
+            enabled,
             state: RwLock::new(state),
+            typing_tickets: RwLock::new(HashMap::new()),
         })
     }
 
@@ -352,10 +401,7 @@ impl Channels {
                 .state
                 .write()
                 .map_err(|_| ApiError::internal("channel state lock"))?;
-            state.pending.retain(|_, pending| {
-                pending.user != user
-                    || now_micros().saturating_sub(pending.started_at) < AUTH_TTL_US
-            });
+            prune_pending_auth(&mut state, user, started_at);
             state.pending.insert(
                 auth_id,
                 PendingAuth {
@@ -370,7 +416,7 @@ impl Channels {
         Ok(StartedAuth {
             auth_id,
             qrcode_content: challenge.content,
-            expires_in_ms: AUTH_TTL_US,
+            expires_in_seconds: AUTH_TTL_SECONDS,
         })
     }
 
@@ -497,20 +543,44 @@ impl Channels {
         })
         .map_err(channel_error)?;
 
-        let existing = self.connection_for(user);
+        // A reconnect reuses the row its unique key already holds. The cached
+        // copy is authoritative while this process is open; when a lifecycle
+        // end removed the cache but left a historical row (an older build's
+        // `disabled` zombie), the database row's identifier is reused so the
+        // upsert can never meet the unique key with a fresh identifier.
+        let cached = self.connection_for(user);
+        let stored = match &cached {
+            Some(_) => None,
+            None => self
+                .store
+                .channel_connections()
+                .await
+                .ok()
+                .and_then(|rows| {
+                    rows.into_iter().find(|row| {
+                        row.user_id == user && row.channel_kind == ChannelKind::Weixin.as_str()
+                    })
+                }),
+        };
         let now = now_micros();
-        let (id, created_at, sync_mode, target_bot, generation, poller_pod, lease) = match &existing
-        {
-            Some(existing) => (
+        let (id, created_at, sync_mode, target_bot, generation) = if let Some(existing) = &cached {
+            (
                 existing.id,
                 existing.created_at,
                 existing.sync_mode,
                 target_bot.or(existing.target_bot_id),
                 existing.token_generation.saturating_add(1),
-                existing.poller_pod_id.clone(),
-                existing.poller_lease_until,
-            ),
-            None => (Id::new(), now, SyncMode::Smart, target_bot, 1, None, None),
+            )
+        } else if let Some(row) = &stored {
+            (
+                row.id,
+                row.created_at,
+                SyncMode::parse(&row.sync_mode).unwrap_or(SyncMode::Smart),
+                target_bot.or(row.target_bot_id),
+                row.token_generation.saturating_add(1),
+            )
+        } else {
+            (Id::new(), now, SyncMode::Smart, target_bot, 1)
         };
         let connection = ChannelConnection {
             id,
@@ -528,8 +598,11 @@ impl Channels {
             token_generation: generation,
             paused_until: None,
             last_error: None,
-            poller_pod_id: poller_pod,
-            poller_lease_until: lease,
+            // The new generation makes the previous poller lease stale; the
+            // next reconcile claims the row with the new generation instead of
+            // inheriting a lease no running task owns.
+            poller_pod_id: None,
+            poller_lease_until: None,
             created_at,
             updated_at: now,
             token: Some(credentials.bot_token.clone()),
@@ -549,49 +622,50 @@ impl Channels {
         if let Ok(mut state) = self.state.write() {
             state.connections.insert(connection.id, connection.clone());
         }
+        self.forget_typing_ticket(connection.id);
         Ok(connection)
     }
 
-    /// Changes a connection's target Bot without touching poll state.
-    pub(crate) async fn set_target(
+    /// Changes a connection's target Bot and/or sync mode in one update.
+    ///
+    /// The in-memory copy is patched in place only after the database reports
+    /// the row updated, so a slow request never overwrites newer field values
+    /// with its pre-write clone.
+    pub(crate) async fn apply_settings(
         &self,
         user: Id,
-        target: Option<Id>,
+        target: Option<Option<Id>>,
+        mode: Option<SyncMode>,
     ) -> Result<ChannelConnection, ApiError> {
-        let mut connection = self
+        let connection = self
             .connection_for(user)
             .ok_or_else(|| ApiError::not_found("no WeChat connection"))?;
-        self.store
-            .update_channel_target(connection.id, target)
+        let written = self
+            .store
+            .update_channel_settings(
+                connection.id,
+                target,
+                mode.map(|mode| mode.as_str().to_owned()),
+            )
             .await
             .map_err(|_| ApiError::internal("the channel connection could not be saved"))?;
-        connection.target_bot_id = target;
-        connection.updated_at = now_micros();
-        if let Ok(mut state) = self.state.write() {
-            state.connections.insert(connection.id, connection.clone());
+        if !written {
+            return Err(ApiError::not_found("no WeChat connection"));
         }
-        Ok(connection)
-    }
-
-    /// Changes how a connection delivers proactive work without touching its cursor.
-    pub(crate) async fn set_sync_mode(
-        &self,
-        user: Id,
-        mode: SyncMode,
-    ) -> Result<ChannelConnection, ApiError> {
-        let mut connection = self
-            .connection_for(user)
-            .ok_or_else(|| ApiError::not_found("no WeChat connection"))?;
-        self.store
-            .update_channel_sync_mode(connection.id, mode.as_str().to_owned())
-            .await
-            .map_err(|_| ApiError::internal("the channel connection could not be saved"))?;
-        connection.sync_mode = mode;
-        connection.updated_at = now_micros();
-        if let Ok(mut state) = self.state.write() {
-            state.connections.insert(connection.id, connection.clone());
+        let Ok(mut state) = self.state.write() else {
+            return Err(ApiError::internal("channel state lock"));
+        };
+        let Some(updated) = state.connections.get_mut(&connection.id) else {
+            return Err(ApiError::not_found("no WeChat connection"));
+        };
+        if let Some(target) = target {
+            updated.target_bot_id = target;
         }
-        Ok(connection)
+        if let Some(mode) = mode {
+            updated.sync_mode = mode;
+        }
+        updated.updated_at = now_micros();
+        Ok(updated.clone())
     }
 
     /// Ends one User's connection and removes every credential it holds.
@@ -606,34 +680,30 @@ impl Channels {
         if let Ok(mut state) = self.state.write() {
             state.connections.remove(&connection.id);
         }
+        self.forget_typing_ticket(connection.id);
         Ok(())
     }
 
     /// Ends every connection of one Account after a freeze or departure.
     pub async fn disable_user(&self, user: Id) -> Result<Vec<Id>, ApiError> {
-        let ids = self
-            .connections()
-            .into_iter()
-            .filter(|connection| connection.user_id == user)
-            .map(|connection| connection.id)
-            .collect::<Vec<_>>();
-        let mut disabled = Vec::new();
-        for id in ids {
-            let removed = self
-                .store
-                .disable_channel_connection_with_secret(id, secret_name(id))
-                .await
-                .map_err(|_| ApiError::internal("a channel connection could not be disabled"))?;
-            if removed {
-                disabled.push(id);
-            }
-        }
+        // A lifecycle end removes the connection row, its sealed token, and
+        // its auxiliary rows in one transaction. A `disabled` row would keep
+        // the unique key and make the next scan fail, and would reload as
+        // `connected: true` after a restart.
+        let removed = self
+            .store
+            .delete_channel_connections_for_user(user)
+            .await
+            .map_err(|_| ApiError::internal("a channel connection could not be removed"))?;
         if let Ok(mut state) = self.state.write() {
-            for id in &disabled {
+            for id in &removed {
                 state.connections.remove(id);
             }
         }
-        Ok(disabled)
+        for id in &removed {
+            self.forget_typing_ticket(*id);
+        }
+        Ok(removed)
     }
 
     /// Records one inbound message's context and freshness.
@@ -643,57 +713,65 @@ impl Channels {
         context_token: &str,
         at: i64,
     ) -> Result<(), ApiError> {
-        let mut updated = self
-            .connection(connection)
-            .ok_or_else(|| ApiError::not_found("no such channel connection"))?;
-        updated.last_context_token = context_token.to_owned();
-        updated.last_inbound_at = Some(at);
-        updated.updated_at = now_micros();
-        self.store
-            .record_channel_inbound(updated.id, context_token.to_owned(), at, updated.updated_at)
+        let written = self
+            .store
+            .record_channel_inbound(connection, context_token.to_owned(), at, now_micros())
             .await
             .map_err(|_| ApiError::internal("the channel connection could not be saved"))?;
-        if let Ok(mut state) = self.state.write() {
-            state.connections.insert(updated.id, updated);
+        if !written {
+            return Err(ApiError::not_found("no such channel connection"));
+        }
+        if let Ok(mut state) = self.state.write()
+            && let Some(updated) = state.connections.get_mut(&connection)
+        {
+            updated.last_context_token = context_token.to_owned();
+            updated.last_inbound_at = Some(at);
+            updated.updated_at = now_micros();
         }
         Ok(())
     }
 
     /// Records a `-14` or HTTP 401 on the connection.
     pub async fn mark_reauthorization(&self, connection: Id, generation: i64, reason: &str) {
-        let Some(mut updated) = self.connection(connection) else {
+        let Some(current) = self.connection(connection) else {
             return;
         };
-        if updated.token_generation != generation {
+        if current.token_generation != generation {
             // A re-scan replaced the token; the stale client's failure says
             // nothing about the new login.
             return;
         }
-        updated.status = ChannelStatus::ReauthRequired;
-        updated.last_error = Some(reason.to_owned());
-        updated.updated_at = now_micros();
         let written = self
             .store
             .update_channel_status(
-                updated.id,
-                updated.token_generation,
-                updated.status.as_str().to_owned(),
-                updated.last_error.clone(),
-                updated.paused_until,
+                connection,
+                generation,
+                ChannelStatus::ReauthRequired.as_str().to_owned(),
+                Some(reason.to_owned()),
+                current.paused_until,
             )
             .await;
-        if let Err(error) = written {
-            tracing::warn!(
-                target: "neha::channel",
-                event = "channel.status_write_failed",
-                error = %error,
-                error_kind = "database",
-                "the channel status could not be saved"
-            );
-            return;
+        match written {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.status_write_failed",
+                    error = %error,
+                    error_kind = "database",
+                    "the channel status could not be saved"
+                );
+                return;
+            }
         }
-        if let Ok(mut state) = self.state.write() {
-            state.connections.insert(updated.id, updated);
+        if let Ok(mut state) = self.state.write()
+            && let Some(updated) = state.connections.get_mut(&connection)
+            && updated.token_generation == generation
+        {
+            updated.status = ChannelStatus::ReauthRequired;
+            updated.last_error = Some(reason.to_owned());
+            updated.updated_at = now_micros();
         }
     }
 
@@ -734,6 +812,38 @@ impl Channels {
     pub fn forget_connection(&self, id: Id) {
         if let Ok(mut state) = self.state.write() {
             state.connections.remove(&id);
+        }
+        self.forget_typing_ticket(id);
+    }
+
+    /// Returns one connection's typing ticket, fetching and caching it once.
+    ///
+    /// The ticket is cosmetic: a failure answers `None` and the caller stays
+    /// silent. The cache is shared with the heartbeat, so an immediate report
+    /// after an inbound message costs no second ticket request.
+    pub(crate) async fn typing_ticket(&self, connection: &ChannelConnection) -> Option<String> {
+        if let Ok(tickets) = self.typing_tickets.read()
+            && let Some(ticket) = tickets.get(&connection.id)
+        {
+            return Some(ticket.clone());
+        }
+        let client = self.client(connection).ok()?;
+        let ticket = client
+            .typing_ticket(
+                &connection.external_user_id,
+                Some(connection.last_context_token.as_str()),
+            )
+            .await
+            .ok()?;
+        if let Ok(mut tickets) = self.typing_tickets.write() {
+            tickets.insert(connection.id, ticket.clone());
+        }
+        Some(ticket)
+    }
+
+    fn forget_typing_ticket(&self, id: Id) {
+        if let Ok(mut tickets) = self.typing_tickets.write() {
+            tickets.remove(&id);
         }
     }
 
@@ -782,10 +892,10 @@ impl Channels {
         reason: &str,
         until: i64,
     ) -> bool {
-        let Some(mut updated) = self.connection(connection) else {
+        let Some(current) = self.connection(connection) else {
             return false;
         };
-        if updated.token_generation != generation {
+        if current.token_generation != generation {
             return false;
         }
         match self
@@ -802,12 +912,14 @@ impl Channels {
             Ok(true) => {}
             _ => return false,
         }
-        updated.status = ChannelStatus::Paused;
-        updated.last_error = Some(reason.to_owned());
-        updated.paused_until = Some(until);
-        updated.updated_at = now_micros();
-        if let Ok(mut state) = self.state.write() {
-            state.connections.insert(updated.id, updated);
+        if let Ok(mut state) = self.state.write()
+            && let Some(updated) = state.connections.get_mut(&connection)
+            && updated.token_generation == generation
+        {
+            updated.status = ChannelStatus::Paused;
+            updated.last_error = Some(reason.to_owned());
+            updated.paused_until = Some(until);
+            updated.updated_at = now_micros();
         }
         true
     }
@@ -818,7 +930,7 @@ impl Channels {
         }
     }
 
-    fn require_enabled(&self) -> Result<(), ApiError> {
+    pub(crate) fn require_enabled(&self) -> Result<(), ApiError> {
         if self.enabled {
             Ok(())
         } else {
@@ -911,4 +1023,243 @@ pub(crate) fn bot_name(state: &crate::state::State, bot: Id) -> Option<String> {
 /// Returns whether a User may target a Bot with their channel.
 pub(crate) fn bot_usable(state: &crate::state::State, user: Id, bot: Id) -> bool {
     state.can_use_bot(bot, user).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::StoredChannelConnection;
+
+    fn connection(status: &str, context: &str, inbound: Option<i64>) -> ChannelConnection {
+        ChannelConnection::from_stored(StoredChannelConnection {
+            id: Id::new(),
+            user_id: Id::new(),
+            channel_kind: "weixin".to_owned(),
+            target_bot_id: None,
+            external_bot_id: "bot@external.example".to_owned(),
+            external_user_id: "user@external.example".to_owned(),
+            base_url: "https://weixin.example".to_owned(),
+            sync_cursor: String::new(),
+            last_context_token: context.to_owned(),
+            last_inbound_at: inbound,
+            sync_mode: "smart".to_owned(),
+            status: status.to_owned(),
+            token_generation: 1,
+            paused_until: None,
+            last_error: None,
+            poller_pod_id: None,
+            poller_lease_until: None,
+            created_at: 1,
+            updated_at: 1,
+        })
+    }
+
+    #[test]
+    fn the_qr_lifetime_is_reported_in_seconds() {
+        assert_eq!(AUTH_TTL_SECONDS, 300);
+        assert_eq!(AUTH_TTL_SECONDS * 1_000_000, AUTH_TTL_US);
+    }
+
+    #[test]
+    fn the_proactive_window_needs_an_active_connection_and_a_recent_message() {
+        let now = 1_000_000_000_i64;
+        assert!(connection("active", "ctx", Some(now - 1)).proactive_window_open(now));
+        assert!(
+            !connection(
+                "active",
+                "ctx",
+                Some(now - crate::channel::PROACTIVE_WINDOW_US - 1)
+            )
+            .proactive_window_open(now)
+        );
+        assert!(!connection("active", "ctx", None).proactive_window_open(now));
+        assert!(!connection("active", "  ", Some(now - 1)).proactive_window_open(now));
+        assert!(!connection("paused", "ctx", Some(now - 1)).proactive_window_open(now));
+        assert!(!connection("reauth_required", "ctx", Some(now - 1)).proactive_window_open(now));
+        assert!(!connection("disabled", "ctx", Some(now - 1)).proactive_window_open(now));
+    }
+
+    fn pending_auth(user: Id, started_at: i64) -> PendingAuth {
+        PendingAuth {
+            user,
+            qrcode: format!("qr-{started_at}"),
+            api_base: "https://weixin.example".to_owned(),
+            target_bot: None,
+            started_at,
+        }
+    }
+
+    #[test]
+    fn a_user_holds_at_most_three_qr_sessions() {
+        let now = 10_000_000_i64;
+        let user = Id::new();
+        let mut state = ChannelState::default();
+        let mut ids = Vec::new();
+        for age in [3, 2, 1] {
+            let id = Id::new();
+            state.pending.insert(id, pending_auth(user, now - age));
+            ids.push(id);
+        }
+        prune_pending_auth(&mut state, user, now);
+        assert_eq!(state.pending.len(), MAX_PENDING_AUTH_PER_USER - 1);
+        assert!(
+            !state.pending.contains_key(&ids[0]),
+            "the oldest scan is replaced"
+        );
+        assert!(state.pending.contains_key(&ids[1]));
+        assert!(state.pending.contains_key(&ids[2]));
+    }
+
+    async fn test_store() -> (tempfile::TempDir, Arc<Store>, Arc<Secrets>) {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let store = Arc::new(Store::open(&home).await.unwrap());
+        let secrets = Arc::new(
+            Secrets::load_with_kek(
+                &home,
+                Arc::clone(&store),
+                store.space_scope().to_owned(),
+                crate::config::DeploymentMode::Local,
+                None,
+            )
+            .await
+            .unwrap(),
+        );
+        (directory, store, secrets)
+    }
+
+    fn stored_row(user: Id, status: &str, generation: i64) -> StoredChannelConnection {
+        StoredChannelConnection {
+            id: Id::new(),
+            user_id: user,
+            channel_kind: "weixin".to_owned(),
+            target_bot_id: Some(Id::new()),
+            external_bot_id: "bot@external.example".to_owned(),
+            external_user_id: "user@external.example".to_owned(),
+            base_url: neha_channel::weixin::DEFAULT_API_BASE.to_owned(),
+            sync_cursor: "cursor".to_owned(),
+            last_context_token: "context".to_owned(),
+            last_inbound_at: Some(5),
+            sync_mode: "wechat_only".to_owned(),
+            status: status.to_owned(),
+            token_generation: generation,
+            paused_until: None,
+            last_error: None,
+            poller_pod_id: Some("old-pod".to_owned()),
+            poller_lease_until: Some(9_999),
+            created_at: 111,
+            updated_at: 111,
+        }
+    }
+
+    fn credentials() -> neha_channel::WeixinCredentials {
+        neha_channel::WeixinCredentials {
+            bot_token: "token".to_owned(),
+            bot_id: "bot@external.example".to_owned(),
+            user_id: "user@external.example".to_owned(),
+            base_url: neha_channel::weixin::DEFAULT_API_BASE.to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_immediate_typing_report_needs_a_live_connection() {
+        use crate::channel::outbound::typing_ready;
+
+        let mut ready = connection("active", "ctx", Some(1));
+        ready.token = Some("token".to_owned());
+        assert!(typing_ready(&ready));
+
+        let mut no_token = ready.clone();
+        no_token.token = None;
+        assert!(!typing_ready(&no_token));
+
+        let mut no_context = ready.clone();
+        no_context.last_context_token.clear();
+        assert!(!typing_ready(&no_context));
+
+        let mut paused = ready.clone();
+        paused.status = ChannelStatus::Paused;
+        assert!(!typing_ready(&paused));
+    }
+
+    #[tokio::test]
+    async fn a_disabled_deployment_refuses_the_channel_write_paths() {
+        let (_directory, store, secrets) = test_store().await;
+        let channels = Channels::open_with_enabled(store, secrets, false).await;
+        // `PATCH` and `DELETE` call this same gate before any write.
+        assert!(channels.require_enabled().is_err());
+        // `auth_start` reaches the gate before it builds a client or a socket.
+        assert!(channels.auth_start(Id::new(), None).await.is_err());
+        assert!(channels.connections().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_disabled_row_never_reopens_as_a_connection() {
+        let (_directory, store, secrets) = test_store().await;
+        let user = Id::new();
+        let row = stored_row(user, "disabled", 3);
+        store.save_channel_connection(row.clone()).await.unwrap();
+        let channels = Channels::open_with_enabled(store, secrets, true).await;
+        assert!(channels.connections().is_empty());
+        assert!(channels.connection_for(user).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_reuses_the_row_its_unique_key_already_holds() {
+        let (_directory, store, secrets) = test_store().await;
+        let user = Id::new();
+        let historical = stored_row(user, "disabled", 7);
+        store
+            .save_channel_connection(historical.clone())
+            .await
+            .unwrap();
+        let channels =
+            Channels::open_with_enabled(Arc::clone(&store), Arc::clone(&secrets), true).await;
+
+        // A scan after a lifecycle end reuses the row instead of colliding on
+        // the unique key, and clears the stale poller lease.
+        let connection = channels
+            .store_confirmed(user, None, credentials())
+            .await
+            .expect("a reconnect never collides with the unique key");
+        assert_eq!(connection.id, historical.id);
+        assert_eq!(connection.token_generation, historical.token_generation + 1);
+        assert_eq!(connection.created_at, historical.created_at);
+        assert_eq!(connection.sync_mode, SyncMode::WechatOnly);
+        assert_eq!(connection.status, ChannelStatus::Active);
+        assert_eq!(connection.poller_pod_id, None);
+        let rows = store.channel_connections().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, historical.id);
+        assert_eq!(rows[0].status, "active");
+
+        // A second scan keeps the same row and bumps the generation again.
+        let again = channels
+            .store_confirmed(user, None, credentials())
+            .await
+            .unwrap();
+        assert_eq!(again.id, historical.id);
+        assert_eq!(again.token_generation, historical.token_generation + 2);
+        assert_eq!(store.channel_connections().await.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_expired_qr_session_of_another_user_is_dropped() {
+        let now = 10_000_000_i64;
+        let user = Id::new();
+        let other = Id::new();
+        let fresh = Id::new();
+        let expired = Id::new();
+        let mut state = ChannelState::default();
+        state.pending.insert(fresh, pending_auth(other, now - 1));
+        state
+            .pending
+            .insert(expired, pending_auth(other, now - AUTH_TTL_US));
+        prune_pending_auth(&mut state, user, now);
+        assert!(state.pending.contains_key(&fresh));
+        assert!(
+            !state.pending.contains_key(&expired),
+            "another User's abandoned scan does not stay in memory forever"
+        );
+    }
 }

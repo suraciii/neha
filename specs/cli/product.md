@@ -823,22 +823,22 @@ The list is live: answering, skipping, an expiry, or a Run ending removes the it
 | --- | --- |
 | `neha channel list` | Prints each channel kind, whether the caller is connected, its state, sync mode, target Bot, and whether the proactive window is open |
 | `neha channel connect wechat [--bot <bot>]` | Starts a QR login and waits for the scan; `--bot` names the target |
-| `neha channel status [wechat]` | Prints one connection's state, target Bot, external account, and last error |
+| `neha channel status [wechat]` | Prints one connection's state, target Bot, and last error; without a kind it prints every connected channel |
 | `neha channel target wechat <bot>` | Sets the target Bot without a new scan |
 | `neha channel set wechat --sync smart\|wechat-only` | Sets the sync mode, where `smart` is the default |
-| `neha channel disconnect wechat` | Removes the connection and its sealed token after confirmation |
+| `neha channel disconnect wechat [--yes]` | Removes the connection and its sealed token after confirmation; `--yes` skips the prompt |
 
 A `<bot>` reads a Bot name first, then an id the caller MAY use, and `--bot` accepts the same value.
 
-`neha channel connect wechat` is refused before WeChat 8.0.70. It prints the QR code and the `qrcode_content` as text, then waits until the scan confirms, the code expires, or five minutes pass.
+`neha channel connect wechat` prints the WeChat 8.0.70 and ClawBot path requirement, the QR code, and the `qrcode_content` as text. It then waits until the scan confirms, the code expires, or the `expires_in` lifetime in seconds passes.
 
 The command prints the connection's state and target when it confirms. A refused scan or an expired code exits non-zero and changes no connection.
 
-`neha channel status wechat` reads `GET /api/channels`; without a kind it prints every connection of the selected Space.
+`neha channel status wechat` reads `GET /api/channels`; without a kind it prints every connected channel of the selected Space. A `paused` connection prints as `暂时中断`, apart from the 24-hour window line.
 
-`neha channel list` prints `enabled: off` when the Operator turned the channel off. Every other `neha channel` command then refuses because the channel is unavailable.
+`neha channel list` prints `enabled: off` when the Operator turned the channel off and offers no connect hint. Every other `neha channel` command then refuses because the channel is unavailable.
 
-A disconnect needs the connected kind and confirmation. `neha channel disconnect wechat` removes the connection, its token, and its record of which Runs came from WeChat.
+A disconnect names the connected kind and asks for confirmation; `--yes` skips the prompt for a script. `neha channel disconnect wechat` removes the connection, its token, and its record of which Runs came from WeChat.
 
 ## Automations
 
