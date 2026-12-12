@@ -128,7 +128,7 @@ pub mod test_support {
         connections: Arc<AtomicU64>,
         authentications: Arc<AtomicU64>,
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
-        signals: Arc<std::sync::Mutex<Vec<String>>>,
+        signals: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
     }
 
     impl MockSshServer {
@@ -261,6 +261,15 @@ pub mod test_support {
 
         /// The signals the server received, in arrival order.
         pub async fn signals(&self) -> Vec<String> {
+            self.signal_times()
+                .await
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        }
+
+        /// The signals and the instant each arrived.
+        pub async fn signal_times(&self) -> Vec<(String, std::time::Instant)> {
             self.signals
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -282,7 +291,7 @@ pub mod test_support {
         connections: Arc<AtomicU64>,
         authentications: Arc<AtomicU64>,
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
-        signals: Arc<std::sync::Mutex<Vec<String>>>,
+        signals: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
         hooks: MockHooks,
     }
 
@@ -313,7 +322,7 @@ pub mod test_support {
         /// Every password this server received, for tests that prove which
         /// credential reached which host.
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
-        signals: Arc<std::sync::Mutex<Vec<String>>>,
+        signals: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
         hooks: MockHooks,
     }
 
@@ -459,7 +468,7 @@ pub mod test_support {
             session: &mut Session,
         ) -> Result<(), Self::Error> {
             if let Ok(mut signals) = self.signals.lock() {
-                signals.push(format!("{signal:?}"));
+                signals.push((format!("{signal:?}"), std::time::Instant::now()));
             }
             // A real host may close on TERM; keeping the channel alive proves
             // the client still escalates to KILL after the grace period.

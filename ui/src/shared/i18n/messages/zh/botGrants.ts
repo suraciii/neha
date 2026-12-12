@@ -6,7 +6,7 @@ const botGrants: Record<BotGrantsKey, string> = {
   "botGrants.add.action": "添加授权",
   "botGrants.add.choose": "选择一台计算机",
   "botGrants.add.failed": "无法授权这台计算机。它可能离线，或只允许一个 Bot 使用。",
-  "botGrants.add.none": "没有可添加的计算机。请先在设置中配对新计算机。",
+  "botGrants.add.none": "没有可添加的计算机。请先在设置中配对本机，或添加 SSH 计算机。",
   "botGrants.local": "本地",
   "botGrants.noExtra": "无额外文件夹",
   "botGrants.note": "这些计算机只会在你自己的私聊中、由你本人发起时使用。",

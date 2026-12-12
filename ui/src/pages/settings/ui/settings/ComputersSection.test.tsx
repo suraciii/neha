@@ -1144,6 +1144,11 @@ describe("ComputersSection SSH Computers", () => {
     expect(view.getByRole<HTMLButtonElement>("button", { name: "Test sign-in" }).disabled).toBe(
       true,
     );
+    const port = view.container.querySelector<HTMLInputElement>('[name="ssh_port"]');
+    if (!port) throw new Error("no port field");
+    flush(() => fireEvent.input(port, { target: { value: "2223" } }));
+    expect(view.queryByRole("button", { name: "Test sign-in" })).toBeNull();
+    expect(view.getByRole("button", { name: "Check host" })).toBeTruthy();
     // A changed host needs the host key checked again; the stored credential
     // cannot be sent to the new endpoint before that confirmation.
     const host = view.container.querySelector<HTMLInputElement>('[name="ssh_host"]');

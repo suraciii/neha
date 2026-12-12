@@ -551,36 +551,81 @@ async fn a_timed_out_command_gets_term_then_kill() {
         generation,
         Duration::from_millis(100),
     );
-    let started = std::time::Instant::now();
     let result = runtime
         .execute(Action::Shell {
             command: "sleep 30".to_owned(),
         })
         .await;
     assert_eq!(result.status, ActionStatus::TimedOut);
+    let times = wait_for_signal_times(&server, "KILL").await;
+    let term = times
+        .iter()
+        .find(|(name, _)| name.contains("TERM"))
+        .map(|(_, at)| *at)
+        .expect("the timeout sent TERM");
+    let kill = times
+        .iter()
+        .find(|(name, _)| name.contains("KILL"))
+        .map(|(_, at)| *at)
+        .expect("the timeout sent KILL");
+    assert!(
+        kill.duration_since(term) >= Duration::from_secs(2),
+        "KILL came before the two-second grace: {:?}",
+        kill.duration_since(term)
+    );
+}
+
+async fn wait_for_signal_times(
+    server: &MockSshServer,
+    wanted: &str,
+) -> Vec<(String, std::time::Instant)> {
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    let signals = loop {
-        let signals = server.signals().await;
-        if signals.iter().any(|signal| signal.contains("KILL")) {
-            break signals;
+    loop {
+        let times = server.signal_times().await;
+        if times.iter().any(|(name, _)| name.contains(wanted)) {
+            return times;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the timeout sent no KILL: {signals:?}"
+            "the server never received {wanted}: {times:?}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    let term = signals.iter().position(|signal| signal.contains("TERM"));
-    let kill = signals.iter().position(|signal| signal.contains("KILL"));
-    assert!(
-        term.is_some() && kill.is_some() && term < kill,
-        "{signals:?}"
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_command_still_gets_term_then_kill() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        generation,
+        Duration::from_secs(30),
     );
-    assert!(
-        started.elapsed() >= Duration::from_secs(2),
-        "KILL came before the two-second grace: {:?}",
-        started.elapsed()
-    );
+    let task = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "sleep 30".to_owned(),
+            })
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    task.abort();
+    let times = wait_for_signal_times(&server, "KILL").await;
+    let term = times
+        .iter()
+        .find(|(name, _)| name.contains("TERM"))
+        .map(|(_, at)| *at)
+        .expect("a cancelled command sends TERM");
+    let kill = times
+        .iter()
+        .find(|(name, _)| name.contains("KILL"))
+        .map(|(_, at)| *at)
+        .expect("a cancelled command sends KILL");
+    assert!(kill.duration_since(term) >= Duration::from_secs(2));
 }
 
 #[tokio::test]
