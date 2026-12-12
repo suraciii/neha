@@ -82,3 +82,51 @@ pub fn same_host_name(origin: &str, host: &str) -> bool {
     };
     split_authority(host).is_some_and(|(host_name, _)| host_name.eq_ignore_ascii_case(origin_name))
 }
+
+#[cfg(test)]
+mod proptests {
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use super::canonical_authority;
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            rng_seed: RngSeed::Fixed(0x4e65_6861_006e),
+            ..ProptestConfig::default()
+        }
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn canonical_authority_strips_only_default_port_and_lowercases(
+            label in "[a-zA-Z]{2,10}",
+            tld in "[a-zA-Z]{2,5}",
+            port in 1_u16..=65_535,
+        ) {
+            let host = format!("{label}.{tld}");
+            let lower = host.to_ascii_lowercase();
+            let h443 = format!("{host}:443");
+            let h80 = format!("{host}:80");
+            let hport = format!("{host}:{port}");
+            let h0 = format!("{host}:0");
+            let expected_80 = format!("{lower}:80");
+            let expected_443 = format!("{lower}:443");
+            let expected_port = format!("{lower}:{port}");
+
+            // Default ports strip only for their matching scheme; cross-scheme ports stay explicit.
+            prop_assert_eq!(canonical_authority(&h443, "https"), Some(lower.clone()));
+            prop_assert_eq!(canonical_authority(&h80, "http"), Some(lower));
+            prop_assert_eq!(canonical_authority(&h80, "https"), Some(expected_80));
+            prop_assert_eq!(canonical_authority(&h443, "http"), Some(expected_443));
+            if port != 443 {
+                prop_assert_eq!(canonical_authority(&hport, "https"), Some(expected_port));
+            }
+            prop_assert_eq!(canonical_authority(&h0, "https"), None);
+        }
+    }
+}

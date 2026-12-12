@@ -704,3 +704,155 @@ fn a_field_spec_crosses_the_wire_with_its_json_schema_keywords() {
     let decoded: VaultSchema = serde_json::from_value(value).unwrap();
     assert_eq!(decoded, schema);
 }
+
+mod proptests {
+    use std::collections::{BTreeMap, HashSet};
+
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use super::*;
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            rng_seed: RngSeed::Fixed(0x4e65_6861_0002),
+            ..ProptestConfig::default()
+        }
+    }
+
+    fn valid_entry_name() -> impl Strategy<Value = String> {
+        "[a-z][a-z0-9-]{0,16}".prop_filter("no trailing dash", |s| !s.ends_with('-'))
+    }
+
+    fn valid_field_key() -> impl Strategy<Value = String> {
+        "[a-z][a-z0-9_]{0,12}"
+    }
+
+    fn secret_value() -> impl Strategy<Value = String> {
+        prop_oneof![
+            "\\PC{0,64}",
+            // Explicitly exercise JSON-like secrets that must never be misread
+            // under a single-value (`None`) schema.
+            Just("{\"value\":\"nested\",\"other\":\"x\"}".to_owned()),
+            Just("{not valid json".to_owned()),
+            Just("line1\nline2\r\n\t\"quoted\"\\slash".to_owned()),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn entry_variables_never_emits_reserved_or_colliding_names(
+            name in valid_entry_name(),
+            fields in prop::collection::vec((valid_field_key(), any::<bool>(), any::<bool>()), 1..=6),
+        ) {
+            let mut seen_keys = HashSet::new();
+            let specs: Vec<VaultFieldSpec> = fields
+                .into_iter()
+                .filter(|(key, _, _)| seen_keys.insert(key.clone()))
+                .map(|(key, secret, multiline)| {
+                    if !secret {
+                        VaultFieldSpec::text(&key, "Public")
+                    } else if multiline {
+                        VaultFieldSpec::multiline_secret(&key, "Multiline")
+                    } else {
+                        VaultFieldSpec::secret_text(&key, "Secret")
+                    }
+                })
+                .collect();
+            let schema = VaultSchema::new(specs, Vec::new());
+
+            for vars in [entry_variables(&name, None), entry_variables(&name, Some(&schema))]
+                .into_iter()
+                .flatten()
+            {
+                let mut var_names = HashSet::new();
+                for var in &vars {
+                    prop_assert!(
+                        !is_reserved_variable(&var.variable),
+                        "emitted reserved variable {}",
+                        var.variable
+                    );
+                    prop_assert!(
+                        var_names.insert(var.variable.clone()),
+                        "duplicate variable {}",
+                        var.variable
+                    );
+                    if var.file {
+                        prop_assert!(var.variable.ends_with("_FILE"));
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn reserved_prefixes_and_multiline_file_collisions_are_rejected(
+            prefix in prop::sample::select(vec![
+                "ld",
+                "dyld",
+                "git-config",
+                "npm-config",
+                "neha",
+                "plugin",
+            ]),
+            key in "[a-z][a-z0-9]{0,8}",
+            entry in "[a-z][a-z0-9]{1,8}",
+        ) {
+            let reserved_schema = VaultSchema::new(
+                vec![VaultFieldSpec::secret_text(&key, "Secret")],
+                Vec::new(),
+            );
+            prop_assert!(
+                matches!(
+                    entry_variables(prefix, Some(&reserved_schema)),
+                    Err(VaultError::Variable(_))
+                ),
+                "expected reserved variable error for prefix {}",
+                prefix
+            );
+
+            let key_file = format!("{key}_file");
+            let collision_schema = VaultSchema::new(
+                vec![
+                    VaultFieldSpec::multiline_secret(&key, "Key"),
+                    VaultFieldSpec::secret_text(&key_file, "Key file"),
+                ],
+                Vec::new(),
+            );
+            if !is_reserved_variable(&format!(
+                "{}_{}_FILE",
+                entry.to_ascii_uppercase(),
+                key.to_ascii_uppercase()
+            )) {
+                prop_assert!(
+                    matches!(
+                        entry_variables(&entry, Some(&collision_schema)),
+                        Err(VaultError::VariableCollision { .. })
+                    ),
+                    "expected variable collision error for entry {}",
+                    entry
+                );
+            }
+        }
+
+        #[test]
+        fn secret_values_round_trip_without_shape_confusion(
+            single_val in secret_value(),
+            map in prop::collection::btree_map(valid_field_key(), secret_value(), 0..=5),
+        ) {
+            // Legacy/single-value schema stores plaintext directly, even when it starts with `{`.
+            let single_map = BTreeMap::from([("value".to_owned(), single_val.clone())]);
+            let encoded_single = encode_secret_values(None, &single_map).unwrap();
+            prop_assert_eq!(&encoded_single, &single_val);
+            prop_assert_eq!(decode_secret_values(None, &encoded_single), Some(single_map));
+
+            // Structured schema round-trips arbitrary maps through JSON.
+            let schema = VaultSchema::ssh();
+            let encoded = encode_secret_values(Some(&schema), &map).unwrap();
+            prop_assert_eq!(decode_secret_values(Some(&schema), &encoded), Some(map));
+        }
+    }
+}

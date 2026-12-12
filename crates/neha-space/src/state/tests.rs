@@ -64,6 +64,7 @@ mod messages;
 mod overlay;
 mod pages;
 mod plugins;
+mod proptests;
 mod settings;
 mod standing;
 mod wakeup;

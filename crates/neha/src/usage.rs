@@ -746,3 +746,231 @@ mod tests {
         assert_eq!(tier.output, 22_500_000);
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use super::{
+        LONG_CONTEXT_THRESHOLD_TOKENS, MICRO_USD_PER_USD, ModelPricing, TierPricing, Usage,
+        calculate_compute_cost_micro_usd, parse_usd_to_micro_usd,
+    };
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            rng_seed: RngSeed::Fixed(0x4e65_6861_0003),
+            ..ProptestConfig::default()
+        }
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn compute_cost_cumulative_slicing_has_zero_rounding_drift(
+            slices in prop::collection::vec(0_u64..=86_400, 1..=32),
+            rate in 0_u64..=100_000_000,
+        ) {
+            let mut billed_seconds = 0_u64;
+            let mut billed_cost = 0_u64;
+            let mut total_charged = 0_u64;
+            for delta in &slices {
+                billed_seconds = billed_seconds.saturating_add(*delta);
+                let next_total = calculate_compute_cost_micro_usd(billed_seconds, rate);
+                prop_assert!(next_total >= billed_cost, "cumulative cost must be monotonic");
+                total_charged = total_charged.saturating_add(next_total - billed_cost);
+                billed_cost = next_total;
+            }
+            let total_seconds: u64 = slices.iter().copied().fold(0_u64, u64::saturating_add);
+            let whole = calculate_compute_cost_micro_usd(total_seconds, rate);
+            prop_assert_eq!(total_charged, whole);
+            if total_seconds == 0 || rate == 0 {
+                prop_assert_eq!(whole, 0);
+            } else {
+                // Spec-derived half-up rounding bound: |3600 * whole - total_seconds * rate| <= 1800,
+                // and exact 0.5 ties round UP.
+                let exact_num = u128::from(total_seconds) * u128::from(rate);
+                let scaled = u128::from(whole) * 3600;
+                let diff = scaled.abs_diff(exact_num);
+                prop_assert!(diff <= 1800, "rounding drift exceeded 0.5 micro-USD");
+                if diff == 1800 {
+                    prop_assert!(scaled > exact_num, "exact half-up tie must round up");
+                }
+            }
+            // Exact whole-hour identity.
+            let hours = total_seconds / 3600;
+            prop_assert_eq!(
+                calculate_compute_cost_micro_usd(hours * 3600, rate),
+                hours.saturating_mul(rate)
+            );
+        }
+
+        #[test]
+        fn compute_cost_is_monotonic_and_never_panics(
+            s1 in any::<u64>(),
+            s2 in any::<u64>(),
+            r1 in any::<u64>(),
+            r2 in any::<u64>(),
+        ) {
+            let (s_lo, s_hi) = if s1 <= s2 { (s1, s2) } else { (s2, s1) };
+            let (r_lo, r_hi) = if r1 <= r2 { (r1, r2) } else { (r2, r1) };
+            prop_assert!(
+                calculate_compute_cost_micro_usd(s_lo, r_lo)
+                    <= calculate_compute_cost_micro_usd(s_hi, r_lo)
+            );
+            prop_assert!(
+                calculate_compute_cost_micro_usd(s_lo, r_lo)
+                    <= calculate_compute_cost_micro_usd(s_lo, r_hi)
+            );
+        }
+
+        #[test]
+        fn model_pricing_calculate_invariants(
+            input_rate in 0_u64..=50_000_000,
+            output_rate in 0_u64..=100_000_000,
+            cache_read_rate in prop::option::of(0_u64..=50_000_000),
+            cache_write_rate in prop::option::of(0_u64..=60_000_000),
+            reasoning_rate in prop::option::of(0_u64..=100_000_000),
+            uncached_input in 0_u64..=500_000,
+            cache_read in 0_u64..=500_000,
+            cache_write in 0_u64..=500_000,
+            output in 0_u64..=500_000,
+            reasoning in 0_u64..=600_000,
+            extra_input in 0_u64..=100_000,
+        ) {
+            let pricing = ModelPricing {
+                input: input_rate,
+                output: output_rate,
+                cache_read: cache_read_rate,
+                cache_write: cache_write_rate,
+                reasoning: reasoning_rate,
+                context_over_200k: None,
+            };
+            let usage = Usage {
+                uncached_input,
+                cache_read,
+                cache_write,
+                output,
+                reasoning,
+            };
+            let calc = pricing.calculate(usage);
+
+            // Free pricing always yields zero cost and zero savings.
+            let free_calc = ModelPricing::free().calculate(usage);
+            prop_assert_eq!(free_calc.cost_micro_usd, 0);
+            prop_assert_eq!(free_calc.cache_savings_micro_usd, 0);
+
+            // Cache savings are positive only when cache_read tokens exist and are cheaper than input,
+            // and equal the cost reduction vs billing those cache_read tokens at full input rate
+            // (within 1 micro-USD of independent half-up rounding).
+            let eff_cache_read = cache_read_rate.unwrap_or(input_rate);
+            if cache_read == 0 || eff_cache_read >= input_rate {
+                prop_assert_eq!(calc.cache_savings_micro_usd, 0);
+            } else {
+                let uncached_pricing = ModelPricing {
+                    cache_read: Some(input_rate),
+                    ..pricing.clone()
+                };
+                let without_discount = uncached_pricing.calculate(usage).cost_micro_usd;
+                let reconstructed = calc.cost_micro_usd.saturating_add(calc.cache_savings_micro_usd);
+                prop_assert!(
+                    reconstructed.abs_diff(without_discount) <= 1,
+                    "cache savings mismatch: discounted={} + saved={} vs uncached={}",
+                    calc.cost_micro_usd,
+                    calc.cache_savings_micro_usd,
+                    without_discount
+                );
+            }
+
+            // Increasing uncached input never decreases cost when no long-context tier switches rates.
+            let larger = Usage {
+                uncached_input: uncached_input.saturating_add(extra_input),
+                ..usage
+            };
+            prop_assert!(pricing.calculate(larger).cost_micro_usd >= calc.cost_micro_usd);
+
+            // Explicit reasoning rate equal to output rate matches None without double-counting.
+            let same_reasoning = ModelPricing {
+                reasoning: Some(output_rate),
+                ..pricing.clone()
+            };
+            let no_reasoning = ModelPricing {
+                reasoning: None,
+                ..pricing
+            };
+            prop_assert_eq!(
+                same_reasoning.calculate(usage),
+                no_reasoning.calculate(usage)
+            );
+        }
+
+        #[test]
+        fn long_context_tier_switches_strictly_above_200k(
+            base_in in 1_000_000_u64..=5_000_000,
+            tier_delta in 1_000_000_u64..=5_000_000,
+            uncached_share in 0_u64..=LONG_CONTEXT_THRESHOLD_TOKENS,
+            cache_read_share in 0_u64..=LONG_CONTEXT_THRESHOLD_TOKENS,
+            over in 1_u64..=200_000,
+        ) {
+            let tier_in = base_in + tier_delta;
+            let pricing = ModelPricing {
+                input: base_in,
+                output: base_in,
+                cache_read: Some(base_in),
+                cache_write: Some(base_in),
+                reasoning: None,
+                context_over_200k: Some(Box::new(TierPricing {
+                    input: tier_in,
+                    output: tier_in,
+                    cache_read: Some(tier_in),
+                    cache_write: Some(tier_in),
+                })),
+            };
+            // Partition exactly 200k across uncached_input + cache_read + cache_write
+            // so cached input tokens are proven to count toward the 200k threshold.
+            let a = uncached_share.min(cache_read_share);
+            let b = uncached_share.max(cache_read_share);
+            let at_boundary = Usage {
+                uncached_input: a,
+                cache_read: b - a,
+                cache_write: LONG_CONTEXT_THRESHOLD_TOKENS - b,
+                ..Usage::default()
+            };
+            let above_boundary = Usage {
+                cache_read: at_boundary.cache_read + over,
+                ..at_boundary
+            };
+            let base_only = ModelPricing {
+                context_over_200k: None,
+                ..pricing.clone()
+            };
+            prop_assert_eq!(
+                pricing.calculate(at_boundary),
+                base_only.calculate(at_boundary),
+                "exactly 200k combined input must stay on the base tier"
+            );
+            prop_assert!(
+                pricing.calculate(above_boundary).cost_micro_usd
+                    > base_only.calculate(above_boundary).cost_micro_usd,
+                "combined input strictly above 200k must apply context_over_200k rates"
+            );
+        }
+
+        #[test]
+        fn parse_usd_round_trips_exact_micro_usd(
+            dollars in 0_u64..=1_000_000,
+            micros in 0_u64..MICRO_USD_PER_USD,
+            dollar_sign in any::<bool>(),
+        ) {
+            let expected = dollars * MICRO_USD_PER_USD + micros;
+            let prefix = if dollar_sign { "$" } else { "" };
+            let formatted = format!("{prefix}{dollars}.{micros:06}");
+            prop_assert_eq!(parse_usd_to_micro_usd(&formatted), Ok(expected));
+            let trimmed = formatted.trim_end_matches('0');
+            prop_assert_eq!(parse_usd_to_micro_usd(trimmed), Ok(expected));
+        }
+    }
+}

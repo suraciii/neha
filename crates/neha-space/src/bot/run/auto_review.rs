@@ -1141,3 +1141,78 @@ mod tests {
         assert!(!action_taints("write_file", None));
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use super::{ReviewDecision, fence_for, parse_verdict};
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            rng_seed: RngSeed::Fixed(0x4e65_6861_006c),
+            ..ProptestConfig::default()
+        }
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn fence_for_exceeds_every_angle_bracket_run_in_message(
+            message in "[<>a-zA-Z0-9_ \n\t\"{}]{0,128}",
+        ) {
+            let n = fence_for(&message);
+            prop_assert!(n >= 3);
+            let open = "<".repeat(n);
+            let close = ">".repeat(n);
+            prop_assert!(
+                !message.contains(&open),
+                "message contained opening fence {:?}: {:?}",
+                open,
+                message
+            );
+            prop_assert!(
+                !message.contains(&close),
+                "message contained closing fence {:?}: {:?}",
+                close,
+                message
+            );
+        }
+
+        #[test]
+        fn parse_verdict_fails_closed_on_malformed_or_injected_replies(
+            prefix in "[a-zA-Z0-9][a-zA-Z0-9 :,.]{0,15}",
+            reason in "[a-zA-Z0-9][a-zA-Z0-9 .,-]{0,31}",
+            spaces in "[ \t]{1,6}",
+            other_decision in "[a-z]{1,12}".prop_filter("not allow", |s| s != "allow"),
+        ) {
+            // Valid single-line JSON allow with non-empty reason is accepted.
+            let valid_allow = format!("{{\"decision\":\"allow\",\"reason\":\"{reason}\"}}");
+            prop_assert!(
+                matches!(parse_verdict(&valid_allow), ReviewDecision::Allow),
+                "expected Allow for valid reply"
+            );
+
+            // Prose prefix, multi-line reply, duplicate object, whitespace-only reason,
+            // missing reason, or non-allow decision must never widen to Allow.
+            for bad in [
+                format!("{prefix} {valid_allow}"),
+                format!("{valid_allow}\n{prefix}"),
+                format!("{valid_allow}{valid_allow}"),
+                format!("{{\"decision\":\"allow\",\"reason\":\"{spaces}\"}}"),
+                format!("{{\"decision\":\"{other_decision}\",\"reason\":\"{reason}\"}}"),
+                "{\"decision\":\"allow\"}".to_owned(),
+            ] {
+                prop_assert!(
+                    matches!(parse_verdict(&bad), ReviewDecision::Ask { .. }),
+                    "unexpected Allow for malformed verdict: {:?}",
+                    bad
+                );
+            }
+        }
+    }
+}

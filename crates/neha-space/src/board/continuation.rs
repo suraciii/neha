@@ -698,3 +698,182 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use neha::id::Id;
+    use neha::record::{RunStatus, TaskState};
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use crate::state::{State, TaskView};
+
+    use super::{Snapshot, Step, stays_blocked, steps};
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 256,
+            failure_persistence: None,
+            rng_seed: RngSeed::Fixed(0x4e65_6861_005b),
+            ..ProptestConfig::default()
+        }
+    }
+
+    fn bound_status() -> impl Strategy<Value = Option<RunStatus>> {
+        prop_oneof![
+            Just(None),
+            Just(Some(RunStatus::Queued)),
+            Just(Some(RunStatus::Running)),
+            Just(Some(RunStatus::Waiting)),
+            Just(Some(RunStatus::Succeeded)),
+            Just(Some(RunStatus::Failed)),
+            Just(Some(RunStatus::Cancelled)),
+        ]
+    }
+
+    fn task_state() -> impl Strategy<Value = TaskState> {
+        prop_oneof![Just(TaskState::Claimed), Just(TaskState::Blocked)]
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn continuation_steps_enforce_board_settlement_laws(
+            state_kind in task_state(),
+            bound in bound_status(),
+            waiting in any::<bool>(),
+            active_children in 0_usize..=4,
+            undelivered in 0_usize..=4,
+            has_delivery in any::<bool>(),
+            budget_exhausted in prop::option::of(1_u32..=10),
+            resolved in any::<bool>(),
+        ) {
+            let state = State::default();
+            let active_run = Id::new();
+            let bot = Id::new();
+            let root_message = Id::new();
+            let task = TaskView {
+                task: Id::new(),
+                group: Id::new(),
+                root_message,
+                thread: root_message,
+                owner: Id::new(),
+                assignee: Some(bot),
+                tags: Vec::new(),
+                needs: Vec::new(),
+                state: state_kind,
+                claimed_by: Some(bot),
+                active_run: Some(active_run),
+                created: neha::time::Timestamp::UNIX_EPOCH,
+                changed_seq: neha::seq::Seq::ZERO,
+            };
+            let delivery = has_delivery.then(Id::new);
+            let snapshot = Snapshot {
+                chain: state.task_chain(&task),
+                bound,
+                waiting,
+                active_children,
+                undelivered,
+                delivery,
+                budget_exhausted,
+                resolved,
+            };
+            let result = steps(&snapshot);
+
+            // Law 1: an unreadable/incomplete claim NEVER settles, blocks, or rebinds.
+            if !resolved {
+                prop_assert!(result.is_empty());
+                if state_kind == TaskState::Blocked {
+                    prop_assert!(stays_blocked(&snapshot));
+                }
+                return Ok(());
+            }
+
+            // Law 2: failed/cancelled/missing binding outranks human waits and settles immediately.
+            match bound {
+                Some(RunStatus::Failed) => {
+                    prop_assert_eq!(result, vec![Step::Settle { state: TaskState::Failed, reason: None }]);
+                    return Ok(());
+                }
+                Some(RunStatus::Cancelled) | None => {
+                    prop_assert_eq!(result, vec![Step::Settle { state: TaskState::Ready, reason: None }]);
+                    return Ok(());
+                }
+                _ => {}
+            }
+
+            // Law 3: any human wait blocks/holds the Task and NEVER settles or binds a delivery.
+            if waiting {
+                prop_assert!(
+                    !result.iter().any(|s| matches!(s, Step::Settle { .. } | Step::Bind(_))),
+                    "waiting task must not settle or bind"
+                );
+                if state_kind == TaskState::Claimed {
+                    prop_assert_eq!(result, vec![Step::Block]);
+                } else {
+                    prop_assert!(result.is_empty());
+                    prop_assert!(stays_blocked(&snapshot));
+                }
+                return Ok(());
+            }
+
+            // Law 4: a live binding Run never settles or binds another Run.
+            if matches!(bound, Some(RunStatus::Queued | RunStatus::Running | RunStatus::Waiting)) {
+                prop_assert!(
+                    !result.iter().any(|s| matches!(s, Step::Settle { .. } | Step::Bind(_))),
+                    "waiting task must not settle or bind"
+                );
+                return Ok(());
+            }
+
+            // Law 5: a succeeded binding NEVER settles Completed while active children or
+            // undelivered results remain, binds a verified delivery ahead of budget exhaustion
+            // when `undelivered > 0`, and fails with a reason when delivery budget is exhausted.
+            let settles_completed = result.iter().any(|s| matches!(s, Step::Settle { state: TaskState::Completed, .. }));
+            let binds_delivery = result.iter().any(|s| matches!(s, Step::Bind(_)));
+            if let Some(d) = delivery
+                && undelivered > 0
+            {
+                prop_assert!(
+                    result.contains(&Step::Bind(d)),
+                    "verified delivery must bind ahead of budget exhaustion"
+                );
+                prop_assert!(!settles_completed);
+                if state_kind == TaskState::Blocked {
+                    prop_assert_eq!(result.first(), Some(&Step::Claim));
+                }
+            } else if undelivered > 0 {
+                prop_assert!(!settles_completed);
+                prop_assert!(!binds_delivery);
+                if budget_exhausted.is_some() {
+                    prop_assert!(
+                        matches!(
+                            result.as_slice(),
+                            [Step::Settle {
+                                state: TaskState::Failed,
+                                reason: Some(_),
+                            }]
+                        ),
+                        "exhausted delivery budget with undelivered work must settle Failed with a reason"
+                    );
+                }
+            } else if active_children > 0 {
+                prop_assert!(
+                    !settles_completed,
+                    "premature Completed with active_children={}, undelivered={}",
+                    active_children,
+                    undelivered
+                );
+                prop_assert!(!binds_delivery);
+            } else {
+                prop_assert!(settles_completed, "idle succeeded claim must settle Completed");
+                prop_assert!(!binds_delivery);
+                // A Blocked Task must pass through Claim before Completed.
+                if state_kind == TaskState::Blocked {
+                    prop_assert_eq!(result.first(), Some(&Step::Claim));
+                }
+            }
+        }
+    }
+}

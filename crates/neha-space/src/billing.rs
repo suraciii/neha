@@ -3477,4 +3477,196 @@ mod tests {
         drop(worker);
         deployment_meter.record_attempt(2, call_usage, None).await;
     }
+
+    #[tokio::test]
+    async fn check_compute_allowed_enforces_precedence_across_all_policy_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(dir.path()).unwrap();
+        let store = Arc::new(crate::store::Store::open(&home).await.unwrap());
+        let space_id = Id::new();
+        let owner = Id::new();
+        let now = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let day = now.date();
+        // Record $0.05 spent for `owner`, then toggle default monthly limit between
+        // $0.05 (exhausted) and $1.00 (within limit).
+        store
+            .record_usage(&summary_model_row(owner, &day, 50_000))
+            .await
+            .unwrap();
+
+        for paused in [false, true] {
+            for suspended in [false, true] {
+                for free_rate in [false, true] {
+                    for owner_exhausted in [false, true] {
+                        for credit_exhausted in [false, true] {
+                            let limit = if owner_exhausted { 50_000 } else { 1_000_000 };
+                            store
+                                .set_quota_policy(&StoredQuotaPolicy {
+                                    default_monthly_limit_micro_usd: Some(limit),
+                                    ..StoredQuotaPolicy::default()
+                                })
+                                .await
+                                .unwrap();
+                            let rate = if free_rate { 0 } else { 60_000 };
+                            let credit = build_credit_summary(
+                                100_000,
+                                if credit_exhausted { 100_000 } else { 10_000 },
+                                suspended,
+                                false,
+                            );
+                            let stub: Arc<dyn DelegatedModels> = Arc::new(StubDelegatedModels {
+                                credit: Mutex::new(Ok(Some(credit))),
+                                credit_after_compute_debit: Mutex::new(None),
+                                compute_policy: Mutex::new(ComputePolicy {
+                                    rate_micro_usd_per_hour: rate,
+                                    paused,
+                                }),
+                                debit_ok: Mutex::new(true),
+                                catalog: Mutex::new(crate::seam::DeploymentModelCatalog::default()),
+                                recorded_debits: Mutex::new(Vec::new()),
+                                recorded_compute_debits: Mutex::new(Vec::new()),
+                            });
+                            let res = check_compute_allowed(ComputeCheckContext {
+                                store: store.as_ref(),
+                                delegated_models: Some(&stub),
+                                space_id: Some(space_id),
+                                owner,
+                                acting_user: owner,
+                                now,
+                                fixed_policy: ComputePolicy::free(),
+                                pricing: None,
+                                worker_runtime: None,
+                            })
+                            .await;
+                            let case = format!(
+                                "paused={paused} suspended={suspended} free={free_rate} owner_exhausted={owner_exhausted} credit_exhausted={credit_exhausted}"
+                            );
+                            if paused {
+                                assert_eq!(res, Err(ComputeRefusal::Paused), "{case}");
+                            } else if free_rate {
+                                if suspended {
+                                    assert_eq!(res, Err(ComputeRefusal::SpaceSuspended), "{case}");
+                                } else {
+                                    assert_eq!(res, Ok(()), "{case}");
+                                }
+                            } else if owner_exhausted {
+                                assert!(
+                                    matches!(res, Err(ComputeRefusal::OwnerLimitExceeded { .. })),
+                                    "{case}: {res:?}"
+                                );
+                            } else if suspended {
+                                assert_eq!(res, Err(ComputeRefusal::SpaceSuspended), "{case}");
+                            } else if credit_exhausted {
+                                assert!(
+                                    matches!(res, Err(ComputeRefusal::SpaceCreditExhausted { .. })),
+                                    "{case}: {res:?}"
+                                );
+                            } else {
+                                assert_eq!(res, Ok(()), "{case}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use neha::id::Id;
+    use neha::time::Timestamp;
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use super::{
+        MemberQuotaMode, StoredMemberQuota, StoredQuotaPolicy, resolve_member_quota_status,
+    };
+
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            rng_seed: RngSeed::Fixed(0x4e65_6861_003c),
+            ..ProptestConfig::default()
+        }
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn resolve_member_quota_status_obeys_mode_and_threshold_invariants(
+            default_limit in prop::option::of(0_u64..=50_000_000),
+            override_kind in 0_u8..=3,
+            custom_limit in prop::option::of(0_u64..=50_000_000),
+            spent in 0_u64..=60_000_000,
+        ) {
+            let now = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+            let policy = StoredQuotaPolicy {
+                default_monthly_limit_micro_usd: default_limit,
+                ..StoredQuotaPolicy::default()
+            };
+            let override_row = match override_kind {
+                0 => None,
+                1 => Some(StoredMemberQuota {
+                    user_id: Id::new(),
+                    mode: MemberQuotaMode::Unlimited,
+                    monthly_limit_micro_usd: custom_limit,
+                    updated_at: 0,
+                    updated_by: Id::new(),
+                }),
+                2 => Some(StoredMemberQuota {
+                    user_id: Id::new(),
+                    mode: MemberQuotaMode::Custom,
+                    monthly_limit_micro_usd: custom_limit,
+                    updated_at: 0,
+                    updated_by: Id::new(),
+                }),
+                _ => Some(StoredMemberQuota {
+                    user_id: Id::new(),
+                    mode: MemberQuotaMode::Default,
+                    monthly_limit_micro_usd: custom_limit,
+                    updated_at: 0,
+                    updated_by: Id::new(),
+                }),
+            };
+            let status = resolve_member_quota_status(now, &policy, override_row.as_ref(), spent);
+
+            // Exhausted and low_quota are strictly disjoint.
+            prop_assert!(!(status.exhausted && status.low_quota));
+
+            match override_kind {
+                1 => {
+                    prop_assert_eq!(status.mode, MemberQuotaMode::Unlimited);
+                    prop_assert_eq!(status.limit_micro_usd, None);
+                    prop_assert!(!status.exhausted);
+                    prop_assert!(!status.low_quota);
+                }
+                2 => {
+                    let lim = custom_limit.unwrap_or(0);
+                    prop_assert_eq!(status.mode, MemberQuotaMode::Custom);
+                    prop_assert_eq!(status.limit_micro_usd, Some(lim));
+                    prop_assert_eq!(status.exhausted, spent >= lim);
+                }
+                _ => {
+                    prop_assert_eq!(status.mode, MemberQuotaMode::Default);
+                    prop_assert_eq!(status.limit_micro_usd, default_limit);
+                    prop_assert_eq!(status.exhausted, default_limit.is_some_and(|l| spent >= l));
+                }
+            }
+
+            if let Some(lim) = status.limit_micro_usd {
+                if !status.exhausted && lim > 0 {
+                    let remaining = lim - spent;
+                    prop_assert_eq!(
+                        status.low_quota,
+                        u128::from(remaining) * 5 < u128::from(lim)
+                    );
+                } else {
+                    prop_assert!(!status.low_quota);
+                }
+            }
+        }
+    }
 }

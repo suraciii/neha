@@ -39,6 +39,7 @@ rustix.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio"] }
+proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
 # The workspace forbids unsafe code; this crate narrows that to Win32 Job
