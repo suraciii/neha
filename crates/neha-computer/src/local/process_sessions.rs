@@ -361,8 +361,6 @@ struct Session {
     #[cfg(target_os = "macos")]
     tree: Mutex<Option<super::darwin_process::Tree>>,
     _pumps: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    /// The task that owns this session's `Child`, once it starts.
-    supervisor: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// How many pumps the readers started, recorded once they exist.
     ///
     /// `usize::MAX` means the readers have not registered yet: the supervisor
@@ -575,10 +573,14 @@ impl Session {
         }
         #[cfg(unix)]
         {
-            // The group is not named: only the task that owns the `Child` can
-            // hold the leader unreaped, so only it may signal a group. This
-            // path signals the leader and the descendants it recorded instead.
-            super::process::signal_descendants(self.pid, libc::SIGINT);
+            // The owner of the `Child` sends every signal that names the leader
+            // or its group: it holds the leader unreaped, so the group it names
+            // cannot belong to a reused process id. This path only asks.
+            *self
+                .signal_pending
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(libc::SIGINT);
+            self.retry_kill.notify_one();
             Ok(())
         }
         #[cfg(windows)]
@@ -1021,13 +1023,24 @@ async fn end_group_before_reap(
         None => watch_without_pidfd(pid, session).await,
     };
     // An exit the platform could not report proves nothing about the leader, so
-    // the group is left alone and the reap still happens.
+    // the group is left alone and the reap still happens. The owner keeps
+    // answering stop requests while it waits: a report that failed says nothing
+    // about the leader, and the tree must still be reachable.
     if observed.is_ok() {
         // The leader is a zombie: its id is reserved, so the group is this
         // session's and nothing else's.
         super::process::kill_group(Some(pid));
+        return child.wait().await;
     }
-    child.wait().await
+    let mut reap = Box::pin(child.wait());
+    loop {
+        tokio::select! {
+            biased;
+            status = &mut reap => return status,
+            _ = session.retry_kill.notified() => session.service_requests(),
+            _ = tokio::time::sleep(KILL_RETRY) => session.service_requests(),
+        }
+    }
 }
 
 /// Waits for one leader's exit through the kernel's pollable handle.
@@ -1079,11 +1092,17 @@ fn waitid_nowait(pid: u32) -> std::io::Result<()> {
                 libc::P_PID,
                 pid as _,
                 &raw mut info,
-                libc::WEXITED | libc::WNOWAIT,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
             )
         };
         if outcome == 0 {
-            return Ok(());
+            // WNOHANG returns at once whether or not the leader ended, so the
+            // report itself decides: an empty one means it is still running.
+            // SAFETY: `waitid` filled the structure it was given.
+            if unsafe { info.si_pid() } != 0 {
+                return Ok(());
+            }
+            return Err(std::io::Error::other("the leader has not ended"));
         }
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::EINTR) {
@@ -1092,6 +1111,7 @@ fn waitid_nowait(pid: u32) -> std::io::Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd as _;
     // SAFETY: `pidfd_open` returns a new descriptor the caller owns; a negative
@@ -1205,6 +1225,11 @@ impl Registry {
 
 /// The sessions one Computer channel started.
 pub struct ProcessManager {
+    /// Every supervising task, whether or not its session is still registered.
+    ///
+    /// A cancelled or rolled-back start removes its record before the tree is
+    /// reaped, so the shutdown waits on this list rather than the session map.
+    supervisors: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// The registry is shared with the tickets, so a ticket can be moved into
     /// the task that serves its start and still roll it back when dropped.
     registry: Arc<Mutex<Registry>>,
@@ -1251,6 +1276,7 @@ impl ProcessManager {
             scope: scope.into(),
             ended: None,
             closed: Arc::new(AtomicBool::new(false)),
+            supervisors: Mutex::new(Vec::new()),
         }
     }
 
@@ -1437,7 +1463,6 @@ impl ProcessManager {
             job: Mutex::new(spawned.job),
             #[cfg(target_os = "macos")]
             tree: Mutex::new(spawned.tree),
-            supervisor: Mutex::new(None),
             _pumps: Mutex::new(Vec::new()),
             pumps_expected: AtomicUsize::new(usize::MAX),
             pumps_done: AtomicUsize::new(0),
@@ -1451,11 +1476,15 @@ impl ProcessManager {
         // The supervising task owns the `Child` from this point: every later
         // failure (a cancelled start, a broken terminal, a refused commit) only
         // asks it to end the tree, so no path is left without a supervisor.
-        *session
-            .supervisor
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) =
-            Some(tokio::spawn(finish(Arc::clone(&session), spawned.wait)));
+        let supervisor = tokio::spawn(finish(Arc::clone(&session), spawned.wait));
+        {
+            let mut supervisors = self
+                .supervisors
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            supervisors.retain(|handle| !handle.is_finished());
+            supervisors.push(supervisor);
+        }
         if ticket.is_cancelled() {
             // A Cancel, a Run's end, or a channel stop that landed since the
             // spawn found nothing to take. The flag still says so: the tree
@@ -1861,25 +1890,17 @@ impl ProcessManager {
     /// this returns, so the request must be answered before then.
     pub async fn shutdown_and_wait(&self) {
         self.shutdown();
-        let supervisors: Vec<tokio::task::JoinHandle<()>> = {
-            let registry = self
-                .registry
+        let supervisors: Vec<tokio::task::JoinHandle<()>> = std::mem::take(
+            &mut *self
+                .supervisors
                 .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            registry
-                .sessions
-                .values()
-                .filter_map(|session| {
-                    session
-                        .supervisor
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .take()
-                })
-                .collect()
-        };
+                .unwrap_or_else(|error| error.into_inner()),
+        );
+        // One deadline for all of them: the wait is bounded by the stop grace,
+        // not by how many sessions the Computer happened to run.
+        let deadline = tokio::time::Instant::now() + STOP_GRACE;
         for supervisor in supervisors {
-            let _ = tokio::time::timeout(STOP_GRACE, supervisor).await;
+            let _ = tokio::time::timeout_at(deadline, supervisor).await;
         }
     }
 
@@ -3203,8 +3224,10 @@ mod tests {
         let session = manager
             .session(owner, &started.session)
             .expect("the session is registered");
-        // The platform fails to answer this one query.
-        super::super::process::fail_next_identity_queries(1);
+        // The platform fails the request that asks (`kill`) and the first query
+        // the supervising task makes, so the delay before the kill is the
+        // retry timer's rather than a query that happened to succeed.
+        super::super::process::fail_next_identity_queries(3);
         session.kill();
         assert!(session.is_armed(), "a failed query disarms nothing");
         assert!(super::process_alive(pid), "nothing was signalled");
