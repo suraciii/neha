@@ -1,6 +1,7 @@
 //! Command tests, grouped by the command family they exercise.
 
 mod admission;
+mod board_chain;
 mod canvas;
 mod computer_grants;
 mod mcp;

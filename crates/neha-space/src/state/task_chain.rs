@@ -409,47 +409,6 @@ pub(crate) fn may_continue(
     child.subagent_parent == Some(run.id)
 }
 
-/// Returns the Runs of one Task's claim from any state projection.
-///
-/// The revision fallback uses this on replay: an explicit transition is always
-/// recorded now, but a record written before it existed still has to bring the
-/// same Task back from a request. The walk reads Hot-resident Runs only, which
-/// is exactly what that fallback needs.
-pub(crate) fn participant_runs<S: super::StateAccess>(state: &S, task: &TaskView) -> HashSet<Id> {
-    let mut claim = Vec::new();
-    let mut current = task.active_run;
-    while let Some(run_id) = current {
-        if claim.contains(&run_id) {
-            break;
-        }
-        claim.push(run_id);
-        let Some(run) = state.runs().find(|run| run.id == run_id) else {
-            break;
-        };
-        let in_scope = run.chat == task.group
-            && run.thread_id.unwrap_or(run.message) == task.thread
-            && task.claimed_by.is_none_or(|bot| run.bot == bot);
-        if !in_scope {
-            break;
-        }
-        match (run.origin, run.subagent_parent) {
-            (RunOrigin::SubagentDelivery, Some(parent)) => current = Some(parent),
-            _ => break,
-        }
-    }
-    let mut participants = claim.iter().copied().collect::<HashSet<_>>();
-    for run in state.runs() {
-        if run.subagent.is_some()
-            && run
-                .subagent_parent
-                .is_some_and(|parent| claim.contains(&parent))
-        {
-            participants.insert(run.id);
-        }
-    }
-    participants
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

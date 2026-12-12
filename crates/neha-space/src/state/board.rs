@@ -338,38 +338,27 @@ where
 
 /// Projects a Run standing aside on a person or resuming from one.
 ///
-/// Releasing a wait returns the Task to `claimed` only when no other Run of the
-/// claim still waits. The commit reactor decides the same question for a live
-/// commit; this fallback keeps a record written before the reactor (or a
-/// replay of one) in the same state. Only the Task's own claim participates: an
-/// ordinary Run of the same Thread never blocks a Task nor delays its resumption.
+/// This is the fallback for records written before the commit reactor existed;
+/// it reads the binding alone, which is the same in Hot state and in a replay.
+/// Whether another Run of the claim still waits is not something a reducer can
+/// answer from resident Runs, so it never decides that: the reactor reads the
+/// whole claim for every record this version commits and writes the explicit
+/// `TaskStateChanged`, including the explicit `blocked` record that follows a
+/// release which leaves another participant waiting.
 pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting: bool) {
     let expected = if waiting {
         TaskState::Claimed
     } else {
         TaskState::Blocked
     };
-    let Some((task, task_view, group, thread)) = state
+    let Some(task) = state
         .tasks()
         .find(|task| task.active_run == Some(run))
         .filter(|task| task.state == expected)
-        .map(|task| (task.task, task.clone(), task.group, task.thread))
+        .map(|task| task.task)
     else {
         return;
     };
-    if !waiting {
-        let participants = super::task_chain::participant_runs(state, &task_view);
-        let another_wait = state.runs().any(|other| {
-            other.id != run
-                && participants.contains(&other.id)
-                && other.status == neha::record::RunStatus::Waiting
-                && other.chat == group
-                && run_thread(state, other) == thread
-        });
-        if another_wait {
-            return;
-        }
-    }
     let Some(task) = state.task_mut(&task) else {
         return;
     };
@@ -378,18 +367,6 @@ pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting:
     } else {
         TaskState::Claimed
     };
-}
-
-/// Returns the Thread a Run works from any state projection.
-fn run_thread<S: StateAccess>(state: &S, run: &super::RunView) -> Id {
-    if let Some(thread) = run.thread_id {
-        return thread;
-    }
-    super::optional(state.message(run.message, run.chat))
-        .ok()
-        .flatten()
-        .and_then(|message| message.thread_id)
-        .unwrap_or(run.message)
 }
 
 /// Settles the Task one finished Run was working, for a historical record.
