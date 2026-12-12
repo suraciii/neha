@@ -849,6 +849,95 @@ mod tests {
         );
     }
 
+    /// A reply whose stderr cursor is stale must not leave stdout advanced:
+    /// the next valid reply continues from the Unix? the same window.
+    #[test]
+    fn a_rejected_answer_leaves_both_windows_unchanged() {
+        let scrubber = Scrubbed::new(None, &[]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        let mut first = reply_at(0, 3, "abc", false, false, 0);
+        first.stderr = ProcessChunk {
+            cursor: 0,
+            next_cursor: 3,
+            text: "xyz".to_owned(),
+            lost_bytes: 0,
+            at_end: false,
+        };
+        let first = sessions
+            .windowed(computer, Some((0, 0)), first, &scrubber)
+            .expect("the window answers");
+        assert_eq!(first.stdout.text, "abc");
+        assert_eq!(first.stderr.text, "xyz");
+        // stdout is valid but stderr names a byte this Space never answered.
+        let mut rejected = reply_at(3, 6, "def", false, false, 0);
+        rejected.stderr = ProcessChunk {
+            cursor: 99,
+            next_cursor: 102,
+            text: "bad".to_owned(),
+            lost_bytes: 0,
+            at_end: false,
+        };
+        assert!(
+            sessions
+                .windowed(computer, Some((3, 3)), rejected, &scrubber)
+                .is_err(),
+            "a stale stderr cursor rejects the whole answer"
+        );
+        // The valid continuation still starts where the last answer left the
+        // Computer, because the rejected answer committed nothing.
+        let mut second = reply_at(3, 6, "def", false, false, 0);
+        second.stderr = ProcessChunk {
+            cursor: 3,
+            next_cursor: 6,
+            text: "uvw".to_owned(),
+            lost_bytes: 0,
+            at_end: false,
+        };
+        let second = sessions
+            .windowed(computer, Some((3, 3)), second, &scrubber)
+            .expect("the valid answer continues from the unchanged window");
+        assert_eq!(second.stdout.text, "def");
+        assert_eq!(second.stderr.text, "uvw");
+    }
+
+    /// One read answers at most the Computer's increment; the rest of a
+    /// larger accumulated window waits for the next read.
+    #[test]
+    fn one_read_answers_no_more_than_its_increment() {
+        let scrubber = Scrubbed::new(None, &[]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        let text = "a".repeat(20_000);
+        let first = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply_at(0, 20_000, &text, false, true, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(
+            first.stdout.text.len(),
+            neha_computer::local::MAX_PROCESS_READ_BYTES,
+            "the answer is bounded by one increment"
+        );
+        let second = sessions
+            .windowed(
+                computer,
+                Some((first.stdout.next_cursor, 0)),
+                reply_at(20_000, 20_000, "", false, true, 0),
+                &scrubber,
+            )
+            .expect("the window answers the rest");
+        assert_eq!(
+            second.stdout.text.len(),
+            20_000 - neha_computer::local::MAX_PROCESS_READ_BYTES,
+            "the rest waits for the next read"
+        );
+        assert_eq!(second.stdout.next_cursor, 20_000);
+    }
+
     /// The two streams withhold and answer independently: a held stdout tail
     /// never blocks stderr, and a secret in stderr stays hidden.
     #[test]
