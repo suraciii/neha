@@ -72,8 +72,9 @@ const browse: PackageBrowseView = {
 describe("added filter", () => {
   it("narrows a directory package by the Discover source and category", () => {
     const filter: BrowseFilter = { query: "", source: "builtin", category: "knowledge" };
+    const official = { ...pkg("notion"), source: "builtin://official" };
     const matched = addedMatches(
-      [pkg("notion")],
+      [official],
       [server("Search")],
       [skill("Weekly notes", "Keeps notes for its own Bot.")],
       browse,
@@ -82,7 +83,7 @@ describe("added filter", () => {
     expect(matched.packages.map((packageView) => packageView.name)).toEqual(["notion"]);
     expect(matched.servers).toEqual([]);
     expect(matched.skills).toEqual([]);
-    expect(browseEntryFor(pkg("notion"), browse)?.name).toBe("notion");
+    expect(browseEntryFor(official, browse)?.name).toBe("notion");
   });
 
   it("matches an item outside the directory by its own name and description only", () => {
@@ -116,6 +117,13 @@ describe("added filter", () => {
       source_identity: "builtin://official",
     };
     expect(browseEntryFor(official, browse)?.name).toBe("notion");
+  });
+
+  it("does not lend the official entry to a legacy record from another source", () => {
+    const legacy = pkg("notion");
+    expect(legacy.source_identity).toBeUndefined();
+    expect(legacy.source).not.toBe("builtin://official");
+    expect(browseEntryFor(legacy, browse)).toBeNull();
   });
 
   it("reports whether any matching Added item exists", () => {

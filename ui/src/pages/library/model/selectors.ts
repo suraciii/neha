@@ -104,10 +104,16 @@ export function updateEntry(
   const recorded =
     pkg.source_identity ?? (pkg.source === "builtin://official" ? "builtin://official" : null);
   const entries =
-    browse?.packages.filter(
-      (entry) =>
-        entry.name === pkg.name &&
-        (recorded === null || entrySourceIdentity(entry, browse) === recorded),
-    ) ?? [];
+    browse?.packages.filter((entry) => {
+      if (entry.name !== pkg.name) return false;
+      const identity = entrySourceIdentity(entry, browse);
+      if (recorded !== null) return identity === recorded;
+      // A record written before source identities cannot prove which index
+      // it came from. Only an official record may claim the official entry;
+      // any other record matches a non-built-in entry or nothing at all.
+      return pkg.source === "builtin://official"
+        ? identity === "builtin://official"
+        : identity !== "builtin://official";
+    }) ?? [];
   return entries.find((entry) => entry.update_available) ?? entries[0] ?? null;
 }

@@ -233,10 +233,10 @@ export default function LibraryPage(props: LibraryPageProps) {
     remember(`[data-package="${attribute(plugin)}"] .plugin-row__action`);
     const retry = async () => {
       await actions.openPackageDetail(plugin);
+      if (library.libraryError() === null) setRetryRead(null);
     };
     setRetryRead(() => retry);
     await retry();
-    if (library.libraryError() === null) setRetryRead(null);
   }
 
   async function installSourcePreview() {
