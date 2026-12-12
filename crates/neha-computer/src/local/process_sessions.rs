@@ -1504,14 +1504,17 @@ fn interrupt_note(windows: bool, pty: bool) -> Option<String> {
 
 /// Builds one answer chunk from a ring.
 ///
-/// `closed` is the stream's write side: it lets an incomplete character be
-/// replaced rather than kept for a read that will never complete, and it is
-/// half of the end marker. The marker also needs this chunk to reach the
-/// stream's last retained byte, so a process that ended with pages still
-/// unread keeps answering them without telling its reader to flush.
+/// `closed` is the stream's write side. The end marker is a property of this
+/// page: it is true only when the write side is closed *and* this page's bytes
+/// reach the stream's last one. A closed stream can still have unread pages,
+/// and a page that ends inside a multi-byte character is not the end of the
+/// text: only the page that reaches the last byte may flush the incomplete
+/// sequence, so the character is carried to the next page instead of being
+/// replaced in the middle of the stream.
 fn chunk(ring: &Ring, cursor: u64, budget: usize, closed: bool) -> Result<Chunk, String> {
     let (start, bytes, lost) = ring.read(cursor, budget)?;
-    let (text, consumed) = decode(&bytes, closed);
+    let at_end = closed && start + bytes.len() as u64 == ring.total;
+    let (text, consumed) = decode(&bytes, at_end);
     let next_cursor = if bytes.is_empty() && lost > 0 {
         start
     } else {
@@ -1522,7 +1525,7 @@ fn chunk(ring: &Ring, cursor: u64, budget: usize, closed: bool) -> Result<Chunk,
         next_cursor,
         text,
         lost_bytes: lost,
-        at_end: closed && next_cursor == ring.total,
+        at_end,
     })
 }
 
@@ -2214,6 +2217,130 @@ mod tests {
             !alive,
             "the leader's exit ended the reparented descendant {child}"
         );
+    }
+
+    /// A multi-byte character that falls on a page boundary of an ended
+    /// stream is carried to the next page, not replaced: the two halves of a
+    /// secret must still match when the text is joined.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_multibyte_character_across_a_page_boundary_survives_an_ended_stream() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    // 16383 bytes put the three-byte middle character's first
+                    // byte at the 16 KiB page boundary.
+                    command: "head -c 16383 /dev/zero | tr '\\0' a; \
+                              printf '\\344\\270\\255\\346\\226\\207'; \
+                              head -c 100 /dev/zero | tr '\\0' b",
+                    pty: false,
+                    wait: Duration::from_millis(0),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !manager.list(owner).await.sessions[0].exited {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the process ends within the test's deadline"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut cursors = Cursors::default();
+        let mut text = String::new();
+        let mut first_page = None;
+        let mut reads = 0;
+        loop {
+            reads += 1;
+            assert!(reads < 6, "the pages reach their end");
+            let reply = manager
+                .read(owner, &started.session, cursors, Duration::ZERO)
+                .await
+                .expect("the session reads");
+            if first_page.is_none() {
+                first_page = Some(reply.stdout.clone());
+            }
+            text.push_str(&reply.stdout.text);
+            cursors.stdout = reply.stdout.next_cursor;
+            if reply.stdout.at_end {
+                break;
+            }
+        }
+        let first = first_page.expect("a first page");
+        assert_eq!(
+            first.next_cursor, 16_383,
+            "the incomplete character stays for the next page: {first:?}"
+        );
+        assert!(
+            !first.at_end,
+            "a closed stream with unread bytes is not at its end"
+        );
+        assert!(
+            !first.text.contains('\u{fffd}'),
+            "an incomplete character is not replaced mid-stream"
+        );
+        assert_eq!(
+            text,
+            format!("{}中文{}", "a".repeat(16_383), "b".repeat(100)),
+            "every byte and character reaches the caller unchanged"
+        );
+    }
+
+    /// The true end of a stream may flush an incomplete sequence, because no
+    /// later page can complete it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_incomplete_sequence_at_the_true_end_is_replaced() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    // The first two bytes of a three-byte character, and then
+                    // the process ends.
+                    command: "printf '\\344\\270'",
+                    pty: false,
+                    wait: Duration::from_millis(0),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !manager.list(owner).await.sessions[0].exited {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the process ends within the test's deadline"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let reply = manager
+            .read(owner, &started.session, Cursors::default(), Duration::ZERO)
+            .await
+            .expect("the session reads");
+        assert!(reply.stdout.at_end, "the true end reports itself");
+        assert_eq!(reply.stdout.text, "\u{fffd}");
+        assert_eq!(reply.stdout.next_cursor, 2, "the bytes are not re-read");
     }
 
     /// A process that ended may still have pages of unread output. Only the
