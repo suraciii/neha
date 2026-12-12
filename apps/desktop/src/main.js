@@ -181,6 +181,7 @@ const createWindows = require("./windows");
 const createLocalSpace = require("./local-space");
 const createComputer = require("./computer");
 const createRemoteLogin = require("./remote-login");
+const createDesktopLink = require("./desktop-link");
 const createIpc = require("./ipc");
 
 const electron = {
@@ -209,6 +210,7 @@ const windows = createWindows({ ctx, electron, lib });
 const localSpace = createLocalSpace({ ctx, electron, lib });
 const computer = createComputer({ ctx, electron, lib });
 const remoteLogin = createRemoteLogin({ ctx, electron, lib });
+const desktopLink = createDesktopLink({ ctx, electron, lib });
 const ipc = createIpc({ ctx, electron, lib });
 
 function log(...args) {
@@ -1524,7 +1526,7 @@ async function quiesce() {
 
 // The domain modules are assembled here: the shell's surface is the union
 // of their exports and the functions this file still owns.
-Object.assign(ctx, windows, localSpace, computer, remoteLogin, ipc);
+Object.assign(ctx, windows, localSpace, computer, remoteLogin, desktopLink, ipc);
 
 // The functions this file owns. A real CommonJS require keeps a top-level
 // function in this module's scope, so the shell binds the references directly.
@@ -1622,8 +1624,20 @@ if (globalThis.__nehaTestBridge) {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
+  // A `neha://join` link is how an invitation page hands its invitation to
+  // this app. macOS delivers it as an open-url event; Windows and Linux pass
+  // it to the running instance's argv.
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    ctx.handleDesktopLink(url);
+  });
+  app.on("second-instance", (_event, argv) => {
     ctx.showMainWindow();
+    for (const argument of argv ?? []) {
+      if (typeof argument === "string" && argument.startsWith("neha://")) {
+        ctx.handleDesktopLink(argument);
+      }
+    }
   });
   app.on("activate", ctx.showMainWindow);
   app.on("window-all-closed", () => {
@@ -1685,6 +1699,10 @@ if (!app.requestSingleInstanceLock()) {
   }
 
   app.whenReady().then(async () => {
+    // Unpackaged runs do not have an installer that registered the scheme.
+    if (!app.isPackaged && process.env.NEHA_DESKTOP_PROTOCOL === "1") {
+      app.setAsDefaultProtocolClient("neha");
+    }
     ctx.installUiProtocol();
     ctx.model = ctx.readModel();
     ctx.installTray();
@@ -1726,6 +1744,14 @@ if (!app.requestSingleInstanceLock()) {
       void ctx.stopAllLocalComputers({ force: true });
       await ctx.stopSpace();
       await ctx.showLauncher();
+    }
+    // Opening the saved Space comes first, so an invitation link that
+    // arrived during startup replaces it instead of racing it.
+    ctx.markDesktopLinkReady();
+    for (const argument of process.argv ?? []) {
+      if (typeof argument === "string" && argument.startsWith("neha://")) {
+        ctx.handleDesktopLink(argument);
+      }
     }
   }).catch(ctx.fail);
 }

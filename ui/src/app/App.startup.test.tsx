@@ -266,7 +266,9 @@ describe("App startup", () => {
     try {
       await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
       expect(view.baseElement.textContent).toContain("Join this Space");
-      await waitFor(() => expect(view.getByRole("button", { name: "Join Space" })).toBeTruthy());
+      await waitFor(() =>
+        expect(view.getByRole("button", { name: "Join in browser" })).toBeTruthy(),
+      );
       expect(view.baseElement.querySelector(".roster")).toBeNull();
     } finally {
       history.replaceState({}, "", "/");

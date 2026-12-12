@@ -37,6 +37,14 @@
     "directories": {
       "output": "dist"
     },
+    "protocols": [
+      {
+        "name": "Neha",
+        "schemes": [
+          "neha"
+        ]
+      }
+    ],
     "files": [
       "src/**/*",
       "package.json"

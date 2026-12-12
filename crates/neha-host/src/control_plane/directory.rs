@@ -587,11 +587,72 @@ impl ControlPlane {
             .store
             .accept_space_invitation(token, account.id)
             .await?;
+        self.finish_space_invitation_acceptance(
+            account,
+            session,
+            invitation.space_id,
+            &space.address,
+            local_name,
+        )
+        .await
+    }
+
+    /// Accepts a Space invitation named by its identifier and finishes the
+    /// delegated handoff.
+    ///
+    /// The Desktop handoff state carries the identifier instead of the token,
+    /// so this repeats the checks of [`Self::accept_space_invitation`] on the
+    /// stored row and then runs the same acceptance.
+    pub(crate) async fn accept_space_invitation_by_id(
+        &self,
+        account: &HostAccount,
+        session: &HostSession,
+        invitation_id: Id,
+    ) -> Result<String, HostingError> {
+        let space_id = self
+            .store
+            .space_invitation_by_id(invitation_id)
+            .await?
+            .filter(|invitation| invitation.revoked_at.is_none())
+            .map(|invitation| invitation.space_id)
+            .ok_or(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ))?;
+        let space = self
+            .store
+            .space(space_id)
+            .await?
+            .filter(|space| space.status == "active")
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        let (invitation, _) = self
+            .store
+            .accept_space_invitation_by_id(invitation_id, account.id)
+            .await?;
+        self.finish_space_invitation_acceptance(
+            account,
+            session,
+            invitation.space_id,
+            &space.address,
+            None,
+        )
+        .await
+    }
+
+    /// Opens the Space and enters it as the accepting Account after Membership
+    /// and invitation consumption committed.
+    async fn finish_space_invitation_acceptance(
+        &self,
+        account: &HostAccount,
+        session: &HostSession,
+        space_id: Id,
+        address: &str,
+        local_name: Option<&str>,
+    ) -> Result<String, HostingError> {
         let result = async {
             let control = self.space_control()?;
-            control.ensure_space_open(&space.address).await?;
+            control.ensure_space_open(address).await?;
             control
-                .enter_space_named(account, session, invitation.space_id, local_name)
+                .enter_space_named(account, session, space_id, local_name)
                 .await
         }
         .await;
@@ -599,7 +660,7 @@ impl ControlPlane {
             tracing::warn!(
                 target: "neha::hosting",
                 event = "hosting.space_invitation.accept_incomplete",
-                space = %invitation.space_id,
+                space = %space_id,
                 account = %account.id,
                 error = %error,
                 "Membership was saved; retrying the invitation is safe"

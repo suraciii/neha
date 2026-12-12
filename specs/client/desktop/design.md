@@ -31,6 +31,12 @@ Owned by client. Wraps [Client](../design.md) and interacts with [Space](../../s
 - **Navigation allowlists**: Root views stay on their origin except for a validated same-deployment `/__auth` URL with one nonempty `code` and no fragment or userinfo (never saved or logged). Space views stay on their origin except for loopback-to-`*.localhost`, `/login`, Your Spaces, or validated invitations (root targets open in root view).
 - **Trust & Local ticket**: Only app-recorded Control Plane origins query with the root Session; **Remove** clears Space cookies while keeping the root Session. After Local sign-in, main MAY read its `HttpOnly` cookie solely to request a Local ticket over loopback.
 
+## Invitation links
+
+The installer registers `neha:` as an OS protocol; an unpackaged run opts in with `NEHA_DESKTOP_PROTOCOL=1`. Links arrive as `open-url` on macOS and as argv on Windows and Linux (cold start and `second-instance`).
+
+The shell accepts only `neha://join?code=…&origin=…` and validates `origin` with the **Add a Space** policy. It redeems the code through `session.defaultSession`, so the Host cookie lands in the Space view's jar. It then saves and opens the returned address; refused links open nothing and log no code.
+
 ## Local Computer pairing and controllers
 
 - **Pairing secrets**: Pairing derives Space from the calling view and confirms origin and Workspace via OS dialog. Main keeps tokens and polling secrets solely in memory, passing only the one-use code.

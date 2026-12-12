@@ -17,6 +17,7 @@ Owned by client. Depends on [Client](../product.md), [Space](../../space/product
 
 - **Welcome & remote login**: With no saved Spaces, welcome MUST show **Welcome to Neha** with a rolling die and no file access instructions. When Control Plane has no Session, **Connect** signs in via the system browser (**Cancel** or Escape stops waiting keeping the address).
 - **Invitation handoff**: An invitation link carries its invitation into that browser approval; one approval joins the Space and signs this computer in.
+- **Invitation links**: An invitation page MAY hand this app an invitation through a `neha://join` link. The app MUST confirm the deployment before it redeems the link, then saves the Space it names and opens it; a link naming no Space does nothing.
 - **Saved Spaces & sync**: Reopens the last Space keeping Sessions across switches; the chip counts waiting Bots elsewhere. **Spaces** syncs recorded Control Plane origins (pruning catalog departures, keeping address-added Spaces); removed Spaces stay hidden until re-added, and unreachable origins keep others usable.
 - **Root, removal & title**: Multi-Space root opens without saving and refreshes catalogs on return; Local Space stays **This computer**. **Remove** stops its Local Computer, forgets pairing, and clears Space cookies without ending root Sessions or leaving the Space.
 - **Title & archive**: Titles read `{label} — Neha`, or `({n}) {label} — Neha` while `n` Bots wait. Legacy alpha data with an auto-created Admin password archives rather than signing in silently.

@@ -45,6 +45,28 @@ fn push_select_space_invitations(q: &mut Sql<'_>) {
         .push(" FROM space_invitations");
 }
 
+/// How one transactional acceptance names its invitation: by the digest of its
+/// bearer token (never the token), or by its identifier.
+enum SpaceInvitationRef {
+    /// The SHA-256 digest of the invitation's bearer token.
+    TokenHash([u8; 32]),
+    /// The invitation's identifier.
+    Id(Id),
+}
+
+/// Appends `WHERE` and the predicate that names one invitation in `q`.
+fn push_space_invitation_where<'a>(q: &mut Sql<'a>, invitation: &'a SpaceInvitationRef) {
+    q.push(" WHERE ");
+    match invitation {
+        SpaceInvitationRef::TokenHash(token_hash) => {
+            q.push("token_hash = ").bind(token_hash);
+        }
+        SpaceInvitationRef::Id(invitation_id) => {
+            q.push("id = ").bind(*invitation_id);
+        }
+    }
+}
+
 impl HostStore {
     // -------------------------------------------------------------------------
     // Spaces CRUD & lifecycle
@@ -2055,6 +2077,24 @@ impl HostStore {
             .map_err(Into::into)
     }
 
+    /// Returns one Space invitation by identifier without its bearer token,
+    /// whether it is unused, used, or expired.
+    pub async fn space_invitation_by_id(
+        &self,
+        invitation_id: Id,
+    ) -> Result<Option<HostSpaceInvitation>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        push_select_space_invitations(&mut q);
+        q.push(" WHERE id = ").bind(invitation_id);
+        let row = exec.fetch_optional(q).await?;
+        row.as_ref()
+            .map(space_invitation_from_row)
+            .transpose()
+            .map_err(Into::into)
+    }
+
     /// Returns one unused, unexpired invitation to an active Space without
     /// exposing its bearer token.
     pub async fn live_space_invitation(
@@ -2142,17 +2182,38 @@ impl HostStore {
         token: &str,
         account_id: Id,
     ) -> Result<(HostSpaceInvitation, bool), HostError> {
-        let token_hash = hash_token(token);
+        self.accept_space_invitation_ref(
+            SpaceInvitationRef::TokenHash(hash_token(token)),
+            account_id,
+        )
+        .await
+    }
+
+    /// Admits an existing Account to the Space of the invitation with this
+    /// identifier, applying the checks and consumption of
+    /// [`Self::accept_space_invitation`].
+    pub async fn accept_space_invitation_by_id(
+        &self,
+        invitation_id: Id,
+        account_id: Id,
+    ) -> Result<(HostSpaceInvitation, bool), HostError> {
+        self.accept_space_invitation_ref(SpaceInvitationRef::Id(invitation_id), account_id)
+            .await
+    }
+
+    async fn accept_space_invitation_ref(
+        &self,
+        key: SpaceInvitationRef,
+        account_id: Id,
+    ) -> Result<(HostSpaceInvitation, bool), HostError> {
         let mut tx = self.begin_write().await?;
         let now = Timestamp::now().as_microseconds();
         let result = async {
             let mut exec = tx.exec();
             let mut inv_q = exec.sql();
             push_select_space_invitations(&mut inv_q);
-            inv_q
-                .push(" WHERE token_hash = ")
-                .bind(&token_hash)
-                .for_update();
+            push_space_invitation_where(&mut inv_q, &key);
+            inv_q.for_update();
             let row = exec
                 .fetch_optional(inv_q)
                 .await?
@@ -2249,8 +2310,9 @@ impl HostStore {
                          used_by = CASE WHEN max_uses > 0 AND use_count + 1 >= max_uses THEN ",
                 )
                 .bind(account_id)
-                .push(" ELSE used_by END WHERE token_hash = ")
-                .bind(&token_hash)
+                .push(" ELSE used_by END");
+            push_space_invitation_where(&mut consume, &key);
+            consume
                 .push(
                     " AND used_at IS NULL AND revoked_at IS NULL \
                       AND (max_uses = 0 OR use_count < max_uses) AND expires_at > ",

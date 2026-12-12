@@ -55,6 +55,8 @@ Owned by identity. The Control Plane owns Accounts, Sessions, credentials, exter
 - **Browser connect and pinning**: Nonces (max five per Account) are unprivileged; pending requests keep a constant-time `HttpOnly; SameSite=Strict` binding cookie, setting the `HttpOnly` Host cookie atomically. Domainless Spaces embed cert keys in links; remote devices pin and re-prompt on change.
 - **Browser connect invitations**: Start MAY carry a Space invitation kept solely in transient state redacted from logs and `Debug`. Preview reports `invitation` plus Space public facts while live or after the viewing Account consumed it, and approving joins before the decision lands.
 - **Invitation secrecy**: The invitation token MUST NEVER appear in a query string, response, or log line; it MAY ride in a fragment or request body.
+- **Desktop handoff**: A signed-in browser MAY answer a single-use, 10-minute code bound to the invitation and Account, stored hashed. Its transient state names the invitation by id, never by token.
+- **Handoff redemption**: Redeeming the code consumes it, issues a Host Session, accepts the invitation, and answers the Space's canonical address.
 
 ## Cluster deployments
 
