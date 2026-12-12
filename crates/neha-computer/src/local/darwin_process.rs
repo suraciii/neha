@@ -8,11 +8,13 @@ use std::time::Duration;
 
 pub(super) type Birth = (u64, u64);
 
-/// What one Darwin process is: its parent and its birth identity.
+/// What one Darwin process is: its parent, its birth identity, and whether it
+/// has ended without being waited for.
 #[derive(Clone, Copy)]
 struct Facts {
     parent: i32,
     birth: Birth,
+    ended: bool,
 }
 
 /// Reads one process's facts, or says why the platform could not give them.
@@ -44,6 +46,7 @@ fn facts(pid: i32) -> Identity<Facts> {
     Identity::Live(Facts {
         parent: info.pbi_ppid as i32,
         birth: (info.pbi_start_tvsec, info.pbi_start_tvusec),
+        ended: info.pbi_status == libc::SZOMB,
     })
 }
 
@@ -99,6 +102,22 @@ pub(super) fn presence(pid: u32, birth: Birth) -> Identity<()> {
         Identity::Live(_) => Identity::Gone,
         Identity::Gone => Identity::Gone,
         Identity::Unknown => Identity::Unknown,
+    }
+}
+
+/// Whether this process's own child has ended without being waited for.
+///
+/// A child that has exited stays in the process table until it is reaped, and
+/// libproc reports it either as no process at all or with its state set to
+/// `SZOMB`. Either answer means it ended, and its process id is still
+/// reserved: nothing the kernel starts in the meantime can have that id or
+/// start a process group named after it.
+pub(super) fn exited_unreaped(pid: u32) -> bool {
+    match facts(pid as i32) {
+        Identity::Gone => true,
+        Identity::Live(facts) => facts.ended,
+        // A query that failed says nothing: the caller keeps waiting.
+        Identity::Unknown => false,
     }
 }
 
