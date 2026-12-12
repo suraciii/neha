@@ -1,3 +1,4 @@
+import { Dynamic } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { type SpaceEntry, spaceInitial } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -185,12 +186,16 @@ export default function SpaceList(props: SpaceListProps) {
                 {spaceInitial(nameOf(entry))}
               </span>
               <span class="spacelist__text">
-                <span class="spacelist__name">{nameOf(entry)}</span>
+                <span class="spacelist__name" title={nameOf(entry)}>
+                  {nameOf(entry)}
+                </span>
                 <Show
                   when={entry.kind === "local"}
                   fallback={
                     <Show when={entry.host !== nameOf(entry)}>
-                      <span class="spacelist__host">{entry.host}</span>
+                      <span class="spacelist__host" title={entry.host}>
+                        {entry.host}
+                      </span>
                     </Show>
                   }
                 >
@@ -198,9 +203,7 @@ export default function SpaceList(props: SpaceListProps) {
                     {t("spaces.local.subtitle")}
                   </span>
                 </Show>
-              </span>
-              <Show when={!entry.online || entry.waiting > 0}>
-                <span class="spacelist__meta">
+                <Show when={!entry.online || entry.waiting > 0}>
                   <Show
                     when={entry.online}
                     fallback={<span class="spacelist__offline">{t("spaces.offline")}</span>}
@@ -209,7 +212,10 @@ export default function SpaceList(props: SpaceListProps) {
                       {t("spaces.waiting", { count: entry.waiting })}
                     </span>
                   </Show>
-                </span>
+                </Show>
+              </span>
+              <Show when={compact() && entry.active}>
+                <Icon name="check" />
               </Show>
             </button>
             {/* The Local Space is this app's own: it offers neither
@@ -260,9 +266,13 @@ export default function SpaceList(props: SpaceListProps) {
         <For each={groups()}>
           {(group) => (
             <li class="spacelist__group">
-              <h3 class="spacelist__group-title" id={`${groupId}-${group.kind}`}>
+              <Dynamic
+                component={compact() ? "h2" : "h3"}
+                class="spacelist__group-title"
+                id={`${groupId}-${group.kind}`}
+              >
                 {t(group.title)}
-              </h3>
+              </Dynamic>
               <ul class="spacelist__rows" aria-labelledby={`${groupId}-${group.kind}`}>
                 <For each={group.entries}>{row}</For>
               </ul>

@@ -346,11 +346,12 @@ export default function SpacesMenu() {
           <header class="spaces__head">
             <h1 class="spaces__title">{t("spaces.title")}</h1>
             <button
-              class="spaces__sync"
+              class="btn btn--ghost spaces__sync"
               type="button"
               disabled={syncing()}
               onClick={() => void sync()}
             >
+              <Icon name="repeat" size="sm" />
               {syncing() ? t("common.loading") : t("spaces.sync.action")}
             </button>
             <button
@@ -365,6 +366,11 @@ export default function SpacesMenu() {
             </button>
           </header>
 
+          <Show when={syncNote()}>
+            <p class="spaces__note" role="status">
+              {syncNote()}
+            </p>
+          </Show>
           <div class="spaces__body">
             <Show when={loadError()}>
               <p class="spaces__error" role="alert">
@@ -373,11 +379,6 @@ export default function SpacesMenu() {
             </Show>
             <Show when={loading()}>
               <p class="spaces__note">{t("common.loading")}</p>
-            </Show>
-            <Show when={syncNote()}>
-              <p class="spaces__note" role="status">
-                {syncNote()}
-              </p>
             </Show>
             <Show when={!loading() && spaces().length > 0}>
               <SpaceList
@@ -425,71 +426,69 @@ export default function SpacesMenu() {
                 {rowError()}
               </p>
             </Show>
-          </div>
-
-          <div class="spaces__add">
-            <Show
-              when={adding()}
-              fallback={
-                <button class="spaces__add-button" type="button" ref={addButton} onClick={startAdd}>
-                  <Icon name="plus" size="sm" />
-                  {t("spaces.add.button")}
-                </button>
-              }
-            >
-              <form class="spaces__add-form" onSubmit={(event) => void add(event)}>
-                <label class="field">
-                  <span class="field__label">{t("spaces.add.url")}</span>
-                  <input
-                    class="input"
-                    name="space_url"
-                    inputmode="url"
-                    autocomplete="url"
-                    placeholder={t("spaces.add.placeholder")}
-                    value={url()}
-                    ref={addInput}
-                    onInput={(event) => setUrl(event.currentTarget.value)}
-                  />
-                  <span class="field__hint">{t("spaces.add.hint")}</span>
-                </label>
-                <div class="spaces__add-actions">
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    disabled={connecting()}
-                    onClick={cancelAdd}
-                  >
-                    {t("common.cancel")}
+            <div class="spaces__add">
+              <Show
+                when={adding()}
+                fallback={
+                  <button class="spaces__action" type="button" ref={addButton} onClick={startAdd}>
+                    <Icon name="plus" />
+                    {t("spaces.add.button")}
                   </button>
-                  <button
-                    class="btn btn--primary"
-                    type="submit"
-                    disabled={connecting() || url().trim() === ""}
-                  >
-                    {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
-                  </button>
-                </div>
-                <Show when={addError()}>
-                  <p class="form__error" role="alert">
-                    {addError()}
-                  </p>
-                </Show>
-              </form>
-            </Show>
-            <Show when={root()}>
-              <div class="spaces__foot">
+                }
+              >
+                <form class="spaces__add-form" onSubmit={(event) => void add(event)}>
+                  <label class="field">
+                    <span class="field__label">{t("spaces.add.url")}</span>
+                    <input
+                      class="input"
+                      name="space_url"
+                      inputmode="url"
+                      autocomplete="url"
+                      placeholder={t("spaces.add.placeholder")}
+                      value={url()}
+                      ref={addInput}
+                      onInput={(event) => setUrl(event.currentTarget.value)}
+                    />
+                    <span class="field__hint">{t("spaces.add.hint")}</span>
+                  </label>
+                  <div class="spaces__add-actions">
+                    <button
+                      class="btn btn--quiet"
+                      type="button"
+                      disabled={connecting()}
+                      onClick={cancelAdd}
+                    >
+                      {t("common.cancel")}
+                    </button>
+                    <button
+                      class="btn btn--primary"
+                      type="submit"
+                      disabled={connecting() || url().trim() === ""}
+                    >
+                      {connecting() ? t("spaces.add.connecting") : t("spaces.add.connect")}
+                    </button>
+                  </div>
+                  <Show when={addError()}>
+                    <p class="form__error" role="alert">
+                      {addError()}
+                    </p>
+                  </Show>
+                </form>
+              </Show>
+              <Show when={root()}>
                 <button
-                  class="link-btn"
+                  class="spaces__action"
                   type="button"
                   disabled={openingRoot()}
                   onClick={() => void openYourSpaces()}
                 >
+                  <Icon name="grid" />
                   {t("spaces.add.yourSpaces")}
                 </button>
-              </div>
-            </Show>
+              </Show>
+            </div>
+            <DesktopUpdateFooter />
           </div>
-          <DesktopUpdateFooter />
         </Show>
       </div>
     </div>

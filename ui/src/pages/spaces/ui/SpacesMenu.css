@@ -32,7 +32,7 @@
     width: 320px;
     max-width: calc(100vw - 24px);
     max-height: min(460px, calc(100vh - 24px));
-    padding: 6px;
+    padding: var(--sp-2);
     border-radius: var(--r-xl);
     background: var(--raised);
     box-shadow: var(--shadow-pop);
@@ -41,37 +41,16 @@
   .spaces__head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: var(--sp-1);
     flex: none;
-    padding: 4px 4px 6px 10px;
+    padding: 0 0 var(--sp-2) var(--sp-2);
   }
 
   .spaces__sync {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     margin-left: auto;
     min-height: var(--h-ctl-sm);
-    padding: 0 8px;
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    white-space: nowrap;
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
-  }
-
-  .spaces__sync:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .spaces__sync:active:not(:disabled) {
-    transform: translateY(1px);
+    padding-inline: var(--sp-2);
+    gap: var(--sp-1);
   }
 
   .spaces__sync:disabled {
@@ -79,15 +58,13 @@
   }
 
   .spaces__title {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
+    font-size: var(--text-lg);
     font-weight: 600;
   }
 
+  /* Forms, long lists and update confirmations share the available height.
+     Keep the header in reach even in a short window. */
   .spaces__body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
     min-height: 0;
     /* A scroller clips its children's outlines on both axes, so the body keeps a
      ring's width of padding and takes it back with an equal negative margin. */
@@ -95,6 +72,7 @@
     margin: calc(-1 * var(--sp-1));
     overflow-y: auto;
     overscroll-behavior: contain;
+    overflow-wrap: anywhere;
   }
 
   /* The Local Space's way in, shown while this computer has none: the same word
@@ -103,10 +81,10 @@
   .spaces__local {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--sp-3);
     width: 100%;
-    min-height: 44px;
-    padding: 6px 10px;
+    min-height: var(--h-ctl-lg);
+    padding: var(--sp-2);
     border-radius: var(--r-md);
     color: var(--ink);
     text-align: left;
@@ -122,8 +100,9 @@
     opacity: 0.7;
   }
 
-  .spaces__local > .icon {
-    flex: none;
+  .spaces__local > .icon,
+  .spaces__action > .icon {
+    width: var(--sp-7);
     color: var(--ink-3);
   }
 
@@ -145,37 +124,33 @@
 
   .spaces__note,
   .spaces__empty {
-    padding: var(--sp-2) 10px;
+    padding: var(--sp-2);
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.5;
   }
 
   .spaces__error {
-    margin: 0 4px;
-    padding: var(--sp-1) 6px;
+    padding: var(--sp-1) var(--sp-2);
     color: var(--danger);
     font-size: var(--text-sm);
     line-height: 1.45;
   }
 
   .spaces__add {
-    flex: none;
     margin-top: var(--sp-1);
-    padding-top: var(--sp-1);
-    border-top: 1px solid var(--line-soft);
   }
 
-  .spaces__add-button {
+  .spaces__action {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-3);
     width: 100%;
-    min-height: var(--h-ctl-sm);
-    padding: 4px 10px;
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-1) var(--sp-2);
     border-radius: var(--r-md);
     color: var(--ink-2);
-    font-size: var(--text-sm);
+    font-size: var(--text-md);
     font-weight: 500;
     text-align: left;
     transition:
@@ -184,7 +159,7 @@
       transform 140ms var(--ease-soft);
   }
 
-  .spaces__add-button:hover {
+  .spaces__action:hover:not(:disabled) {
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
@@ -192,7 +167,7 @@
   .spaces__add-form {
     display: grid;
     gap: var(--sp-2);
-    padding: 8px 10px;
+    padding: var(--sp-2);
   }
 
   .spaces__add-actions {
@@ -204,34 +179,12 @@
     flex: 1;
   }
 
-  /* The quiet secondary entry under the Add action: the deployment's own Your
-   Spaces page, when this app knows a root to open. */
-
-  .spaces__foot {
-    display: flex;
-    padding: 0 10px 2px;
-  }
-
-  .spaces__foot .link-btn {
-    min-height: var(--h-ctl-sm);
-  }
-
   .spaces .desktop-update {
-    margin: var(--sp-2) 10px 4px;
-    padding-top: var(--sp-2);
-  }
-
-  .spaces .desktop-update__action {
-    min-height: var(--h-ctl-sm);
+    margin: var(--sp-1) var(--sp-2) 0;
+    padding-top: var(--sp-1);
   }
 
   @media (max-width: 900px) {
-    .spaces__add-button,
-    .spaces__foot .link-btn,
-    .spaces .desktop-update__action {
-      min-height: 40px;
-    }
-
     .spaces__sync {
       min-height: var(--h-ctl-md);
     }

@@ -371,6 +371,7 @@ const core = {
   "desktop.update.checking": "Checking for updates…",
   "desktop.update.available": "Neha v{version} is available",
   "desktop.update.beta": "Receive Beta previews",
+  "desktop.update.betaHelp": "About Beta previews",
   "desktop.update.betaHint":
     "Beta builds download only when you choose. Turning this off returns to the Stable channel with the next Stable release; it never downgrades. Back up your data before updating:",
   "desktop.update.confirm":

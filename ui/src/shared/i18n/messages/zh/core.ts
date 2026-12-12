@@ -351,6 +351,7 @@ const core: Record<CoreKey, string> = {
   "desktop.update.checking": "正在检查更新…",
   "desktop.update.available": "Neha v{version} 可用",
   "desktop.update.beta": "接收 Beta 预览版",
+  "desktop.update.betaHelp": "关于 Beta 预览版",
   "desktop.update.betaHint":
     "Beta 版只在你选择后下载。关闭后会在下一个正式版回到 Stable 版本，不会回退。更新前请先备份数据：",
   "desktop.update.confirm": "重启 Neha 以安装 v{version}？本地 Space 与本地计算机将暂时停止。",

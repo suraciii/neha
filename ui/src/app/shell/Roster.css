@@ -145,11 +145,6 @@
     min-width: 0;
   }
 
-  .spacechip__heading .spacemark {
-    width: 22px;
-    height: 22px;
-  }
-
   .spacechip__name {
     min-width: 0;
   }
@@ -179,28 +174,6 @@
     display: flex;
     justify-content: space-between;
     gap: var(--sp-2);
-  }
-
-  /* One Space's mark: a rounded square carrying the first letter of its name, in
-   the ink when the Space is the current one and on the sunken fill when not. */
-
-  .spacemark {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 22px;
-    height: 22px;
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 600;
-    line-height: 1;
-  }
-
-  .spacemark--current {
-    background: var(--ink);
-    color: var(--bg);
   }
 
   /* The search entry, between the top line and the list: a field-shaped pill

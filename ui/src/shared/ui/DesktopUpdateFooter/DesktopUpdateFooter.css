@@ -1,6 +1,5 @@
 @layer primitives {
-  /* The shell update is one quiet foot on the two trusted desktop pages. It
-   never enters a Space page, and it yields to the picker's scrolling list. */
+  /* The shell update is one quiet foot on the two trusted desktop pages. */
 
   .desktop-update {
     flex: none;
@@ -15,14 +14,22 @@
   .desktop-update__row {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
-    gap: var(--sp-1) var(--sp-3);
+    min-height: var(--h-ctl-md);
+    gap: 0 var(--sp-2);
+    overflow-wrap: anywhere;
+  }
+
+  .desktop-update__summary {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
   }
 
   .desktop-update__version {
-    color: var(--ink-3);
-    font-weight: 500;
+    color: var(--ink-4);
+    font-variant-numeric: tabular-nums;
   }
 
   .desktop-update__status {
@@ -34,13 +41,15 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0 var(--sp-3);
-    margin-top: var(--sp-1);
+    min-width: 0;
   }
 
   .desktop-update__action {
-    min-height: 40px;
+    min-height: var(--h-ctl-md);
     padding-block: 0;
+    color: var(--ink-2);
     font-size: var(--text-sm);
+    font-weight: 500;
   }
 
   .desktop-update__actions .inline-confirm {
@@ -49,7 +58,7 @@
   }
 
   .desktop-update__error {
-    margin: var(--sp-2) 0 0;
+    margin: 0;
     color: var(--danger);
     font-size: var(--text-sm);
     line-height: 1.45;
@@ -57,34 +66,34 @@
 
   /* The Beta choice belongs to this shell, not to a Space's Settings: only the
      two trusted pages receive updater IPC. */
-  .desktop-update__channel {
-    margin-top: var(--sp-2);
-  }
-
   .desktop-update__toggle {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    min-height: var(--h-ctl-sm);
-    color: var(--ink-2);
+    min-height: var(--h-ctl-md);
+  }
+
+  .desktop-update__toggle label {
+    display: flex;
+    align-items: center;
+    min-height: var(--h-ctl-md);
     cursor: pointer;
   }
 
-  .desktop-update__toggle-label {
-    min-width: 0;
-  }
-
-  @media (max-width: 900px) {
-    .desktop-update__toggle {
-      min-height: var(--h-ctl-md);
-    }
+  .desktop-update__toggle .switch {
+    margin-left: auto;
   }
 
   .desktop-update__hint {
-    margin: var(--sp-1) 0 0;
-    color: var(--ink-3);
+    margin: 0 0 var(--sp-2);
+    color: var(--ink-4);
     font-size: var(--text-sm);
-    line-height: 1.45;
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+
+  .desktop-update__hint code {
+    display: block;
+    margin-top: var(--sp-1);
+    color: var(--ink-2);
   }
 }
