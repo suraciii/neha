@@ -19,7 +19,7 @@ const EXPIRED = "The link expired. Start again.";
 
 // The External sign-in block inside the Account pane.
 function externalBlock(view: View): HTMLElement {
-  const heading = Array.from(view.container.querySelectorAll<HTMLElement>("h3")).find(
+  const heading = Array.from(view.baseElement.querySelectorAll<HTMLElement>("h3")).find(
     (known) => known.textContent === "External sign-in",
   );
   const block = heading?.closest<HTMLElement>(".panel__form");

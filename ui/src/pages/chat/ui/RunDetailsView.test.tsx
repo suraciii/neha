@@ -200,8 +200,8 @@ describe("RunDetailsView", () => {
       run: runItem({ cost_micro_usd: 0, unpriced_calls: 1, provider_scope: "space" }),
     });
     const { view } = setup(initial);
-    await waitFor(() => expect(view.container.textContent).toContain("Unknown"));
-    expect(view.container.textContent).not.toContain("$0.00");
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Unknown"));
+    expect(view.baseElement.textContent).not.toContain("$0.00");
   });
 
   it("marks a partly unpriced Run with a plus suffix", async () => {
@@ -209,7 +209,7 @@ describe("RunDetailsView", () => {
       run: runItem({ cost_micro_usd: 2_500_000, unpriced_calls: 1, provider_scope: "space" }),
     });
     const { view } = setup(initial);
-    await waitFor(() => expect(view.container.textContent).toContain("$2.50+"));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("$2.50+"));
   });
 
   it("offers Models settings when a Run failed on its Provider", async () => {
@@ -220,8 +220,8 @@ describe("RunDetailsView", () => {
       }),
     });
     const { view } = setup(initial, undefined, undefined, onOpenSettingsModels);
-    await waitFor(() => expect(button(view.container, "Open Models settings")).toBeTruthy());
-    fireEvent.click(button(view.container, "Open Models settings"));
+    await waitFor(() => expect(button(view.baseElement, "Open Models settings")).toBeTruthy());
+    fireEvent.click(button(view.baseElement, "Open Models settings"));
     expect(onOpenSettingsModels).toHaveBeenCalledOnce();
   });
 
@@ -245,13 +245,15 @@ describe("RunDetailsView", () => {
     });
     const h = setup(initial);
 
-    await waitFor(() => expect(h.view.container.querySelector('[data-action="a2"]')).toBeTruthy());
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a2"]')).toBeTruthy(),
+    );
     expect(traceCalls(h.calls)).toEqual([{ run: "r1", direction: "backward", limit: 20 }]);
-    expect(h.view.container.textContent).toContain("Step 2");
-    expect(h.view.container.textContent).toContain("Shell command");
-    expect(h.view.container.textContent).toContain("printf tail");
-    expect(h.view.container.textContent).toContain("12,480 tokens");
-    const row = element<HTMLElement>(h.view.container, '[data-action="a2"]');
+    expect(h.view.baseElement.textContent).toContain("Step 2");
+    expect(h.view.baseElement.textContent).toContain("Shell command");
+    expect(h.view.baseElement.textContent).toContain("printf tail");
+    expect(h.view.baseElement.textContent).toContain("12,480 tokens");
+    const row = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
     const toggle = element<HTMLButtonElement>(row, "button");
     // The Step's chevron is drawn at every width: the phone used to hide it.
     expect(toggle.querySelector(".run-details__chev")).toBeTruthy();
@@ -276,14 +278,16 @@ describe("RunDetailsView", () => {
       ],
     });
     const h = setup(initial, undefined, undefined, undefined, computers, "c1");
-    await waitFor(() => expect(h.view.container.querySelector('[data-action="a1"]')).toBeTruthy());
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a1"]')).toBeTruthy(),
+    );
 
-    const home = element<HTMLElement>(h.view.container, '[data-action="a1"]');
+    const home = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
     expect(home.querySelector(".run-details__computer")).toBeNull();
-    const local = element<HTMLElement>(h.view.container, '[data-action="a2"]');
+    const local = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
     expect(element(local, ".run-details__computer").textContent).toBe("on My MacBook");
     // An MCP call or record operation runs on no Computer, so it claims none.
-    const record = element<HTMLElement>(h.view.container, '[data-action="a3"]');
+    const record = element<HTMLElement>(h.view.baseElement, '[data-action="a3"]');
     expect(record.querySelector(".run-details__computer")).toBeNull();
   });
 
@@ -335,8 +339,8 @@ describe("RunDetailsView", () => {
       } satisfies RunItemDetailResult;
     });
 
-    await waitFor(() => expect(h.view.container.textContent).toContain("first full output"));
-    const firstRow = element<HTMLElement>(h.view.container, '[data-action="a1"]');
+    await waitFor(() => expect(h.view.baseElement.textContent).toContain("first full output"));
+    const firstRow = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
     const firstToggle = element<HTMLButtonElement>(firstRow, "button");
     expect(firstToggle.getAttribute("aria-expanded")).toBe("true");
     expect(
@@ -347,14 +351,14 @@ describe("RunDetailsView", () => {
 
     fireEvent.click(firstToggle);
     fireEvent.click(firstToggle);
-    await waitFor(() => expect(h.view.container.textContent).toContain("first full output"));
+    await waitFor(() => expect(h.view.baseElement.textContent).toContain("first full output"));
     expect(
       detailCalls(h.calls).filter(
         (call) => call.target.kind === "action" && call.target.action === "a1",
       ),
     ).toHaveLength(1);
 
-    const secondRow = element<HTMLElement>(h.view.container, '[data-action="a2"]');
+    const secondRow = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
     await waitFor(() =>
       expect(secondRow.textContent).toContain("The action details could not be loaded."),
     );
@@ -389,7 +393,7 @@ describe("RunDetailsView", () => {
       }
       return initial;
     });
-    await waitFor(() => expect(h.view.container.querySelector('[data-step="3"]')).toBeTruthy());
+    await waitFor(() => expect(h.view.baseElement.querySelector('[data-step="3"]')).toBeTruthy());
 
     let anchorTop = 40;
     const rect = (top: number) =>
@@ -413,10 +417,10 @@ describe("RunDetailsView", () => {
       if (this instanceof HTMLElement && this.dataset.stepTitle === "2") return rect(anchorTop);
       return rect(0);
     });
-    const body = element<HTMLElement>(h.view.container, ".run-details__body");
+    const body = element<HTMLElement>(h.view.baseElement, ".run-details__body");
     body.scrollTop = 100;
 
-    fireEvent.click(button(h.view.container, "Load earlier steps"));
+    fireEvent.click(button(h.view.baseElement, "Load earlier steps"));
     expect(traceCalls(h.calls).at(-1)).toEqual({
       run: "r1",
       step_cursor: 1,
@@ -424,11 +428,11 @@ describe("RunDetailsView", () => {
       limit: 20,
     });
     anchorTop = 140;
-    await waitFor(() => expect(h.view.container.querySelector('[data-step="1"]')).toBeTruthy());
+    await waitFor(() => expect(h.view.baseElement.querySelector('[data-step="1"]')).toBeTruthy());
     await Promise.resolve();
     expect(body.scrollTop).toBe(200);
     expect(
-      [...h.view.container.querySelectorAll<HTMLElement>(".run-details__step")].map(
+      [...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__step")].map(
         (known) => known.dataset.step,
       ),
     ).toEqual(["1", "2", "3"]);
@@ -464,9 +468,11 @@ describe("RunDetailsView", () => {
       }
       return initial;
     });
-    await waitFor(() => expect(h.view.container.querySelector('[data-action="a4"]')).toBeTruthy());
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a4"]')).toBeTruthy(),
+    );
 
-    fireEvent.click(button(h.view.container, "Load earlier steps"));
+    fireEvent.click(button(h.view.baseElement, "Load earlier steps"));
     expect(traceCalls(h.calls).at(-1)).toEqual({
       run: "r1",
       step_cursor: 2,
@@ -474,14 +480,16 @@ describe("RunDetailsView", () => {
       direction: "backward",
       limit: 20,
     });
-    await waitFor(() => expect(h.view.container.querySelector('[data-action="a1"]')).toBeTruthy());
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a1"]')).toBeTruthy(),
+    );
     expect(
-      [...h.view.container.querySelectorAll<HTMLElement>(".run-details__action")].map(
+      [...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__action")].map(
         (known) => known.dataset.action,
       ),
     ).toEqual(["a1", "a2", "a3", "a4"]);
-    expect(h.view.container.querySelectorAll(".run-details__step")).toHaveLength(1);
-    expect(h.view.container.querySelector(".run-details__page")).toBeNull();
+    expect(h.view.baseElement.querySelectorAll(".run-details__step")).toHaveLength(1);
+    expect(h.view.baseElement.querySelector(".run-details__page")).toBeNull();
   });
 
   it("shows a silent placeholder and loads Provider-redacted plaintext once", async () => {
@@ -536,11 +544,13 @@ describe("RunDetailsView", () => {
     });
 
     await waitFor(() =>
-      expect(h.view.container.textContent).toContain("Reasoning text not provided by the Provider"),
+      expect(h.view.baseElement.textContent).toContain(
+        "Reasoning text not provided by the Provider",
+      ),
     );
-    const missing = element<HTMLElement>(h.view.container, '[data-step="1"]');
+    const missing = element<HTMLElement>(h.view.baseElement, '[data-step="1"]');
     expect(missing.querySelector("button")).toBeNull();
-    const provided = element<HTMLElement>(h.view.container, '[data-step="2"]');
+    const provided = element<HTMLElement>(h.view.baseElement, '[data-step="2"]');
     const reasoningToggle = element<HTMLButtonElement>(provided, ".run-details__toggle--reasoning");
     expect(provided.querySelector(".run-details__missing")).toBeNull();
     expect(provided.textContent).toContain("First thought");
@@ -553,7 +563,7 @@ describe("RunDetailsView", () => {
     expect(detailCalls(h.calls)).toHaveLength(1);
     // A trailing Step with neither a call nor reasoning is the reply's own
     // closing text: it draws no empty "Step 3" row.
-    expect(h.view.container.querySelector('[data-step="3"]')).toBeNull();
+    expect(h.view.baseElement.querySelector('[data-step="3"]')).toBeNull();
   });
 
   it("opens an action screenshot in the root's FileLightbox without a download", async () => {
@@ -561,21 +571,23 @@ describe("RunDetailsView", () => {
       steps: [step({ actions: [action({ image: "sha256" })] })],
     });
     const h = setup(initial);
-    await waitFor(() => expect(h.view.container.querySelector('[data-action="a1"]')).toBeTruthy());
-    const row = element<HTMLElement>(h.view.container, '[data-action="a1"]');
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a1"]')).toBeTruthy(),
+    );
+    const row = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
     fireEvent.click(element<HTMLButtonElement>(row, "button"));
     await waitFor(() => expect(row.querySelector(".run-details__action-body")).toBeTruthy());
     fireEvent.click(element<HTMLButtonElement>(row, ".run-details__image"));
 
     await waitFor(() =>
-      expect(h.view.container.querySelector(".file-lightbox [role='dialog']")).toBeTruthy(),
+      expect(h.view.baseElement.querySelector(".file-lightbox [role='dialog']")).toBeTruthy(),
     );
-    const lightbox = element<HTMLElement>(h.view.container, ".file-lightbox [role='dialog']");
+    const lightbox = element<HTMLElement>(h.view.baseElement, ".file-lightbox [role='dialog']");
     const image = element<HTMLImageElement>(lightbox, "img");
     expect(image.getAttribute("src")).toBe("/api/runs/r1/actions/a1/image");
     expect(image.alt).toBe("Screenshot");
     expect(lightbox.querySelector("a[download]")).toBeNull();
-    expect(element<HTMLElement>(h.view.container, ".run-details").contains(lightbox)).toBe(true);
+    expect(document.body.contains(lightbox)).toBe(true);
   });
 
   it("renders Subagents with their title when present and opens the chosen child Run", async () => {
@@ -596,11 +608,11 @@ describe("RunDetailsView", () => {
     const h = setup(trace({ subagents: [titled, untitled] }), undefined, onOpenRun);
 
     await waitFor(() =>
-      expect(h.view.container.querySelector(".run-details__subagents")).toBeTruthy(),
+      expect(h.view.baseElement.querySelector(".run-details__subagents")).toBeTruthy(),
     );
-    expect(h.view.container.textContent).toContain("Subagents");
+    expect(h.view.baseElement.textContent).toContain("Subagents");
     const row = element<HTMLButtonElement>(
-      h.view.container,
+      h.view.baseElement,
       '[data-run-details-subagent="child-1"]',
     );
     expect(row.textContent).toContain("Running");
@@ -609,7 +621,7 @@ describe("RunDetailsView", () => {
     expect(row.textContent).not.toContain("child-1");
     expect(row.textContent).not.toContain("—");
     const fallbackRow = element<HTMLButtonElement>(
-      h.view.container,
+      h.view.baseElement,
       '[data-run-details-subagent="child-2"]',
     );
     expect(fallbackRow.textContent).toContain("child-2");
@@ -631,16 +643,16 @@ describe("RunDetailsView", () => {
       }
       return initial;
     });
-    await waitFor(() => expect(element(h.view.container, '[data-step="3"]')).toBeTruthy());
-    fireEvent.click(button(h.view.container, "Load earlier steps"));
-    await waitFor(() => expect(element(h.view.container, '[data-step="1"]')).toBeTruthy());
+    await waitFor(() => expect(element(h.view.baseElement, '[data-step="3"]')).toBeTruthy());
+    fireEvent.click(button(h.view.baseElement, "Load earlier steps"));
+    await waitFor(() => expect(element(h.view.baseElement, '[data-step="1"]')).toBeTruthy());
     expect(
-      [...h.view.container.querySelectorAll("button")].some(
+      [...h.view.baseElement.querySelectorAll("button")].some(
         (known) => known.textContent?.trim() === "Load earlier steps",
       ),
     ).toBe(false);
     expect(
-      [...h.view.container.querySelectorAll("button")].some(
+      [...h.view.baseElement.querySelectorAll("button")].some(
         (known) => known.textContent?.trim() === "Load newer steps",
       ),
     ).toBe(false);
@@ -660,11 +672,11 @@ describe("RunDetailsView", () => {
       }
       return initial;
     });
-    await waitFor(() => expect(element(h.view.container, '[data-step="2"]')).toBeTruthy());
-    fireEvent.click(button(h.view.container, "Load newer steps"));
-    await waitFor(() => expect(element(h.view.container, '[data-step="3"]')).toBeTruthy());
+    await waitFor(() => expect(element(h.view.baseElement, '[data-step="2"]')).toBeTruthy());
+    fireEvent.click(button(h.view.baseElement, "Load newer steps"));
+    await waitFor(() => expect(element(h.view.baseElement, '[data-step="3"]')).toBeTruthy());
     expect(
-      [...h.view.container.querySelectorAll("button")].some(
+      [...h.view.baseElement.querySelectorAll("button")].some(
         (known) =>
           known.textContent?.trim() === "Load earlier steps" ||
           known.textContent?.trim() === "Load newer steps",
@@ -684,17 +696,17 @@ describe("RunDetailsView", () => {
       }),
     );
     await waitFor(() =>
-      expect(element<HTMLElement>(h.view.container, ".run-details__meta").textContent).toContain(
+      expect(element<HTMLElement>(h.view.baseElement, ".run-details__meta").textContent).toContain(
         "test-model · 关闭",
       ),
     );
-    expect(element<HTMLElement>(h.view.container, ".run-details__title").textContent).toBe(
+    expect(element<HTMLElement>(h.view.baseElement, ".run-details__title").textContent).toBe(
       "运行详情",
     );
-    expect(element<HTMLElement>(h.view.container, ".run-details__meta").textContent).toContain(
+    expect(element<HTMLElement>(h.view.baseElement, ".run-details__meta").textContent).toContain(
       "2 s",
     );
-    const back = element<HTMLButtonElement>(h.view.container, ".run-details__back");
+    const back = element<HTMLButtonElement>(h.view.baseElement, ".run-details__back");
     expect(back.getAttribute("aria-label")).toBe("返回");
     expect(back.hasAttribute("data-run-details-back")).toBe(true);
     await waitFor(() => expect(document.activeElement).toBe(back));

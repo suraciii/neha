@@ -863,7 +863,7 @@ describe("App with an app Card", () => {
     expect(row.textContent).toContain("Deletes every note.");
     expect(row.textContent).toContain(t("chat.card.confirm.hint"));
     expect(row.querySelector("button.btn--quiet")?.textContent).toBe(t("chat.card.confirm.cancel"));
-    expect(row.querySelector("button.btn--primary")?.textContent).toBe(
+    expect(row.querySelector("button.btn--danger")?.textContent?.trim()).toBe(
       t("chat.card.confirm.confirm"),
     );
     // Nothing ran: the Space only asked the reader first.
@@ -874,7 +874,7 @@ describe("App with an app Card", () => {
       status: "ok",
       result: { content: [{ type: "text", text: "deleted" }] },
     };
-    fireEvent.click(element<HTMLButtonElement>(view, ".app-card__confirm-actions .btn--primary"));
+    fireEvent.click(element<HTMLButtonElement>(view, ".app-card__confirm .btn--danger"));
     await waitFor(() => expect(space.mcpAppCalls).toHaveLength(2));
 
     // The confirmed call repeats the reader's answer, and the held request is
@@ -910,7 +910,7 @@ describe("App with an app Card", () => {
       params: { name: "delete_notes", arguments: {} },
     });
     await waitFor(() => expect(element(view, ".app-card__confirm")).toBeTruthy());
-    fireEvent.click(element<HTMLButtonElement>(view, ".app-card__confirm-actions .btn--quiet"));
+    fireEvent.click(element<HTMLButtonElement>(view, ".app-card__confirm .btn--quiet"));
 
     await waitFor(() =>
       expect(postsToApp(spy).find((item) => item.id === 32)?.error?.code).toBe(-32603),

@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import type {
   Account,
   Bot,
@@ -10,10 +10,9 @@ import type {
 } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
-import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dayLabel, plainPreview, timeOfDay } from "@/shared/lib/format";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import DialogShell from "@/shared/ui/DialogShell";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import "./SearchDialog.css";
@@ -171,22 +170,7 @@ export default function SearchDialog(props: SearchDialogProps) {
     stops.at((index + step) % stops.length)?.focus();
   }
 
-  // Escape closes this surface through the keyboard layer. The layer closes
-  // the dialog the same way its Close control does, and the shell gives the
-  // focus back to the control that opened it.
-  onSettled(() => {
-    input?.focus();
-    const remove = openShortcutLayer({ id: "search", close: props.onClose });
-    return () => {
-      remove();
-      clearTimer();
-    };
-  });
   onCleanup(clearTimer);
-
-  // The dialog is modal: it holds the keyboard while it is open, and an
-  // outside focus comes back to its field.
-  onCleanup(holdFocusIn({ panel: () => panel, fallback: () => input }));
 
   // The Chat or Bot a result sits in, in the User's words.
   function placeName(place: string | null | undefined): string | null {
@@ -269,221 +253,205 @@ export default function SearchDialog(props: SearchDialogProps) {
   }
 
   return (
-    <div
-      class="dialog-layer"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) props.onClose();
+    <DialogShell
+      ariaLabel={t("search.title")}
+      closeLabel={t("search.close")}
+      size="lg"
+      class="search"
+      rawBody
+      panelRef={(element) => {
+        panel = element;
       }}
-    >
-      <div
-        class="dialog search"
-        ref={panel}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("search.title")}
-      >
-        <header class="dialog__head">
-          <div class="search__field">
-            <Icon name="search" size="sm" />
-            <input
-              class="search__input"
-              ref={input}
-              type="search"
-              value={query()}
-              placeholder={t("search.placeholder")}
-              aria-label={t("search.title")}
-              onKeyDown={navigateResults}
-              onCompositionStart={() => {
-                composing = true;
-                resetSearch(false);
-              }}
-              onCompositionEnd={(event) => {
-                composing = false;
-                typeQuery(event.currentTarget.value);
-              }}
-              onInput={(event) => typeQuery(event.currentTarget.value, event.isComposing)}
-            />
-          </div>
-          <button
-            class="icon-btn dialog__close"
-            type="button"
-            aria-label={t("search.close")}
-            title={t("search.close")}
-            onClick={props.onClose}
-          >
-            <Icon name="x" size="sm" />
-          </button>
-        </header>
-        {/* biome-ignore lint/a11y/useSemanticElements: the narrowings are buttons and selects, not a form fieldset. */}
-        <div class="search__filters" role="group" aria-label={t("search.filters")}>
-          <Show when={props.bots.length > 0}>
-            <label class="search__filter">
-              <span class="search__filter-label">{t("search.filter.bot")}</span>
-              <select
-                class="input search__select"
-                value={bot()}
-                onChange={(event) => {
-                  setBot(event.currentTarget.value);
-                  if (event.currentTarget.value) setGroup("");
-                  narrow();
-                }}
-              >
-                <option value="">{t("search.filter.allBots")}</option>
-                <For each={props.bots}>
-                  {(known) => <option value={known.id}>{known.name}</option>}
-                </For>
-              </select>
-            </label>
-          </Show>
-          <Show when={props.groups.length > 0}>
-            <label class="search__filter">
-              <span class="search__filter-label">{t("search.filter.group")}</span>
-              <select
-                class="input search__select"
-                value={group()}
-                onChange={(event) => {
-                  setGroup(event.currentTarget.value);
-                  if (event.currentTarget.value) setBot("");
-                  narrow();
-                }}
-              >
-                <option value="">{t("search.filter.allGroups")}</option>
-                <For each={props.groups}>
-                  {(known) => <option value={known.id}>{known.name}</option>}
-                </For>
-              </select>
-            </label>
-          </Show>
-          <FilterChip
-            active={fileOnly()}
-            onClick={() => {
-              setFileOnly(!fileOnly());
-              narrow();
+      initialFocus={() => input}
+      onClose={props.onClose}
+      headerContent={() => (
+        <div class="search__field">
+          <Icon name="search" size="sm" />
+          <input
+            class="search__input"
+            ref={input}
+            type="search"
+            value={query()}
+            placeholder={t("search.placeholder")}
+            aria-label={t("search.title")}
+            onKeyDown={navigateResults}
+            onCompositionStart={() => {
+              composing = true;
+              resetSearch(false);
             }}
-          >
-            {t("search.filter.file")}
-          </FilterChip>
+            onCompositionEnd={(event) => {
+              composing = false;
+              typeQuery(event.currentTarget.value);
+            }}
+            onInput={(event) => typeQuery(event.currentTarget.value, event.isComposing)}
+          />
+        </div>
+      )}
+    >
+      {/* biome-ignore lint/a11y/useSemanticElements: the narrowings are buttons and selects, not a form fieldset. */}
+      <div class="search__filters" role="group" aria-label={t("search.filters")}>
+        <Show when={props.bots.length > 0}>
           <label class="search__filter">
-            <span class="search__filter-label">{t("search.filter.range")}</span>
+            <span class="search__filter-label">{t("search.filter.bot")}</span>
             <select
               class="input search__select"
-              value={range()}
+              value={bot()}
               onChange={(event) => {
-                setRange(event.currentTarget.value as SearchRange);
+                setBot(event.currentTarget.value);
+                if (event.currentTarget.value) setGroup("");
                 narrow();
               }}
             >
-              <For each={Object.keys(SEARCH_RANGES) as SearchRange[]}>
-                {(known) => <option value={known}>{t(RANGE_LABELS[known])}</option>}
+              <option value="">{t("search.filter.allBots")}</option>
+              <For each={props.bots}>
+                {(known) => <option value={known.id}>{known.name}</option>}
               </For>
             </select>
           </label>
-        </div>
-        <section
-          class="search__body"
-          aria-live="polite"
-          aria-busy={loading() ? "true" : "false"}
-          aria-label={t("search.results")}
-        >
-          <Show when={!error() && !loading() && answer() === null && query().trim() === ""}>
-            <p class="search__state search__state-text search__hint">
-              {t("search.kind.message")} · {t("search.kind.file")} · {t("search.kind.bot")} ·{" "}
-              {t("search.kind.group")} · {t("search.kind.canvas")}
-            </p>
-          </Show>
-          <Show when={error()}>
-            {(said) => (
-              <div class="search__state" role="alert">
-                <p class="search__state-text">{said()}</p>
-                <button class="btn btn--quiet" type="button" onClick={() => search(older())}>
-                  {t("search.retry")}
-                </button>
-              </div>
-            )}
-          </Show>
-          <Show when={!error() && loading()}>
-            <p class="search__state search__state-text" role="status">
-              {t("search.loading")}
-            </p>
-          </Show>
-          <Show when={!error() && !loading() && answer() !== null}>
-            <Show
-              when={groupsWithMatches().length > 0}
-              fallback={
-                <p class="search__state search__state-text">
-                  {t("search.empty", { query: query().trim() })}
-                </p>
-              }
+        </Show>
+        <Show when={props.groups.length > 0}>
+          <label class="search__filter">
+            <span class="search__filter-label">{t("search.filter.group")}</span>
+            <select
+              class="input search__select"
+              value={group()}
+              onChange={(event) => {
+                setGroup(event.currentTarget.value);
+                if (event.currentTarget.value) setBot("");
+                narrow();
+              }}
             >
-              <For each={groupsWithMatches()}>
-                {(group) => (
-                  <section class="search__group" aria-label={kindLabel(group.kind)}>
-                    <h2 class="search__heading">{kindLabel(group.kind)}</h2>
-                    <ul class="search__results">
-                      <For each={group.results}>
-                        {(result) => (
-                          <li>
-                            <button
-                              class="search__row"
-                              type="button"
-                              onKeyDown={navigateResults}
-                              onClick={() => {
-                                if (props.onOpen(group.kind, result)) props.onClose();
-                              }}
-                            >
-                              <span class="search__row-head">
-                                <Show
-                                  when={group.kind === "bot" ? result.title : null}
-                                  fallback={<Icon name={kindIcon(group.kind)} size="sm" />}
-                                >
-                                  {(name) => {
-                                    const known = () =>
-                                      props.bots.find((bot) => bot.name === name());
-                                    return (
-                                      <BotAvatar
-                                        name={name()}
-                                        picture={known()?.picture}
-                                        size="sm"
-                                      />
-                                    );
-                                  }}
-                                </Show>
-                                <span class="search__row-title">
-                                  {plainPreview(result.title ?? result.snippet ?? "")}
-                                </span>
-                              </span>
-                              <Show when={result.title != null && result.snippet != null}>
-                                <span class="search__row-snippet">
-                                  {plainPreview(result.snippet ?? "")}
-                                </span>
-                              </Show>
-                              <span class="search__row-meta">{meta(group.kind, result)}</span>
-                            </button>
-                          </li>
-                        )}
-                      </For>
-                    </ul>
-                  </section>
-                )}
+              <option value="">{t("search.filter.allGroups")}</option>
+              <For each={props.groups}>
+                {(known) => <option value={known.id}>{known.name}</option>}
               </For>
-              <Show when={hasOlder()}>
-                <Show
-                  when={!older()}
-                  fallback={<p class="search__state search__state-text">{t("search.more")}</p>}
+            </select>
+          </label>
+        </Show>
+        <FilterChip
+          active={fileOnly()}
+          onClick={() => {
+            setFileOnly(!fileOnly());
+            narrow();
+          }}
+        >
+          {t("search.filter.file")}
+        </FilterChip>
+        <label class="search__filter">
+          <span class="search__filter-label">{t("search.filter.range")}</span>
+          <select
+            class="input search__select"
+            value={range()}
+            onChange={(event) => {
+              setRange(event.currentTarget.value as SearchRange);
+              narrow();
+            }}
+          >
+            <For each={Object.keys(SEARCH_RANGES) as SearchRange[]}>
+              {(known) => <option value={known}>{t(RANGE_LABELS[known])}</option>}
+            </For>
+          </select>
+        </label>
+      </div>
+      <section
+        class="search__body"
+        aria-live="polite"
+        aria-busy={loading() ? "true" : "false"}
+        aria-label={t("search.results")}
+      >
+        <Show when={!error() && !loading() && answer() === null && query().trim() === ""}>
+          <p class="search__state search__state-text search__hint">
+            {t("search.kind.message")} · {t("search.kind.file")} · {t("search.kind.bot")} ·{" "}
+            {t("search.kind.group")} · {t("search.kind.canvas")}
+          </p>
+        </Show>
+        <Show when={error()}>
+          {(said) => (
+            <div class="search__state" role="alert">
+              <p class="search__state-text">{said()}</p>
+              <button class="btn btn--quiet" type="button" onClick={() => search(older())}>
+                {t("search.retry")}
+              </button>
+            </div>
+          )}
+        </Show>
+        <Show when={!error() && loading()}>
+          <p class="search__state search__state-text" role="status">
+            {t("search.loading")}
+          </p>
+        </Show>
+        <Show when={!error() && !loading() && answer() !== null}>
+          <Show
+            when={groupsWithMatches().length > 0}
+            fallback={
+              <p class="search__state search__state-text">
+                {t("search.empty", { query: query().trim() })}
+              </p>
+            }
+          >
+            <For each={groupsWithMatches()}>
+              {(group) => (
+                <section class="search__group" aria-label={kindLabel(group.kind)}>
+                  <h2 class="search__heading">{kindLabel(group.kind)}</h2>
+                  <ul class="search__results">
+                    <For each={group.results}>
+                      {(result) => (
+                        <li>
+                          <button
+                            class="search__row"
+                            type="button"
+                            onKeyDown={navigateResults}
+                            onClick={() => {
+                              if (props.onOpen(group.kind, result)) props.onClose();
+                            }}
+                          >
+                            <span class="search__row-head">
+                              <Show
+                                when={group.kind === "bot" ? result.title : null}
+                                fallback={<Icon name={kindIcon(group.kind)} size="sm" />}
+                              >
+                                {(name) => {
+                                  const known = () => props.bots.find((bot) => bot.name === name());
+                                  return (
+                                    <BotAvatar name={name()} picture={known()?.picture} size="sm" />
+                                  );
+                                }}
+                              </Show>
+                              <span class="search__row-title">
+                                {plainPreview(result.title ?? result.snippet ?? "")}
+                              </span>
+                            </span>
+                            <Show when={result.title != null && result.snippet != null}>
+                              <span class="search__row-snippet">
+                                {plainPreview(result.snippet ?? "")}
+                              </span>
+                            </Show>
+                            <span class="search__row-meta">{meta(group.kind, result)}</span>
+                          </button>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </section>
+              )}
+            </For>
+            <Show when={hasOlder()}>
+              <Show
+                when={!older()}
+                fallback={<p class="search__state search__state-text">{t("search.more")}</p>}
+              >
+                <button
+                  class="btn btn--quiet search__older"
+                  type="button"
+                  onClick={() => search(true)}
                 >
-                  <button
-                    class="btn btn--quiet search__older"
-                    type="button"
-                    onClick={() => search(true)}
-                  >
-                    {t("search.older")}
-                  </button>
-                </Show>
+                  {t("search.older")}
+                </button>
               </Show>
             </Show>
           </Show>
-        </section>
-      </div>
-    </div>
+        </Show>
+      </section>
+    </DialogShell>
   );
 }

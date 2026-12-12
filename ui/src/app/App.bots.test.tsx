@@ -35,7 +35,7 @@ const doc = (): View => ({ container: formRoot() as HTMLElement }) as View;
 // An item of the roster's New menu, which the plus opens, by what it says.
 function newItem(view: View, text: string): HTMLButtonElement | null {
   return (
-    Array.from(view.container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+    Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
       (known) => known.textContent?.trim() === text,
     ) ?? null
   );

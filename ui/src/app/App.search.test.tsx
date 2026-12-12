@@ -127,7 +127,7 @@ function pressOn(target: Element, key: string, init: KeyboardEventInit = {}) {
 
 // Opens the search surface from the roster entry and waits for its field.
 async function openSearch(view: View): Promise<HTMLButtonElement> {
-  const entry = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+  const entry = Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>("button")).find(
     (known) => known.textContent?.trim() === "Search",
   );
   if (!entry) throw new Error("no Search entry in the roster");
@@ -148,13 +148,13 @@ function lastSearch(): Record<string, unknown> {
 
 // The search results on screen, by the words each row shows.
 function headings(view: View): string[] {
-  return Array.from(view.container.querySelectorAll<HTMLElement>(".search__heading")).map(
+  return Array.from(view.baseElement.querySelectorAll<HTMLElement>(".search__heading")).map(
     (known) => known.textContent ?? "",
   );
 }
 
 function rows(view: View): HTMLElement[] {
-  return Array.from(view.container.querySelectorAll<HTMLElement>(".search__row"));
+  return Array.from(view.baseElement.querySelectorAll<HTMLElement>(".search__row"));
 }
 
 describe("the search surface", () => {
@@ -226,9 +226,9 @@ describe("the search surface", () => {
     type(view, "thread");
     await waitFor(() => expect(rows(view)).toHaveLength(1));
     flush(() => fireEvent.click(rows(view)[0]!));
-    await waitFor(() => expect(view.container.querySelector(".search")).toBeNull());
-    await waitFor(() => expect(view.container.querySelector(".thread-view")).toBeTruthy());
-    expect(view.container.querySelector('.thread-view [data-message="r1"]')).toBeTruthy();
+    await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeTruthy());
+    expect(view.baseElement.querySelector('.thread-view [data-message="r1"]')).toBeTruthy();
   });
 
   it("narrows by Group and opens a Group result", async () => {
@@ -262,7 +262,7 @@ describe("the search surface", () => {
     await openSearch(view);
     type(view, "launch");
     await waitFor(() => expect(headings(view)).toContain("Groups"));
-    const filter = [...view.container.querySelectorAll<HTMLLabelElement>(".search__filter")].find(
+    const filter = [...view.baseElement.querySelectorAll<HTMLLabelElement>(".search__filter")].find(
       (known) => known.textContent?.includes("Group"),
     );
     const select = filter?.querySelector<HTMLSelectElement>("select");
@@ -272,11 +272,11 @@ describe("the search surface", () => {
     await waitFor(() =>
       expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
     );
-    expect(view.container.querySelector(".search")).toBeNull();
+    expect(view.baseElement.querySelector(".search")).toBeNull();
 
     await openSearch(view);
     type(view, "launch");
-    const narrowed = [...view.container.querySelectorAll<HTMLLabelElement>(".search__filter")]
+    const narrowed = [...view.baseElement.querySelectorAll<HTMLLabelElement>(".search__filter")]
       .find((known) => known.textContent?.includes("Group"))
       ?.querySelector<HTMLSelectElement>("select");
     if (!narrowed) throw new Error("no Group narrowing after reopen");
@@ -317,7 +317,7 @@ describe("the search surface", () => {
       ],
     };
     const view = renderApp();
-    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     await openSearch(view);
     type(view, "deleted");
     await waitFor(() => expect(rows(view)).toHaveLength(1));
@@ -374,15 +374,15 @@ describe("the search surface", () => {
     expect(rows(view)[0]?.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-book");
 
     flush(() => fireEvent.click(rows(view)[0]!));
-    await waitFor(() => expect(view.container.querySelector(".group-canvas")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".group-canvas")).toBeTruthy());
     expect(element(view, ".chat__name--group").textContent).toContain("Launch");
-    expect(view.container.querySelector(".search")).toBeNull();
+    expect(view.baseElement.querySelector(".search")).toBeNull();
     // The result chooses the Group's Canvas view; the Chat reads the stored
     // view as it mounts the Group.
     expect(localStorage.getItem("neha.group_view.g-canvas")).toBe("canvas");
     // The list entry carries no body: the panel reads it with group_show.
     await waitFor(() =>
-      expect(view.container.querySelector(".group-canvas__read")?.textContent).toContain(
+      expect(view.baseElement.querySelector(".group-canvas__read")?.textContent).toContain(
         "Shared notes",
       ),
     );
@@ -439,9 +439,9 @@ describe("the search surface", () => {
     flush(() => fireEvent.click(rows(view)[0]!));
     // The in-memory request names the Group and view itself, so the Canvas
     // opens even though the preference could not be stored.
-    await waitFor(() => expect(view.container.querySelector(".group-canvas")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".group-canvas")).toBeTruthy());
     await waitFor(() =>
-      expect(view.container.querySelector(".group-canvas__read")?.textContent).toContain(
+      expect(view.baseElement.querySelector(".group-canvas__read")?.textContent).toContain(
         "Shared notes",
       ),
     );
@@ -487,13 +487,13 @@ describe("the search surface", () => {
     await waitFor(() =>
       expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
     );
-    expect(view.container.querySelector(".group-canvas")).toBeNull();
+    expect(view.baseElement.querySelector(".group-canvas")).toBeNull();
 
     await openSearch(view);
     type(view, "notes");
     await waitFor(() => expect(rows(view)).toHaveLength(1));
     flush(() => fireEvent.click(rows(view)[0]!));
-    await waitFor(() => expect(view.container.querySelector(".group-canvas")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".group-canvas")).toBeTruthy());
   });
 
   it("opens from the roster and from Cmd/Ctrl+K, and Escape closes it", async () => {
@@ -506,7 +506,7 @@ describe("the search surface", () => {
     expect(document.activeElement).toBe(element(view, ".search__input"));
 
     press("Escape");
-    await waitFor(() => expect(view.container.querySelector(".search")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".search")).toBeNull());
     expect(document.activeElement).toBe(entry);
 
     // The shortcut opens it from a field too: Cmd/Ctrl+K is the app's search.
@@ -669,7 +669,7 @@ describe("the search surface", () => {
 
     // The Bot narrowing names one Bot's Chat.
     const [botSelect] = Array.from(
-      view.container.querySelectorAll<HTMLSelectElement>(".search__select"),
+      view.baseElement.querySelectorAll<HTMLSelectElement>(".search__select"),
     );
     flush(() => fireEvent.change(botSelect!, { target: { value: "b2" } }));
     await waitFor(() => expect(lastSearch()).toMatchObject({ bot: "b2" }));
@@ -681,7 +681,7 @@ describe("the search surface", () => {
 
     // A time range reaches back from now.
     const [, rangeSelect] = Array.from(
-      view.container.querySelectorAll<HTMLSelectElement>(".search__select"),
+      view.baseElement.querySelectorAll<HTMLSelectElement>(".search__select"),
     );
     flush(() => fireEvent.change(rangeSelect!, { target: { value: "day" } }));
     await waitFor(() => {
@@ -715,8 +715,8 @@ describe("the search surface", () => {
     flush(() => fireEvent.click(rows(view)[3]!));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Sage"));
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
-    expect(view.container.querySelector(".search")).toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeNull());
+    expect(view.baseElement.querySelector(".search")).toBeNull();
   });
 
   it("opens each result at its place", async () => {
@@ -742,7 +742,7 @@ describe("the search surface", () => {
         expect(element(view, ".chat__name-text").textContent).toBe(space.otherBot.name),
       );
       await waitFor(() => expect(scrolled).toContain("m2"));
-      expect(view.container.querySelector(".search")).toBeNull();
+      expect(view.baseElement.querySelector(".search")).toBeNull();
 
       // A File opens the Chat at the Message that carried it.
       await openSearch(view);
@@ -836,11 +836,11 @@ describe("the keyboard layer", () => {
 
     // The Settings dialog covers the Bot panel, so it leaves first.
     press("Escape");
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     expect(element(view, ".bot-panel [role='tablist']")).toBeTruthy();
 
     press("Escape");
-    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
     expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
   });
 });

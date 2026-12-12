@@ -145,7 +145,7 @@ describe("notification mutes", () => {
         muted: true,
       }),
     );
-    await waitFor(() => expect(view.container.querySelector(".roster__row-menu-panel")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
 
     record("neha.notification.muted", {
       user: "u1",
@@ -162,10 +162,8 @@ describe("notification mutes", () => {
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
     flush(() => fireEvent.click(element(view, "[data-mute-action]")));
 
-    await waitFor(() =>
-      expect(element(view, ".roster__row-menu-panel [role='alert']")).toBeTruthy(),
-    );
-    expect(element(view, ".roster__row-menu-panel").textContent).toContain("Mute notifications");
+    await waitFor(() => expect(element(view, "[data-bot-menu-panel] [role='alert']")).toBeTruthy());
+    expect(element(view, "[data-bot-menu-panel]").textContent).toContain("Mute notifications");
     expect(space.notificationMutes).toEqual([]);
   });
 

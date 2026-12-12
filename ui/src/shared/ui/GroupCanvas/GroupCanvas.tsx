@@ -343,20 +343,20 @@ export default function GroupCanvas(props: GroupCanvasProps) {
               </Show>
               <div class="group-canvas__actions">
                 <button
-                  class="btn btn--primary"
-                  type="button"
-                  disabled={saving()}
-                  onClick={() => void save()}
-                >
-                  {saving() ? t("canvas.saving") : t("canvas.save")}
-                </button>
-                <button
                   class="btn btn--quiet"
                   type="button"
                   disabled={saving()}
                   onClick={cancelEdit}
                 >
                   {t("canvas.cancel")}
+                </button>
+                <button
+                  class="btn btn--primary"
+                  type="button"
+                  disabled={saving()}
+                  onClick={() => void save()}
+                >
+                  {saving() ? t("canvas.saving") : t("canvas.save")}
                 </button>
               </div>
             </div>

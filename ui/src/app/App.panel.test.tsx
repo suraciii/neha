@@ -76,7 +76,7 @@ function tabText(view: View, heading: string): string {
 }
 
 function usageGroups(view: View) {
-  return Array.from(view.container.querySelectorAll<HTMLElement>(".bot-usage__group")).map(
+  return Array.from(view.baseElement.querySelectorAll<HTMLElement>(".bot-usage__group")).map(
     (group) => ({
       title:
         group.querySelector(".bot-usage__summary span")?.textContent ??
@@ -108,7 +108,7 @@ describe("the Bot details panel", () => {
     // Back returns to the Chat, and the name that opened the panel takes the
     // keyboard again.
     flush(() => fireEvent.click(element(view, ".page__back")));
-    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
     expect(document.activeElement).toBe(element(view, ".chat__name"));
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     await drain();
@@ -125,7 +125,7 @@ describe("the Bot details panel", () => {
       // The surface is there to leave, even before its tabs and rows are: Back
       // returns to the Chat, and no empty main area stands in for it.
       expect(element(view, ".bot-panel .page__back")).toBeTruthy();
-      expect(view.container.querySelector(".bot-panel [role='tablist']")).toBeNull();
+      expect(view.baseElement.querySelector(".bot-panel [role='tablist']")).toBeNull();
     } finally {
       space.releaseBotShow();
     }
@@ -151,7 +151,7 @@ describe("the Bot details panel", () => {
     const view = await openChat();
     await openBotPanel(view);
     const tabs = () =>
-      Array.from(view.container.querySelectorAll<HTMLButtonElement>('.bot-panel [role="tab"]'));
+      Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>('.bot-panel [role="tab"]'));
     expect(tabs().map((tab) => tab.textContent?.trim())).toEqual([
       "Activity",
       "Computer",
@@ -271,8 +271,8 @@ describe("the Bot details panel", () => {
     await openBotPanel(view);
 
     expect(panelText(view, "Usage")).toContain("No usage has been recorded yet.");
-    expect(view.container.querySelector(".bot-usage__groups")).toBeNull();
-    expect(view.container.querySelector(".bot-usage .usage-counts")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-usage__groups")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-usage .usage-counts")).toBeNull();
   });
 
   it("collapses zero Usage groups and expands their five counters on press", async () => {
@@ -281,9 +281,9 @@ describe("the Bot details panel", () => {
     await openBotPanel(view);
 
     expect(panelText(view, "Usage")).toContain("Coverage since Jan 1, 2026, 09:30");
-    const groups = view.container.querySelectorAll<HTMLElement>(".bot-usage__group");
+    const groups = view.baseElement.querySelectorAll<HTMLElement>(".bot-usage__group");
     expect(groups).toHaveLength(3);
-    expect(view.container.querySelector(".bot-usage .usage-counts")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-usage .usage-counts")).toBeNull();
     for (const group of groups) {
       const summary = group.querySelector<HTMLButtonElement>(".bot-usage__summary");
       expect(summary?.getAttribute("aria-expanded")).toBe("false");
@@ -355,7 +355,7 @@ describe("the Bot details panel", () => {
     const trigger = await waitFor(() => button(view, "Disconnect"));
     fireEvent.click(trigger);
     const confirm = await waitFor(() => {
-      const candidate = view.container.querySelector<HTMLButtonElement>(
+      const candidate = view.baseElement.querySelector<HTMLButtonElement>(
         ".inline-confirm .btn--danger",
       );
       if (!candidate) throw new Error("no disconnect confirmation");
@@ -378,10 +378,10 @@ describe("the Bot details panel", () => {
 
     flush(() => fireEvent.click(button(view, "Manage plugins")));
     await waitFor(() =>
-      expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
     expect(element(view, ".library__head h1").textContent).toBe("Added");
-    expect(view.container.querySelector(".bot-panel")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
   });
 
   it("shares no Manage plugins link with a Bot reader who is not its owner", async () => {
@@ -391,7 +391,7 @@ describe("the Bot details panel", () => {
       const view = await openChat();
       await openBotPanel(view);
       await openBotTab(view, "info");
-      expect(view.container.textContent).not.toContain("Manage plugins");
+      expect(view.baseElement.textContent).not.toContain("Manage plugins");
     } finally {
       space.bot.owner = "u1";
       space.bot.access = { kind: "owner_only" };
@@ -430,7 +430,7 @@ describe("the Bot details panel", () => {
     );
     await openBotPanel(view);
     await openBotTab(view, "info");
-    expect(view.container.querySelector('input[name="bot_primary"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="bot_primary"]')).toBeNull();
     const set = button(view, "Set as Primary Bot");
 
     flush(() => fireEvent.click(set));
@@ -595,7 +595,7 @@ describe("the Bot details panel on a phone", () => {
     // Back returns to the Chat this panel was opened from, and the Chat's name
     // takes the keyboard again.
     flush(() => fireEvent.click(element(view, ".page__back")));
-    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".chat__name")));
   });

@@ -11,7 +11,6 @@ import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
 import { dateTimeLabel } from "@/shared/lib/format";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import BotAvatar, { type BotState as BotAvatarState } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
@@ -369,66 +368,47 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const background = () => props.group?.background ?? props.chat?.background ?? [];
 
   const [groupMenu, setGroupMenu] = createSignal(false);
-  let groupMenuWrap: HTMLDivElement | undefined;
+  let groupMenuPanel: HTMLDivElement | undefined;
   let groupMenuTrigger: HTMLButtonElement | undefined;
-  // The overflow closes where it opened: a press outside, or Escape, which
-  // also puts the keyboard back on the trigger.
+
+  function closeGroupMenu(returnFocus: boolean) {
+    setGroupMenu(false);
+    if (returnFocus) queueMicrotask(() => groupMenuTrigger?.focus());
+  }
+
+  function onGroupMenuKey(event: KeyboardEvent) {
+    const items = [
+      ...(groupMenuPanel?.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitem"]:not([disabled])',
+      ) ?? []),
+    ];
+    if (items.length === 0) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    let next = -1;
+    if (event.key === "ArrowDown") next = current < 0 ? 0 : (current + 1) % items.length;
+    if (event.key === "ArrowUp") {
+      next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
+    }
+    if (event.key === "Home") next = 0;
+    if (event.key === "End") next = items.length - 1;
+    if (event.key === "Tab") {
+      closeGroupMenu(false);
+      return;
+    }
+    if (next < 0) return;
+    event.preventDefault();
+    items[next]?.focus();
+  }
+
   createEffect(
     () => groupMenu(),
     (open) => {
       if (!open) return;
-      const close = (returnFocus: boolean) => {
-        setGroupMenu(false);
-        if (returnFocus) queueMicrotask(() => groupMenuTrigger?.focus());
-      };
-      const onPointer = (event: PointerEvent) => {
-        if (groupMenuWrap !== undefined && !groupMenuWrap.contains(event.target as Node)) {
-          close(false);
-        }
-      };
-      const onIframeBlur = () => {
-        if (document.activeElement?.tagName === "IFRAME") close(false);
-      };
-      const onKey = (event: KeyboardEvent) => {
-        if (event.key === "Escape" && !event.defaultPrevented) {
-          event.preventDefault();
-          close(true);
-          return;
-        }
-        if (groupMenuWrap === undefined || !groupMenuWrap.contains(document.activeElement)) {
-          return;
-        }
-        const items = [
-          ...groupMenuWrap.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'),
-        ];
-        if (items.length === 0) return;
-        const current = items.indexOf(document.activeElement as HTMLButtonElement);
-        let next = -1;
-        if (event.key === "ArrowDown") next = current < 0 ? 0 : (current + 1) % items.length;
-        if (event.key === "ArrowUp") {
-          next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
-        }
-        if (event.key === "Home") next = 0;
-        if (event.key === "End") next = items.length - 1;
-        if (next < 0) return;
-        event.preventDefault();
-        items[next]?.focus();
-      };
-      const releaseLayer = openShortcutLayer({ id: "group-menu", close: () => close(true) });
-      document.addEventListener("pointerdown", onPointer, true);
-      window.addEventListener("blur", onIframeBlur);
-      document.addEventListener("keydown", onKey);
       queueMicrotask(() =>
-        groupMenuWrap
+        groupMenuPanel
           ?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])')
           ?.focus(),
       );
-      return () => {
-        releaseLayer();
-        document.removeEventListener("pointerdown", onPointer, true);
-        window.removeEventListener("blur", onIframeBlur);
-        document.removeEventListener("keydown", onKey);
-      };
     },
   );
   const groupViews: readonly GroupView[] = ["stream", "threads", "board", "canvas"];
@@ -590,14 +570,14 @@ export default function ChatHeader(props: ChatHeaderProps) {
       </Show>
       <Show when={props.group}>
         <div
-          class="chat__group-view"
+          class="segmented chat__group-view"
           role="tablist"
           aria-label={t("group.view.label")}
           ref={groupTabList}
         >
           <button
             id={tabId("stream")}
-            class="chat__group-view-button"
+            class="segmented__item chat__group-view-button"
             type="button"
             role="tab"
             tabindex={props.groupView === "stream" ? 0 : -1}
@@ -610,7 +590,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </button>
           <button
             id={tabId("threads")}
-            class="chat__group-view-button"
+            class="segmented__item chat__group-view-button"
             type="button"
             role="tab"
             tabindex={props.groupView === "threads" ? 0 : -1}
@@ -623,7 +603,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </button>
           <button
             id={tabId("board")}
-            class="chat__group-view-button"
+            class="segmented__item chat__group-view-button"
             type="button"
             role="tab"
             tabindex={props.groupView === "board" ? 0 : -1}
@@ -636,7 +616,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </button>
           <button
             id={tabId("canvas")}
-            class="chat__group-view-button"
+            class="segmented__item chat__group-view-button"
             type="button"
             role="tab"
             tabindex={props.groupView === "canvas" ? 0 : -1}
@@ -661,7 +641,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
       </Show>
       <Show when={props.group}>
         {(group) => (
-          <div class="chat__group-menu-wrap" ref={groupMenuWrap}>
+          <div class="chat__group-menu-wrap">
             <button
               class="chat__group-more"
               type="button"
@@ -673,52 +653,55 @@ export default function ChatHeader(props: ChatHeaderProps) {
             >
               <Icon name="more" size="sm" />
             </button>
-            <Show when={groupMenu()}>
-              <div
-                class="roster__menu chat__group-menu"
-                role="menu"
-                aria-label={t("group.more", { name: group().name })}
+            <Popover
+              anchor={groupMenuTrigger}
+              open={groupMenu()}
+              onClose={(reason) => closeGroupMenu(reason === "escape")}
+              align="end"
+              minWidth={180}
+              maxWidth={260}
+              role="menu"
+              label={t("group.more", { name: group().name })}
+              class="action-menu chat__group-menu"
+              panelRef={(element) => {
+                groupMenuPanel = element;
+              }}
+              onKeyDown={onGroupMenuKey}
+            >
+              <button
+                class="action-menu__item"
+                type="button"
+                role="menuitem"
+                data-group-action="mute"
+                disabled={groupNotifications.busy()}
+                onClick={() => {
+                  closeGroupMenu(true);
+                  void groupNotifications.toggle();
+                }}
               >
+                <Icon name="bell" size="sm" />
+                {groupNotifications.muted()
+                  ? t("notify.group.unmute", { name: group().name })
+                  : t("notify.group.mute", { name: group().name })}
+              </button>
+              <Show when={group().owner === props.account.id || group().everyone === undefined}>
                 <button
-                  class="roster__menu-item"
+                  class="action-menu__item action-menu__item--danger"
                   type="button"
                   role="menuitem"
-                  data-group-action="mute"
-                  disabled={groupNotifications.busy()}
+                  data-group-action={group().owner === props.account.id ? "delete" : "leave"}
                   onClick={() => {
-                    setGroupMenu(false);
-                    groupMenuTrigger?.focus();
-                    void groupNotifications.toggle();
+                    closeGroupMenu(true);
+                    props.onGroupAction(group().owner === props.account.id ? "delete" : "leave");
                   }}
                 >
-                  <Icon name="bell" size="sm" />
-                  {groupNotifications.muted()
-                    ? t("notify.group.unmute", { name: group().name })
-                    : t("notify.group.mute", { name: group().name })}
+                  <Icon name={group().owner === props.account.id ? "x" : "arrow-right"} size="sm" />
+                  {group().owner === props.account.id
+                    ? t("group.delete.action")
+                    : t("group.leave.action")}
                 </button>
-                <Show when={group().owner === props.account.id || group().everyone === undefined}>
-                  <button
-                    class="roster__menu-item roster__menu-item--danger"
-                    type="button"
-                    role="menuitem"
-                    data-group-action={group().owner === props.account.id ? "delete" : "leave"}
-                    onClick={() => {
-                      setGroupMenu(false);
-                      groupMenuTrigger?.focus();
-                      props.onGroupAction(group().owner === props.account.id ? "delete" : "leave");
-                    }}
-                  >
-                    <Icon
-                      name={group().owner === props.account.id ? "x" : "arrow-right"}
-                      size="sm"
-                    />
-                    {group().owner === props.account.id
-                      ? t("group.delete.action")
-                      : t("group.leave.action")}
-                  </button>
-                </Show>
-              </div>
-            </Show>
+              </Show>
+            </Popover>
           </div>
         )}
       </Show>

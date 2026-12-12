@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type {
   Account,
   BoardView,
@@ -12,9 +12,8 @@ import type {
 import { t } from "@/shared/i18n";
 import { canManageGroup, taskTags } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
-import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { plainPreview } from "@/shared/lib/format";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import DialogShell from "@/shared/ui/DialogShell";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import TaskList from "@/shared/ui/TaskList";
@@ -54,28 +53,6 @@ function BoardFormSheet(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let input: HTMLInputElement | undefined;
-  let panel: HTMLElement | undefined;
-  const releaseFocus = holdFocusIn({ panel: () => panel, fallback: () => input });
-  onSettled(() => {
-    input?.focus();
-    let releaseLayer = () => {};
-    const shortcutLayer = {
-      id: "board-form",
-      close: () => {
-        if (busy()) {
-          releaseLayer = openShortcutLayer(shortcutLayer);
-          return;
-        }
-        props.onClose();
-      },
-    };
-    releaseLayer = openShortcutLayer(shortcutLayer);
-    return () => releaseLayer();
-  });
-  onCleanup(() => {
-    releaseFocus();
-    props.returnFocusTo()?.focus();
-  });
 
   function toggleClaimant(bot: string) {
     setClaimants((chosen) =>
@@ -109,95 +86,74 @@ function BoardFormSheet(props: {
   }
 
   return (
-    <div
-      class="dialog-layer"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget && !busy()) props.onClose();
+    <DialogShell
+      title={props.board ? t("boards.edit") : t("boards.new")}
+      closeLabel={t("boards.close")}
+      size="md"
+      busy={busy()}
+      class="board-form"
+      bodyClass="dialog__stack"
+      initialFocus={() => input}
+      restoreFocus={props.returnFocusTo}
+      onClose={props.onClose}
+      onSubmit={submit}
+      footer={{
+        cancel: {
+          label: t("common.cancel"),
+          disabled: busy(),
+          onClick: props.onClose,
+        },
+        confirm: {
+          label: busy() ? t("boards.saving") : props.board ? t("boards.save") : t("boards.create"),
+          disabled: busy() || name().trim() === "",
+        },
       }}
     >
-      <section
-        class="dialog board-form"
-        ref={panel}
-        role="dialog"
-        aria-modal="true"
-        aria-label={props.board ? t("boards.edit") : t("boards.new")}
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && !event.defaultPrevented && !busy()) {
-            event.preventDefault();
-            props.onClose();
-          }
-        }}
-      >
-        <header class="dialog__head">
-          <h2 class="dialog__title">{props.board ? t("boards.edit") : t("boards.new")}</h2>
-          <IconButton
-            icon="x"
-            label={t("boards.close")}
-            class="dialog__close"
-            disabled={busy()}
-            onClick={props.onClose}
-          />
-        </header>
-        <form class="board-form__body" onSubmit={submit}>
-          <label class="field">
-            <span class="field__label">{t("boards.name")}</span>
-            <input
-              class="input"
-              ref={input}
-              type="text"
-              required
-              value={name()}
-              onInput={(event) => setName(event.currentTarget.value)}
-            />
-          </label>
-          <fieldset class="board-form__choices">
-            <legend class="field__label">{t("boards.claimants")}</legend>
-            <For each={props.bots}>
-              {(bot) => (
-                <label class="check board-form__choice">
-                  <input
-                    type="checkbox"
-                    checked={claimants().includes(bot.id)}
-                    onChange={() => toggleClaimant(bot.id)}
-                  />
-                  <span>{bot.name}</span>
-                </label>
-              )}
-            </For>
-          </fieldset>
-          <label class="field">
-            <span class="field__label">{t("boards.tags")}</span>
-            <input
-              class="input"
-              type="text"
-              value={tags()}
-              placeholder={t("boards.tagsPlaceholder")}
-              onInput={(event) => setTags(event.currentTarget.value)}
-            />
-            <span class="field__hint">{t("boards.tagsHint")}</span>
-          </label>
-          <Show when={error()}>
-            {(said) => (
-              <p class="field__error" role="alert">
-                {said()}
-              </p>
-            )}
-          </Show>
-          <div class="board-form__actions">
-            <button class="btn btn--quiet" type="button" disabled={busy()} onClick={props.onClose}>
-              {t("common.cancel")}
-            </button>
-            <button
-              class="btn btn--primary"
-              type="submit"
-              disabled={busy() || name().trim() === ""}
-            >
-              {busy() ? t("boards.saving") : props.board ? t("boards.save") : t("boards.create")}
-            </button>
-          </div>
-        </form>
-      </section>
-    </div>
+      <label class="field">
+        <span class="field__label">{t("boards.name")}</span>
+        <input
+          class="input"
+          ref={input}
+          type="text"
+          required
+          value={name()}
+          onInput={(event) => setName(event.currentTarget.value)}
+        />
+      </label>
+      <fieldset class="board-form__choices">
+        <legend class="field__label">{t("boards.claimants")}</legend>
+        <For each={props.bots}>
+          {(bot) => (
+            <label class="check board-form__choice">
+              <input
+                type="checkbox"
+                checked={claimants().includes(bot.id)}
+                onChange={() => toggleClaimant(bot.id)}
+              />
+              <span>{bot.name}</span>
+            </label>
+          )}
+        </For>
+      </fieldset>
+      <label class="field">
+        <span class="field__label">{t("boards.tags")}</span>
+        <input
+          class="input"
+          type="text"
+          value={tags()}
+          placeholder={t("boards.tagsPlaceholder")}
+          onInput={(event) => setTags(event.currentTarget.value)}
+        />
+        <span class="field__hint">{t("boards.tagsHint")}</span>
+      </label>
+      <Show when={error()}>
+        {(said) => (
+          <p class="field__error" role="alert">
+            {said()}
+          </p>
+        )}
+      </Show>
+    </DialogShell>
   );
 }
 

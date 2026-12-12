@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, Errored, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, Errored, For, Show } from "solid-js";
 import { AccountSection } from "@/shared/account";
 import type {
   Account,
@@ -43,8 +43,8 @@ import {
   isLocalLoopbackOnly,
 } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { holdFocusIn } from "@/shared/lib/focusTrap";
 import type { UsageKind } from "@/shared/lib/usage";
+import DialogShell from "@/shared/ui/DialogShell";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import type {
@@ -550,27 +550,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     },
   );
 
-  // The dialog holds the keyboard while it is open, and opening it puts focus
-  // on Close, so a keyboard reader can leave the way they arrived. Mark sibling
-  // workspace subtrees inert so screen readers cannot leave the modal dialog.
-  let layer: HTMLDivElement | undefined;
   let panel: HTMLDivElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
-  onCleanup(holdFocusIn({ panel: () => panel, fallback: () => closeButton }));
-  onSettled(() => {
-    closeButton?.focus({ preventScroll: true });
-    const parent = layer?.parentElement;
-    if (!parent) return;
-    const covered: HTMLElement[] = [];
-    for (const child of Array.from(parent.children)) {
-      if (child === layer || !(child instanceof HTMLElement) || child.inert) continue;
-      child.inert = true;
-      covered.push(child);
-    }
-    return () => {
-      for (const element of covered) element.inert = false;
-    };
-  });
 
   function onNavKeyDown(event: KeyboardEvent) {
     if (
@@ -618,385 +599,374 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   }
 
   return (
-    <div
-      class="dialog-layer"
-      ref={layer}
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget && !props.state.busy) props.actions.onClose();
+    <DialogShell
+      title={
+        sectionHead()?.title ??
+        (props.mobile && props.section !== null
+          ? titleOf(active() ?? shown())
+          : t("settings.title"))
+      }
+      titleId="settings-title"
+      closeLabel={t("settings.close")}
+      size="lg"
+      class="settings"
+      busy={props.state.busy}
+      closeDisabled={false}
+      rawBody
+      escapeLayer={false}
+      inertSiblings
+      restoreFocus={null}
+      panelRef={(element) => {
+        panel = element;
       }}
-    >
-      <div
-        class="dialog settings"
-        role="dialog"
-        aria-modal="true"
-        aria-busy={props.state.busy ? "true" : "false"}
-        aria-labelledby="settings-title"
-        data-focus-owner="settings"
-        ref={panel}
-      >
-        <header class="dialog__head">
-          {/* On a narrow viewport the pane replaces the list, so Back lives in
-              the head that stays fixed above the scrolling section. Opening
-              the pane puts the keyboard on it first, and the title names the
-              section the head now carries. */}
-          <Show when={props.mobile && props.section !== null}>
-            <IconButton
-              icon="chevron-left"
-              label={t("settings.back")}
-              class="page__back settings__back"
-              onClick={() => {
-                const back = sectionHead()?.onBack;
-                if (back) back();
-                else backToSections();
-              }}
-            />
-          </Show>
-          <h2 class="dialog__title" id="settings-title">
-            {sectionHead()?.title ??
-              (props.mobile && props.section !== null
-                ? titleOf(active() ?? shown())
-                : t("settings.title"))}
-          </h2>
-          <Show when={sectionHead()?.action}>{(action) => action()}</Show>
+      closeRef={(element) => {
+        closeButton = element;
+      }}
+      initialFocus={() => closeButton}
+      onClose={props.actions.onClose}
+      headerStart={
+        <Show when={props.mobile && props.section !== null}>
           <IconButton
-            ref={(element) => {
-              closeButton = element;
+            icon="chevron-left"
+            label={t("settings.back")}
+            class="page__back settings__back"
+            onClick={() => {
+              const back = sectionHead()?.onBack;
+              if (back) back();
+              else backToSections();
             }}
-            icon="x"
-            label={t("settings.close")}
-            class="dialog__close"
-            onClick={props.actions.onClose}
           />
-        </header>
-
-        <Show when={props.state.error}>
-          <div class="banner banner--error dialog__error" role="alert">
-            <Icon name="alert" size="sm" />
-            {props.state.error}
-          </div>
         </Show>
-        <Show when={note()}>
-          <p class="dialog__note" role="status">
-            {note()}
-          </p>
+      }
+      headerActions={<Show when={sectionHead()?.action}>{(action) => <>{action()}</>}</Show>}
+    >
+      <Show when={props.state.error}>
+        <div class="banner banner--error dialog__error" role="alert">
+          <Icon name="alert" size="sm" />
+          {props.state.error}
+        </div>
+      </Show>
+      <Show when={note()}>
+        <p class="dialog__note" role="status">
+          {note()}
+        </p>
+      </Show>
+
+      <div class="settings__body">
+        <Show when={!props.mobile || props.section === null}>
+          <nav class="settings__nav" aria-label={t("settings.sections")} onKeyDown={onNavKeyDown}>
+            <For each={groups()}>
+              {(group) => {
+                const groupId = `settings-group-${group.group}`;
+                return (
+                  <section class="settings__group" aria-labelledby={groupId}>
+                    <p class="settings__group-title" id={groupId}>
+                      {t(GROUP_LABEL[group.group])}
+                    </p>
+                    <For each={group.entries}>
+                      {(entry) => (
+                        <button
+                          class={`settings__item${active() === entry.section ? " is-active" : ""}`}
+                          type="button"
+                          data-section={entry.section}
+                          aria-current={active() === entry.section ? "page" : undefined}
+                          onClick={() => openSection(entry.section)}
+                        >
+                          <Icon name={entry.icon} size="sm" />
+                          <span class="settings__item-name">
+                            {t(`settings.section.${entry.section}`)}
+                          </span>
+                        </button>
+                      )}
+                    </For>
+                  </section>
+                );
+              }}
+            </For>
+            <Show when={adminUrl()}>
+              {(url) => (
+                <div class="settings__nav-foot">
+                  <a
+                    class="settings__nav-link"
+                    href={url()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <Icon name="shield" size="sm" />
+                    <span class="settings__item-name">{t("settings.adminConsole")}</span>
+                    <Icon name="arrow-up-right" size="sm" />
+                  </a>
+                </div>
+              )}
+            </Show>
+          </nav>
         </Show>
 
-        <div class="settings__body">
-          <Show when={!props.mobile || props.section === null}>
-            <nav class="settings__nav" aria-label={t("settings.sections")} onKeyDown={onNavKeyDown}>
-              <For each={groups()}>
-                {(group) => {
-                  const groupId = `settings-group-${group.group}`;
-                  return (
-                    <section class="settings__group" aria-labelledby={groupId}>
-                      <p class="settings__group-title" id={groupId}>
-                        {t(GROUP_LABEL[group.group])}
-                      </p>
-                      <For each={group.entries}>
-                        {(entry) => (
-                          <button
-                            class={`settings__item${active() === entry.section ? " is-active" : ""}`}
-                            type="button"
-                            data-section={entry.section}
-                            aria-current={active() === entry.section ? "page" : undefined}
-                            onClick={() => openSection(entry.section)}
-                          >
-                            <Icon name={entry.icon} size="sm" />
-                            <span class="settings__item-name">
-                              {t(`settings.section.${entry.section}`)}
-                            </span>
-                          </button>
-                        )}
-                      </For>
-                    </section>
-                  );
-                }}
-              </For>
-              <Show when={adminUrl()}>
-                {(url) => (
-                  <div class="settings__nav-foot">
-                    <a
-                      class="settings__nav-link"
-                      href={url()}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <Icon name="shield" size="sm" />
-                      <span class="settings__item-name">{t("settings.adminConsole")}</span>
-                      <Icon name="arrow-up-right" size="sm" />
-                    </a>
-                  </div>
-                )}
-              </Show>
-            </nav>
-          </Show>
-
-          <Show when={!props.mobile || props.section !== null}>
-            <section class="settings__pane" aria-label={titleOf(shown())}>
-              {/* A section that throws must not take the dialog's chrome or its
+        <Show when={!props.mobile || props.section !== null}>
+          <section class="settings__pane" aria-label={titleOf(shown())}>
+            {/* A section that throws must not take the dialog's chrome or its
                   list with it: Retry renders the section again, and Close closes
                   the dialog the way its own Close control does. */}
-              <Errored
-                fallback={(_error, reset) => (
-                  <div class="select-chat" role="alert">
-                    <p class="select-chat__text">{t("fault.text")}</p>
-                    <div class="select-chat__actions">
-                      <button class="btn btn--primary" type="button" onClick={reset}>
-                        {t("fault.retry")}
-                      </button>
-                      <button
-                        class="btn btn--quiet"
-                        type="button"
-                        onClick={() => {
-                          // Close the dialog first so the failing section is
-                          // unmounted before the boundary renders it again.
-                          props.actions.onClose();
-                          reset();
-                        }}
-                      >
-                        {t("fault.close")}
-                      </button>
-                    </div>
+            <Errored
+              fallback={(_error, reset) => (
+                <div class="select-chat" role="alert">
+                  <p class="select-chat__text">{t("fault.text")}</p>
+                  <div class="select-chat__actions">
+                    <button class="btn btn--primary" type="button" onClick={reset}>
+                      {t("fault.retry")}
+                    </button>
+                    <button
+                      class="btn btn--quiet"
+                      type="button"
+                      onClick={() => {
+                        // Close the dialog first so the failing section is
+                        // unmounted before the boundary renders it again.
+                        props.actions.onClose();
+                        reset();
+                      }}
+                    >
+                      {t("fault.close")}
+                    </button>
                   </div>
-                )}
-              >
-                <PreferencesSection
-                  shown={shown() === "preferences"}
-                  inFlightMode={props.state.inFlightMode}
-                  approvalMode={props.state.approvalMode}
-                  autoReviewAvailable={props.state.autoReviewAvailable}
-                  busy={props.state.busy}
-                  onInFlightMode={props.actions.onInFlightMode}
-                  onApprovalMode={props.actions.onApprovalMode}
-                  onNote={showNote}
-                />
+                </div>
+              )}
+            >
+              <PreferencesSection
+                shown={shown() === "preferences"}
+                inFlightMode={props.state.inFlightMode}
+                approvalMode={props.state.approvalMode}
+                autoReviewAvailable={props.state.autoReviewAvailable}
+                busy={props.state.busy}
+                onInFlightMode={props.actions.onInFlightMode}
+                onApprovalMode={props.actions.onApprovalMode}
+                onNote={showNote}
+              />
 
-                <UsageSection
-                  shown={shown() === "usage"}
-                  period={props.state.usagePeriod ?? "month"}
-                  kind={props.state.myUsageKind ?? "all"}
-                  summary={props.state.myUsage ?? null}
-                  status={props.state.myUsageStatus ?? "idle"}
-                  computeSupported={computerComputeSupported(props.state.computersCapability)}
-                  isLocalDeployment={localDeployment()}
-                  onPeriod={async (period) => {
-                    await props.actions.onRefreshMyUsage?.(period);
-                  }}
-                  onKind={async (kind) => {
-                    await props.actions.onRefreshMyUsage?.(props.state.usagePeriod, kind);
-                  }}
-                  onRefresh={async () => {
-                    await props.actions.onRefreshMyUsage?.();
-                  }}
-                />
+              <UsageSection
+                shown={shown() === "usage"}
+                period={props.state.usagePeriod ?? "month"}
+                kind={props.state.myUsageKind ?? "all"}
+                summary={props.state.myUsage ?? null}
+                status={props.state.myUsageStatus ?? "idle"}
+                computeSupported={computerComputeSupported(props.state.computersCapability)}
+                isLocalDeployment={localDeployment()}
+                onPeriod={async (period) => {
+                  await props.actions.onRefreshMyUsage?.(period);
+                }}
+                onKind={async (kind) => {
+                  await props.actions.onRefreshMyUsage?.(props.state.usagePeriod, kind);
+                }}
+                onRefresh={async () => {
+                  await props.actions.onRefreshMyUsage?.();
+                }}
+              />
 
-                <Show when={shown() === "models" || shown() === "personal-models"}>
-                  <ModelWorkbench
-                    allowPersonalProviders={allowPersonal()}
-                    memberCount={memberCount()}
-                    initialScope={shown() === "personal-models" ? "personal" : undefined}
-                    lastProviderDefault={props.state.lastProviderDefault}
-                    failure={props.state.error}
-                    model={{
-                      state: sections.models,
-                      providers: props.state.providers,
-                      models: props.state.models,
-                      catalogLoadStatus: props.state.catalogLoadStatus,
-                      providersStatus: props.state.providersStatus,
-                      deploymentCredit: props.state.quotaStatus?.deployment_credit ?? null,
-                      defaultThinking: props.state.defaultThinking,
-                      vendors: props.state.vendors,
-                      catalog: props.state.catalog,
-                      admin: props.state.account.is_admin,
-                      busy: props.state.busy,
-                      onConnect: props.actions.onConnect,
-                      onProvider: props.actions.onProvider,
-                      onProviderEdit: props.actions.onProviderEdit,
-                      onRefresh: props.actions.onRefresh,
-                      onTest: props.actions.onProviderTest,
-                      onTestProvider: props.actions.onProviderTestDraft,
-                      onAddModels: props.actions.onProviderAddModels,
-                      onRemoveModel: props.actions.onProviderRemoveModel,
-                      onSetModelsEnabled: props.actions.onProviderSetModelsEnabled,
-                      onRefreshCatalog: props.actions.onRefreshCatalog,
-                      onRefreshProviders: props.actions.onRefreshProviders,
-                      onRemove: props.actions.onRemove,
-                      onDefault: props.actions.onDefault,
-                      onSet: props.actions.onSet,
-                      onReset: props.actions.onResetModel,
-                      onPreviewCatalog: props.actions.onPreviewCatalog,
-                      onPreviewProvider: props.actions.onPreviewProvider,
-                      onCatalog: props.actions.onCatalog,
-                      onNote: showNote,
-                    }}
-                  />
-                </Show>
-
-                <SpaceUsageSection
-                  shown={shown() === "space-usage" && administers()}
-                  account={props.state.account}
-                  period={props.state.spaceUsagePeriod ?? "month"}
-                  summary={props.state.spaceUsage ?? null}
-                  summaryStatus={props.state.spaceUsageStatus ?? "idle"}
-                  quota={props.state.spaceQuota ?? null}
-                  quotaStatus={props.state.spaceQuotaStatus ?? "idle"}
-                  computeSupported={computerComputeSupported(props.state.computersCapability)}
-                  isLocalDeployment={localDeployment()}
-                  busy={props.state.busy}
-                  onPeriod={async (period) => {
-                    await props.actions.onRefreshSpaceUsage?.(period);
-                  }}
-                  onRefresh={async () => {
-                    await Promise.all([
-                      props.actions.onRefreshSpaceUsage?.(),
-                      props.actions.onRefreshSpaceQuota?.(),
-                    ]);
-                  }}
-                  onSetDefaultLimit={async (limit) =>
-                    (await props.actions.onSetSpaceQuotaDefault?.(limit)) ?? false
-                  }
-                  onSetMemberLimit={async (userId, mode, limit) =>
-                    (await props.actions.onSetSpaceQuotaMember?.(userId, mode, limit)) ?? false
-                  }
-                  onOpenModels={() => openSection("models")}
-                />
-
-                <GeneralSection
-                  state={sections.members}
-                  shown={shown() === "general"}
-                  account={props.state.account}
-                  deployment={props.state.deployment}
-                  spaceName={props.state.deployment?.space_name ?? null}
-                  multiMember={multiMember()}
-                  welcomeBot={props.state.welcomeBot}
-                  standingWorkPaused={standingPaused()}
+              <Show when={shown() === "models" || shown() === "personal-models"}>
+                <ModelWorkbench
                   allowPersonalProviders={allowPersonal()}
-                  loaded={props.state.spaceSettingsLoaded}
-                  status={props.state.policiesStatus}
-                  canManage={administers() && props.state.deployment !== null}
-                  busy={props.state.busy}
-                  onRefresh={props.actions.onRefreshPolicies}
-                  onRenameSpace={props.actions.onRenameSpace}
-                  onWelcomeBot={props.actions.onWelcomeBot}
-                  onStandingWorkPaused={chooseStandingWorkPaused}
-                  onAllowPersonalProviders={props.actions.onAllowPersonalProviders}
-                  onNote={showNote}
+                  memberCount={memberCount()}
+                  initialScope={shown() === "personal-models" ? "personal" : undefined}
+                  lastProviderDefault={props.state.lastProviderDefault}
+                  failure={props.state.error}
+                  model={{
+                    state: sections.models,
+                    providers: props.state.providers,
+                    models: props.state.models,
+                    catalogLoadStatus: props.state.catalogLoadStatus,
+                    providersStatus: props.state.providersStatus,
+                    deploymentCredit: props.state.quotaStatus?.deployment_credit ?? null,
+                    defaultThinking: props.state.defaultThinking,
+                    vendors: props.state.vendors,
+                    catalog: props.state.catalog,
+                    admin: props.state.account.is_admin,
+                    busy: props.state.busy,
+                    onConnect: props.actions.onConnect,
+                    onProvider: props.actions.onProvider,
+                    onProviderEdit: props.actions.onProviderEdit,
+                    onRefresh: props.actions.onRefresh,
+                    onTest: props.actions.onProviderTest,
+                    onTestProvider: props.actions.onProviderTestDraft,
+                    onAddModels: props.actions.onProviderAddModels,
+                    onRemoveModel: props.actions.onProviderRemoveModel,
+                    onSetModelsEnabled: props.actions.onProviderSetModelsEnabled,
+                    onRefreshCatalog: props.actions.onRefreshCatalog,
+                    onRefreshProviders: props.actions.onRefreshProviders,
+                    onRemove: props.actions.onRemove,
+                    onDefault: props.actions.onDefault,
+                    onSet: props.actions.onSet,
+                    onReset: props.actions.onResetModel,
+                    onPreviewCatalog: props.actions.onPreviewCatalog,
+                    onPreviewProvider: props.actions.onPreviewProvider,
+                    onCatalog: props.actions.onCatalog,
+                    onNote: showNote,
+                  }}
                 />
+              </Show>
 
-                <ComputersSection
-                  state={sections.computers}
-                  shown={shown() === "computers"}
-                  computers={props.state.computers}
-                  bots={props.state.bots}
-                  computersCapability={props.state.computersCapability}
+              <SpaceUsageSection
+                shown={shown() === "space-usage" && administers()}
+                account={props.state.account}
+                period={props.state.spaceUsagePeriod ?? "month"}
+                summary={props.state.spaceUsage ?? null}
+                summaryStatus={props.state.spaceUsageStatus ?? "idle"}
+                quota={props.state.spaceQuota ?? null}
+                quotaStatus={props.state.spaceQuotaStatus ?? "idle"}
+                computeSupported={computerComputeSupported(props.state.computersCapability)}
+                isLocalDeployment={localDeployment()}
+                busy={props.state.busy}
+                onPeriod={async (period) => {
+                  await props.actions.onRefreshSpaceUsage?.(period);
+                }}
+                onRefresh={async () => {
+                  await Promise.all([
+                    props.actions.onRefreshSpaceUsage?.(),
+                    props.actions.onRefreshSpaceQuota?.(),
+                  ]);
+                }}
+                onSetDefaultLimit={async (limit) =>
+                  (await props.actions.onSetSpaceQuotaDefault?.(limit)) ?? false
+                }
+                onSetMemberLimit={async (userId, mode, limit) =>
+                  (await props.actions.onSetSpaceQuotaMember?.(userId, mode, limit)) ?? false
+                }
+                onOpenModels={() => openSection("models")}
+              />
+
+              <GeneralSection
+                state={sections.members}
+                shown={shown() === "general"}
+                account={props.state.account}
+                deployment={props.state.deployment}
+                spaceName={props.state.deployment?.space_name ?? null}
+                multiMember={multiMember()}
+                welcomeBot={props.state.welcomeBot}
+                standingWorkPaused={standingPaused()}
+                allowPersonalProviders={allowPersonal()}
+                loaded={props.state.spaceSettingsLoaded}
+                status={props.state.policiesStatus}
+                canManage={administers() && props.state.deployment !== null}
+                busy={props.state.busy}
+                onRefresh={props.actions.onRefreshPolicies}
+                onRenameSpace={props.actions.onRenameSpace}
+                onWelcomeBot={props.actions.onWelcomeBot}
+                onStandingWorkPaused={chooseStandingWorkPaused}
+                onAllowPersonalProviders={props.actions.onAllowPersonalProviders}
+                onNote={showNote}
+              />
+
+              <ComputersSection
+                state={sections.computers}
+                shown={shown() === "computers"}
+                computers={props.state.computers}
+                bots={props.state.bots}
+                computersCapability={props.state.computersCapability}
+                isLocalDeployment={localDeployment()}
+                publicHostsOnly={publicSshOnly()}
+                status={props.state.computersStatus}
+                onRefresh={props.actions.onRefreshComputers}
+                busy={props.state.busy}
+                onCreate={props.actions.onCreate}
+                onRename={props.actions.onRename}
+                onOpenDesktop={props.actions.onOpenDesktop}
+                onWake={props.actions.onWake}
+                onStop={props.actions.onStop}
+                onDelete={props.actions.onDelete}
+                onShare={props.actions.onShare}
+                onReset={props.actions.onReset}
+                onAdd={props.actions.onAdd}
+                onRevoke={props.actions.onRevoke}
+                onGrantBot={props.actions.onGrantBot}
+                onRevokeBotGrant={props.actions.onRevokeBotGrant}
+                onProbeSsh={props.actions.onProbeSsh}
+                onCreateSsh={props.actions.onCreateSsh}
+                onUpdateSsh={props.actions.onUpdateSsh}
+                onNote={showNote}
+              />
+
+              <Show when={shown() === "space-computers" && administers() && hasSpaceComputers()}>
+                <SpaceComputersSection
+                  state={sections.spaceComputers}
+                  capability={props.state.computersCapability}
                   isLocalDeployment={localDeployment()}
-                  publicHostsOnly={publicSshOnly()}
-                  status={props.state.computersStatus}
-                  onRefresh={props.actions.onRefreshComputers}
+                  adminComputers={props.state.adminComputers}
+                  status={props.state.adminComputersStatus}
+                  onRefresh={props.actions.onRefreshAdminComputers}
                   busy={props.state.busy}
-                  onCreate={props.actions.onCreate}
-                  onRename={props.actions.onRename}
-                  onOpenDesktop={props.actions.onOpenDesktop}
-                  onWake={props.actions.onWake}
-                  onStop={props.actions.onStop}
-                  onDelete={props.actions.onDelete}
-                  onShare={props.actions.onShare}
-                  onReset={props.actions.onReset}
-                  onAdd={props.actions.onAdd}
-                  onRevoke={props.actions.onRevoke}
-                  onGrantBot={props.actions.onGrantBot}
-                  onRevokeBotGrant={props.actions.onRevokeBotGrant}
-                  onProbeSsh={props.actions.onProbeSsh}
-                  onCreateSsh={props.actions.onCreateSsh}
-                  onUpdateSsh={props.actions.onUpdateSsh}
+                  onSetDesktopQuotas={props.actions.onSetDesktopQuotas}
+                  onStopAdminComputer={props.actions.onStopAdminComputer}
                   onNote={showNote}
                 />
+              </Show>
 
-                <Show when={shown() === "space-computers" && administers() && hasSpaceComputers()}>
-                  <SpaceComputersSection
-                    state={sections.spaceComputers}
-                    capability={props.state.computersCapability}
-                    isLocalDeployment={localDeployment()}
-                    adminComputers={props.state.adminComputers}
-                    status={props.state.adminComputersStatus}
-                    onRefresh={props.actions.onRefreshAdminComputers}
-                    busy={props.state.busy}
-                    onSetDesktopQuotas={props.actions.onSetDesktopQuotas}
-                    onStopAdminComputer={props.actions.onStopAdminComputer}
-                    onNote={showNote}
-                  />
-                </Show>
+              <NotificationsSection
+                state={sections.notifications}
+                shown={shown() === "notifications"}
+                spaceMuted={props.state.spaceMuted}
+                onSpaceMuted={props.actions.onSpaceMuted}
+                devicePush={props.devicePush}
+              />
 
-                <NotificationsSection
-                  state={sections.notifications}
-                  shown={shown() === "notifications"}
-                  spaceMuted={props.state.spaceMuted}
-                  onSpaceMuted={props.actions.onSpaceMuted}
-                  devicePush={props.devicePush}
-                />
+              <ChannelsSection shown={shown() === "channels"} bots={props.state.bots} />
 
-                <ChannelsSection shown={shown() === "channels"} bots={props.state.bots} />
+              <Show when={shown() === "vault"}>{props.vaultPanel()}</Show>
 
-                <Show when={shown() === "vault"}>{props.vaultPanel()}</Show>
+              <MembersSection
+                state={sections.members}
+                shown={shown() === "members"}
+                account={props.state.account}
+                members={props.state.members}
+                isLocalDeployment={localDeployment()}
+                status={props.state.usersStatus}
+                canManage={administers() && props.state.deployment !== null}
+                busy={props.state.busy}
+                onSetRole={props.actions.onSetRole}
+                onTransfer={props.actions.onTransfer}
+                onRemoveImpact={props.actions.onRemoveImpact}
+                onRemove={props.actions.onRemoveMember}
+                onLeaveImpact={props.actions.onLeaveImpact}
+                onLeave={props.actions.onLeave}
+                onLeaveSpace={props.actions.onLeaveSpace}
+                onRefresh={props.actions.onRefreshPeople}
+                onNote={showNote}
+                invitationsState={sections.invitations}
+                canManageInvitations={administers()}
+                invitations={props.state.invitations}
+                invitationsStatus={props.state.invitationsStatus}
+                onRefreshInvitations={props.actions.onRefreshInvitations}
+                onInvite={props.actions.onInvite}
+                onRevokeInvitation={props.actions.onRevokeInvitation}
+              />
 
-                <MembersSection
-                  state={sections.members}
-                  shown={shown() === "members"}
-                  account={props.state.account}
-                  members={props.state.members}
-                  isLocalDeployment={localDeployment()}
-                  status={props.state.usersStatus}
-                  canManage={administers() && props.state.deployment !== null}
-                  busy={props.state.busy}
-                  onSetRole={props.actions.onSetRole}
-                  onTransfer={props.actions.onTransfer}
-                  onRemoveImpact={props.actions.onRemoveImpact}
-                  onRemove={props.actions.onRemoveMember}
-                  onLeaveImpact={props.actions.onLeaveImpact}
-                  onLeave={props.actions.onLeave}
-                  onLeaveSpace={props.actions.onLeaveSpace}
-                  onRefresh={props.actions.onRefreshPeople}
-                  onNote={showNote}
-                  invitationsState={sections.invitations}
-                  canManageInvitations={administers()}
-                  invitations={props.state.invitations}
-                  invitationsStatus={props.state.invitationsStatus}
-                  onRefreshInvitations={props.actions.onRefreshInvitations}
-                  onInvite={props.actions.onInvite}
-                  onRevokeInvitation={props.actions.onRevokeInvitation}
-                />
-
-                <AccountSection
-                  surface="space"
-                  state={sections.account}
-                  shown={shown() === "account"}
-                  account={props.state.account}
-                  deployment={props.state.deployment}
-                  yourSpacesUrl={props.state.yourSpacesUrl}
-                  accountUrl={props.state.accountUrl}
-                  users={props.state.users}
-                  sessions={props.state.sessions}
-                  sessionsStatus={props.state.sessionsStatus}
-                  busy={props.state.busy}
-                  error={props.state.error}
-                  onAuthenticatorStart={props.actions.onAuthenticatorStart}
-                  onAuthenticatorConfirm={props.actions.onAuthenticatorConfirm}
-                  onAuthenticatorRemove={props.actions.onAuthenticatorRemove}
-                  onRevokeSession={props.actions.onRevokeSession}
-                  onRefreshSessions={props.actions.onRefreshSessions}
-                  onSignOut={props.actions.onSignOut}
-                  onSessionExpired={props.actions.onSessionExpired}
-                  onEnterDeviceCode={props.actions.onEnterDeviceCode}
-                  autoOpenPhoneConnect={props.state.autoOpenPhoneConnect}
-                  onSignOutEverywhere={props.actions.onSignOutEverywhere}
-                  onChangePassword={props.actions.onChangePassword}
-                  onNote={showNote}
-                />
-              </Errored>
-            </section>
-          </Show>
-        </div>
+              <AccountSection
+                surface="space"
+                state={sections.account}
+                shown={shown() === "account"}
+                account={props.state.account}
+                deployment={props.state.deployment}
+                yourSpacesUrl={props.state.yourSpacesUrl}
+                accountUrl={props.state.accountUrl}
+                users={props.state.users}
+                sessions={props.state.sessions}
+                sessionsStatus={props.state.sessionsStatus}
+                busy={props.state.busy}
+                error={props.state.error}
+                onAuthenticatorStart={props.actions.onAuthenticatorStart}
+                onAuthenticatorConfirm={props.actions.onAuthenticatorConfirm}
+                onAuthenticatorRemove={props.actions.onAuthenticatorRemove}
+                onRevokeSession={props.actions.onRevokeSession}
+                onRefreshSessions={props.actions.onRefreshSessions}
+                onSignOut={props.actions.onSignOut}
+                onSessionExpired={props.actions.onSessionExpired}
+                onEnterDeviceCode={props.actions.onEnterDeviceCode}
+                autoOpenPhoneConnect={props.state.autoOpenPhoneConnect}
+                onSignOutEverywhere={props.actions.onSignOutEverywhere}
+                onChangePassword={props.actions.onChangePassword}
+                onNote={showNote}
+              />
+            </Errored>
+          </section>
+        </Show>
       </div>
-    </div>
+    </DialogShell>
   );
 }

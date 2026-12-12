@@ -172,13 +172,13 @@ describe("the Hosted Space chip", () => {
     space.spaceName = "Work";
     const view = await openChat();
     await waitFor(() =>
-      expect(view.container.querySelector(".spacechip-wrap")?.textContent).toContain("Work"),
+      expect(view.baseElement.querySelector(".spacechip-wrap")?.textContent).toContain("Work"),
     );
   });
 
   it("keeps the roster quiet on a Local Space", async () => {
     const view = await openChat();
-    expect(view.container.querySelector(".spacechip-wrap")).toBeNull();
+    expect(view.baseElement.querySelector(".spacechip-wrap")).toBeNull();
   });
 
   it("opens Settings on the Space group from the Hosted chip", async () => {
@@ -187,19 +187,19 @@ describe("the Hosted Space chip", () => {
     space.spaceName = "Work";
     const view = await openChat();
     await waitFor(() =>
-      expect(view.container.querySelector(".spacechip-wrap .spacechip")).toBeTruthy(),
+      expect(view.baseElement.querySelector(".spacechip-wrap .spacechip")).toBeTruthy(),
     );
     flush(() =>
-      fireEvent.click(view.container.querySelector<HTMLElement>(".spacechip-wrap .spacechip")!),
+      fireEvent.click(view.baseElement.querySelector<HTMLElement>(".spacechip-wrap .spacechip")!),
     );
-    const item = [...view.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    const item = [...view.baseElement.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
       (known) => known.textContent?.trim() === "Space settings",
     );
     if (!item) throw new Error("no Space settings item");
     flush(() => fireEvent.click(item));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeTruthy());
     expect(
-      view.container.querySelector('[data-section="general"]')?.getAttribute("aria-current"),
+      view.baseElement.querySelector('[data-section="general"]')?.getAttribute("aria-current"),
     ).toBe("page");
   });
 });
@@ -213,7 +213,7 @@ describe("Subdomain Space sign-out", () => {
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
 
     flush(() => fireEvent.click(element(view, ".roster__account")));
-    const signOut = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+    const signOut = Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>("button")).find(
       (known) => known.textContent?.trim() === "Sign out",
     );
     expect(signOut).toBeTruthy();
@@ -233,7 +233,7 @@ describe("SingleOrigin Space sign-out", () => {
     const view = await openChat();
 
     flush(() => fireEvent.click(element(view, ".roster__account")));
-    const signOut = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
+    const signOut = Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>("button")).find(
       (known) => known.textContent?.trim() === "Sign out",
     );
     expect(signOut).toBeTruthy();

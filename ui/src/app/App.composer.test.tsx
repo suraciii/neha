@@ -72,11 +72,11 @@ function startRun(run: string) {
 }
 
 function stoppedRow(view: ReturnType<typeof render>): string {
-  return view.container.querySelector(".activity--stopped")?.textContent ?? "";
+  return view.baseElement.querySelector(".activity--stopped")?.textContent ?? "";
 }
 
 function stopControl(view: ReturnType<typeof render>): HTMLButtonElement | null {
-  return view.container.querySelector<HTMLButtonElement>(".chat__stop");
+  return view.baseElement.querySelector<HTMLButtonElement>(".chat__stop");
 }
 
 describe("App live composer", () => {
@@ -96,8 +96,8 @@ describe("App live composer", () => {
 
     // The composer stays live; no per-Message mode or caption sits above it.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
-    expect(view.container.querySelector(".composer__mode")).toBeNull();
-    expect(view.container.querySelector(".composer__pending")).toBeNull();
+    expect(view.baseElement.querySelector(".composer__mode")).toBeNull();
+    expect(view.baseElement.querySelector(".composer__pending")).toBeNull();
 
     type(view, "use the other file instead");
     submit(view);
@@ -224,7 +224,7 @@ describe("App live composer", () => {
     // the one the page follows.
     space.holdStopEvents();
     flush(() => fireEvent.click(stopControl(view) as HTMLButtonElement));
-    const stopped = () => view.container.querySelector(".activity--stopped");
+    const stopped = () => view.baseElement.querySelector(".activity--stopped");
     await waitFor(() => expect(stopped()?.textContent).toContain("Read file"));
     flush(() => fireEvent.click(element(view, ".activity--stopped .activity__head")));
     // The Stop answer lands before the transaction's action end, so the row
@@ -244,7 +244,7 @@ describe("App live composer", () => {
       expect(element(view, ".activity--stopped .activity__status").textContent).toBe("Unknown"),
     );
     expect(stopped()?.textContent).toContain("Read file");
-    expect(view.container.querySelector(".activity--stopped .file-card")?.textContent).toContain(
+    expect(view.baseElement.querySelector(".activity--stopped .file-card")?.textContent).toContain(
       "report.txt",
     );
     expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request");
@@ -290,7 +290,9 @@ describe("App live composer", () => {
       file: "f9",
       run: "r7",
     });
-    await waitFor(() => expect(view.container.querySelector(".activity .file-card")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".activity .file-card")).toBeTruthy(),
+    );
   });
 
   it("keeps Stop on a waiting predecessor while a newer Run queues", async () => {
@@ -300,7 +302,7 @@ describe("App live composer", () => {
     space.activeRuns.h1 = "r7";
     space.approvals.push({ ...firstUse, run: "r7" });
     const view = await openChat();
-    await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".approval")).toBeTruthy());
 
     // A new Message queues behind the Run waiting for an approval; the page
     // follows the queue while the waiting Run still owns Stop.
@@ -309,7 +311,7 @@ describe("App live composer", () => {
     await waitFor(() =>
       expect(element(view, ".composer__queue").textContent).toBe("Waiting in the queue"),
     );
-    expect(view.container.querySelector(".approval")).toBeTruthy();
+    expect(view.baseElement.querySelector(".approval")).toBeTruthy();
     expect(stopControl(view)).toBeTruthy();
 
     flush(() => fireEvent.click(stopControl(view) as HTMLButtonElement));
@@ -347,7 +349,7 @@ describe("App live composer", () => {
     space.activeRuns.h1 = "r7";
     space.approvals.push({ ...firstUse, run: "r7" });
     const view = await openChat();
-    await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".approval")).toBeTruthy());
 
     const stop = stopControl(view);
     expect(stop).toBeTruthy();
@@ -356,7 +358,7 @@ describe("App live composer", () => {
 
     // A stop is not an approval answer, and the Card it leaves takes none.
     expect(space.decisions).toEqual([]);
-    await waitFor(() => expect(view.container.querySelector(".approval")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".approval")).toBeNull());
     expect(stoppedRow(view)).toContain("Stopped");
   });
 
@@ -379,8 +381,8 @@ describe("App live composer", () => {
     await drain();
     // The Run ended before its receipt landed, so the receipt must not put it
     // back in the queue or the active projection.
-    expect(view.container.querySelector(".composer__queue")).toBeNull();
-    expect(view.container.querySelector(".roster__state--working")).toBeNull();
+    expect(view.baseElement.querySelector(".composer__queue")).toBeNull();
+    expect(view.baseElement.querySelector(".roster__state--working")).toBeNull();
   });
 
   it("shows no Stop for a Run that only waits in the queue, and names the queue", async () => {
@@ -395,7 +397,7 @@ describe("App live composer", () => {
     );
     // A queued Run has done nothing to stop.
     expect(stopControl(view)).toBeNull();
-    expect(view.container.querySelector(".composer__pending")).toBeNull();
+    expect(view.baseElement.querySelector(".composer__pending")).toBeNull();
   });
 
   it("queues each Message behind the Runs already active", async () => {
@@ -430,12 +432,12 @@ describe("App live composer", () => {
     space.activeRuns.h1 = "r7";
     const view = await openChat();
     await waitFor(() => expect(element(view, ".activity")).toBeTruthy());
-    expect(view.container.querySelector(".composer__mode")).toBeNull();
+    expect(view.baseElement.querySelector(".composer__mode")).toBeNull();
 
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Preferences")));
     const queue = await waitFor(() => {
-      const radio = view.container.querySelector<HTMLInputElement>(
+      const radio = view.baseElement.querySelector<HTMLInputElement>(
         'input[name="in_flight_mode"][value="queue"]',
       );
       expect(radio).toBeTruthy();
@@ -447,8 +449,8 @@ describe("App live composer", () => {
 
     // The next Message carries the saved preference; the composer adds no
     // one-shot mode of its own.
-    expect(view.container.querySelector(".composer__mode")).toBeNull();
-    expect(view.container.querySelector(".composer__pending")).toBeNull();
+    expect(view.baseElement.querySelector(".composer__mode")).toBeNull();
+    expect(view.baseElement.querySelector(".composer__pending")).toBeNull();
     type(view, "follow the setting");
     submit(view);
     await waitFor(() => expect(space.sent).toHaveLength(1));

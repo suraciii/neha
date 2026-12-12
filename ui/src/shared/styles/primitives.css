@@ -692,47 +692,23 @@
     --mp-size: 40px;
   }
 
-  .dialog.group-action {
-    width: min(100%, 460px);
-    height: auto;
-  }
-
-  .confirm-dialog {
-    width: min(100%, 460px);
-    height: auto;
-  }
-
-  @media (min-width: 901px) {
-    .dialog.host__space-leave {
-      width: min(100%, 460px);
-      height: auto;
-    }
-  }
-
-  .confirm-dialog__body {
-    display: grid;
-    gap: var(--sp-4);
-    padding: var(--sp-5);
-  }
-
-  .confirm-dialog__list {
+  .dialog__list {
     display: grid;
     gap: 6px;
     margin: 0;
     padding-left: 18px;
   }
 
-  .confirm-dialog__text {
+  .dialog__text {
     margin: 0;
     color: var(--ink-2);
     font-size: var(--text-md);
     line-height: 1.6;
   }
 
-  .confirm-dialog__actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--sp-2);
+  .dialog__stack {
+    display: grid;
+    gap: var(--sp-4);
   }
 
   .side-empty {
@@ -1332,31 +1308,6 @@
     border-top: 1px solid var(--line-soft);
   }
 
-  /* The risk a widening answer carries, in the attention color: it is the one
-   moment the page asks the User to stop and read. */
-
-  .risk {
-    display: grid;
-    gap: var(--sp-3);
-    padding: var(--sp-3);
-    border: 1px solid var(--attention-line);
-    border-radius: var(--r-md);
-    background: var(--attention-soft);
-    color: var(--attention);
-  }
-
-  .risk__text {
-    font-size: var(--text-sm);
-    line-height: 1.5;
-    text-wrap: pretty;
-  }
-
-  .risk__actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-  }
-
   .field__hint--warn {
     color: var(--attention);
   }
@@ -1684,6 +1635,8 @@
    and neither is drawn at display size. */
 
   .dialog__title {
+    flex: 1;
+    min-width: 0;
     font-size: var(--text-lg);
     line-height: 1.2;
     font-weight: 600;
@@ -1760,6 +1713,14 @@
     font-size: var(--text-sm);
   }
 
+  .inline-confirm__detail {
+    width: 100%;
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
   .inline-confirm__actions {
     display: flex;
     flex-wrap: wrap;
@@ -1782,12 +1743,46 @@
     display: grid;
     gap: 2px;
     padding: 5px;
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .action-menu__head {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 8px 10px 10px;
+    border-bottom: 1px solid var(--line-soft);
+    margin-bottom: 4px;
+  }
+
+  .action-menu__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .action-menu__role {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .action-menu__sep {
+    height: 1px;
+    margin: 5px 10px;
+    background: var(--line-soft);
+    border: 0;
   }
 
   .action-menu__item {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    width: 100%;
     min-height: var(--h-ctl-sm);
     padding: 4px 10px;
     border: 0;
@@ -2200,7 +2195,8 @@
     transform: translateY(1px);
   }
 
-  .segmented__item[aria-pressed="true"] {
+  .segmented__item[aria-pressed="true"],
+  .segmented__item[aria-selected="true"] {
     background: var(--raised);
     color: var(--ink);
   }
@@ -2258,20 +2254,18 @@
   }
 
   .dialog__body {
+    container-type: inline-size;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--sp-5);
-  }
-
-  /* A dialog body is a query container: a narrow one stacks its cards. */
-  .dialog__body {
-    container-type: inline-size;
   }
 
   .dialog__foot {
     display: flex;
     flex: none;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: var(--sp-2);
     padding: var(--sp-3) var(--sp-5);
@@ -2653,6 +2647,10 @@
 
     .dialog__body {
       padding: var(--sp-4);
+    }
+
+    .dialog__foot {
+      padding: var(--sp-3) var(--sp-4) calc(var(--sp-4) + var(--safe-bottom));
     }
   }
 

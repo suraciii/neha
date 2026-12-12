@@ -3,8 +3,7 @@
   .roster__plugins,
   .roster__work,
   .roster__new,
-  .roster__account,
-  .roster__menu-item {
+  .roster__account {
     transition:
       background-color 140ms var(--ease-soft),
       border-color 140ms var(--ease-soft),
@@ -129,7 +128,7 @@
     max-width: 100%;
   }
 
-  .spacechip-wrap .roster__menu {
+  .spacechip__menu {
     width: min(288px, calc(100vw - 96px));
     max-height: calc(100vh - 96px);
     overflow-y: auto;
@@ -360,18 +359,6 @@
 
   .roster__item:has(> .roster__row-more--always) > .roster__row {
     padding-inline-end: 56px;
-  }
-
-  .roster__row-menu-panel {
-    position: fixed;
-    z-index: var(--z-portal);
-    width: min(240px, calc(100vw - var(--sp-8)));
-    max-height: calc(100vh - 16px);
-    overflow-y: auto;
-    padding: 6px;
-    border-radius: var(--r-sm);
-    background: var(--raised);
-    box-shadow: var(--shadow-pop);
   }
 
   .roster__row:hover {
@@ -640,11 +627,6 @@
     margin-inline-start: auto;
   }
 
-  .roster__menu.roster__menu--end {
-    inset-inline-start: auto;
-    inset-inline-end: 0;
-  }
-
   .roster__account {
     display: grid;
     place-items: center;
@@ -662,79 +644,6 @@
     width: 32px;
     height: 32px;
     border-radius: 50%;
-  }
-
-  /* The menu opens under the avatar, aligned to its leading edge. */
-
-  .roster__menu {
-    position: absolute;
-    top: calc(100% + var(--sp-1));
-    inset-inline-start: 0;
-    z-index: var(--z-portal);
-    width: min(224px, calc(100vw - var(--sp-8)));
-    padding: 6px;
-    border-radius: var(--r-sm);
-    background: var(--raised);
-    box-shadow: var(--shadow-pop);
-  }
-
-  .roster__menu-head {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    padding: 8px 10px 10px;
-    border-bottom: 1px solid var(--line-soft);
-    margin-bottom: 4px;
-  }
-
-  .roster__menu-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--ink);
-    font-size: var(--text-sm);
-    font-weight: 600;
-  }
-
-  .roster__menu-role {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .roster__menu-item {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    width: 100%;
-    min-height: 40px;
-    padding: 6px 10px;
-    border-radius: var(--r-sm);
-    color: var(--ink);
-    font-size: var(--text-sm);
-    text-align: left;
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
-  }
-
-  .roster__menu-item:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-  }
-
-  .roster__menu-item--danger {
-    color: var(--danger);
-  }
-
-  .roster__menu-item--danger:hover:not(:disabled) {
-    background: var(--danger-soft);
-  }
-
-  .roster__menu-sep {
-    height: 1px;
-    margin: 5px 10px;
-    background: var(--line-soft);
-    border: 0;
   }
 
   .roster__form-error {
@@ -787,25 +696,6 @@
 
   .group-sheet__choice:hover {
     background: var(--ink-hover-soft);
-  }
-
-  .group-action__body {
-    display: grid;
-    gap: var(--sp-4);
-    padding: var(--sp-5);
-  }
-
-  .group-action__text {
-    margin: 0;
-    color: var(--ink-2);
-    font-size: var(--text-md);
-    line-height: 1.6;
-  }
-
-  .group-action__actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--sp-2);
   }
 
   .group-members__section {
@@ -957,8 +847,7 @@
     .roster__work,
     .roster__new,
     .roster__search,
-    .roster__account,
-    .roster__menu-item {
+    .roster__account {
       min-height: 44px;
     }
     .roster__account,
@@ -1058,8 +947,7 @@
   .roster__new:active,
   .roster__plugins:active,
   .roster__work:active,
-  .roster__account:active,
-  .roster__menu-item:active {
+  .roster__account:active {
     transform: translateY(1px);
   }
 

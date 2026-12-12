@@ -904,6 +904,8 @@ describe("ComputersSection Computer Grants", () => {
     expect(row.textContent).toContain("Nova");
 
     press(within(row).getByRole("button", { name: "Revoke Nova's access to Studio" }));
+    expect(onRevokeBotGrant).not.toHaveBeenCalled();
+    press(within(row).getByRole("button", { name: "Revoke access" }));
     await waitFor(() => expect(onRevokeBotGrant).toHaveBeenCalledWith("c1", "b2"));
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settingsGrants.revoke.done"));
     await waitFor(() => {

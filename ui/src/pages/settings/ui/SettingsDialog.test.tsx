@@ -1,7 +1,7 @@
 // The dialog is the real entry point for the extracted sections. These tests
 // pin the state lifetime and message precedence that a module split can change
 // without changing any one section's markup.
-import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { type ComponentProps, createSignal, createStore, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -277,7 +277,7 @@ function renderDialog(section: SettingsSection, overrides: DialogOverrides = {})
   return {
     ...view,
     open(next: SettingsSection) {
-      const item = view.container.querySelector<HTMLButtonElement>(
+      const item = view.baseElement.querySelector<HTMLButtonElement>(
         `.settings__item[data-section="${next}"]`,
       );
       if (!item) throw new Error(`no Settings row for ${next}`);
@@ -343,10 +343,10 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
 
-    expect(view.container.querySelector('[data-section="invitations"]')).toBeNull();
-    expect(view.container.querySelector('[data-section="members"]')).toBeTruthy();
-    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe("Members");
-    expect(view.container.querySelector('[aria-label="Invitations"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('[data-section="invitations"]')).toBeNull();
+    expect(view.baseElement.querySelector('[data-section="members"]')).toBeTruthy();
+    expect(view.baseElement.querySelector(".settings-section__title")?.textContent).toBe("Members");
+    expect(view.baseElement.querySelector('[aria-label="Invitations"]')).toBeTruthy();
   });
 
   it("hides Space Computers when the Space runs no Hosted Computers", () => {
@@ -364,7 +364,7 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
 
-    expect(view.container.querySelector('[data-section="space-computers"]')).toBeNull();
+    expect(view.baseElement.querySelector('[data-section="space-computers"]')).toBeNull();
   });
 
   it("keeps management controls hidden while the deployment is unknown", () => {
@@ -375,13 +375,13 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
 
-    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe("Members");
-    expect(view.container.querySelector('[aria-label="Invitations"]')).toBeTruthy();
-    expect(view.container.textContent).toContain("Grace");
-    expect(view.container.textContent).toContain("Member");
-    expect(view.container.textContent).not.toContain("Authenticator on");
+    expect(view.baseElement.querySelector(".settings-section__title")?.textContent).toBe("Members");
+    expect(view.baseElement.querySelector('[aria-label="Invitations"]')).toBeTruthy();
+    expect(view.baseElement.textContent).toContain("Grace");
+    expect(view.baseElement.textContent).toContain("Member");
+    expect(view.baseElement.textContent).not.toContain("Authenticator on");
     for (const name of ["Make Admin", "Transfer Space", "Reset Authenticator"]) {
-      expect(view.queryByRole("button", { name })).toBeNull();
+      expect(screen.queryByRole("button", { name })).toBeNull();
     }
   });
 
@@ -393,9 +393,9 @@ describe("SettingsDialog section boundaries", () => {
       actions: { onWelcomeBot, onStandingWorkPaused },
     });
 
-    fireEvent.click(field(view.container, "welcome_bot"));
+    fireEvent.click(field(view.baseElement, "welcome_bot"));
     await waitFor(() => expect(onWelcomeBot).toHaveBeenCalledWith(false));
-    fireEvent.click(field(view.container, "automations_running"));
+    fireEvent.click(field(view.baseElement, "automations_running"));
     await waitFor(() => expect(onStandingWorkPaused).toHaveBeenCalledWith(true));
   });
 
@@ -408,13 +408,13 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
 
-    expect(view.container.textContent).toContain("Ada · Owner");
-    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
-    expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
-    expect(view.getByRole("link", { name: "Manage Account" }).getAttribute("href")).toBe(
+    expect(view.baseElement.textContent).toContain("Ada · Owner");
+    expect(screen.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Manage Account" }).getAttribute("href")).toBe(
       "https://neha.test/account",
     );
-    expect(view.getByRole("link", { name: "Open Your Spaces" }).getAttribute("href")).toBe(
+    expect(screen.getByRole("link", { name: "Open Your Spaces" }).getAttribute("href")).toBe(
       "https://neha.test",
     );
     for (const absent of [
@@ -424,18 +424,18 @@ describe("SettingsDialog section boundaries", () => {
       "Run this command",
       "Current password",
     ]) {
-      expect(view.container.textContent).not.toContain(absent);
+      expect(view.baseElement.textContent).not.toContain(absent);
     }
-    expect(view.container.querySelector('[name="current_password"]')).toBeNull();
-    expect(view.container.querySelector('[name="device_code"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="current_password"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="device_code"]')).toBeNull();
     expect(api.passkeys).not.toHaveBeenCalled();
   });
 
   it("closes on backdrop press when idle and stays open while busy", () => {
     const onClose = vi.fn();
     const idle = renderDialog("general", { state: { busy: false }, actions: { onClose } });
-    const idleLayer = idle.container.querySelector<HTMLElement>(".dialog-layer");
-    const idleDialog = idle.container.querySelector<HTMLElement>(".dialog.settings");
+    const idleLayer = idle.baseElement.querySelector<HTMLElement>(".dialog-layer");
+    const idleDialog = idle.baseElement.querySelector<HTMLElement>(".dialog.settings");
     if (!idleLayer || !idleDialog) throw new Error("missing settings dialog layer");
 
     fireEvent.pointerDown(idleDialog);
@@ -450,7 +450,7 @@ describe("SettingsDialog section boundaries", () => {
       state: { busy: true },
       actions: { onClose: busyClose },
     });
-    const busyLayer = busy.container.querySelector<HTMLElement>(".dialog-layer");
+    const busyLayer = busy.baseElement.querySelector<HTMLElement>(".dialog-layer");
     if (!busyLayer) throw new Error("missing busy dialog layer");
     fireEvent.pointerDown(busyLayer);
     expect(busyClose).not.toHaveBeenCalled();
@@ -464,9 +464,9 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
 
-    expect(view.container.textContent).toContain("Your Spaces is unavailable for this Space.");
-    expect(view.queryByRole("link", { name: "Open Your Spaces" })).toBeNull();
-    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+    expect(view.baseElement.textContent).toContain("Your Spaces is unavailable for this Space.");
+    expect(screen.queryByRole("link", { name: "Open Your Spaces" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sign out this client" })).toBeNull();
   });
 
   it("keeps General independent of unrelated write errors and retries its own read", async () => {
@@ -476,16 +476,16 @@ describe("SettingsDialog section boundaries", () => {
       actions: { onRefreshPolicies },
     });
 
-    expect(field(view.container, "welcome_bot").checked).toBe(true);
-    expect(view.container.textContent).not.toContain("This could not be read.");
-    expect(() => button(view.container, "Try again")).toThrow();
+    expect(field(view.baseElement, "welcome_bot").checked).toBe(true);
+    expect(view.baseElement.textContent).not.toContain("This could not be read.");
+    expect(() => button(view.baseElement, "Try again")).toThrow();
 
     view.open("models");
     view.open("general");
-    expect(view.container.querySelector(".dialog__error")?.textContent).toContain(
+    expect(view.baseElement.querySelector(".dialog__error")?.textContent).toContain(
       "An unrelated write failed.",
     );
-    expect(field(view.container, "automations_running")).toBeTruthy();
+    expect(field(view.baseElement, "automations_running")).toBeTruthy();
     expect(onRefreshPolicies).not.toHaveBeenCalled();
   });
 
@@ -497,11 +497,11 @@ describe("SettingsDialog section boundaries", () => {
       actions: { onRefreshPolicies, onRefreshPeople },
     });
 
-    expect(view.container.textContent).toContain("This could not be read.");
-    expect(view.container.textContent).not.toContain("Loading…");
-    expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
-    fireEvent.click(button(view.container, "Try again"));
+    expect(view.baseElement.textContent).toContain("This could not be read.");
+    expect(view.baseElement.textContent).not.toContain("Loading…");
+    expect(view.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
+    fireEvent.click(button(view.baseElement, "Try again"));
     expect(onRefreshPolicies).toHaveBeenCalledOnce();
     expect(onRefreshPeople).not.toHaveBeenCalled();
   });
@@ -510,10 +510,10 @@ describe("SettingsDialog section boundaries", () => {
     const view = renderDialog("general", {
       state: { policiesStatus: status, spaceSettingsLoaded: false },
     });
-    expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
-    expect(view.container.querySelectorAll(".chip")).toHaveLength(3);
-    expect(view.container.textContent).toContain("Loading…");
+    expect(view.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
+    expect(view.baseElement.querySelectorAll(".chip")).toHaveLength(3);
+    expect(view.baseElement.textContent).toContain("Loading…");
   });
 
   it.each(["general", "invitations"] as const)(
@@ -530,7 +530,7 @@ describe("SettingsDialog section boundaries", () => {
         actions: { onRefreshPolicies, onRefreshInvitations },
       });
 
-      const retry = button(view.container, "Try again");
+      const retry = button(view.baseElement, "Try again");
       expect(retry.disabled).toBe(false);
       fireEvent.click(retry);
       const expected = {
@@ -546,36 +546,36 @@ describe("SettingsDialog section boundaries", () => {
 
   it("keeps General's last policy values read-only while a reread waits", () => {
     const view = renderGeneralPolicies();
-    expect(field(view.container, "welcome_bot").checked).toBe(true);
+    expect(field(view.baseElement, "welcome_bot").checked).toBe(true);
 
     flush(() => view.setStatus("loading"));
-    expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
     expect(
-      Array.from(view.container.querySelectorAll(".chip")).map((chip) => chip.textContent),
+      Array.from(view.baseElement.querySelectorAll(".chip")).map((chip) => chip.textContent),
     ).toEqual(["On", "Running", "On"]);
-    expect(view.container.textContent).not.toContain("Loading…");
+    expect(view.baseElement.textContent).not.toContain("Loading…");
 
     flush(() => view.setStatus("ready"));
-    expect(field(view.container, "welcome_bot").checked).toBe(true);
+    expect(field(view.baseElement, "welcome_bot").checked).toBe(true);
   });
 
   it("keeps General's last policy values after a failed reread", () => {
     const view = renderGeneralPolicies();
 
     flush(() => view.setStatus("error"));
-    expect(view.container.textContent).toContain("This could not be read.");
-    expect(view.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(view.container.querySelector('[name="automations_running"]')).toBeNull();
+    expect(view.baseElement.textContent).toContain("This could not be read.");
+    expect(view.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="automations_running"]')).toBeNull();
     expect(
-      Array.from(view.container.querySelectorAll(".chip")).map((chip) => chip.textContent),
+      Array.from(view.baseElement.querySelectorAll(".chip")).map((chip) => chip.textContent),
     ).toEqual(["On", "Running", "On"]);
-    expect(button(view.container, "Try again")).toBeTruthy();
+    expect(button(view.baseElement, "Try again")).toBeTruthy();
   });
 
   it.each(["idle", "loading"] as const)("keeps Invitations waiting in %s", (status) => {
     const view = renderDialog("members", { state: { invitationsStatus: status } });
-    const block = view.container.querySelector('[aria-label="Invitations"]');
+    const block = view.baseElement.querySelector('[aria-label="Invitations"]');
     expect(block?.querySelector(".rows__empty")?.textContent).toBe("Loading…");
     expect(block?.querySelector(".rows")).toBeNull();
     expect(block?.textContent).not.toContain("No pending invitations.");
@@ -583,14 +583,14 @@ describe("SettingsDialog section boundaries", () => {
 
   it("separates Invitations' failed read from its ready empty state", () => {
     const failed = renderDialog("members", { state: { invitationsStatus: "error" } });
-    const failedBlock = failed.container.querySelector('[aria-label="Invitations"]');
+    const failedBlock = failed.baseElement.querySelector('[aria-label="Invitations"]');
     expect(failedBlock?.textContent).toContain("This could not be read.");
     expect(failedBlock?.textContent).not.toContain("No pending invitations.");
     expect(failedBlock?.querySelector(".rows")).toBeNull();
     failed.unmount();
 
     const ready = renderDialog("members", { state: { invitationsStatus: "ready" } });
-    const readyBlock = ready.container.querySelector('[aria-label="Invitations"]');
+    const readyBlock = ready.baseElement.querySelector('[aria-label="Invitations"]');
     expect(readyBlock?.textContent).toContain("No pending invitations.");
     expect(readyBlock?.textContent).not.toContain("This could not be read.");
   });
@@ -611,7 +611,7 @@ describe("SettingsDialog section boundaries", () => {
       state: { invitations: [invitation], invitationsStatus: "error" },
       actions: { onRefreshInvitations, onRefreshPeople },
     });
-    const failedBlock = failed.container.querySelector<HTMLElement>('[aria-label="Invitations"]');
+    const failedBlock = failed.baseElement.querySelector<HTMLElement>('[aria-label="Invitations"]');
     expect(failedBlock?.querySelector(".rows .row")?.textContent).toContain("For Grace");
     expect(failedBlock?.textContent).not.toContain("No pending invitations.");
     fireEvent.click(button(failedBlock as HTMLElement, "Try again"));
@@ -622,7 +622,7 @@ describe("SettingsDialog section boundaries", () => {
     const ready = renderDialog("members", {
       state: { invitations: [invitation], invitationsStatus: "ready" },
     });
-    const readyBlock = ready.container.querySelector('[aria-label="Invitations"]');
+    const readyBlock = ready.baseElement.querySelector('[aria-label="Invitations"]');
     expect(readyBlock?.querySelector(".rows .row")?.textContent).toContain("For Grace");
     expect(readyBlock?.querySelectorAll(".rows .row")).toHaveLength(1);
   });
@@ -647,14 +647,14 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
 
-    const input = view.container.querySelector<HTMLInputElement>(
+    const input = view.baseElement.querySelector<HTMLInputElement>(
       '.settings-invite-form input[type="text"]',
     );
     expect(input?.placeholder).toBe("e.g. Grace");
-    fireEvent.click(button(view.container, "Create invitation"));
-    await waitFor(() => expect(view.container.querySelector(".invite__link")).toBeTruthy());
+    fireEvent.click(button(view.baseElement, "Create invitation"));
+    await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeTruthy());
     expect(
-      Array.from(view.container.querySelectorAll(".panel__note")).filter(
+      Array.from(view.baseElement.querySelectorAll(".panel__note")).filter(
         (note) =>
           note.textContent ===
           "A Local Space's link works only from a device that can reach this machine.",
@@ -664,48 +664,48 @@ describe("SettingsDialog section boundaries", () => {
 
   it("disarms destructive actions when the section changes", () => {
     const view = renderDialog("account");
-    fireEvent.click(button(view.container, "Sign out everywhere"));
+    fireEvent.click(button(view.baseElement, "Sign out everywhere"));
     flush();
-    expect(button(view.container, "Sign out everywhere?")).toBeTruthy();
+    expect(button(view.baseElement, "Sign out everywhere?")).toBeTruthy();
 
     view.open("vault");
     view.open("account");
-    expect(button(view.container, "Sign out everywhere")).toBeTruthy();
-    expect(() => button(view.container, "Sign out everywhere?")).toThrow();
+    expect(button(view.baseElement, "Sign out everywhere")).toBeTruthy();
+    expect(() => button(view.baseElement, "Sign out everywhere?")).toThrow();
   });
 
   it("keeps Personal and Space Computer drafts separate and disarms both on navigation", () => {
     const view = renderDialog("computers", { state: { adminComputers: [adminComputer] } });
-    type(field(view.container, "computer_name"), "Personal Desktop");
-    type(field(view.container, "pairing_code"), "ABCD-2345");
-    fireEvent.click(button(view.container, "Reset Workspace"));
+    type(field(view.baseElement, "computer_name"), "Personal Desktop");
+    type(field(view.baseElement, "pairing_code"), "ABCD-2345");
+    fireEvent.click(button(view.baseElement, "Reset Workspace"));
     flush();
-    expect(button(view.container, "Reset Nova's Computer?")).toBeTruthy();
+    expect(button(view.baseElement, "Reset Nova's Computer?")).toBeTruthy();
 
     view.open("space-computers");
-    expect(view.container.querySelector('[name="computer_name"]')).toBeNull();
-    expect(view.container.querySelector('[name="pairing_code"]')).toBeNull();
-    fireEvent.click(button(view.container, "Change quotas"));
+    expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
+    fireEvent.click(button(view.baseElement, "Change quotas"));
     flush();
-    type(field(view.container, "desktop_quotas_per_user"), "4");
-    type(field(view.container, "desktop_quotas_per_space"), "8");
-    fireEvent.click(button(view.container, "Stop"));
+    type(field(view.baseElement, "desktop_quotas_per_user"), "4");
+    type(field(view.baseElement, "desktop_quotas_per_space"), "8");
+    fireEvent.click(button(view.baseElement, "Stop"));
     flush();
-    expect(button(view.container, "Stop this Hosted Computer?")).toBeTruthy();
+    expect(button(view.baseElement, "Stop this Hosted Computer?")).toBeTruthy();
 
     view.open("computers");
-    expect(field(view.container, "computer_name").value).toBe("Personal Desktop");
-    expect(field(view.container, "pairing_code").value).toBe("ABCD-2345");
-    expect(button(view.container, "Reset Workspace")).toBeTruthy();
-    expect(() => button(view.container, "Reset Nova's Computer?")).toThrow();
-    expect(view.container.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
+    expect(field(view.baseElement, "computer_name").value).toBe("Personal Desktop");
+    expect(field(view.baseElement, "pairing_code").value).toBe("ABCD-2345");
+    expect(button(view.baseElement, "Reset Workspace")).toBeTruthy();
+    expect(() => button(view.baseElement, "Reset Nova's Computer?")).toThrow();
+    expect(view.baseElement.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
 
     view.open("space-computers");
-    expect(field(view.container, "desktop_quotas_per_user").value).toBe("4");
-    expect(field(view.container, "desktop_quotas_per_space").value).toBe("8");
-    expect(button(view.container, "Stop")).toBeTruthy();
-    expect(() => button(view.container, "Stop this Hosted Computer?")).toThrow();
-    expect(view.container.querySelector('[name="computer_name"]')).toBeNull();
+    expect(field(view.baseElement, "desktop_quotas_per_user").value).toBe("4");
+    expect(field(view.baseElement, "desktop_quotas_per_space").value).toBe("8");
+    expect(button(view.baseElement, "Stop")).toBeTruthy();
+    expect(() => button(view.baseElement, "Stop this Hosted Computer?")).toThrow();
+    expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull();
   });
 
   it("disarms a Space confirmation after a demotion and keeps its draft on promotion", () => {
@@ -722,26 +722,26 @@ describe("SettingsDialog section boundaries", () => {
       <SettingsDialog {...props} state={state} section={section()} onSection={setSection} />
     ));
 
-    fireEvent.click(button(view.container, "Change quotas"));
+    fireEvent.click(button(view.baseElement, "Change quotas"));
     flush();
-    type(field(view.container, "desktop_quotas_per_user"), "4");
-    type(field(view.container, "desktop_quotas_per_space"), "8");
-    fireEvent.click(button(view.container, "Stop"));
+    type(field(view.baseElement, "desktop_quotas_per_user"), "4");
+    type(field(view.baseElement, "desktop_quotas_per_space"), "8");
+    fireEvent.click(button(view.baseElement, "Stop"));
     flush();
-    expect(button(view.container, "Stop this Hosted Computer?")).toBeTruthy();
+    expect(button(view.baseElement, "Stop this Hosted Computer?")).toBeTruthy();
 
     flush(() => setCurrentAccount({ ...account, role: "member", is_admin: false }));
-    expect(view.container.querySelector(".settings-section__title")?.textContent).toBe(
+    expect(view.baseElement.querySelector(".settings-section__title")?.textContent).toBe(
       "Preferences",
     );
-    expect(view.container.querySelector(".admin-computers")).toBeNull();
+    expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
 
     flush(() => setCurrentAccount(account));
-    expect(view.container.querySelector(".admin-computers")).toBeTruthy();
-    expect(field(view.container, "desktop_quotas_per_user").value).toBe("4");
-    expect(field(view.container, "desktop_quotas_per_space").value).toBe("8");
-    expect(button(view.container, "Stop")).toBeTruthy();
-    expect(() => button(view.container, "Stop this Hosted Computer?")).toThrow();
+    expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy();
+    expect(field(view.baseElement, "desktop_quotas_per_user").value).toBe("4");
+    expect(field(view.baseElement, "desktop_quotas_per_space").value).toBe("8");
+    expect(button(view.baseElement, "Stop")).toBeTruthy();
+    expect(() => button(view.baseElement, "Stop this Hosted Computer?")).toThrow();
   });
 
   it("keeps the shared note through local validation and clears it before a write", async () => {
@@ -751,20 +751,20 @@ describe("SettingsDialog section boundaries", () => {
       actions: { onCatalog: async () => true, onChangePassword },
     });
 
-    const catalog = view.container.querySelector<HTMLButtonElement>(".model-catalog__toggle");
+    const catalog = view.baseElement.querySelector<HTMLButtonElement>(".model-catalog__toggle");
     if (!catalog) throw new Error("no Model catalog toggle");
     fireEvent.click(catalog);
     flush();
-    fireEvent.click(button(view.container, "Refresh catalog"));
+    fireEvent.click(button(view.baseElement, "Refresh catalog"));
     await waitFor(() =>
-      expect(view.container.querySelector(".dialog__note")?.textContent).toBe("Catalog updated"),
+      expect(view.baseElement.querySelector(".dialog__note")?.textContent).toBe("Catalog updated"),
     );
 
     // The note belonged to the section that wrote it. Changing sections drops
     // it, so a save in Models never reads as an Account message.
     view.open("account");
-    expect(view.container.querySelector(".dialog__note")).toBeNull();
-    const form = field(view.container, "current_password").closest("form");
+    expect(view.baseElement.querySelector(".dialog__note")).toBeNull();
+    const form = field(view.baseElement, "current_password").closest("form");
     if (!form) throw new Error("no password form");
     fireEvent.submit(form);
     flush();
@@ -772,21 +772,21 @@ describe("SettingsDialog section boundaries", () => {
     // The dialog's command error stays above the pane; the form's own
     // validation does not clear or replace another section's note.
     expect(
-      Array.from(view.container.querySelectorAll('[role="alert"]')).map((alert) =>
+      Array.from(view.baseElement.querySelectorAll('[role="alert"]')).map((alert) =>
         alert.textContent?.trim(),
       ),
     ).toEqual(["The Space refused the request.", "Enter the current password and the new one."]);
-    expect(view.container.querySelector(".dialog__note")).toBeNull();
+    expect(view.baseElement.querySelector(".dialog__note")).toBeNull();
     expect(onChangePassword).not.toHaveBeenCalled();
 
-    type(field(view.container, "current_password"), "current");
-    type(field(view.container, "new_password"), "next");
-    type(field(view.container, "new_password_again"), "next");
+    type(field(view.baseElement, "current_password"), "current");
+    type(field(view.baseElement, "new_password"), "next");
+    type(field(view.baseElement, "new_password_again"), "next");
     fireEvent.submit(form);
     flush();
     expect(onChangePassword).toHaveBeenCalledWith("current", "next");
-    expect(view.container.querySelector(".dialog__note")).toBeNull();
-    expect(view.container.querySelector(".dialog__error")?.textContent).toContain(
+    expect(view.baseElement.querySelector(".dialog__note")).toBeNull();
+    expect(view.baseElement.querySelector(".dialog__error")?.textContent).toContain(
       "The Space refused",
     );
   });
@@ -812,38 +812,38 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
 
-    fireEvent.click(button(view.container, "Create invitation"));
+    fireEvent.click(button(view.baseElement, "Create invitation"));
     await waitFor(() =>
-      expect(view.container.querySelector(".invite__link")?.textContent).toContain(
+      expect(view.baseElement.querySelector(".invite__link")?.textContent).toContain(
         "/space-invite#one-time-secret",
       ),
     );
-    expect(view.container.querySelector(".invite__qr")).toBeTruthy();
+    expect(view.baseElement.querySelector(".invite__qr")).toBeTruthy();
 
-    back(view.container);
-    expect(view.container.querySelector(".settings__pane")).toBeNull();
-    expect(view.container.querySelector(".invite")).toBeNull();
+    back(view.baseElement);
+    expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
+    expect(view.baseElement.querySelector(".invite")).toBeNull();
 
     view.open("members");
-    expect(view.container.querySelector(".invite__link")?.textContent).toContain(
+    expect(view.baseElement.querySelector(".invite__link")?.textContent).toContain(
       "/space-invite#one-time-secret",
     );
-    expect(view.container.querySelector(".invite__qr")).toBeTruthy();
+    expect(view.baseElement.querySelector(".invite__qr")).toBeTruthy();
   });
 
   it("keeps a phone's Account drafts after Back", () => {
     const view = renderDialog("account", { mobile: true });
-    type(field(view.container, "current_password"), "current");
-    type(field(view.container, "new_password"), "next");
-    type(field(view.container, "new_password_again"), "next");
+    type(field(view.baseElement, "current_password"), "current");
+    type(field(view.baseElement, "new_password"), "next");
+    type(field(view.baseElement, "new_password_again"), "next");
 
-    back(view.container);
-    expect(view.container.querySelector(".settings__pane")).toBeNull();
+    back(view.baseElement);
+    expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
 
     view.open("account");
-    expect(field(view.container, "current_password").value).toBe("current");
-    expect(field(view.container, "new_password").value).toBe("next");
-    expect(field(view.container, "new_password_again").value).toBe("next");
+    expect(field(view.baseElement, "current_password").value).toBe("current");
+    expect(field(view.baseElement, "new_password").value).toBe("next");
+    expect(field(view.baseElement, "new_password_again").value).toBe("next");
   });
 
   it("unifies Space and Personal Models under one Models entry", () => {
@@ -851,10 +851,10 @@ describe("SettingsDialog section boundaries", () => {
     const solo = renderDialog("preferences", {
       state: { users: soloUser },
     });
-    expect(solo.container.querySelector('[data-section="usage"]')).toBeTruthy();
-    expect(solo.container.querySelector('[data-section="models"]')).toBeTruthy();
-    expect(solo.container.querySelector('[data-section="personal-models"]')).toBeNull();
-    expect(solo.container.querySelector('[data-section="space-usage"]')).toBeNull();
+    expect(solo.baseElement.querySelector('[data-section="usage"]')).toBeTruthy();
+    expect(solo.baseElement.querySelector('[data-section="models"]')).toBeTruthy();
+    expect(solo.baseElement.querySelector('[data-section="personal-models"]')).toBeNull();
+    expect(solo.baseElement.querySelector('[data-section="space-usage"]')).toBeNull();
 
     cleanup();
     const withPersonal = renderDialog("models", {
@@ -875,8 +875,8 @@ describe("SettingsDialog section boundaries", () => {
     });
     // A Space that already holds a Personal Provider can still manage it;
     // the old separate navigation entry is gone.
-    expect(withPersonal.container.querySelector('[data-section="personal-models"]')).toBeNull();
-    expect(withPersonal.getByRole("button", { name: "My models" })).toBeTruthy();
+    expect(withPersonal.baseElement.querySelector('[data-section="personal-models"]')).toBeNull();
+    expect(screen.getByRole("button", { name: "My models" })).toBeTruthy();
   });
 
   it("opens a legacy Personal anchor when its Providers arrive later", () => {
@@ -896,7 +896,7 @@ describe("SettingsDialog section boundaries", () => {
         onSection={() => undefined}
       />
     ));
-    expect(view.queryByRole("button", { name: "My models" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "My models" })).toBeNull();
 
     setState((draft) => {
       draft.users = users;
@@ -912,7 +912,7 @@ describe("SettingsDialog section boundaries", () => {
       ];
     });
     flush();
-    expect(view.getByRole("button", { name: "My models" }).getAttribute("aria-pressed")).toBe(
+    expect(screen.getByRole("button", { name: "My models" }).getAttribute("aria-pressed")).toBe(
       "true",
     );
   });
@@ -921,12 +921,12 @@ describe("SettingsDialog section boundaries", () => {
     const view = renderDialog("models", {
       state: { users, allowPersonalProviders: true },
     });
-    const space = view.getByRole("button", { name: "Space" });
-    const personal = view.getByRole("button", { name: "My models" });
+    const space = screen.getByRole("button", { name: "Space" });
+    const personal = screen.getByRole("button", { name: "My models" });
     expect(space.getAttribute("aria-pressed")).toBe("true");
     flush(() => fireEvent.click(personal));
     expect(personal.getAttribute("aria-pressed")).toBe("true");
-    expect(view.container.textContent).toContain(
+    expect(view.baseElement.textContent).toContain(
       "Personal Providers are visible only to you, work only on your private Bots",
     );
   });
@@ -935,16 +935,16 @@ describe("SettingsDialog section boundaries", () => {
     const view = renderDialog("personal-models", {
       state: { users, allowPersonalProviders: true },
     });
-    const personal = view.getByRole("button", { name: "My models" });
+    const personal = screen.getByRole("button", { name: "My models" });
     expect(personal.getAttribute("aria-pressed")).toBe("true");
     // It is the one Models workbench, not a second navigation entry.
-    expect(view.container.querySelector('[data-section="personal-models"]')).toBeNull();
+    expect(view.baseElement.querySelector('[data-section="personal-models"]')).toBeNull();
   });
 
   it("draws one Models section and keeps Add Provider beside the card head", () => {
     const view = renderDialog("models", { state: { users, allowPersonalProviders: true } });
-    expect(view.container.querySelectorAll('section[aria-label="Models"]').length).toBe(1);
-    const head = view.container.querySelector<HTMLElement>(".model-list-head");
+    expect(view.baseElement.querySelectorAll('section[aria-label="Models"]').length).toBe(1);
+    const head = view.baseElement.querySelector<HTMLElement>(".model-list-head");
     if (!head) throw new Error("no connected Models head");
     expect(within(head).getByRole("button", { name: "Add Provider" })).toBeTruthy();
   });
@@ -964,16 +964,16 @@ describe("SettingsDialog section boundaries", () => {
         ],
       },
     });
-    const card = view.container.querySelector<HTMLElement>(".provider-card");
+    const card = view.baseElement.querySelector<HTMLElement>(".provider-card");
     if (!card) throw new Error("no Space Provider card");
     flush(() =>
       fireEvent.click(within(card).getByRole("button", { name: /^Provider actions for / })),
     );
     flush(() => fireEvent.click(within(document.body).getByRole("menuitem", { name: "Remove" })));
     expect(card.querySelector(".inline-confirm")).not.toBeNull();
-    flush(() => fireEvent.click(view.getByRole("button", { name: "My models" })));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Space" })));
-    expect(view.container.querySelector(".inline-confirm")).toBeNull();
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "My models" })));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Space" })));
+    expect(view.baseElement.querySelector(".inline-confirm")).toBeNull();
   });
 
   it("enforces Owner vs Admin quota editing boundaries in Space Usage & Limits", async () => {
@@ -1065,9 +1065,9 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
 
-    expect(view.container.textContent).toContain("$87.50");
+    expect(view.baseElement.textContent).toContain("$87.50");
     // Admin cannot edit the Owner's quota row, only the Member's.
-    const rows = Array.from(view.container.querySelectorAll<HTMLTableRowElement>("tbody tr"));
+    const rows = Array.from(view.baseElement.querySelectorAll<HTMLTableRowElement>("tbody tr"));
     const ownerRow = rows.find((row) => row.textContent?.includes("Ada"));
     const memberRow = rows.find((row) => row.textContent?.includes("Linus"));
     if (!ownerRow || !memberRow) throw new Error("missing quota rows");
@@ -1080,7 +1080,7 @@ describe("SettingsDialog section boundaries", () => {
     if (!memberMode) throw new Error("missing member quota select");
     fireEvent.change(memberMode, { target: { value: "custom" } });
     flush();
-    const customInput = field(view.container, "member_quota_usd_u3");
+    const customInput = field(view.baseElement, "member_quota_usd_u3");
     type(customInput, "15");
     fireEvent.click(button(memberRow, "Save"));
     await waitFor(() => expect(onSetMember).toHaveBeenCalledWith("u3", "custom", 15_000_000));
@@ -1103,13 +1103,13 @@ describe("SettingsDialog section boundaries", () => {
       actions: { onRenameSpace },
     });
     expect(
-      ownerView.container.querySelector('fieldset[aria-label="Registration mode"]'),
+      ownerView.baseElement.querySelector('fieldset[aria-label="Registration mode"]'),
     ).toBeNull();
-    const adminLink = ownerView.container.querySelector<HTMLAnchorElement>(".settings__nav-link");
+    const adminLink = ownerView.baseElement.querySelector<HTMLAnchorElement>(".settings__nav-link");
     expect(adminLink?.getAttribute("href")).toBe("https://neha.test/admin");
     expect(adminLink?.getAttribute("target")).toBe("_blank");
 
-    const nameInput = field(ownerView.container, "space_name");
+    const nameInput = field(ownerView.baseElement, "space_name");
     type(nameInput, "Platform Space");
     fireEvent.submit(nameInput.closest("form") as HTMLFormElement);
     await waitFor(() => expect(onRenameSpace).toHaveBeenCalledWith("Platform Space"));
@@ -1123,9 +1123,9 @@ describe("SettingsDialog section boundaries", () => {
       },
       actions: { onRenameSpace },
     });
-    expect(memberView.container.querySelector('[name="space_name"]')).toBeNull();
-    expect(memberView.container.textContent).toContain("Core Space");
-    expect(memberView.container.querySelector(".settings__nav-link")).toBeNull();
+    expect(memberView.baseElement.querySelector('[name="space_name"]')).toBeNull();
+    expect(memberView.baseElement.textContent).toContain("Core Space");
+    expect(memberView.baseElement.querySelector(".settings__nav-link")).toBeNull();
   });
 
   it("hides multi-member General rows, Members nav, Admin Console link, and Operator badges in Local loopback mode", () => {
@@ -1146,15 +1146,15 @@ describe("SettingsDialog section boundaries", () => {
       },
       actions: { onAllowPersonalProviders: async () => true },
     });
-    expect(loopbackView.container.querySelector(".settings__nav-link")).toBeNull();
-    expect(loopbackView.container.querySelector('[name="automations_running"]')).toBeTruthy();
-    expect(loopbackView.container.querySelector('[name="welcome_bot"]')).toBeNull();
-    expect(loopbackView.container.querySelector('[name="allow_personal_providers"]')).toBeNull();
+    expect(loopbackView.baseElement.querySelector(".settings__nav-link")).toBeNull();
+    expect(loopbackView.baseElement.querySelector('[name="automations_running"]')).toBeTruthy();
+    expect(loopbackView.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
+    expect(loopbackView.baseElement.querySelector('[name="allow_personal_providers"]')).toBeNull();
     expect(
-      loopbackView.container.querySelector('fieldset[aria-label="Registration mode"]'),
+      loopbackView.baseElement.querySelector('fieldset[aria-label="Registration mode"]'),
     ).toBeNull();
     expect(
-      loopbackView.container.querySelector('.settings__item[data-section="members"]'),
+      loopbackView.baseElement.querySelector('.settings__item[data-section="members"]'),
     ).toBeNull();
     loopbackView.unmount();
 
@@ -1167,7 +1167,7 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
     expect(
-      fallbackView.container.querySelector(".settings__pane")?.getAttribute("aria-label"),
+      fallbackView.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label"),
     ).toBe("Preferences");
     fallbackView.unmount();
 
@@ -1180,18 +1180,18 @@ describe("SettingsDialog section boundaries", () => {
       },
     });
     expect(
-      remoteView.container.querySelector('.settings__item[data-section="members"]'),
+      remoteView.baseElement.querySelector('.settings__item[data-section="members"]'),
     ).toBeTruthy();
-    expect(remoteView.container.textContent).not.toContain("Operator");
+    expect(remoteView.baseElement.textContent).not.toContain("Operator");
     remoteView.unmount();
 
     const multiLocalView = renderDialog("general", {
       state: { deployment: localLoopback, users, members },
       actions: { onAllowPersonalProviders: async () => true },
     });
-    expect(multiLocalView.container.querySelector('[name="welcome_bot"]')).toBeTruthy();
+    expect(multiLocalView.baseElement.querySelector('[name="welcome_bot"]')).toBeTruthy();
     expect(
-      multiLocalView.container.querySelector('[name="allow_personal_providers"]'),
+      multiLocalView.baseElement.querySelector('[name="allow_personal_providers"]'),
     ).toBeTruthy();
   });
 
@@ -1216,9 +1216,9 @@ describe("SettingsDialog section boundaries", () => {
         ),
         { container: host },
       );
-      await waitFor(() => expect(sibling.inert).toBe(true));
+      await waitFor(() => expect(host.inert).toBe(true));
       view.unmount();
-      expect(sibling.inert).toBe(false);
+      expect(host.inert).toBe(false);
     } finally {
       host.remove();
     }
@@ -1227,7 +1227,7 @@ describe("SettingsDialog section boundaries", () => {
   it("supports Arrow, Home, and End navigation in the section list and hides duplicate mobile heading", () => {
     const desktopView = renderDialog("preferences");
     const items = Array.from(
-      desktopView.container.querySelectorAll<HTMLButtonElement>(".settings__item"),
+      desktopView.baseElement.querySelectorAll<HTMLButtonElement>(".settings__item"),
     );
     items[0]?.focus();
     fireEvent.keyDown(items[0] as HTMLButtonElement, { key: "ArrowDown" });
@@ -1240,7 +1240,7 @@ describe("SettingsDialog section boundaries", () => {
 
     const mobileView = renderDialog("members", { mobile: true });
     expect(
-      mobileView.container.querySelector(".settings-section__title")?.getAttribute("aria-hidden"),
+      mobileView.baseElement.querySelector(".settings-section__title")?.getAttribute("aria-hidden"),
     ).toBe("true");
   });
 });

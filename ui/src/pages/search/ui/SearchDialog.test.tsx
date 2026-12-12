@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { SearchResults } from "@/shared/api";
@@ -22,7 +22,7 @@ function openSearch() {
       onClose={() => {}}
     />
   ));
-  const field = view.getByRole("searchbox");
+  const field = screen.getByRole("searchbox");
   const type = (value: string) => flush(() => fireEvent.input(field, { target: { value } }));
   return { view, field, type, onSearch };
 }
@@ -33,15 +33,15 @@ afterEach(() => {
 });
 
 it("removes previous matches on edit and restores the empty hint immediately on clear", async () => {
-  const { view, type, onSearch } = openSearch();
-  const results = view.getByRole("region");
+  const { type, onSearch } = openSearch();
+  const results = screen.getByRole("region");
   const hint = results.textContent;
   type("budget");
   await vi.runAllTimersAsync();
-  expect(view.getByRole("button", { name: /budget report/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /budget report/ })).toBeTruthy();
 
   type("plan");
-  expect(view.queryByRole("button", { name: /budget report/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /budget report/ })).toBeNull();
   type("  ");
   expect(results.textContent).toBe(hint);
   await vi.runAllTimersAsync();
@@ -49,7 +49,7 @@ it("removes previous matches on edit and restores the empty hint immediately on 
 });
 
 it.each(["match", "error"])("ignores a late %s during debounce", async (outcome) => {
-  const { view, type, onSearch } = openSearch();
+  const { type, onSearch } = openSearch();
   let finish!: () => void;
   onSearch.mockReturnValueOnce(
     new Promise((resolve, reject) => {
@@ -62,8 +62,8 @@ it.each(["match", "error"])("ignores a late %s during debounce", async (outcome)
   finish();
   await vi.advanceTimersByTimeAsync(0);
   expect(onSearch).toHaveBeenCalledTimes(1);
-  expect(view.queryByRole("button", { name: /budget report/ })).toBeNull();
-  expect(view.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button", { name: /budget report/ })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("waits for composition to finish and searches only the committed text", async () => {
@@ -80,7 +80,7 @@ it("waits for composition to finish and searches only the committed text", async
 });
 
 it("moves between the field and the current results across groups in both directions", async () => {
-  const { view, field, type, onSearch } = openSearch();
+  const { field, type, onSearch } = openSearch();
   onSearch.mockResolvedValueOnce({
     groups: [
       ...match.groups,
@@ -89,8 +89,8 @@ it("moves between the field and the current results across groups in both direct
   });
   type("budget");
   await vi.runAllTimersAsync();
-  const first = view.getByRole("button", { name: /budget report/ });
-  const last = view.getByRole("button", { name: /budget.xlsx/ });
+  const first = screen.getByRole("button", { name: /budget report/ });
+  const last = screen.getByRole("button", { name: /budget.xlsx/ });
   const press = (key: string) =>
     fireEvent.keyDown(document.activeElement ?? document.body, { key });
 
@@ -107,19 +107,19 @@ it("moves between the field and the current results across groups in both direct
   expect(fireEvent.keyDown(field, { key: "ArrowDown" })).toBe(true);
   await vi.runAllTimersAsync();
   fireEvent.keyDown(field, { key: "ArrowUp" });
-  expect(document.activeElement).toBe(view.getByRole("button", { name: /budget report/ }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: /budget report/ }));
   expect(press("Enter")).toBe(true);
 });
 
 it("leaves arrow keys to the input method, text selection and filters", async () => {
-  const { view, field, type } = openSearch();
+  const { field, type } = openSearch();
   type("budget");
   await vi.runAllTimersAsync();
   expect(fireEvent.keyDown(field, { key: "ArrowDown", isComposing: true })).toBe(true);
   expect(fireEvent.keyDown(field, { key: "ArrowUp", shiftKey: true })).toBe(true);
   expect(document.activeElement).toBe(field);
 
-  const filter = view.getByRole("combobox");
+  const filter = screen.getByRole("combobox");
   filter.focus();
   expect(fireEvent.keyDown(filter, { key: "ArrowDown" })).toBe(true);
   expect(document.activeElement).toBe(filter);

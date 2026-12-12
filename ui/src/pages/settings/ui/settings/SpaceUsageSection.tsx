@@ -18,7 +18,8 @@ import {
   parseUsdInputToMicroUsd,
   totalTokens,
 } from "@/shared/lib/usage";
-import FilterChip from "@/shared/ui/FilterChip";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { SettingsReadStatus } from "../../model/store";
 
 const PERIODS: UsagePeriod[] = ["today", "days7", "month", "days30", "all"];
@@ -63,6 +64,14 @@ export default function SpaceUsageSection(props: {
   const [memberDraft, setMemberDraft] = createSignal("");
   const [feedback, setFeedback] = createSignal<string | null>(null);
   const [validationError, setValidationError] = createSignal<string | null>(null);
+  const [armedClearDefault, setArmedClearDefault] = createSignal(false);
+
+  createEffect(
+    () => props.shown,
+    (shown) => {
+      if (!shown) setArmedClearDefault(false);
+    },
+  );
 
   createEffect(
     () => props.quota?.default_monthly_limit_micro_usd,
@@ -165,6 +174,7 @@ export default function SpaceUsageSection(props: {
     setValidationError(null);
     setFeedback(null);
     if (await props.onSetDefaultLimit(null)) {
+      setArmedClearDefault(false);
       setDefaultDraft("");
       setFeedback(t("settings.spaceUsage.defaultLimit.saved"));
     }
@@ -286,19 +296,17 @@ export default function SpaceUsageSection(props: {
         <h2 class="settings-section__title">{t("settings.spaceUsage.title")}</h2>
         <p class="settings-section__meta">{t("settings.spaceUsage.hint")}</p>
 
-        <fieldset class="usage-periods" aria-label={t("settings.spaceUsage.title")}>
-          <For each={PERIODS}>
-            {(period) => (
-              <FilterChip
-                active={props.period === period}
-                disabled={props.summaryStatus === "loading"}
-                onClick={() => void props.onPeriod(period)}
-              >
-                {t(periodLabel(period))}
-              </FilterChip>
-            )}
-          </For>
-        </fieldset>
+        <SegmentedControl<UsagePeriod>
+          class="usage-periods"
+          label={t("settings.spaceUsage.title")}
+          value={props.period}
+          disabled={props.summaryStatus === "loading"}
+          items={PERIODS.map((period) => ({
+            value: period,
+            label: t(periodLabel(period)),
+          }))}
+          onChange={(period) => void props.onPeriod(period)}
+        />
 
         <Show when={feedback()}>
           <p class="panel__note" role="status">
@@ -490,14 +498,17 @@ export default function SpaceUsageSection(props: {
                 {t("settings.spaceUsage.defaultLimit.save")}
               </button>
               <Show when={props.quota?.default_monthly_limit_micro_usd != null}>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                <InlineConfirm
+                  armed={armedClearDefault()}
+                  tone="neutral"
+                  label={t("settings.spaceUsage.defaultLimit.clear")}
+                  confirmLabel={t("settings.spaceUsage.defaultLimit.clear")}
+                  hint={t("settings.spaceUsage.defaultLimit.clearHint")}
                   disabled={props.busy}
-                  onClick={() => void clearDefaultLimit()}
-                >
-                  {t("settings.spaceUsage.defaultLimit.clear")}
-                </button>
+                  onArm={() => setArmedClearDefault(true)}
+                  onCancel={() => setArmedClearDefault(false)}
+                  onConfirm={clearDefaultLimit}
+                />
               </Show>
             </div>
           </Show>

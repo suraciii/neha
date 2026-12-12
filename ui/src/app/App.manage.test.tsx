@@ -68,7 +68,7 @@ function configDialog(): HTMLElement {
 }
 
 function openModelConfig(view: View, name: string) {
-  const row = Array.from(view.container.querySelectorAll<HTMLElement>(".model-row")).find(
+  const row = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".model-row")).find(
     (known) => known.querySelector(".model-row__name")?.textContent === name,
   );
   if (!row) throw new Error(`no ${name} Model row in the view`);
@@ -104,7 +104,7 @@ function configSave() {
 // A Provider's maintenance actions live in its card's menu. The menu is a
 // portaled popover, so its items live beside the rendered view.
 function providerAction(view: View, name: string, label: string) {
-  const card = Array.from(view.container.querySelectorAll<HTMLElement>(".provider-card")).find(
+  const card = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".provider-card")).find(
     (known) => known.querySelector(".provider-card__name")?.textContent === name,
   );
   if (!card) throw new Error(`no ${name} Provider card in the view`);
@@ -121,7 +121,7 @@ function providerAction(view: View, name: string, label: string) {
 // One catalog vendor card in the Add Provider form.
 function vendorCard(view: View, name: string): HTMLButtonElement {
   const card = Array.from(
-    view.container.querySelectorAll<HTMLButtonElement>(".provider-catalog__card"),
+    view.baseElement.querySelectorAll<HTMLButtonElement>(".provider-catalog__card"),
   ).find((known) => known.querySelector(".provider-catalog__card-name")?.textContent === name);
   if (!card) throw new Error(`no ${name} vendor card in the view`);
   return card;
@@ -152,22 +152,22 @@ describe("App management", () => {
     const view = await openChat();
     await openBotPanel(view);
     await openBotTab(view, "info");
-    const danger = view.container.querySelector<HTMLElement>(".bot-section--danger");
+    const danger = view.baseElement.querySelector<HTMLElement>(".bot-section--danger");
     if (!danger) throw new Error("no Danger section");
     const deleteButton = [...danger.querySelectorAll<HTMLButtonElement>("button")].find(
       (known) => known.textContent === "Delete Bot",
     );
     if (!deleteButton) throw new Error("no Delete Bot control");
     flush(() => fireEvent.click(deleteButton));
-    const dialog = element<HTMLElement>(view, ".confirm-dialog");
+    const dialog = element<HTMLElement>(view, ".delete-bot-dialog");
     expect(dialog.textContent).toContain("Delete Scout?");
     expect(space.botDeletes).toEqual([]);
     flush(() => fireEvent.click(dialog.querySelector<HTMLButtonElement>(".btn--danger")!));
     await waitFor(() => expect(space.botDeletes).toEqual(["b1"]));
-    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     expect(
-      [...view.container.querySelectorAll<HTMLElement>(".roster__row")].some(
+      [...view.baseElement.querySelectorAll<HTMLElement>(".roster__row")].some(
         (row) => row.querySelector(".roster__name")?.textContent === "Scout",
       ),
     ).toBe(false);
@@ -328,11 +328,11 @@ describe("App management", () => {
     await waitFor(() => expect(modelPicker()).toBeNull());
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     await waitFor(() => expect(document.activeElement).toBe(trigger));
-    expect(view.container.querySelector(".bot-panel")).toBeTruthy();
+    expect(view.baseElement.querySelector(".bot-panel")).toBeTruthy();
 
     // The same key now closes the page, which was the only surface left.
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
     await drain();
   });
 
@@ -430,11 +430,13 @@ describe("App management", () => {
     flush(() => fireEvent.click(fullAccess));
     expect(space.updates).toHaveLength(0);
     await waitFor(() =>
-      expect(element(view, ".risk__text").textContent).toContain("read and change any file"),
+      expect(element(view, ".inline-confirm__hint").textContent).toContain(
+        "read and change any file",
+      ),
     );
     expect(fullAccessStatus()).toContain("Full access is off.");
     expect(fullAccessStatus()).not.toContain("Full access is on.");
-    const risk = () => element(view, ".risk__text").textContent ?? "";
+    const risk = () => element(view, ".inline-confirm__hint").textContent ?? "";
     // With the sandbox off the Bot can also read Neha's configuration
     // directory: the saved pairing, the machine's token, and CLI sessions.
     expect(risk()).toContain("~/.config/neha");
@@ -446,7 +448,7 @@ describe("App management", () => {
 
     // Taking the risk back leaves the Bot as it was.
     press(view, "Cancel");
-    await waitFor(() => expect(view.container.querySelector(".risk")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".inline-confirm")).toBeNull());
     expect(space.updates).toHaveLength(0);
 
     // The answer carries the owner's consent at the current version.
@@ -486,8 +488,8 @@ describe("App management", () => {
     expect(anyPanelText(view, "What it may do")).toContain(
       "A Hosted Computer works only in its Workspace",
     );
-    expect(view.container.querySelector('[name="full_access"]')).toBeNull();
-    expect(view.container.querySelector('[name="grant_path"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="full_access"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="grant_path"]')).toBeNull();
 
     press(view, "Reset Workspace");
     expect(space.resets).toHaveLength(0);
@@ -629,7 +631,7 @@ describe("App management", () => {
     ];
     const view = await openBots();
 
-    const rows = () => Array.from(view.container.querySelectorAll<HTMLElement>(".rows .row"));
+    const rows = () => Array.from(view.baseElement.querySelectorAll<HTMLElement>(".rows .row"));
     await waitFor(() => expect(rows()).toHaveLength(2));
     expect(rows().map((row) => row.querySelector(".row__name")?.textContent)).toEqual([
       "search",
@@ -1145,11 +1147,11 @@ describe("App management", () => {
 
     expect(element(view, ".side-empty__title").textContent).toBe("No Provider yet");
     // The form is one action under the list, never a form that sits open.
-    expect(view.container.querySelector(".provider-connect")).toBeNull();
+    expect(view.baseElement.querySelector(".provider-connect")).toBeNull();
     press(view, "Add Provider");
     // Choosing a Provider is a card, never a protocol question asked first.
     await waitFor(() =>
-      expect(view.container.querySelector(".provider-catalog__card")).toBeTruthy(),
+      expect(view.baseElement.querySelector(".provider-catalog__card")).toBeTruthy(),
     );
     expect(vendorCard(view, "OpenAI").textContent).not.toContain("12 Models");
 
@@ -1163,7 +1165,7 @@ describe("App management", () => {
     expect(button(view, "Connect Provider").disabled).toBe(false);
 
     // The advanced fields stay out of the way until they are asked for.
-    expect(view.container.querySelector('[name="connect_base_url"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="connect_base_url"]')).toBeNull();
     press(view, "Advanced");
     await waitFor(() => expect(field<HTMLInputElement>(view, "connect_base_url")).toBeTruthy());
 
@@ -1175,7 +1177,7 @@ describe("App management", () => {
     await waitFor(() =>
       expect(element(view, ".provider-card__name").textContent).toContain("OpenAI"),
     );
-    await waitFor(() => expect(view.container.querySelector('[name="api_key"]')).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector('[name="api_key"]')).toBeNull());
     const connectedDefault = space.models.find((model) => model.is_default)?.name;
     await waitFor(() =>
       expect(element(view, ".settings-models__note").textContent).toBe(
@@ -1195,7 +1197,7 @@ describe("App management", () => {
 
     press(view, "Add Provider");
     await waitFor(() =>
-      expect(view.container.querySelector(".provider-catalog__card")).toBeTruthy(),
+      expect(view.baseElement.querySelector(".provider-catalog__card")).toBeTruthy(),
     );
     flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-bad");
@@ -1217,7 +1219,7 @@ describe("App management", () => {
 
     press(view, "Add Provider");
     await waitFor(() =>
-      expect(view.container.querySelector(".provider-catalog__card")).toBeTruthy(),
+      expect(view.baseElement.querySelector(".provider-catalog__card")).toBeTruthy(),
     );
     flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-live");
@@ -1291,7 +1293,7 @@ describe("App management", () => {
       return option;
     });
     flush(() => fireEvent.click(vendorOption));
-    expect(view.container.textContent).toContain(
+    expect(view.baseElement.textContent).toContain(
       "Only this field inherits catalog metadata. The client never sniffs the URL.",
     );
     press(view, "Fetch available models");
@@ -1362,7 +1364,7 @@ describe("App management", () => {
     // The row is one line: the Model's name, what it can do, and the controls
     // that open its configuration.
     const row = () =>
-      Array.from(view.container.querySelectorAll<HTMLElement>(".model-row")).find(
+      Array.from(view.baseElement.querySelectorAll<HTMLElement>(".model-row")).find(
         (known) => known.querySelector(".model-row__name")?.textContent === "Atlas Pro",
       );
     expect(row()?.querySelector(".model-caps")?.textContent).toContain("400K");
@@ -1494,7 +1496,7 @@ describe("App management", () => {
     // the one default instead of leaving the previous default in place.
     await waitFor(() =>
       expect(
-        Array.from(view.container.querySelectorAll(".provider-card__name")).some((known) =>
+        Array.from(view.baseElement.querySelectorAll(".provider-card__name")).some((known) =>
           known.textContent?.includes("models.example"),
         ),
       ).toBe(true),
@@ -1513,8 +1515,8 @@ describe("App management", () => {
     await waitFor(() => expect(element(view, ".model-row__name").textContent).toBe("manual-model"));
 
     // The form that held the key is gone, and the key is not part of the row.
-    await waitFor(() => expect(view.container.querySelector(".provider-connect")).toBeNull());
-    expect(view.container.querySelector('[name="api_key"]')).toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector(".provider-connect")).toBeNull());
+    expect(view.baseElement.querySelector('[name="api_key"]')).toBeNull();
     expect(element(view, ".provider-card").textContent).not.toContain("sk-settings");
   });
 
@@ -1531,10 +1533,10 @@ describe("App management", () => {
 
     press(view, "Cancel");
     await waitFor(() => expect(button(view, "Add Provider")).toBeTruthy());
-    expect(view.container.querySelector(".provider-connect")).toBeNull();
+    expect(view.baseElement.querySelector(".provider-connect")).toBeNull();
     expect(space.providerAdds).toHaveLength(0);
     expect(space.connects).toHaveLength(0);
-    expect(view.container.textContent).not.toContain("sk-cancelled");
+    expect(view.baseElement.textContent).not.toContain("sk-cancelled");
 
     press(view, "Add Provider");
     await waitFor(() => expect(button(view, "Custom endpoint")).toBeTruthy());
@@ -1558,7 +1560,7 @@ describe("App management", () => {
     await waitFor(() => expect(space.catalogRefreshes).toBe(1));
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
     expect(
-      Array.from(view.container.querySelectorAll(".provider-catalog__card-name")).some(
+      Array.from(view.baseElement.querySelectorAll(".provider-catalog__card-name")).some(
         (known) => known.textContent === "Old Vendor",
       ),
     ).toBe(false);
@@ -1610,7 +1612,7 @@ describe("App management", () => {
     press(view, "Add Provider");
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
     flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
-    const connectForm = view.container.querySelector<HTMLFormElement>("form.provider-connect");
+    const connectForm = view.baseElement.querySelector<HTMLFormElement>("form.provider-connect");
     if (!connectForm) throw new Error("no connect form");
     fireEvent.submit(connectForm);
     await waitFor(() => expect(element(view, ".field__error")).toBeTruthy());
@@ -1624,16 +1626,16 @@ describe("App management", () => {
     await waitFor(() => expect(vendorCard(view, "Anthropic")).toBeTruthy());
     // The removed vendor's selection is gone, so the form is back at the grid
     // and the key it held is not on screen at all.
-    expect(view.container.querySelector(".provider-catalog__picked")).toBeNull();
-    expect(view.container.querySelector('[name="api_key"]')).toBeNull();
-    expect(view.container.querySelector(".field__error")).toBeNull();
+    expect(view.baseElement.querySelector(".provider-catalog__picked")).toBeNull();
+    expect(view.baseElement.querySelector('[name="api_key"]')).toBeNull();
+    expect(view.baseElement.querySelector(".field__error")).toBeNull();
 
     // Restoring the old vendor must not resurrect its forgotten selection.
     space.vendors = [openaiVendor, anthropic];
     press(view, "Refresh catalog");
     await waitFor(() => expect(space.catalogRefreshes).toBe(2));
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    expect(view.container.querySelector(".provider-catalog__picked")).toBeNull();
+    expect(view.baseElement.querySelector(".provider-catalog__picked")).toBeNull();
 
     // With no connectable vendor left, the effective mode becomes custom. The
     // catalog key cannot cross that boundary into the custom endpoint.
@@ -1666,7 +1668,7 @@ describe("App management", () => {
     press(view, "Refresh catalog");
     await waitFor(() => expect(space.catalogRefreshes).toBe(1));
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
-    expect(view.container.querySelector(".provider-modes")).toBeNull();
+    expect(view.baseElement.querySelector(".provider-modes")).toBeNull();
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
 
     type(view, "base_url", "https://fallback.example/v1");
@@ -1709,7 +1711,7 @@ describe("App management", () => {
 
     press(view, "Add Provider");
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
-    expect(view.container.querySelector('[name="vendor"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="vendor"]')).toBeNull();
     type(view, "base_url", "http://127.0.0.1:8000/v1");
     choose(view, "protocol", "anthropic_messages");
     type(view, "api_key", "sk-offline");
@@ -1732,18 +1734,18 @@ describe("App management", () => {
     );
     await waitFor(() =>
       expect(
-        Array.from(view.container.querySelectorAll(".provider-card__name")).some((known) =>
+        Array.from(view.baseElement.querySelectorAll(".provider-card__name")).some((known) =>
           known.textContent?.includes("127.0.0.1"),
         ),
       ).toBe(true),
     );
-    await waitFor(() => expect(view.container.querySelector(".provider-connect")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".provider-connect")).toBeNull());
     openProvider(view, "127.0.0.1");
     await waitFor(() =>
       expect(element(view, ".model-row__name").textContent).toBe("offline-model"),
     );
-    expect(view.container.querySelector(".provider-connect")).toBeNull();
-    await waitFor(() => expect(view.container.querySelector(".dialog__error")).toBeNull());
+    expect(view.baseElement.querySelector(".provider-connect")).toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector(".dialog__error")).toBeNull());
   });
 
   it("makes one Model the default every Bot starts from", async () => {
@@ -1802,11 +1804,11 @@ describe("App management", () => {
       model_count: 900,
     };
     const view = await openSettings();
-    expect(view.container.querySelector('.settings__item[data-section="catalog"]')).toBeNull();
+    expect(view.baseElement.querySelector('.settings__item[data-section="catalog"]')).toBeNull();
     // The catalog is one folded line; its details are not in the dialog until
     // the line is opened.
     expect(element(view, ".model-catalog__toggle").getAttribute("aria-expanded")).toBe("false");
-    expect(view.container.querySelector("#model-catalog")).toBeNull();
+    expect(view.baseElement.querySelector("#model-catalog")).toBeNull();
     flush(() => fireEvent.click(element(view, ".model-catalog__toggle")));
     await waitFor(() => expect(element(view, "#model-catalog")).toBeTruthy());
     expect(element(view, ".model-catalog__toggle").getAttribute("aria-expanded")).toBe("true");
@@ -1851,7 +1853,7 @@ describe("App management", () => {
     // The field that held the key closes, and the secret is not part of the
     // page it came from.
     await waitFor(() =>
-      expect(view.container.querySelector('[name="replace_api_key"]')).toBeNull(),
+      expect(view.baseElement.querySelector('[name="replace_api_key"]')).toBeNull(),
     );
     expect(element(view, ".provider-card").textContent).not.toContain("sk-new");
   });
@@ -1904,7 +1906,7 @@ describe("App management", () => {
 
     // A Space with no Bot shows the roster's empty state and the setup steps.
     expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
-    expect(view.container.querySelector(".bot-panel")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
 
     // One section holds Providers and their Models: with no Provider, it says
     // what is missing and offers the one action that fixes it.
@@ -1925,7 +1927,7 @@ describe("App management", () => {
     space.models = [];
     const view = await openChat();
 
-    expect(view.container.querySelector(".setup")).toBeNull();
+    expect(view.baseElement.querySelector(".setup")).toBeNull();
     expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
   });
 
@@ -1937,11 +1939,11 @@ describe("App management", () => {
     const view = renderApp();
 
     await waitFor(() =>
-      expect(view.container.querySelector(".setup h1")?.textContent).toBe(
+      expect(view.baseElement.querySelector(".setup h1")?.textContent).toBe(
         "Hi, I'm Neha. I don't have a model yet. Pick a provider to get started.",
       ),
     );
-    expect(view.container.textContent).not.toContain("Create your first Bot");
+    expect(view.baseElement.textContent).not.toContain("Create your first Bot");
   });
 
   it("shows a rename another client made", async () => {
@@ -1960,7 +1962,7 @@ describe("App management", () => {
       expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Renamed"),
     );
     flush(() => fireEvent.click(element(view, ".page__back")));
-    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
     await drain();
   });
 
@@ -2063,7 +2065,7 @@ describe("App management", () => {
     space.chats = [space.chat, space.otherChat];
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__row")).toBeTruthy());
-    await waitFor(() => expect(view.container.querySelectorAll(".roster__row")).toHaveLength(2));
+    await waitFor(() => expect(view.baseElement.querySelectorAll(".roster__row")).toHaveLength(2));
     flush(() => fireEvent.click(element(view, ".roster__row")));
     await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".chat__name")));
@@ -2081,7 +2083,7 @@ describe("App management", () => {
     // The write the first page asked for never reaches the page now open: its
     // name is the one the second Bot's page holds.
     expect(element(view, ".bot-panel .page__titles h1").textContent).toBe(space.otherBot.name);
-    expect(view.container.querySelector('[name="bot_name"]')).toHaveProperty(
+    expect(view.baseElement.querySelector('[name="bot_name"]')).toHaveProperty(
       "value",
       space.otherBot.name,
     );
@@ -2095,7 +2097,7 @@ describe("App management", () => {
     await waitFor(() => expect(rowValue(view, "Computer", "Kind")).toBe("Hosted Computer"));
     // The Space Computer names itself apart from a created Hosted Computer.
     expect(rowValue(view, "Computer", "Default Computer")).toBe("Yes");
-    expect(view.container.textContent).not.toContain("Reset Workspace");
+    expect(view.baseElement.textContent).not.toContain("Reset Workspace");
     cleanup();
 
     // The same record marked as a created Hosted Computer does offer the Reset.
@@ -2110,7 +2112,7 @@ describe("App management", () => {
     space.otherBot.computer = "p9";
     const view = await openSettings("Personal Computers", "computers");
 
-    const rows = view.container.querySelectorAll(".rows .row");
+    const rows = view.baseElement.querySelectorAll(".rows .row");
     // The Space's Default Computer is billed by running time on this
     // worker-backed Space, so it is listed first; then the Computers the User
     // added or created, including one no Bot works on.
@@ -2132,7 +2134,7 @@ describe("App management", () => {
     expect(rows[1]?.textContent).toContain("Only its Workspace");
     expect(rows[2]?.textContent).toContain("No Bot works here");
     // The Space Computer is explained, and the create form still stands.
-    expect(view.container.textContent).toContain(
+    expect(view.baseElement.textContent).toContain(
       "Bots run on your Default Computer unless you choose another.",
     );
     expect(field<HTMLInputElement>(view, "computer_name")).toBeTruthy();
@@ -2140,12 +2142,12 @@ describe("App management", () => {
     // A Computer names its Bots and what each may write. The dialog is not a
     // way into a Bot's details: that panel opens from a Chat's header alone.
     expect(anyPanelText(view, "Personal Computers")).toContain("Scout · Only its Workspace");
-    expect(view.container.querySelector(".bot-panel")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
     // The personal list never reads or shows the Space's Admin inventory,
     // even when the signed-in User is an Admin.
     expect(space.asked).not.toContain("computer_admin_inventory");
-    expect(view.container.querySelector(".admin-computers")).toBeNull();
-    expect(view.container.textContent).not.toContain("Hosted Computer quotas");
+    expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
+    expect(view.baseElement.textContent).not.toContain("Hosted Computer quotas");
   });
 
   it("says when one Provider offers no Models", async () => {
@@ -2156,7 +2158,7 @@ describe("App management", () => {
     space.models = [thinker];
     const view = await openSettings();
 
-    const cards = view.container.querySelectorAll(".provider-card");
+    const cards = view.baseElement.querySelectorAll(".provider-card");
     // Each card names its Provider, and the one without Models says so once it
     // opens.
     expect(cards).toHaveLength(2);
@@ -2208,7 +2210,7 @@ describe("App management", () => {
     await waitFor(() =>
       expect(element(view, ".bot-model__trigger").textContent).toBe("Atlas · No longer available"),
     );
-    expect(view.container.textContent).toContain(
+    expect(view.baseElement.textContent).toContain(
       "This Model is no longer available. Choose another one.",
     );
   });
@@ -2246,7 +2248,7 @@ describe("App management", () => {
     openProvider(view, "manual");
     await waitFor(() =>
       expect(
-        Array.from(view.container.querySelectorAll(".model-row__name")).some(
+        Array.from(view.baseElement.querySelectorAll(".model-row__name")).some(
           (known) => known.textContent === "Atlas",
         ),
       ).toBe(true),
@@ -2420,11 +2422,11 @@ describe("App management", () => {
     await waitFor(() => expect(button(view, "Custom endpoint")).toBeTruthy());
     expect(vendorCard(view, "OpenAI")).toBeTruthy();
     press(view, "Custom endpoint");
-    await waitFor(() => expect(view.container.querySelector(".provider-quick")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".provider-quick")).toBeNull());
     expect(maybeButton(view, "Cancel")).toBeNull();
 
     // The custom form says what it needs before it sends a Provider.
-    const emptyForm = view.container.querySelector("form.provider-connect");
+    const emptyForm = view.baseElement.querySelector("form.provider-connect");
     if (!emptyForm) throw new Error("no custom Provider form");
     fireEvent.submit(emptyForm);
     await waitFor(() =>
@@ -2435,7 +2437,7 @@ describe("App management", () => {
     expect(space.frames.some((frame) => frame.name === "provider_add")).toBe(false);
     press(view, "Back");
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.baseElement.querySelector('[role="alert"]')).toBeNull();
     press(view, "Custom endpoint");
     await waitFor(() => expect(field<HTMLInputElement>(view, "base_url")).toBeTruthy());
 
@@ -2450,7 +2452,7 @@ describe("App management", () => {
     type(view, "model", "manual-model");
 
     // Advanced starts with the same limits the custom form has always sent.
-    expect(view.container.querySelector('[name="context_limit"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="context_limit"]')).toBeNull();
     press(view, "Advanced");
     await waitFor(() => expect(field<HTMLInputElement>(view, "context_limit")).toBeTruthy());
     expect(field<HTMLInputElement>(view, "context_limit").value).toBe("128000");
@@ -2536,7 +2538,7 @@ describe("App management", () => {
     const view = await openSettings();
     press(view, "Add Provider");
     await waitFor(() =>
-      expect(view.container.querySelector(".provider-catalog__card")).toBeTruthy(),
+      expect(view.baseElement.querySelector(".provider-catalog__card")).toBeTruthy(),
     );
     flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     type(view, "api_key", "sk-keep");
@@ -2570,7 +2572,7 @@ describe("App management", () => {
         "the Space refused this Provider",
       ),
     );
-    expect(view.container.querySelector(".setup")).toBeTruthy();
+    expect(view.baseElement.querySelector(".setup")).toBeTruthy();
   });
 
   it("onboards a Provider from the built-in catalog", async () => {
@@ -2584,7 +2586,7 @@ describe("App management", () => {
     // A connectable catalog wins by default, so no endpoint fields compete
     // with the vendor chooser.
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    expect(view.container.querySelector('[name="base_url"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="base_url"]')).toBeNull();
 
     // A key typed for the catalog never crosses to the other way of connecting.
     flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
@@ -2596,8 +2598,8 @@ describe("App management", () => {
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
     press(view, "Back");
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    expect(view.container.querySelector(".provider-catalog__picked")).toBeNull();
-    expect(view.container.querySelector('[name="api_key"]')).toBeNull();
+    expect(view.baseElement.querySelector(".provider-catalog__picked")).toBeNull();
+    expect(view.baseElement.querySelector('[name="api_key"]')).toBeNull();
 
     flush(() => fireEvent.click(vendorCard(view, "OpenAI")));
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("");
@@ -2613,15 +2615,15 @@ describe("App management", () => {
     // The shell reads the whole workspace back, and first run moves on without
     // keeping the spent key in the form. First Bot is off in this fixture, so
     // the Space shows its empty state instead of asking for a Bot name.
-    await waitFor(() => expect(view.container.querySelector(".setup")).toBeNull());
-    expect(view.container.querySelector(".select-chat")).toBeTruthy();
+    await waitFor(() => expect(view.baseElement.querySelector(".setup")).toBeNull());
+    expect(view.baseElement.querySelector(".select-chat")).toBeTruthy();
     const asked = space.frames.map((frame) => frame.name);
     const connectedAt = asked.indexOf("provider_connect");
     expect(connectedAt).toBeGreaterThanOrEqual(0);
     expect(asked.slice(connectedAt + 1)).toEqual(
       expect.arrayContaining(["provider_list", "model_list", "bot_list", "chat_list"]),
     );
-    expect(view.container.querySelector('[name="api_key"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="api_key"]')).toBeNull();
   });
 
   it("loads the catalog in setup when a Provider exists but no default Model", async () => {
@@ -2631,7 +2633,7 @@ describe("App management", () => {
     const view = renderApp();
 
     await waitFor(() => expect(vendorCard(view, "OpenAI")).toBeTruthy());
-    expect(view.container.querySelector(".setup")).toBeTruthy();
+    expect(view.baseElement.querySelector(".setup")).toBeTruthy();
   });
 
   it("keeps the Provider form busy until the coalesced read answers", async () => {
@@ -2649,14 +2651,14 @@ describe("App management", () => {
     const release = space.holdCommand("provider_list");
     press(view, "Connect Provider");
     await waitFor(() => expect(space.asked).toContain("provider_connect"));
-    const submit = view.container.querySelector<HTMLButtonElement>(
+    const submit = view.baseElement.querySelector<HTMLButtonElement>(
       'form.provider-connect button[type="submit"]',
     );
     expect(submit?.disabled).toBe(true);
 
     release();
-    await waitFor(() => expect(view.container.querySelector(".setup")).toBeNull());
-    expect(view.container.querySelector(".select-chat")).toBeTruthy();
+    await waitFor(() => expect(view.baseElement.querySelector(".setup")).toBeNull());
+    expect(view.baseElement.querySelector(".select-chat")).toBeTruthy();
   });
 
   it("offers a read-only try again after a Provider write whose reread fails", async () => {
@@ -2674,9 +2676,9 @@ describe("App management", () => {
 
     press(view, "Connect Provider");
     await waitFor(() =>
-      expect(view.container.querySelector('.setup .banner[role="alert"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('.setup .banner[role="alert"]')).toBeTruthy(),
     );
-    const form = view.container.querySelector<HTMLFormElement>("form.provider-connect");
+    const form = view.baseElement.querySelector<HTMLFormElement>("form.provider-connect");
     expect(form).toBeTruthy();
     expect(form?.closest(".setup__flow")?.hasAttribute("hidden")).toBe(true);
     expect(form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
@@ -2684,8 +2686,8 @@ describe("App management", () => {
 
     space.refuse.provider_list = undefined;
     press(view, "Try again");
-    await waitFor(() => expect(view.container.querySelector(".setup")).toBeNull());
-    expect(view.container.querySelector(".select-chat")).toBeTruthy();
+    await waitFor(() => expect(view.baseElement.querySelector(".setup")).toBeNull());
+    expect(view.baseElement.querySelector(".select-chat")).toBeTruthy();
   });
 
   it("keeps an unsent Provider draft across an unrelated read failure", async () => {
@@ -2710,16 +2712,16 @@ describe("App management", () => {
     });
 
     await waitFor(() =>
-      expect(view.container.querySelector('.setup .banner[role="alert"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('.setup .banner[role="alert"]')).toBeTruthy(),
     );
-    const form = view.container.querySelector<HTMLFormElement>("form.provider-connect");
+    const form = view.baseElement.querySelector<HTMLFormElement>("form.provider-connect");
     expect(form?.closest(".setup__flow")?.hasAttribute("hidden")).toBe(true);
     expect(form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
 
     space.refuse.provider_list = undefined;
     press(view, "Try again");
     await waitFor(() =>
-      expect(view.container.querySelector(".setup__flow:not([hidden])")).toBeTruthy(),
+      expect(view.baseElement.querySelector(".setup__flow:not([hidden])")).toBeTruthy(),
     );
     expect(field<HTMLInputElement>(view, "base_url").value).toBe("http://127.0.0.1:8000/v1");
     expect(field<HTMLInputElement>(view, "api_key").value).toBe("sk-draft");
@@ -2739,7 +2741,7 @@ describe("App management", () => {
     await waitFor(() =>
       expect(space.frames.some((frame) => frame.name === "catalog_list")).toBe(true),
     );
-    expect(view.container.textContent).not.toContain("Built-in catalog");
+    expect(view.baseElement.textContent).not.toContain("Built-in catalog");
     expect(field<HTMLSelectElement>(view, "protocol").value).toBe("chat_completions");
   });
 
@@ -2928,7 +2930,7 @@ describe("App management", () => {
     });
     // The key and the override are never shown again once they are spent: the
     // form that held them closes.
-    await waitFor(() => expect(view.container.querySelector('[name="api_key"]')).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector('[name="api_key"]')).toBeNull());
 
     // The next vendor starts from an empty form, so the first vendor's key and
     // override cannot travel with it.
@@ -2972,10 +2974,10 @@ describe("App management", () => {
     expect(rules).toContain("takes only rules for actions the Space answers");
     expect(rules).toContain("skills and MCP tools");
     expect(rules).not.toContain("applies no Ask or Allow rule");
-    expect(view.container.querySelector('fieldset[aria-label="Effect"]')).toBeNull();
-    expect(view.container.querySelector('[name="rule_tool"]')).toBeNull();
+    expect(view.baseElement.querySelector('fieldset[aria-label="Effect"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="rule_tool"]')).toBeNull();
     expect(
-      Array.from(view.container.querySelectorAll("button")).some(
+      Array.from(view.baseElement.querySelectorAll("button")).some(
         (known) => known.textContent?.trim() === "Add rule",
       ),
     ).toBe(false);
@@ -2991,11 +2993,11 @@ describe("App management", () => {
     expect(anyPanelText(view, "What it may do")).toContain(
       "What this Computer allows is decided by its machine.",
     );
-    expect(view.container.querySelector('[name="grant_path"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="grant_path"]')).toBeNull();
     expect(anyPanelText(view, "What it may do")).toContain(
       "What this Computer allows is decided by its machine.",
     );
-    expect(view.container.querySelector('[name="full_access"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="full_access"]')).toBeNull();
     // Pressing nothing writes nothing.
     expect(space.updates).toHaveLength(0);
   });
@@ -3028,7 +3030,7 @@ describe("App management", () => {
   it("marks a reply that arrived while a management page was open", async () => {
     const view = await openChat();
     // The Chat is being read: no mark yet.
-    expect(view.container.querySelector(".roster__state")).toBeNull();
+    expect(view.baseElement.querySelector(".roster__state")).toBeNull();
 
     // The User opens the Settings dialog, which leaves the Chat open behind it.
     await openSettingsSurface(view);
@@ -3038,11 +3040,11 @@ describe("App management", () => {
     // behind the dialog, and it says so when it comes back.
     record("neha.message.added", { chat: "h1", text: "on its way", run: "r1" });
     flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     expect(element(view, ".roster__state").textContent).toBe("Unread activity");
     // Opening the Chat answers it.
     flush(() => fireEvent.click(element(view, ".roster__row")));
-    await waitFor(() => expect(view.container.querySelector(".roster__state")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__state")).toBeNull());
   });
 
   it("returns from Settings to the Bot panel that was behind it", async () => {
@@ -3053,10 +3055,10 @@ describe("App management", () => {
     expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout");
     await openSettingsSurface(view);
     flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     expect(element(view, ".bot-panel .page__titles h1").textContent).toBe("Scout");
-    expect(view.container.querySelector(".chat")).toBeNull();
-    expect(view.container.querySelector(".roster")).toBeTruthy();
+    expect(view.baseElement.querySelector(".chat")).toBeNull();
+    expect(view.baseElement.querySelector(".roster")).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
   });
 
@@ -3076,27 +3078,27 @@ describe("App management", () => {
         }),
       });
       const view = renderApp();
-      await waitFor(() => expect(view.container.querySelector(".roster")).toBeTruthy());
+      await waitFor(() => expect(view.baseElement.querySelector(".roster")).toBeTruthy());
       await openSettingsSurface(view);
       expect(element(view, ".settings")).toBeTruthy();
       expect(element(view, ".settings__nav")).toBeTruthy();
       // The list is the whole sheet: no section is open beside it.
-      expect(view.container.querySelector(".settings__pane")).toBeNull();
+      expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
 
       flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
       await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toBeTruthy());
       expect(element(view, ".dialog__title").textContent).toBe("Personal Computers");
-      expect(view.container.querySelector(".settings__nav")).toBeNull();
+      expect(view.baseElement.querySelector(".settings__nav")).toBeNull();
 
       // Back returns to the list, and the section stays remembered.
       flush(() => fireEvent.click(element(view, ".settings__back")));
       await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
-      expect(view.container.querySelector(".settings__pane")).toBeNull();
+      expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
 
       // Close leaves the client it covered, with the roster reachable again.
       flush(() => fireEvent.click(element(view, ".dialog__close")));
-      await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
-      expect(view.container.querySelector(".roster")).toBeTruthy();
+      await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+      expect(view.baseElement.querySelector(".roster")).toBeTruthy();
     } finally {
       window.matchMedia = wide;
     }
@@ -3112,13 +3114,13 @@ describe("App management", () => {
 
     // The folders are listed, each with the way back.
     expect(anyPanelText(view, "What it may do")).toContain("/data/one");
-    expect(view.container.querySelectorAll(".row__remove")).toHaveLength(2);
+    expect(view.baseElement.querySelectorAll(".row__remove")).toHaveLength(2);
     // Only the offer of a new one is gone.
-    expect(view.container.querySelector('[name="grant_path"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="grant_path"]')).toBeNull();
 
     // Taking one away still writes, and the page reads the Bot again.
     flush(() => fireEvent.click(element(view, ".row__remove")));
-    await waitFor(() => expect(view.container.querySelectorAll(".row__remove")).toHaveLength(1));
+    await waitFor(() => expect(view.baseElement.querySelectorAll(".row__remove")).toHaveLength(1));
     expect(space.updates.at(-1)).toMatchObject({ bot: "b1", grant_remove: "/data/one" });
     await drain();
   });
@@ -3137,7 +3139,7 @@ describe("App management", () => {
     expect(anyPanelText(view, "What it may do")).toContain("Full access is on.");
     // Turning it on again is not offered: no risk is asked, because the switch
     // only goes off from here.
-    expect(view.container.querySelector(".risk")).toBeNull();
+    expect(view.baseElement.querySelector(".inline-confirm")).toBeNull();
 
     flush(() => fireEvent.click(box));
     // The page reads the Bot again, so the note that said it was on goes.
@@ -3220,13 +3222,13 @@ describe("App management", () => {
 
     // Back closes the page while the answer is still in flight.
     flush(() => fireEvent.click(element(view, ".page__back")));
-    await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".bot-panel")).toBeNull());
 
     // The held read answers now. It belongs to the page Back closed, so the
     // detail does not come back to fill the list.
     space.releaseRules();
     await drain();
-    expect(view.container.querySelector(".bot-panel")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
     await drain();
   });
 

@@ -160,6 +160,10 @@ export default function SpacesMenu() {
         setRemoving(null);
         return;
       }
+      if (adding()) {
+        cancelAdd();
+        return;
+      }
       close();
     };
     document.addEventListener("keydown", onKeyDown);

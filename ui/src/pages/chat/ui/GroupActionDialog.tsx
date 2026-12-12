@@ -1,8 +1,6 @@
-import { createSignal, createUniqueId, onCleanup, onSettled, Show } from "solid-js";
+import { createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import { holdFocusIn } from "@/shared/lib/focusTrap";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
-import Icon from "@/shared/ui/Icon";
+import DialogShell from "@/shared/ui/DialogShell";
 
 export type GroupAction = "leave" | "delete";
 
@@ -18,38 +16,12 @@ interface GroupActionDialogProps {
 export default function GroupActionDialog(props: GroupActionDialogProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  let panel: HTMLDivElement | undefined;
   let cancel: HTMLButtonElement | undefined;
   const descriptionId = createUniqueId();
-  const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   function close() {
     if (!busy()) props.onClose();
   }
-
-  onSettled(() => {
-    cancel?.focus();
-    let remove = () => {};
-    const layer = {
-      id: `group-${props.action}`,
-      close: () => {
-        if (busy()) {
-          // The shortcut layer pops before it asks, so a refusal while busy
-          // must re-register the dialog on top.
-          remove = openShortcutLayer(layer);
-          return;
-        }
-        props.onClose();
-      },
-    };
-    remove = openShortcutLayer(layer);
-    return () => remove();
-  });
-  const releaseFocus = holdFocusIn({ panel: () => panel, fallback: () => cancel });
-  onCleanup(() => {
-    releaseFocus();
-    if (restore?.isConnected) restore.focus();
-  });
 
   async function confirm() {
     if (busy()) return;
@@ -69,62 +41,46 @@ export default function GroupActionDialog(props: GroupActionDialogProps) {
     props.action === "leave" ? t("group.leave.action") : t("group.delete.action");
 
   return (
-    <div class="dialog-layer">
-      <div
-        class="dialog group-action"
-        ref={panel}
-        role="alertdialog"
-        aria-modal="true"
-        aria-label={title()}
-        aria-describedby={descriptionId}
-      >
-        <header class="dialog__head">
-          <h2 class="dialog__title">{title()}</h2>
-          <button
-            class="icon-btn dialog__close"
-            type="button"
-            aria-label={t("group.action.close")}
-            title={t("group.action.close")}
-            disabled={busy()}
-            onClick={close}
-          >
-            <Icon name="x" size="sm" />
-          </button>
-        </header>
-        <div class="group-action__body">
-          <p class="group-action__text" id={descriptionId}>
-            {props.action === "leave"
-              ? t("group.leave.confirm", { name: props.groupName })
-              : t("group.delete.confirm", { name: props.groupName })}
+    <DialogShell
+      title={title()}
+      closeLabel={t("group.action.close")}
+      size="sm"
+      role="alertdialog"
+      describedBy={descriptionId}
+      busy={busy()}
+      class="group-action"
+      bodyClass="dialog__stack"
+      initialFocus={() => cancel}
+      cancelRef={(element) => {
+        cancel = element;
+      }}
+      onClose={close}
+      footer={{
+        cancel: {
+          label: t("common.cancel"),
+          disabled: busy(),
+          onClick: close,
+        },
+        confirm: {
+          label: busy() ? t("group.action.working") : actionLabel(),
+          tone: props.action === "delete" ? "danger" : "primary",
+          disabled: busy(),
+          onClick: () => void confirm(),
+        },
+      }}
+    >
+      <p class="dialog__text group-action__text" id={descriptionId}>
+        {props.action === "leave"
+          ? t("group.leave.confirm", { name: props.groupName })
+          : t("group.delete.confirm", { name: props.groupName })}
+      </p>
+      <Show when={error()}>
+        {(said) => (
+          <p class="field__error" role="alert">
+            {said()}
           </p>
-          <Show when={error()}>
-            {(said) => (
-              <p class="roster__form-error" role="alert">
-                {said()}
-              </p>
-            )}
-          </Show>
-          <div class="group-action__actions">
-            <button
-              class="btn btn--quiet"
-              type="button"
-              ref={cancel}
-              disabled={busy()}
-              onClick={close}
-            >
-              {t("common.cancel")}
-            </button>
-            <button
-              class={`btn ${props.action === "delete" ? "btn--danger" : "btn--primary"}`}
-              type="button"
-              disabled={busy()}
-              onClick={() => void confirm()}
-            >
-              {busy() ? t("group.action.working") : actionLabel()}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+        )}
+      </Show>
+    </DialogShell>
   );
 }

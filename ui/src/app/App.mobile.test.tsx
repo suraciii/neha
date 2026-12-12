@@ -40,22 +40,22 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
-    expect(view.container.querySelector(".app--detail")).toBeNull();
+    expect(view.baseElement.querySelector(".app--detail")).toBeNull();
     const before = history.length;
 
     fireEvent.click(rosterRow(view, "Scout"));
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
     expect(history.state?.chat).toBe(space.chat.id);
     // A push, not a replace, so the entry has somewhere to go back to.
     expect(history.length).toBe(before + 1);
 
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeNull());
     expect(rosterRow(view, "Scout")).toBeTruthy();
 
     // Forward reopens the Chat its entry names.
     history.forward();
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
   });
 
   it("keeps language and device push controls out of the phone roster", async () => {
@@ -64,8 +64,8 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
-    expect(view.container.querySelector(".roster .locale-switch")).toBeNull();
-    expect(view.container.querySelector(".roster .notify")).toBeNull();
+    expect(view.baseElement.querySelector(".roster .locale-switch")).toBeNull();
+    expect(view.baseElement.querySelector(".roster .notify")).toBeNull();
     expect(
       [...element(view, ".roster__foot").querySelectorAll("button")].map((known) =>
         known.textContent?.trim(),
@@ -75,8 +75,8 @@ describe("the mobile client", () => {
     // The wide roster keeps the same reduced footer.
     setViewWidth(1024);
     flush();
-    expect(view.container.querySelector(".roster .locale-switch")).toBeNull();
-    expect(view.container.querySelector(".roster .notify")).toBeNull();
+    expect(view.baseElement.querySelector(".roster .locale-switch")).toBeNull();
+    expect(view.baseElement.querySelector(".roster .notify")).toBeNull();
     expect(
       [...element(view, ".roster__foot").querySelectorAll("button")].map((known) =>
         known.textContent?.trim(),
@@ -98,13 +98,13 @@ describe("the mobile client", () => {
     const sheet = document.querySelector<HTMLElement>(".roster-create");
     expect(sheet?.getAttribute("role")).toBe("dialog");
     expect(sheet?.getAttribute("aria-modal")).toBe("true");
-    expect(view.container.querySelector(".app--detail")).toBeNull();
+    expect(view.baseElement.querySelector(".app--detail")).toBeNull();
     expect(history.state?.chat).toBeNull();
     // Escape closes the sheet and returns the focus to the roster's plus.
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(document.querySelector(".roster-create")).toBeNull());
     await waitFor(() =>
-      expect(document.activeElement).toBe(view.container.querySelector(".roster__new")),
+      expect(document.activeElement).toBe(view.baseElement.querySelector(".roster__new")),
     );
   });
 
@@ -171,7 +171,7 @@ describe("the mobile client", () => {
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
     expect(history.state?.chat).toBe(space.chat.id);
     expect(history.length).toBe(before);
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
@@ -199,11 +199,11 @@ describe("the mobile client", () => {
     await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
     await waitFor(() =>
       expect(
-        view.container.querySelector('button[aria-label="Open Hosted Computer Scout"]'),
+        view.baseElement.querySelector('button[aria-label="Open Hosted Computer Scout"]'),
       ).toBeTruthy(),
     );
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
-    const chip = view.container.querySelector<HTMLButtonElement>(
+    const chip = view.baseElement.querySelector<HTMLButtonElement>(
       'button[aria-label="Open Hosted Computer Scout"]',
     );
     if (chip === null) throw new Error("no Open Hosted Computer Scout button");
@@ -211,28 +211,28 @@ describe("the mobile client", () => {
 
     // The Settings entry became the Chat entry, so the system Back leaves the
     // Chat for the screen before Settings rather than reopening the dialog.
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-    await waitFor(() => expect(view.container.querySelector(".chat__screen--open")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".chat__screen--open")).toBeTruthy());
     expect(history.state?.settings).toBe(false);
 
     // The screen is a history step of its own: Back closes it first and keeps
     // the Chat, and the next Back leaves the Chat for the roster.
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".screen")).toBeNull());
-    expect(view.container.querySelector(".app--detail")).toBeTruthy();
-    expect(view.container.querySelector(".settings")).toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector(".screen")).toBeNull());
+    expect(view.baseElement.querySelector(".app--detail")).toBeTruthy();
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
 
     // Forward opens the same room again, so the step and the browser agree.
     history.forward();
-    await waitFor(() => expect(view.container.querySelector(".screen")).toBeTruthy());
-    expect(view.container.querySelector(".settings")).toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector(".screen")).toBeTruthy());
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
 
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".screen")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".screen")).toBeNull());
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
-    expect(view.container.querySelector(".settings")).toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeNull());
+    expect(view.baseElement.querySelector(".settings")).toBeNull();
   });
 
   it("opens the Chat and Message a notification names", async () => {
@@ -257,10 +257,12 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     try {
-      await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+      await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
       expect(history.state?.chat).toBe(space.chat.id);
       expect(location.search).toBe("");
-      await waitFor(() => expect(view.container.querySelector('[data-message="m1"]')).toBeTruthy());
+      await waitFor(() =>
+        expect(view.baseElement.querySelector('[data-message="m1"]')).toBeTruthy(),
+      );
       await waitFor(() => expect(scroll).toHaveBeenCalled());
     } finally {
       if (original) Element.prototype.scrollIntoView = original;
@@ -286,7 +288,7 @@ describe("the mobile client", () => {
     expect(history.state?.nehaOverlay).toMatchObject({ kind: "page", page: page.id });
 
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".page-viewer")).toBeNull());
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     expect(history.state?.chat).toBe(space.chat.id);
     expect(document.activeElement).toBe(trigger);
@@ -294,10 +296,10 @@ describe("the mobile client", () => {
     history.forward();
     await waitFor(() => expect(element(view, ".page-viewer")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".page-viewer__head .icon-btn")));
-    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".page-viewer")).toBeNull());
 
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeNull());
     expect(rosterRow(view, "Scout")).toBeTruthy();
   });
 
@@ -316,7 +318,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(element(view, ".page-viewer")).toBeTruthy());
 
     flush(() => fireEvent.click(element(view, ".page-viewer__head .icon-btn")));
-    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".page-viewer")).toBeNull());
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     expect(history.state?.chat).toBe(space.chat.id);
   });
@@ -338,7 +340,7 @@ describe("the mobile client", () => {
     setViewWidth(1024);
     flush();
     flush(() => fireEvent.click(element(view, ".page-viewer__head .icon-btn")));
-    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".page-viewer")).toBeNull());
     expect(history.state?.chat).toBe(space.chat.id);
     expect(history.state?.nehaOverlay ?? null).toBeNull();
   });
@@ -362,7 +364,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(element(view, ".page-viewer")).toBeTruthy());
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
     flush(() => fireEvent.click(element(view, ".page-viewer__head .icon-btn")));
-    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".page-viewer")).toBeNull());
     expect(history.state?.nehaOverlay ?? null).toBeNull();
   });
 
@@ -396,7 +398,7 @@ describe("the mobile client", () => {
     // The sheet is one step, so the system Back closes it over the Chat; the
     // pane's own Back is what returns to the list.
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
   });
 
@@ -409,7 +411,7 @@ describe("the mobile client", () => {
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
     expect(history.state?.nehaChat).toBe(space.chat.id);
     expect(history.length).toBe(before);
   });
@@ -426,20 +428,20 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-    const toggle = view.container.querySelector<HTMLButtonElement>(".chat__screen");
+    const toggle = view.baseElement.querySelector<HTMLButtonElement>(".chat__screen");
     if (toggle === null) throw new Error("no Screen control in the Chat header");
     fireEvent.click(toggle);
 
-    await waitFor(() => expect(view.container.querySelector(".screen")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".screen")).toBeTruthy());
     expect(history.state?.chat).toBe(space.chat.id);
     expect(history.state?.nehaChat).toBeUndefined();
 
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".screen")).toBeNull());
-    expect(view.container.querySelector(".app--detail")).toBeTruthy();
+    await waitFor(() => expect(view.baseElement.querySelector(".screen")).toBeNull());
+    expect(view.baseElement.querySelector(".app--detail")).toBeTruthy();
 
     history.forward();
-    await waitFor(() => expect(view.container.querySelector(".screen")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".screen")).toBeTruthy());
   });
 
   it.each([
@@ -472,8 +474,8 @@ describe("the mobile client", () => {
     await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
     expect(element(view, ".dialog__title").textContent).toBe("Personal Computers");
     expect(history.state?.section).toBe("computers");
-    expect(view.container.querySelector('[name="pairing_code"]')).toBeTruthy();
-    expect(view.container.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
     expect(history.length).toBe(before);
   });
 
@@ -500,11 +502,11 @@ describe("the mobile client", () => {
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(view.container.querySelector(".admin-computers")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
     expect(element(view, ".dialog__title").textContent).toBe("Space Computers");
     expect(history.state?.section).toBe("space-computers");
     expect(panelText(view, "Space Computers")).toContain("Hosted Computer quotas");
-    expect(view.container.querySelector('[name="computer_name"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull();
     expect(space.asked).toContain("computer_admin_inventory");
     expect(history.length).toBe(before);
   });
@@ -530,7 +532,7 @@ describe("the mobile client", () => {
     });
     const view = renderApp();
 
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
     expect(history.state?.chat ?? null).toBeNull();
 
     narrow = true;
@@ -548,7 +550,7 @@ describe("the mobile client", () => {
 
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     fireEvent.click(rosterRow(view, "Scout"));
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
 
     openSettings(view);
     await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
@@ -563,14 +565,14 @@ describe("the mobile client", () => {
 
     // The system Back closes the sheet over the Chat it was opened from.
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
     expect(history.state?.chat).toBe(space.chat.id);
 
     // And the one after that closes the Chat, the way a Chat with no surface
     // behind it does.
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeNull());
     expect(history.state?.chat ?? null).toBeNull();
     expect(rosterRow(view, "Scout")).toBeTruthy();
   });
@@ -612,9 +614,9 @@ describe("the mobile client", () => {
 
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
-    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".chat__loading")).toBeNull());
 
     // The identity pill carries the picture, the name, and the quiet details
     // chevron as one target; the controls float beside it.
@@ -638,7 +640,7 @@ describe("the mobile client", () => {
       scrolled.push(this.getAttribute("data-approval") ?? "");
     };
     try {
-      await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
+      await waitFor(() => expect(view.baseElement.querySelector(".approval")).toBeTruthy());
       flush(() => fireEvent.click(element(view, ".chat__attention")));
       await waitFor(() => expect(scrolled).toContain("a1"));
     } finally {
@@ -662,7 +664,7 @@ describe("the mobile client", () => {
 
     // Back returns to the roster, which is the phone's home surface.
     flush(() => fireEvent.click(element(view, ".chat__back")));
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeNull());
     expect(rosterRow(view, "Scout")).toBeTruthy();
   });
 
@@ -708,7 +710,7 @@ describe("the mobile client", () => {
     await waitFor(() => expect(rosterRow(view, longName)).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, longName)));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(longName));
-    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".chat__loading")).toBeNull());
 
     const identity = element(view, ".chat__identity");
     expect(identity.querySelector(".chat__avatar")).toBeTruthy();
@@ -732,7 +734,7 @@ describe("the mobile client", () => {
 
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     await waitFor(() => expect(space.handlers).not.toBeNull());
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
 
@@ -763,7 +765,7 @@ describe("the mobile client", () => {
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(view.container.querySelector(".roster__plugins")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__plugins")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".roster__plugins")));
     await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
     expect(history.state?.view).toBe("plugins");
@@ -772,21 +774,21 @@ describe("the mobile client", () => {
     const manage = await waitFor(() => element(view, '[data-plugins-tab-button="added"]'));
     flush(() => fireEvent.click(manage));
     await waitFor(() =>
-      expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
     expect(history.state?.view).toBe("plugins");
     expect(history.state?.pluginsTab).toBe("added");
     await waitFor(() => expect(space.asked).toContain("skill_list"));
 
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".library")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".library")).toBeNull());
     expect(rosterRow(view, "Scout")).toBeTruthy();
 
     flush(() => fireEvent.click(element(view, ".roster__plugins")));
     await waitFor(() => expect(history.state?.view).toBe("plugins"));
-    expect(view.container.querySelector("[data-plugins-resize]")).toBeNull();
+    expect(view.baseElement.querySelector("[data-plugins-resize]")).toBeNull();
     flush(() => fireEvent.click(element(view, "[data-plugins-back]")));
-    await waitFor(() => expect(view.container.querySelector(".library-frame")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".library-frame")).toBeNull());
     expect(history.state?.view).not.toBe("plugins");
   });
 
@@ -821,7 +823,7 @@ describe("the mobile client", () => {
 
     await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Added"));
     await waitFor(() =>
-      expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
     await waitFor(() => expect(space.asked).toContain("skill_list"));
     // The restore wrote no entry of its own.
@@ -838,7 +840,7 @@ describe("the mobile client", () => {
 
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     fireEvent.click(rosterRow(view, "Scout"));
-    await waitFor(() => expect(view.container.querySelector(".app--detail")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
 
     openSettings(view);
     await waitFor(() => expect(element(view, ".settings__nav")).toBeTruthy());
@@ -851,8 +853,8 @@ describe("the mobile client", () => {
 
     // And the system Back closes the sheet over the Chat it was opened from.
     history.back();
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
-    expect(view.container.querySelector(".app--detail")).toBeTruthy();
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    expect(view.baseElement.querySelector(".app--detail")).toBeTruthy();
     expect(history.state?.chat).toBe(space.chat.id);
   });
 
@@ -868,9 +870,9 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await waitFor(() => expect(element(view, ".app").className).toContain("app--setup"));
-    expect(view.container.querySelector(".setup")).toBeTruthy();
+    expect(view.baseElement.querySelector(".setup")).toBeTruthy();
     expect(element(view, ".app").className).not.toContain("app--detail");
-    await waitFor(() => expect(view.container.querySelector(".app--setup")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".app--setup")).toBeTruthy());
   });
 
   it("offers the home-screen hint once after a browser connect", async () => {
@@ -900,9 +902,9 @@ describe("the mobile client", () => {
     try {
       // A wide workspace opens the Primary Bot's Chat on its own, so the hint
       // lives in the roster beside it rather than on an empty home surface.
-      await waitFor(() => expect(view.container.querySelector(".chat")).toBeTruthy());
+      await waitFor(() => expect(view.baseElement.querySelector(".chat")).toBeTruthy());
       await waitFor(() => expect(view.getByText(/Add Neha to your home screen/)).toBeTruthy());
-      expect(view.container.querySelector(".roster .connect-hint")).toBeTruthy();
+      expect(view.baseElement.querySelector(".roster .connect-hint")).toBeTruthy();
       expect(sessionStorage.getItem("neha.connect.homeScreenHint")).toBeNull();
     } finally {
       sessionStorage.clear();

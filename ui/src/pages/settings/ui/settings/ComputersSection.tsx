@@ -171,6 +171,8 @@ export default function ComputersSection(
     setPairingCode,
     armedComputerRevoke,
     setArmedComputerRevoke,
+    armedBotGrantRevoke,
+    setArmedBotGrantRevoke,
     armedSshDelete,
     setArmedSshDelete,
   } = props.state;
@@ -601,10 +603,16 @@ export default function ComputersSection(
     }
   }
 
+  const botGrantRevokeTriggers = new Map<string, HTMLButtonElement>();
+  let lastArmedBotGrant: string | null = null;
+
   async function revokeBotGrant(computer: string, bot: string) {
     if (props.busy) return;
     props.onNote(null);
-    if (await props.onRevokeBotGrant(computer, bot)) props.onNote("settingsGrants.revoke.done");
+    if (await props.onRevokeBotGrant(computer, bot)) {
+      setArmedBotGrantRevoke(null);
+      props.onNote("settingsGrants.revoke.done");
+    }
   }
 
   async function reset(computer: string) {
@@ -786,7 +794,7 @@ export default function ComputersSection(
                                 }
                               >
                                 <button
-                                  class="chip chip--button"
+                                  class="btn btn--soft btn--sm"
                                   type="button"
                                   disabled={props.busy}
                                   aria-label={t("settings.computers.openDesktop", {
@@ -805,30 +813,78 @@ export default function ComputersSection(
                         </Show>
                       </div>
                       <Show when={grantedBotsOf(computer).length > 0}>
-                        <div class="chips">
-                          <span class="row__meta">{t("settingsGrants.granted")}</span>
-                          <For each={grantedBotsOf(computer)}>
-                            {(known) => (
-                              <button
-                                class="chip chip--button"
-                                type="button"
+                        {(() => {
+                          const armedTarget = () => {
+                            const armed = armedBotGrantRevoke();
+                            if (!armed || armed.computer !== computer.id) return null;
+                            return (
+                              grantedBotsOf(computer).find((known) => known.id === armed.bot) ??
+                              null
+                            );
+                          };
+                          return (
+                            <>
+                              <div class="chips">
+                                <span class="row__meta">{t("settingsGrants.granted")}</span>
+                                <For each={grantedBotsOf(computer)}>
+                                  {(known) => (
+                                    <button
+                                      class="btn btn--soft btn--sm"
+                                      type="button"
+                                      ref={(element) =>
+                                        botGrantRevokeTriggers.set(
+                                          `${computer.id}:${known.id}`,
+                                          element,
+                                        )
+                                      }
+                                      disabled={props.busy}
+                                      aria-label={t("settingsGrants.revoke.label", {
+                                        name: known.name,
+                                        computer: displayName(computer),
+                                      })}
+                                      title={t("settingsGrants.revoke.label", {
+                                        name: known.name,
+                                        computer: displayName(computer),
+                                      })}
+                                      onClick={() => {
+                                        lastArmedBotGrant = `${computer.id}:${known.id}`;
+                                        setArmedBotGrantRevoke({
+                                          computer: computer.id,
+                                          bot: known.id,
+                                        });
+                                      }}
+                                    >
+                                      {known.name}
+                                      <Icon name="x" size="sm" />
+                                    </button>
+                                  )}
+                                </For>
+                              </div>
+                              <InlineConfirm
+                                armed={armedTarget() !== null}
+                                hiddenTrigger
+                                label={t("settingsGrants.revoke.confirm")}
+                                confirmLabel={t("settingsGrants.revoke.confirm")}
+                                hint={t("settingsGrants.revoke.hint", {
+                                  name: armedTarget()?.name ?? "",
+                                  computer: displayName(computer),
+                                })}
                                 disabled={props.busy}
-                                aria-label={t("settingsGrants.revoke.label", {
-                                  name: known.name,
-                                  computer: displayName(computer),
-                                })}
-                                title={t("settingsGrants.revoke.label", {
-                                  name: known.name,
-                                  computer: displayName(computer),
-                                })}
-                                onClick={() => void revokeBotGrant(computer.id, known.id)}
-                              >
-                                {known.name}
-                                <Icon name="x" size="sm" />
-                              </button>
-                            )}
-                          </For>
-                        </div>
+                                fallback={() =>
+                                  (lastArmedBotGrant
+                                    ? botGrantRevokeTriggers.get(lastArmedBotGrant)
+                                    : undefined) ?? menuTriggers.get(computer.id)
+                                }
+                                onArm={() => {}}
+                                onCancel={() => setArmedBotGrantRevoke(null)}
+                                onConfirm={async () => {
+                                  const target = armedTarget();
+                                  if (target) await revokeBotGrant(computer.id, target.id);
+                                }}
+                              />
+                            </>
+                          );
+                        })()}
                       </Show>
                       {/* A Local or SSH Computer takes a grant, and an exclusive
                           one keeps its single Bot until it is made shared. */}
@@ -869,7 +925,7 @@ export default function ComputersSection(
                                   ref={(element) => {
                                     firstGrant ??= element;
                                   }}
-                                  class="chip chip--button"
+                                  class="btn btn--soft btn--sm"
                                   type="button"
                                   disabled={props.busy}
                                   aria-label={t("settingsGrants.grant.label", {

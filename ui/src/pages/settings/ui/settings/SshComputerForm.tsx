@@ -721,6 +721,16 @@ export default function SshComputerForm(props: SshComputerFormProps) {
           <span class="field__hint">{t("settings.computers.ssh.readOnly.hint")}</span>
 
           <div class="panel__foot panel__foot--end">
+            <Show when={sshEditing() !== null}>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={saving()}
+                onClick={() => resetSshForm(props.state)}
+              >
+                {t("common.cancel")}
+              </button>
+            </Show>
             <button
               class="btn btn--quiet"
               type="button"
@@ -758,7 +768,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
           {(reason) => <span class="field__hint">{reason()}</span>}
         </Show>
 
-        <Show when={sshEditing() !== null}>
+        <Show when={sshEditing() !== null && !trusted()}>
           <div class="panel__foot panel__foot--end">
             <button
               class="btn btn--quiet"

@@ -1,9 +1,7 @@
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { Bot, ChatStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { holdFocusIn } from "@/shared/lib/focusTrap";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
-import Icon from "@/shared/ui/Icon";
+import DialogShell from "@/shared/ui/DialogShell";
 import { deleteConsequences } from "./deleteConsequences";
 
 interface DeleteBotDialogProps {
@@ -20,7 +18,6 @@ interface DeleteBotDialogProps {
 export default function DeleteBotDialog(props: DeleteBotDialogProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  let panel: HTMLDivElement | undefined;
   let cancel: HTMLButtonElement | undefined;
   const consequences = () =>
     deleteConsequences({
@@ -34,26 +31,6 @@ export default function DeleteBotDialog(props: DeleteBotDialogProps) {
     if (!busy()) props.onClose();
   }
 
-  onSettled(() => {
-    cancel?.focus();
-    let remove = () => {};
-    const layer = {
-      id: "delete-bot",
-      close: () => {
-        if (busy()) {
-          // The shortcut layer pops before it asks, so a refusal while busy
-          // must re-register the dialog on top.
-          remove = openShortcutLayer(layer);
-          return;
-        }
-        props.onClose();
-      },
-    };
-    remove = openShortcutLayer(layer);
-    return () => remove();
-  });
-  onCleanup(holdFocusIn({ panel: () => panel, fallback: () => cancel }));
-
   async function confirm() {
     if (busy()) return;
     setBusy(true);
@@ -65,65 +42,48 @@ export default function DeleteBotDialog(props: DeleteBotDialogProps) {
   }
 
   return (
-    <div class="dialog-layer">
-      <div
-        class="dialog confirm-dialog"
-        ref={panel}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("bot.delete.title", { name: props.bot.name })}
-      >
-        <header class="dialog__head">
-          <h2 class="dialog__title">{t("bot.delete.title", { name: props.bot.name })}</h2>
-          <button
-            class="icon-btn dialog__close"
-            type="button"
-            aria-label={t("common.cancel")}
-            title={t("common.cancel")}
-            disabled={busy()}
-            onClick={close}
-          >
-            <Icon name="x" size="sm" />
-          </button>
-        </header>
-        <div class="confirm-dialog__body">
-          <ul class="confirm-dialog__list">
-            <For each={consequences()}>
-              {(line, index) => (
-                <li class="confirm-dialog__text" data-delete-consequence={index()}>
-                  {t(line.key, line.values)}
-                </li>
-              )}
-            </For>
-          </ul>
-          <Show when={error()}>
-            {(said) => (
-              <p class="roster__form-error" role="alert">
-                {said()}
-              </p>
-            )}
-          </Show>
-          <div class="confirm-dialog__actions">
-            <button
-              class="btn btn--quiet"
-              type="button"
-              ref={cancel}
-              disabled={busy()}
-              onClick={close}
-            >
-              {t("common.cancel")}
-            </button>
-            <button
-              class="btn btn--danger"
-              type="button"
-              disabled={busy()}
-              onClick={() => void confirm()}
-            >
-              {busy() ? t("bot.delete.deleting") : t("bot.delete.action")}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <DialogShell
+      title={t("bot.delete.title", { name: props.bot.name })}
+      closeLabel={t("common.cancel")}
+      size="sm"
+      busy={busy()}
+      class="delete-bot-dialog"
+      bodyClass="dialog__stack"
+      initialFocus={() => cancel}
+      cancelRef={(element) => {
+        cancel = element;
+      }}
+      onClose={close}
+      footer={{
+        cancel: {
+          label: t("common.cancel"),
+          disabled: busy(),
+          onClick: close,
+        },
+        confirm: {
+          label: busy() ? t("bot.delete.deleting") : t("bot.delete.action"),
+          tone: "danger",
+          disabled: busy(),
+          onClick: () => void confirm(),
+        },
+      }}
+    >
+      <ul class="dialog__list">
+        <For each={consequences()}>
+          {(line, index) => (
+            <li class="dialog__text" data-delete-consequence={index()}>
+              {t(line.key, line.values)}
+            </li>
+          )}
+        </For>
+      </ul>
+      <Show when={error()}>
+        {(said) => (
+          <p class="field__error" role="alert">
+            {said()}
+          </p>
+        )}
+      </Show>
+    </DialogShell>
   );
 }

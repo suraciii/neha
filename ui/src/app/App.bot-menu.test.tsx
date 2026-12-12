@@ -26,7 +26,7 @@ afterEach(() => vi.useRealTimers());
 
 function menuItems(view: ReturnType<typeof renderApp>): HTMLButtonElement[] {
   return Array.from(
-    view.container.querySelectorAll<HTMLButtonElement>(".roster__row-menu-panel [role='menuitem']"),
+    view.baseElement.querySelectorAll<HTMLButtonElement>("[data-bot-menu-panel] [role='menuitem']"),
   );
 }
 
@@ -77,7 +77,7 @@ describe("the Bot row menu", () => {
       "Mute notifications",
     ]);
     expect(menuItems(view)[0]?.getAttribute("aria-label")).toBe("Details for Aria");
-    expect(view.container.querySelector("[data-delete-action='b4']")).toBeNull();
+    expect(view.baseElement.querySelector("[data-delete-action='b4']")).toBeNull();
     const details = menuItems(view)[0];
     if (!details) throw new Error("no Details item");
     flush(() => fireEvent.click(details));
@@ -98,17 +98,17 @@ describe("the Bot row menu", () => {
     expect(owned[2]?.getAttribute("aria-label")).toBe("Set Quill as Primary Bot");
 
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".roster__row-menu-panel")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
     const quillMore = rosterRow(view, "Quill").parentElement?.querySelector<HTMLButtonElement>(
       ".roster__row-more",
     );
     if (!quillMore) throw new Error("no Quill row action");
     flush(() => fireEvent.click(quillMore));
     await waitFor(() =>
-      expect(view.container.querySelector(".roster__row-menu-panel")).toBeTruthy(),
+      expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy(),
     );
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".roster__row-menu-panel")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
     expect(document.activeElement).toBe(quillMore);
 
     setViewWidth(390);
@@ -123,11 +123,11 @@ describe("the Bot row menu", () => {
     expect(phoneMore.getAttribute("aria-label")).toBe("Actions for Quill");
     flush(() => fireEvent.click(phoneMore));
     await waitFor(() =>
-      expect(view.container.querySelector(".roster__row-menu-panel")).toBeTruthy(),
+      expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy(),
     );
     expect(menuItems(view).map((item) => item.textContent?.trim())).toContain("Set as Primary Bot");
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".roster__row-menu-panel")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull());
   });
 
   it("flips a bottom row's menu above the row", async () => {
@@ -147,10 +147,10 @@ describe("the Bot row menu", () => {
     });
     flush(() => fireEvent.contextMenu(row, { button: 2 }));
     await waitFor(() =>
-      expect(view.container.querySelector(".roster__row-menu-panel")).toBeTruthy(),
+      expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy(),
     );
     await drain();
-    const panel = element<HTMLElement>(view, ".roster__row-menu-panel");
+    const panel = element<HTMLElement>(view, "[data-bot-menu-panel]");
     const top = Number.parseFloat(panel.style.top);
     expect(top).toBeLessThan(700);
     expect(top + panel.offsetHeight).toBeLessThanOrEqual(window.innerHeight);
@@ -173,11 +173,11 @@ describe("the Bot row menu", () => {
     });
     flush(() => fireEvent.contextMenu(row, { button: 2 }));
     await waitFor(() =>
-      expect(view.container.querySelector(".roster__row-menu-panel")).toBeTruthy(),
+      expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy(),
     );
     await drain();
-    const panel = element<HTMLElement>(view, ".roster__row-menu-panel");
-    const available = window.innerHeight - 340 - 4 - 8;
+    const panel = element<HTMLElement>(view, "[data-bot-menu-panel]");
+    const available = window.innerHeight - 340 - 6 - 12;
     const top = Number.parseFloat(panel.style.top);
     expect(panel.style.maxHeight).toBe(`${available}px`);
     expect(top + available).toBeLessThanOrEqual(window.innerHeight);
@@ -220,7 +220,7 @@ describe("the Bot row menu", () => {
       flush(() => fireEvent.click(element(view, "[data-delete-action='b1']")));
     };
     openDelete();
-    const dialog = element<HTMLElement>(view, ".confirm-dialog");
+    const dialog = element<HTMLElement>(view, ".delete-bot-dialog");
     expect(dialog.textContent).toContain("Delete Scout?");
     expect(
       Array.from(dialog.querySelectorAll<HTMLElement>("[data-delete-consequence]")).map(
@@ -235,18 +235,18 @@ describe("the Bot row menu", () => {
     ]);
     const cancel = dialog.querySelector<HTMLButtonElement>(".btn--quiet");
     if (!cancel) throw new Error("no Cancel control");
-    expect(document.activeElement).toBe(cancel);
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
     flush(() => fireEvent.click(cancel));
-    await waitFor(() => expect(view.container.querySelector(".confirm-dialog")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".delete-bot-dialog")).toBeNull());
     expect(space.botDeletes).toEqual([]);
 
     openDelete();
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".confirm-dialog")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".delete-bot-dialog")).toBeNull());
     expect(space.botDeletes).toEqual([]);
 
     openDelete();
-    flush(() => fireEvent.click(element(view, ".confirm-dialog .btn--danger")));
+    flush(() => fireEvent.click(element(view, ".delete-bot-dialog .btn--danger")));
     await waitFor(() => expect(space.botDeletes).toEqual(["b1"]));
     expect(space.frames).toContainEqual({ name: "bot_delete", args: { bot: "b1" } });
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
@@ -257,7 +257,7 @@ describe("the Bot row menu", () => {
     const view = await openChat();
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
     flush(() => fireEvent.click(element(view, "[data-delete-action='b1']")));
-    flush(() => fireEvent.click(element(view, ".confirm-dialog .btn--danger")));
+    flush(() => fireEvent.click(element(view, ".delete-bot-dialog .btn--danger")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
     expect(space.chatOpens.filter((bot) => bot === "b2")).toHaveLength(1);
   });
@@ -284,10 +284,12 @@ describe("the Bot row menu", () => {
       // over a network, so the dialog's effects flush around the landing.
       const release = space.holdCommand("bot_list");
       try {
-        flush(() => fireEvent.click(element(view, ".confirm-dialog .btn--danger")));
+        flush(() => fireEvent.click(element(view, ".delete-bot-dialog .btn--danger")));
         await waitFor(() => expect(space.botDeletes).toEqual(["b1"]));
         release();
-        await waitFor(() => expect(view.container.querySelector(".confirm-dialog")).toBeNull());
+        await waitFor(() =>
+          expect(view.baseElement.querySelector(".delete-bot-dialog")).toBeNull(),
+        );
         expect(errors).toEqual([]);
       } finally {
         release();
@@ -452,20 +454,20 @@ describe("the Bot row menu", () => {
     fireEvent(document.body, touchPointer("pointerdown"));
     vi.advanceTimersByTime(500);
     await drain();
-    expect(view.container.querySelector(".roster__row-menu-panel")).toBeNull();
+    expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull();
 
     fireEvent(scout, touchPointer("pointerdown"));
     vi.advanceTimersByTime(499);
     await drain();
-    expect(view.container.querySelector(".roster__row-menu-panel")).toBeNull();
+    expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull();
     vi.advanceTimersByTime(1);
     await drain();
-    expect(view.container.querySelector(".roster__row-menu-panel")).toBeTruthy();
+    expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy();
     fireEvent(scout, touchPointer("pointerup"));
     fireEvent.mouseDown(scout, { button: 0 });
     flush(() => fireEvent.click(scout));
     await drain();
-    expect(view.container.querySelector(".roster__row-menu-panel")).toBeTruthy();
+    expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy();
     expect(element(view, ".chat__name-text").textContent).toBe("Quill");
 
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
@@ -474,7 +476,7 @@ describe("the Bot row menu", () => {
     fireEvent(scout, touchPointer("pointermove", 11, 0));
     vi.advanceTimersByTime(500);
     await drain();
-    expect(view.container.querySelector(".roster__row-menu-panel")).toBeNull();
+    expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull();
 
     flush(() => fireEvent.keyDown(scout, { key: "ContextMenu" }));
     await drain();
@@ -492,7 +494,7 @@ describe("the Bot row menu", () => {
     expect(document.activeElement?.textContent).toContain("Details");
     flush(() => fireEvent.keyDown(active(), { key: "Escape" }));
     await drain();
-    expect(view.container.querySelector(".roster__row-menu-panel")).toBeNull();
+    expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeNull();
     expect(document.activeElement).toBe(scout);
   });
 
@@ -506,7 +508,7 @@ describe("the Bot row menu", () => {
     await waitFor(() => expect(element(view, ".bot-panel [role='tablist']")).toBeTruthy());
     flush(() => fireEvent.click(element(view, '[data-bot-tab="info"]')));
     flush(() => fireEvent.click(element(view, ".bot-section--danger .btn--danger")));
-    const dialog = element<HTMLElement>(view, ".confirm-dialog");
+    const dialog = element<HTMLElement>(view, ".delete-bot-dialog");
     expect(dialog.textContent).toContain("Delete Scout?");
     const confirm = dialog.querySelector<HTMLButtonElement>(".btn--danger");
     if (!confirm) throw new Error("no Delete Bot confirmation");

@@ -33,7 +33,7 @@
     max-width: calc(100vw - 24px);
     max-height: min(460px, calc(100vh - 24px));
     padding: var(--sp-2);
-    border-radius: var(--r-xl);
+    border-radius: var(--r-lg);
     background: var(--raised);
     box-shadow: var(--shadow-pop);
   }
@@ -44,6 +44,8 @@
     gap: var(--sp-1);
     flex: none;
     padding: 0 0 var(--sp-2) var(--sp-2);
+    margin-bottom: var(--sp-1);
+    border-bottom: 1px solid var(--line);
   }
 
   .spaces__sync {

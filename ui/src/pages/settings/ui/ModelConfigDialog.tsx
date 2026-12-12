@@ -22,9 +22,9 @@ import {
   thinkingOverrideFromRows,
 } from "@/shared/lib/modelThinking";
 import { microUsdToInput, parseUsdInputToMicroUsd, pricingIsFree } from "@/shared/lib/usage";
-import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import "./ModelConfigDialog.css";
 
@@ -258,9 +258,14 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
     props.onClose();
   }
 
+  const [armedRestore, setArmedRestore] = createSignal(false);
+
   async function restoreAll() {
     if (props.busy) return;
-    if (await props.onReset(model().id, [])) props.onClose();
+    if (await props.onReset(model().id, [])) {
+      setArmedRestore(false);
+      props.onClose();
+    }
   }
 
   const field = (name: ModelOverrideField) => (
@@ -577,9 +582,17 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
         }
       >
         <div class="model-config__restore">
-          <Button variant="quiet" disabled={props.busy} onClick={() => void restoreAll()}>
-            {t("model.metadata.restoreAll")}
-          </Button>
+          <InlineConfirm
+            armed={armedRestore()}
+            tone="neutral"
+            label={t("model.metadata.restoreAll")}
+            confirmLabel={t("model.metadata.restoreAll")}
+            hint={t("model.metadata.restoreAll.hint")}
+            disabled={props.busy}
+            onArm={() => setArmedRestore(true)}
+            onCancel={() => setArmedRestore(false)}
+            onConfirm={restoreAll}
+          />
         </div>
       </Show>
     </DialogShell>

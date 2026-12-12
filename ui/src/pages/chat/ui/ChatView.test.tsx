@@ -22,6 +22,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { timeOfDay } from "@/shared/lib/format";
+import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
 import ChatView from "./ChatView";
 
@@ -343,41 +344,45 @@ describe("ChatView", () => {
     // The menu takes the keyboard: its first action is focused and the arrow
     // keys walk the list.
     await waitFor(() =>
-      expect(document.activeElement).toBe(element(screen.container, '[data-group-action="mute"]')),
+      expect(document.activeElement).toBe(
+        element(screen.baseElement, '[data-group-action="mute"]'),
+      ),
     );
-    flush(() => fireEvent.keyDown(document, { key: "ArrowDown" }));
-    expect(document.activeElement).toBe(element(screen.container, '[data-group-action="leave"]'));
-    let action = element<HTMLButtonElement>(screen.container, '[data-group-action="leave"]');
+    flush(() => fireEvent.keyDown(document.activeElement ?? document, { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(element(screen.baseElement, '[data-group-action="leave"]'));
+    let action = element<HTMLButtonElement>(screen.baseElement, '[data-group-action="leave"]');
     action.focus();
     flush(() => fireEvent.click(action));
-    expect(element(screen.container, ".group-action").textContent).toContain("Leave Launch?");
-    const dialog = element(screen.container, ".group-action");
+    expect(element(screen.baseElement, ".group-action").textContent).toContain("Leave Launch?");
+    const dialog = element(screen.baseElement, ".group-action");
     expect(dialog.getAttribute("role")).toBe("alertdialog");
     expect(dialog.getAttribute("aria-describedby")).toBe(
-      element(screen.container, ".group-action__text").id,
+      element(screen.baseElement, ".group-action .dialog__text").id,
     );
     expect(onGroupAction).not.toHaveBeenCalled();
     const cancel = [
-      ...screen.container.querySelectorAll<HTMLButtonElement>(".group-action button"),
+      ...screen.baseElement.querySelectorAll<HTMLButtonElement>(".group-action button"),
     ].find((known) => known.textContent === "Cancel");
     if (!cancel) throw new Error("no Cancel confirmation");
     flush(() => fireEvent.click(cancel));
-    await waitFor(() => expect(screen.container.querySelector(".group-action")).toBeNull());
+    await waitFor(() => expect(screen.baseElement.querySelector(".group-action")).toBeNull());
     // The menu item that opened the dialog is gone, so the header's overflow
     // trigger takes the focus back.
     expect(document.activeElement).toBe(more);
     flush(() => fireEvent.click(more));
-    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(screen.container.querySelector(".roster__menu")).toBeNull());
+    flush(() => expect(closeShortcutLayer()).toBe(true));
+    await waitFor(() => expect(screen.baseElement.querySelector(".chat__group-menu")).toBeNull());
     expect(document.activeElement).toBe(more);
     flush(() => fireEvent.click(more));
     await waitFor(() =>
-      expect(document.activeElement).toBe(element(screen.container, '[data-group-action="mute"]')),
+      expect(document.activeElement).toBe(
+        element(screen.baseElement, '[data-group-action="mute"]'),
+      ),
     );
-    action = element<HTMLButtonElement>(screen.container, '[data-group-action="leave"]');
+    action = element<HTMLButtonElement>(screen.baseElement, '[data-group-action="leave"]');
     flush(() => fireEvent.click(action));
     const leave = [
-      ...screen.container.querySelectorAll<HTMLButtonElement>(".group-action button"),
+      ...screen.baseElement.querySelectorAll<HTMLButtonElement>(".group-action button"),
     ].find((known) => known.textContent === "Leave Group");
     if (!leave) throw new Error("no Leave Group confirmation");
     flush(() => fireEvent.click(leave));

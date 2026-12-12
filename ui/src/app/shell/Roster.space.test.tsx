@@ -110,7 +110,7 @@ function hostedChip(view: ReturnType<typeof render>): HTMLButtonElement {
 }
 
 function hostedMenu(view: ReturnType<typeof render>): HTMLElement {
-  const found = view.container.querySelector<HTMLElement>(".spacechip__menu");
+  const found = view.baseElement.querySelector<HTMLElement>(".spacechip__menu");
   if (!found) throw new Error("no Hosted Space menu in the roster");
   return found;
 }
@@ -241,7 +241,7 @@ describe("the roster's Hosted Space chip", () => {
     flush(() => fireEvent.click(hostedChip(view)));
     flush(() => fireEvent.click(menuItem(view, "Space settings")));
     expect(onSettings).toHaveBeenCalledTimes(1);
-    expect(view.container.querySelector(".spacechip__menu")).toBeNull();
+    expect(view.baseElement.querySelector(".spacechip__menu")).toBeNull();
   });
 
   it("accepts a same-deployment invitation and leaves for it", async () => {
@@ -249,8 +249,8 @@ describe("the roster's Hosted Space chip", () => {
     const view = render(() => hostedRoster());
     flush(() => fireEvent.click(hostedChip(view)));
     flush(() => fireEvent.click(menuItem(view, "Join a Space")));
-    const field = view.container.querySelector<HTMLInputElement>(".spacejoin__input");
-    const form = view.container.querySelector<HTMLFormElement>(".spacejoin");
+    const field = view.baseElement.querySelector<HTMLInputElement>(".spacejoin__input");
+    const form = view.baseElement.querySelector<HTMLFormElement>(".spacejoin");
     if (!field || !form) throw new Error("no invitation form");
     await waitFor(() => expect(document.activeElement).toBe(field));
     expect(
@@ -269,8 +269,8 @@ describe("the roster's Hosted Space chip", () => {
     const view = render(() => hostedRoster());
     flush(() => fireEvent.click(hostedChip(view)));
     flush(() => fireEvent.click(menuItem(view, "Join a Space")));
-    const field = view.container.querySelector<HTMLInputElement>(".spacejoin__input");
-    const form = view.container.querySelector<HTMLFormElement>(".spacejoin");
+    const field = view.baseElement.querySelector<HTMLInputElement>(".spacejoin__input");
+    const form = view.baseElement.querySelector<HTMLFormElement>(".spacejoin");
     if (!field || !form) throw new Error("no invitation form");
 
     flush(() =>
@@ -278,11 +278,11 @@ describe("the roster's Hosted Space chip", () => {
     );
     flush(() => fireEvent.submit(form));
     expect(assign).not.toHaveBeenCalled();
-    expect(view.container.querySelector(".spacejoin__error")?.textContent).toBe(
+    expect(view.baseElement.querySelector(".spacejoin__error")?.textContent).toBe(
       "Paste a Space or Account invitation link from neha.test.",
     );
     expect(field.getAttribute("aria-invalid")).toBe("true");
-    expect(view.container.querySelector(".spacechip__menu")).not.toBeNull();
+    expect(view.baseElement.querySelector(".spacechip__menu")).not.toBeNull();
   });
 
   it("leaves the invitation field before it closes the menu on Escape", async () => {
@@ -290,15 +290,15 @@ describe("the roster's Hosted Space chip", () => {
     const view = render(() => hostedRoster());
     flush(() => fireEvent.click(hostedChip(view)));
     flush(() => fireEvent.click(menuItem(view, "Join a Space")));
-    expect(view.container.querySelector(".spacejoin")).not.toBeNull();
+    expect(view.baseElement.querySelector(".spacejoin")).not.toBeNull();
 
     flush(() => expect(closeShortcutLayer()).toBe(true));
-    await waitFor(() => expect(view.container.querySelector(".spacejoin")).toBeNull());
-    expect(view.container.querySelector(".spacechip__menu")).not.toBeNull();
+    await waitFor(() => expect(view.baseElement.querySelector(".spacejoin")).toBeNull());
+    expect(view.baseElement.querySelector(".spacechip__menu")).not.toBeNull();
     await waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe("Join a Space"));
 
     flush(() => expect(closeShortcutLayer()).toBe(true));
-    expect(view.container.querySelector(".spacechip__menu")).toBeNull();
+    expect(view.baseElement.querySelector(".spacechip__menu")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(hostedChip(view)));
   });
 
@@ -312,13 +312,13 @@ describe("the roster's Hosted Space chip", () => {
     // Removing the focused node, or a window that loses focus, reports no
     // related target. That is not the reader tabbing out of the menu.
     flush(() => fireEvent.focusOut(first, { relatedTarget: null }));
-    expect(view.container.querySelector(".spacechip__menu")).not.toBeNull();
+    expect(view.baseElement.querySelector(".spacechip__menu")).not.toBeNull();
 
     const outside = document.createElement("button");
     document.body.append(outside);
     try {
       flush(() => fireEvent.focusOut(first, { relatedTarget: outside }));
-      expect(view.container.querySelector(".spacechip__menu")).toBeNull();
+      expect(view.baseElement.querySelector(".spacechip__menu")).toBeNull();
     } finally {
       outside.remove();
     }
@@ -445,13 +445,13 @@ describe("the roster's row action", () => {
     const trigger = view.container.querySelector<HTMLButtonElement>(".roster__row-more");
     if (!trigger) throw new Error("no row menu trigger");
     flush(() => fireEvent.click(trigger));
-    expect(view.container.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`)).toBeTruthy();
+    expect(view.baseElement.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`)).toBeTruthy();
 
     // Pointerdown + click on the same trigger must toggle closed instead of
     // closing on pointerdown and immediately re-opening on click.
     flush(() => fireEvent.pointerDown(trigger));
     flush(() => fireEvent.click(trigger));
-    expect(view.container.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`)).toBeNull();
+    expect(view.baseElement.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`)).toBeNull();
   });
 
   it("keeps the account menu open when clicking its non-focusable header", () => {
@@ -459,10 +459,10 @@ describe("the roster's row action", () => {
     const trigger = view.container.querySelector<HTMLButtonElement>(".roster__account");
     if (!trigger) throw new Error("no account trigger");
     flush(() => fireEvent.click(trigger));
-    const head = view.container.querySelector<HTMLElement>(".roster__menu-head");
+    const head = view.baseElement.querySelector<HTMLElement>(".action-menu__head");
     if (!head) throw new Error("no account menu head");
     flush(() => fireEvent.focusOut(head, { relatedTarget: null }));
-    expect(view.container.querySelector(".roster__menu")).toBeTruthy();
+    expect(view.baseElement.querySelector(".action-menu")).toBeTruthy();
   });
 });
 
@@ -494,7 +494,7 @@ describe("the New menu", () => {
 
   function chooseNewBot(view: ReturnType<typeof render>) {
     flush(() => fireEvent.click(elementOf(view, ".roster__new")));
-    const item = [...view.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    const item = [...view.baseElement.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
       (known) => known.textContent?.trim() === "New Bot",
     );
     if (!item) throw new Error("no New Bot item");
@@ -511,7 +511,7 @@ describe("the New menu", () => {
     const view = render(() => <Roster {...base} {...creating} />);
     flush(() => fireEvent.click(elementOf(view, ".roster__new")));
     expect(
-      [...view.container.querySelectorAll('[role="menuitem"]')].map((item) =>
+      [...view.baseElement.querySelectorAll('[role="menuitem"]')].map((item) =>
         item.textContent?.trim(),
       ),
     ).toEqual(["New Bot"]);
@@ -645,8 +645,8 @@ describe("the New menu", () => {
       singleView.container.querySelector<HTMLButtonElement>(".roster__account");
     if (!accountTrigger) throw new Error("missing account trigger");
     flush(() => fireEvent.click(accountTrigger));
-    const menuLink = singleView.container.querySelector<HTMLAnchorElement>(
-      '.roster__menu a[href="https://team.neha.test/admin"]',
+    const menuLink = singleView.baseElement.querySelector<HTMLAnchorElement>(
+      '.action-menu a[href="https://team.neha.test/admin"]',
     );
     expect(menuLink?.textContent?.trim()).toBe("Admin Console");
     expect(menuLink?.getAttribute("target")).toBe("_blank");

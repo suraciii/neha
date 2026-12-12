@@ -381,13 +381,13 @@ describe("App Tasks and Boards", () => {
     expect(form.querySelector<HTMLInputElement>('input[type="text"]')?.required).toBe(true);
     expect(form.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
     flush(() => fireEvent.keyDown(form, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".board-form")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".board-form")).toBeNull());
     expect(document.activeElement).toBe(trigger);
 
     flush(() => fireEvent.click(trigger));
     form = element<HTMLElement>(view, ".board-form");
     flush(() => fireEvent.click(button(view, "Cancel")));
-    await waitFor(() => expect(view.container.querySelector(".board-form")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".board-form")).toBeNull());
     expect(document.activeElement).toBe(trigger);
 
     flush(() => fireEvent.click(trigger));
@@ -477,7 +477,7 @@ describe("App Tasks and Boards", () => {
     space.refuse.board_list = new ProtocolError("unavailable", "Board list unavailable");
     fireEvent.submit(form.querySelector("form")!);
     await waitFor(() => expect(space.boardCreates).toHaveLength(1));
-    await waitFor(() => expect(view.container.querySelector(".board-form")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".board-form")).toBeNull());
     expect(space.boards).toHaveLength(1);
     expect(element(view, ".boards-page__empty [role=alert]").textContent?.trim()).not.toBe("");
     expect(document.activeElement).toBe(button(view, "Try again"));

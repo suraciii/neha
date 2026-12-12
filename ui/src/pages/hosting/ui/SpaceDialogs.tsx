@@ -3,8 +3,8 @@
 import { createSignal, createUniqueId, For, onCleanup, onSettled, Show } from "solid-js";
 import type { DepartureImpact } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { holdFocusIn } from "@/shared/lib/focusTrap";
-import Icon from "@/shared/ui/Icon";
+import Button from "@/shared/ui/Button";
+import DialogShell from "@/shared/ui/DialogShell";
 import { call, HostError } from "../model/hostApi";
 import type { Space } from "../model/hostTypes";
 
@@ -62,18 +62,16 @@ export function DepartureImpactPreview(props: DepartureImpactPreviewProps) {
       <Show when={!props.loading() && !props.failed() && props.impact()}>
         {(impact) => (
           <div role="status">
-            <p class="confirm-dialog__text">
+            <p class="dialog__text">
               <strong>{t(props.title)}</strong>
             </p>
             <Show
               when={hasImpact()}
-              fallback={<p class="confirm-dialog__text">{t("host.departure_impact.empty")}</p>}
+              fallback={<p class="dialog__text">{t("host.departure_impact.empty")}</p>}
             >
               <For each={departureImpactFields.filter(({ key }) => impact()[key] > 0)}>
                 {(field) => (
-                  <p class="confirm-dialog__text">
-                    {t(field.label, { count: impact()[field.key] })}
-                  </p>
+                  <p class="dialog__text">{t(field.label, { count: impact()[field.key] })}</p>
                 )}
               </For>
             </Show>
@@ -89,34 +87,15 @@ export function SpaceDeleteDialog(props: SpaceDeleteDialogProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [notFound, setNotFound] = createSignal(false);
-  let panel: HTMLDivElement | undefined;
   let nameInput: HTMLInputElement | undefined;
   let refreshButton: HTMLButtonElement | undefined;
-  const titleId = createUniqueId();
   const descriptionId = createUniqueId();
   const hintId = createUniqueId();
   const errorId = createUniqueId();
-  const restore = props.restoreFocus;
 
   function close() {
     if (!busy()) props.onClose();
   }
-
-  function keydown(event: KeyboardEvent) {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    close();
-  }
-
-  onSettled(() => {
-    nameInput?.focus();
-    return holdFocusIn({ panel: () => panel, fallback: () => nameInput });
-  });
-
-  onCleanup(() => {
-    if (restore?.isConnected) restore.focus();
-  });
 
   function refuseConfirmation() {
     setError(
@@ -168,98 +147,91 @@ export function SpaceDeleteDialog(props: SpaceDeleteDialogProps) {
   }
 
   return (
-    <div class="dialog-layer">
-      <div
-        class="dialog confirm-dialog host__space-delete"
-        ref={panel}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={descriptionId}
-        aria-busy={busy() ? "true" : "false"}
-        onKeyDown={keydown}
-      >
-        <div class="dialog__head">
-          <h2 class="dialog__title" id={titleId}>
-            {t("host.space_delete.title", { name: props.space.name })}
-          </h2>
-          <button
-            class="icon-btn dialog__close"
-            type="button"
-            aria-label={t("host.space_delete.close")}
-            title={t("host.space_delete.close")}
-            disabled={busy()}
-            onClick={close}
-          >
-            <Icon name="x" size="sm" />
-          </button>
-        </div>
-        <div class="confirm-dialog__body">
-          <p class="confirm-dialog__text" id={descriptionId}>
-            {t("host.space_delete.description")}
+    <DialogShell
+      title={t("host.space_delete.title", { name: props.space.name })}
+      closeLabel={t("host.space_delete.close")}
+      size="sm"
+      describedBy={descriptionId}
+      busy={busy()}
+      class="host__space-delete"
+      bodyClass="dialog__stack"
+      footerClass="host__space-delete-actions"
+      initialFocus={() => nameInput}
+      restoreFocus={props.restoreFocus}
+      onClose={close}
+      onSubmit={submit}
+      footer={
+        notFound()
+          ? undefined
+          : {
+              cancel: {
+                label: t("common.cancel"),
+                disabled: busy(),
+                onClick: close,
+              },
+              confirm: {
+                label: busy() ? t("host.space_delete.deleting") : t("host.space_delete.action"),
+                tone: "danger",
+                disabled: busy(),
+              },
+            }
+      }
+      customFooter={
+        <Show when={notFound()}>
+          <footer class="dialog__foot host__space-delete-actions">
+            <Button variant="quiet" disabled={busy()} onClick={close}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              ref={(element) => {
+                refreshButton = element;
+              }}
+              variant="primary"
+              onClick={() => window.location.reload()}
+            >
+              {t("host.space_delete.refresh")}
+            </Button>
+          </footer>
+        </Show>
+      }
+    >
+      <p class="dialog__text" id={descriptionId}>
+        {t("host.space_delete.description")}
+      </p>
+      <label class="field" for="host-space-delete-name">
+        <span class="field__label">{t("host.space_delete.name")}</span>
+        <input
+          id="host-space-delete-name"
+          ref={(element) => {
+            nameInput = element;
+          }}
+          class="input"
+          type="text"
+          value={confirmation()}
+          onInput={(event) => {
+            setConfirmation(event.currentTarget.value);
+            setError(null);
+          }}
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck={false}
+          aria-describedby={`${hintId}${error() ? ` ${errorId}` : ""}`}
+          aria-invalid={error() ? "true" : undefined}
+          disabled={busy() || notFound()}
+          required
+        />
+        <span class="field__hint" id={hintId}>
+          {t("host.space_delete.name_hint", { name: props.space.name })}
+        </span>
+      </label>
+      <Show when={error()}>
+        {(message) => (
+          <p class="field__error" id={errorId} role="alert">
+            {message()}
           </p>
-          <form class="host__space-delete-form" onSubmit={submit}>
-            <label class="field" for="host-space-delete-name">
-              <span class="field__label">{t("host.space_delete.name")}</span>
-              <input
-                id="host-space-delete-name"
-                ref={(element) => {
-                  nameInput = element;
-                }}
-                class="input"
-                type="text"
-                value={confirmation()}
-                onInput={(event) => {
-                  setConfirmation(event.currentTarget.value);
-                  setError(null);
-                }}
-                autocomplete="off"
-                autocapitalize="off"
-                spellcheck={false}
-                aria-describedby={`${hintId}${error() ? ` ${errorId}` : ""}`}
-                aria-invalid={error() ? "true" : undefined}
-                disabled={busy() || notFound()}
-                required
-              />
-              <span class="field__hint" id={hintId}>
-                {t("host.space_delete.name_hint", { name: props.space.name })}
-              </span>
-            </label>
-            <Show when={error()}>
-              {(message) => (
-                <p class="field__error" id={errorId} role="alert">
-                  {message()}
-                </p>
-              )}
-            </Show>
-            <div class="confirm-dialog__actions host__space-delete-actions">
-              <button class="btn btn--quiet" type="button" disabled={busy()} onClick={close}>
-                {t("common.cancel")}
-              </button>
-              <Show
-                when={notFound()}
-                fallback={
-                  <button class="btn btn--danger" type="submit" disabled={busy()}>
-                    {busy() ? t("host.space_delete.deleting") : t("host.space_delete.action")}
-                  </button>
-                }
-              >
-                <button
-                  ref={(element) => {
-                    refreshButton = element;
-                  }}
-                  class="btn btn--primary"
-                  type="button"
-                  onClick={() => window.location.reload()}
-                >
-                  {t("host.space_delete.refresh")}
-                </button>
-              </Show>
-            </div>
-          </form>
-        </div>
-      </div>
-    </div>
+        )}
+      </Show>
+    </DialogShell>
   );
 }
 
@@ -276,38 +248,25 @@ export function SpaceLeaveDialog(props: SpaceLeaveDialogProps) {
   const [impact, setImpact] = createSignal<DepartureImpact | null>(null);
   const [impactLoading, setImpactLoading] = createSignal(true);
   const [impactFailed, setImpactFailed] = createSignal(false);
-  let panel: HTMLDivElement | undefined;
   let cancelButton: HTMLButtonElement | undefined;
   let confirmButton: HTMLButtonElement | undefined;
   let alive = true;
   let impactRequest = 0;
-  const titleId = createUniqueId();
   const descriptionId = createUniqueId();
   const impactId = createUniqueId();
   const errorId = createUniqueId();
-  const restore = props.restoreFocus;
 
   function close() {
     if (!busy()) props.onClose();
   }
 
-  function keydown(event: KeyboardEvent) {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    close();
-  }
-
   onSettled(() => {
-    cancelButton?.focus();
     void loadImpact();
-    return holdFocusIn({ panel: () => panel, fallback: () => cancelButton });
   });
 
   onCleanup(() => {
     alive = false;
     impactRequest += 1;
-    if (restore?.isConnected) restore.focus();
   });
 
   async function loadImpact() {
@@ -362,69 +321,56 @@ export function SpaceLeaveDialog(props: SpaceLeaveDialogProps) {
   }
 
   return (
-    <div class="dialog-layer">
-      <div
-        class="dialog confirm-dialog host__space-leave"
-        ref={panel}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={`${descriptionId} ${impactId}${error() ? ` ${errorId}` : ""}`}
-        aria-busy={busy() ? "true" : "false"}
-        onKeyDown={keydown}
-      >
-        <div class="dialog__head">
-          <h2 class="dialog__title" id={titleId}>
-            {t("host.space_leave.title", { name: props.space.name })}
-          </h2>
-          <button
-            class="icon-btn dialog__close"
-            type="button"
-            aria-label={t("host.space_leave.close")}
-            title={t("host.space_leave.close")}
-            disabled={busy()}
-            onClick={close}
-          >
-            <Icon name="x" size="sm" />
-          </button>
-        </div>
-        <div class="confirm-dialog__body">
-          <p class="confirm-dialog__text" id={descriptionId}>
-            {t("host.space_leave.description")}
+    <DialogShell
+      title={t("host.space_leave.title", { name: props.space.name })}
+      closeLabel={t("host.space_leave.close")}
+      size="sm"
+      describedBy={`${descriptionId} ${impactId}${error() ? ` ${errorId}` : ""}`}
+      busy={busy()}
+      class="host__space-leave"
+      bodyClass="dialog__stack"
+      footerClass="host__space-leave-actions"
+      initialFocus={() => cancelButton}
+      cancelRef={(element) => {
+        cancelButton = element;
+      }}
+      confirmRef={(element) => {
+        confirmButton = element;
+      }}
+      restoreFocus={props.restoreFocus}
+      onClose={close}
+      onSubmit={submit}
+      footer={{
+        cancel: {
+          label: t("common.cancel"),
+          disabled: busy(),
+          onClick: close,
+        },
+        confirm: {
+          label: busy() ? t("host.space_leave.leaving") : t("host.space_leave.action"),
+          tone: "danger",
+          disabled: busy(),
+        },
+      }}
+    >
+      <p class="dialog__text" id={descriptionId}>
+        {t("host.space_leave.description")}
+      </p>
+      <DepartureImpactPreview
+        id={impactId}
+        title="host.space_leave.impact_title"
+        impact={impact}
+        loading={impactLoading}
+        failed={impactFailed}
+        onRetry={() => void loadImpact()}
+      />
+      <Show when={error()}>
+        {(message) => (
+          <p class="field__error" id={errorId} role="alert">
+            {message()}
           </p>
-          <DepartureImpactPreview
-            id={impactId}
-            title="host.space_leave.impact_title"
-            impact={impact}
-            loading={impactLoading}
-            failed={impactFailed}
-            onRetry={() => void loadImpact()}
-          />
-          <form class="host__space-leave-form" onSubmit={submit}>
-            <Show when={error()}>
-              {(message) => (
-                <p class="field__error" id={errorId} role="alert">
-                  {message()}
-                </p>
-              )}
-            </Show>
-            <div class="confirm-dialog__actions host__space-leave-actions">
-              <button
-                ref={cancelButton}
-                class="btn btn--quiet"
-                type="button"
-                disabled={busy()}
-                onClick={close}
-              >
-                {t("common.cancel")}
-              </button>
-              <button ref={confirmButton} class="btn btn--danger" type="submit" disabled={busy()}>
-                {busy() ? t("host.space_leave.leaving") : t("host.space_leave.action")}
-              </button>
-            </div>
-          </form>
-        </div>
-      </div>
-    </div>
+        )}
+      </Show>
+    </DialogShell>
   );
 }
