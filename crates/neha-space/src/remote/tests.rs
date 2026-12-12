@@ -1270,8 +1270,8 @@ async fn a_pull_longer_than_the_wake_timeout_gets_an_attach_window() {
         meter,
         stop_rx,
         None,
-        Duration::from_millis(30),
-        Duration::from_millis(300),
+        Duration::from_millis(100),
+        Duration::from_secs(2),
     );
     let runtime = RemoteRuntime::lazy(connector, Id::new(), links.ids(), Duration::from_millis(50));
     let call = tokio::spawn(async move {
@@ -1284,7 +1284,7 @@ async fn a_pull_longer_than_the_wake_timeout_gets_an_attach_window() {
     pricing.started.notified().await;
     pricing.release.notify_one();
     // Exceed the ordinary wake window while the pull is still held.
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
     worker.set_pulling_for_test(computer, false);
     let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
     let link = links.connect(
@@ -1329,7 +1329,7 @@ async fn a_long_run_budget_does_not_extend_the_wake_timeout() {
             )
             .unwrap(),
         ),
-        Duration::from_millis(30),
+        Duration::from_millis(100),
         Duration::from_millis(300),
     );
     let runtime = RemoteRuntime::lazy(
@@ -1709,4 +1709,109 @@ async fn a_pod_drain_after_admission_ends_the_wake_wait() {
         !worker.has_run_demand(computer),
         "a cancelled wake releases its demand"
     );
+}
+
+#[tokio::test]
+async fn a_run_stop_after_admission_ends_the_wake_wait() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    let (stop, stop_rx) = watch::channel(false);
+    let connector = slow_connector(
+        computer,
+        run,
+        Arc::clone(&worker),
+        Arc::clone(&runs),
+        state,
+        links,
+        meter,
+        stop_rx,
+        None,
+    );
+    let runtime = RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    );
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    pricing.release.notify_one();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while !worker.has_run_demand(computer) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the bind never acquired demand"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    stop.send(true).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .expect("the Run stop ends the wake wait")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result.output.text.contains("stopped"),
+        "{}",
+        result.output.text
+    );
+    assert!(!worker.has_run_demand(computer));
+}
+
+#[tokio::test]
+async fn a_mid_wake_drain_ends_the_wake_wait() {
+    let (_dir, pricing, worker, runs, state, links, meter, computer, run) = slow_hosted().await;
+    let (_stop, stop_rx) = watch::channel(false);
+    let connector = slow_connector(
+        computer,
+        run,
+        Arc::clone(&worker),
+        Arc::clone(&runs),
+        state,
+        links,
+        meter,
+        stop_rx,
+        None,
+    );
+    let runtime = RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        Duration::from_millis(50),
+    );
+    let call = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "echo hi".to_owned(),
+            })
+            .await
+    });
+    pricing.started.notified().await;
+    pricing.release.notify_one();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while !worker.has_run_demand(computer) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the bind never acquired demand"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let reason = "the Operator paused Hosted Compute";
+    worker.mark_draining_with_code(computer, reason, crate::workers::DrainCode::ComputePaused);
+    let result = tokio::time::timeout(Duration::from_secs(1), call)
+        .await
+        .expect("a mid-wake drain ends the wait")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result.output.text.contains(reason),
+        "{}",
+        result.output.text
+    );
+    assert!(!worker.has_run_demand(computer));
 }

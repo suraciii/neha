@@ -287,7 +287,7 @@ async fn a_transfer_to_an_offline_local_computer_refuses_before_its_paths() {
             tool(
                 "transfer_file",
                 json!({
-                    "from_computer": "source",
+                    "from_computer": "laptop",
                     "from_path": "notes.txt",
                     "to_path": "/definitely/not/writable/report.txt",
                 }),

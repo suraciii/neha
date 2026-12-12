@@ -2422,9 +2422,6 @@ fn resumable_can_start(
             }) else {
                 return true;
             };
-            if !crate::bot::computer_access::is_computer_action_tool(&action.tool) {
-                return true;
-            }
             targets.push(action.computer.unwrap_or(home));
         }
         _ => return true,

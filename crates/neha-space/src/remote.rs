@@ -230,6 +230,19 @@ impl RemoteConnector {
                             }
                         }
                         _ = tokio::time::sleep_until(admission_deadline) => {
+                            // The pull may have started or finished in this
+                            // select turn. Re-read it before ending the wait;
+                            // a just-finished pull gets its full attach window.
+                            window.observe(
+                                worker.pulling(self.computer),
+                                tokio::time::Instant::now(),
+                            );
+                            let extended = budget_deadline.map_or(window.deadline(), |budget| {
+                                budget.min(window.deadline())
+                            });
+                            if tokio::time::Instant::now() < extended {
+                                continue;
+                            }
                             self.record("timeout", started.elapsed().as_millis() as u64);
                             return Err("the Computer did not come online in time".to_owned());
                         }
@@ -341,6 +354,17 @@ impl RemoteConnector {
                 _ = pull.changed() => {}
                 _ = status_tick.tick() => {}
                 _ = tokio::time::sleep_until(deadline) => {
+                    // A pull transition in the same select turn may have
+                    // extended the window; re-read before timing out.
+                    window.observe(
+                        worker.pulling(self.computer),
+                        tokio::time::Instant::now(),
+                    );
+                    let extended = budget_deadline
+                        .map_or(window.deadline(), |budget| budget.min(window.deadline()));
+                    if tokio::time::Instant::now() < extended {
+                        continue;
+                    }
                     self.record("timeout", started.elapsed().as_millis() as u64);
                     drop(guard);
                     return Err("the Computer did not come online in time".to_owned());
