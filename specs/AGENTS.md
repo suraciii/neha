@@ -15,50 +15,49 @@ specs/
     └── {sub-topic}/       # Same shape, nested for progressive disclosure
 ```
 
-Create a topic directory with the capability it describes. Split into `{sub-topic}/` when orthogonal subsystems earn separate loading or a file nears the size budget; avoid micro-files below ~50-line scope that scatter one concept across hops.
+Create a topic directory with the capability it describes. Split into `{sub-topic}/` when orthogonal subsystems earn separate loading or a file approaches the size cap; avoid micro-files that scatter one concept across hops.
 
-`design-system.md` owns UI/UX design language, visual floors, core primitives, cross-cutting patterns, and accessibility floors. It MUST link to `product.md` for behavior and `design.md` for technical boundaries, and MUST NOT become a component catalog, pixel table, or second product or technical specification.
+`design-system.md` owns UI/UX design language, visual taste, control semantics, cross-cutting patterns, and accessibility principles. It MUST link to `product.md` for behavior and `design.md` for technical boundaries, and MUST NOT cache token values, pixel tables, or component catalogs.
 
 ## Vision template
 
 Vision headings come from an optional vocabulary: **Why**, **What**, **Why this way**, **Principles**, **What this enables**, and **User stories**.
 
-Root `VISION.md` uses **Why**, **What**, and **Principles**. A topic `VISION.md` MUST include only headings that add non-redundant rationale — typically **Why**, **Why this way**, and optional **Principles** or **User stories**. Never repeat `VISION.md`, [CONTEXT.md](../CONTEXT.md), or `product.md` across headings.
+Root `VISION.md` uses **Why**, **What**, and **Principles**. A topic `VISION.md` MUST include only headings that add non-redundant rationale — typically **Why**, **Why this way**, and optional **Principles** or **User stories**. Never repeat `VISION.md`, [CONTEXT.md](../CONTEXT.md), or `product.md`.
 
 State everything positively: what a capability is not follows from what it is, and **Why this way** states reasons rather than rejected alternatives. Link to [USER-STORIES.md](USER-STORIES.md) for user stories.
 
 ## Rules
 
 - Follow [documentation language rules](../eng/documentation-language.md).
-- Write durable target state only; rewrites MUST preserve the target contract, treating requirement changes as separate product decisions.
-- Layers constrain downward, never upward: `VISION.md`, then [CONTEXT.md](../CONTEXT.md), then the specs, then the code.
-- Define shared terms once in [CONTEXT.md](../CONTEXT.md) and capability-specific terms in the owning spec; never use `_Avoid_` aliases from `CONTEXT.md`.
-- **Value gate.** Keep only high-signal contracts an implementer or agent could otherwise get wrong: security boundaries, non-obvious invariants, edge cases, state/precedence rules, cross-module contracts, and product limits. Cut UI widget/field narration and obvious defaults.
-- **Environment is a source of truth.** Never cache `clap` flags, `--help` tables, `tokens.css` values, source file inventories, Event/SQL field catalogs, env-var tables, verbatim prompt strings, or release-specific migration steps.
-- **No mirroring.** `design.md` MUST NOT restate `product.md` behavior or repeat its `## Laws`, and delivery specs (`client/`, `cli/`) MUST link to owning topics instead of restating their rules. Use [vault/](vault/) as the compactness benchmark.
-- **File size budget.** Target a 250-line (~18 KB) ceiling per spec file; the 350-line / 26 KB cap triggers a warning. Trim caching and mirroring before splitting.
-- Keep transient material outside the repository. Durable non-contract conclusions go in Issues or pull requests.
-- Do not use `docs/` as a competing product or design authority.
+- **Push checks up the pyramid.** If a rule can be enforced deterministically by types, lint, `scripts/check_arch.py`, generated wire contracts, or property/contract tests, enforce it in code and delete the duplicated prose, table, or pseudocode. Never delete a security or runtime invariant before its enforcer passes CI.
+- **Value gate.** Keep only high-signal contracts an implementer or agent could otherwise get wrong: security and trust boundaries, non-obvious behavioral invariants, state precedence, cross-module ownership, product limits, and genuine `## Gaps`. Cut UI widget narration, obvious defaults, and generic sentences that could apply to any project.
+- **Environment is a source of truth.** Never cache `/api/...` route tables, preload IPC method lists, `clap` flag/env tables, raw pixel values, `tokens.css` values, source file inventories, Event/SQL/struct field catalogs, built-in tool/server inventories, hardcoded `PROTOCOL_VERSION`/`SCHEMA_VERSION` digits, or verbatim prompt strings.
+- **No mirroring.** `design.md` MUST NOT restate `product.md` behavior or repeat its `## Laws`. Delivery specs (`client/`, `cli/`) MUST link to owning topics instead of restating their rules.
+- **Durable target state only.** Layers constrain downward: `VISION.md` -> [CONTEXT.md](../CONTEXT.md) -> `specs/` -> code. Rewrites MUST preserve target contracts; treat requirement changes as separate product decisions.
+- **Single term authority.** Define shared terms once in [CONTEXT.md](../CONTEXT.md) and capability-specific terms in the owning spec; never use `_Avoid_` aliases from `CONTEXT.md`.
+- **Enforced presentation limits.** `scripts/check_specs.py --strict` enforces file size, sentence/paragraph/bullet/table-cell length, modal casing, link/anchor validity, domain terms, and anti-code-cache rules. Trim caching and mirroring before splitting a file.
+- Keep transient material outside the repository and do not use `docs/` as a competing product or design authority.
 
 ## What lives where
 
-Each capability owns its contracts. Write each rule once in its owning document and link from dependent specs.
+Write each rule once in its owning document and link from dependent specs.
 
 | Material | Owner |
 | --- | --- |
 | Observable product behavior and user-facing invariants | `product.md` |
-| Technical boundaries, invariants, and the trade-offs they protect | `design.md` |
-| UI/UX design language, visual floors, primitives, patterns, accessibility | `design-system.md` |
+| Technical boundaries, invariants, and trade-offs | `design.md` |
+| UI/UX design language, taste, control semantics, accessibility principles | `design-system.md` |
 | Genuine unimplemented target-contract gaps (single-line bullets only) | `## Gaps` in the owning spec |
-| Exact token values, component inventories, wire/Event/SQL schemas, CLI help | code, `tokens.css`, help, schemas |
-| Concrete test cases, fixtures, tolerances, transcripts, failure injection | tests |
+| Routes, preload bridges, token values, wire/Event/SQL schemas, CLI help | code, `tokens.css`, `--help`, schemas |
+| Concrete test cases, property/contract assertions, failure injection | tests (`just ci`) |
 | Migration runbooks, non-goals, wishlists, counts, dates, rejected alternatives | Issues and pull requests |
 
 Optional sections of a spec document:
 
 - `## Authority` — name the owning capability and link to its dependencies.
 - `## Laws` — 3–8 numbered, cross-cutting, directly testable invariants that always hold. Omit definitions, slogans, configurable defaults, and copies of `product.md` Laws inside `design.md`.
-- `## Gaps` — single-line bullets (`- ...`) naming only genuine unimplemented target-contract gaps; delete the section when empty. Never place shipped features, non-goals, wishlists, subheadings, or multi-line prose here.
+- `## Gaps` — single-line bullets (`- ...`) naming only genuine unimplemented target-contract gaps; delete the section when empty.
 
 ## Presentation
 
@@ -66,21 +65,16 @@ Choose the smallest form that makes the contract clear:
 
 | Content | Form |
 | --- | --- |
-| Branching behavior or decision order | Non-executable, contract-level pseudocode |
+| Branching behavior or decision order | Compact rule list or non-executable contract pseudocode |
 | States and transitions | Mermaid state diagram |
 | Interactions or data flow | Mermaid sequence or flow diagram |
 | Ownership or hierarchy | Shallow text tree or Mermaid |
 | Independent conditions, rules, or comparisons | Markdown table |
 | Simple requirement or exception | Short sentence |
 
-- A prose paragraph carries one rule and MUST NOT exceed three sentences or 60 words.
-- A bullet carries one rule and MUST NOT exceed two sentences or 60 words.
-- Target 20–25 words per sentence in normative specs; sentences MUST NOT exceed 30 words (40 in `VISION.md`, `USER-STORIES.md`, and `AGENTS.md`, excluding Markdown link URLs). Table cells MUST NOT exceed 35 words in normative specs.
-- Prefer keyed bullets (`- **Key**: rule`), compact tables, pseudocode, or diagrams over long prose walls. Avoid chaining unrelated rules with nested parentheses or semicolons, and keep consecutive prose paragraphs to at most three in normative specs.
-- Three or more parallel rules, conditions, or branches MUST use a table or a list; short inline noun enumerations MAY stay in one sentence.
+- Prefer keyed bullets (`- **Key**: rule`), compact tables, or diagrams over long prose walls.
 - Diagrams, tables, and pseudocode state the contract; do not repeat them in prose.
 - Make conditions, outcomes, scope, and failure effects explicit.
-- Keep visuals in the owning Markdown document, with scope statements beside what they qualify.
 
 ## Topic index
 

@@ -1,10 +1,10 @@
 # Approvals
 
-[product.md](product.md) states observable Approval behavior. This page states rule evaluation, Auto review and taint reconstruction, Space management boundaries, and replay invariants.
+[product.md](product.md) states observable behavior. This page states rule evaluation, Auto review, taint reconstruction, Space management guards, and replay invariants.
 
 ## Authority
 
-Owned by bot. Depends on [Space](../../space/design.md#events) for Approval and rule Events, [Computer](../../computer/design.md#isolation) for write ranges, SSH, and Computer Grant boundaries, and [Vault](../../vault/design.md) for scrubbing review inputs.
+Owned by bot. Depends on [Space](../../space/design.md#events), [Computer](../../computer/design.md#isolation), and [Vault](../../vault/design.md).
 
 ## Laws
 
@@ -16,74 +16,22 @@ Owned by bot. Depends on [Space](../../space/design.md#events) for Approval and 
 
 ## Rule evaluation
 
-Each Approval rule targets one tool with an optional scope (Computer rules bind to one Computer; legacy rules without a Computer cover Home Computer only):
+Rules bind one tool and optional scope (Computer rules bind one Computer; legacy rules cover Home only).
 
-| Tool family | Rule scope |
-| --- | --- |
-| `shell` | Command prefix matched after leading whitespace |
-| `read_file`, `write_file`, `list_files` | Normalized path prefix collapsing `//` and `.`, keeping absolute vs relative form (`.` is Workspace root, trailing spaces stay distinct, `..` stays literal; SSH resolves against absolute base cwd) |
-| `screenshot`, `screen_act` | Tool only; never matches MCP tools sharing the name |
-| `run_skill_script` | `(skill, script)` pair without prefix |
-| MCP tool | `(server, tool)` pair without prefix; read-only requires `readOnlyHint` plus conservative read name (destructive hints or unknown verbs count as writes) |
-| Space management | Tool only; never covers always-ask writes, Model/thinking updates, tainted cards, or Unattended Runs |
-
-A shell command containing `;`, `&`, `|`, `$`, backtick, `(`, `)`, `<`, `>`, or a newline is ambiguous. A file path containing `..`, whitespace only, a mismatched absolute/relative form, or an unnameable relative SSH path is also ambiguous.
-
-```text
-evaluate(bot, user, computer, tool, target):
-  if read_only_ssh_exec_or_write(computer, tool): return REFUSE
-  if non_overridable_gate(bot, user, computer, tool, target):
-    # CrossComputerPivot, ReadGrant, Grant, FirstAppControl (unless app_computer Allow),
-    # FirstUseLocal (skipped by Minimal prompts on !full_access attended Chat),
-    # always-ask / Model-or-thinking / Unattended / tainted Space management;
-    # explicit Ask rules on app_* still raise Rule
-    return WAIT(gate)
-  rules = matching rules for (bot, user, computer, tool)
-  if ambiguous(tool, target):
-    if any Ask rule for (bot, user, computer, tool):
-      return WAIT(rule=none, ambiguous=true)
-    return default_gate(computer, tool, target)
-  best = rule in rules with longest prefix (no prefix = length 0; tie -> Ask)
-  if best is Ask:   return WAIT(rule=best, ambiguous=false)
-  if best is Allow: return ALLOW
-  if mcp_tool and any Allow for (user's other Bots, server, tool):
-    return ALLOW
-  return default_gate(computer, tool, target)  # SshAction on SSH, FirstScriptRun on Local, write MCP
-
-on_always_allow(approval):
-  scope = derive_scope(action)
-  # shell -> first command word (none on SSH Ask/ambiguous); file -> parent dir ('.' at root);
-  # skill -> (skill, script); mcp -> (server, tool); app control -> AppControl(computer);
-  # ssh -> (bot, user, computer, tool scope); pivot or unrepresentable -> none
-  if scope is none: refuse lasting answer
-  record Allow(scope)
-  if approval.rule is some and not approval.ambiguous and covers(scope, approval.rule):
-    remove approval.rule
-```
-
-- **Dispatch recheck & SSH sealing**: Before executing any allowed Action, Space MUST recheck Acting User authority, Bot access, Computer Grant conditions, and Computer reach. SSH and `transfer_file` cards seal resolved Computer IDs and SSH settings digests so target edits while waiting cannot redirect execution.
-- **`not_undoable` & MCP non-aliasing**: Only built-in `shell`, `process_start`, `write_file`, and `run_skill_script` emit `not_undoable`; unjudged Actions emit none and MUST NOT claim unknown undoability. MCP tools MUST NEVER alias built-in tool names, built-in cautions, or built-in screen rules.
-- **Ask coverage**: Allow covers Ask when Ask's command starts with Allow's prefix or Ask's path equals or sits below Allow's path. Matching `(server, tool)` and `(skill, script)` pairs cover each other, while prefixed Allows never cover tool-only Asks.
-- **Write ranges & consent**: `write_file` outside a granted-folder Bot's write range (including Run cwd) asks only when locatable. Shell writes outside the fence refuse at the Computer, and full access requires owner consent at the current consent version.
-- **Local folder grants**: Owner first-use Always allow covers all owner Bots on that machine and commits with a combined folder grant. Folder-grant Always allow refuses without recording when grants are unsupported or paths hold `..`, relative segments, or NUL.
+- **Precedence**: Read-only SSH exec/write refuses first; non-overridable gates evaluate before rules, while explicit Ask rules still apply alongside them.
+- **Ambiguity & tie-break**: Ambiguous shell syntax or unnormalizable/escaping paths fail closed whenever any Ask rule exists for that tool, else using the default gate. Otherwise the longest normalized prefix wins (Ask wins ties); MCP falls back to cross-Bot Allows for `(User, server, tool)`.
+- **Scope & cleanup**: `Always allow` derives the narrowest storable scope and refuses non-lasting or unrepresentable gates. Non-ambiguous `Always allow` removes a triggering Ask rule it covers; prefixed Allows never cover tool-only Asks.
+- **Recheck & sealing**: Before dispatch, Space MUST recheck Acting User authority, Bot access, Computer Grants, and reach. SSH and transfer cards seal resolved Computer IDs and SSH settings digests so concurrent edits cannot redirect execution.
+- **Undoability & fencing**: Unjudged Actions MUST NOT claim unknown undoability, and MCP tools MUST NEVER alias built-in tools, cautions, or screen rules. Out-of-range file writes ask when locatable, shell enforces the fence, full access requires current owner consent, and unstorable folder grants refuse.
 
 ## Auto review and tainting
 
-- **Review Model & `review_timeout`**: Operator configures review Model by ID or name (ties prefer Space default, then lowest ID) and `review_timeout` (`1s–30s`, default `10s`). Unknown config keys or invalid timeouts refuse startup, while Personal Models, paused items, or missing keys degrade silently to Standard.
-- **Taint sources**: `run_tainted` scans finished external Actions (MCP, `shell`, `process_start`, `process_read`, `read_file`, `run_skill_script`, screen/app), Watcher triggers, and external `read_history(call_id)` reads. Space-internal Messages, Group or Board history, and Canvas reads never taint.
-- **Cold taint reconstruction**: `run_tainted` also checks `consumed_deliveries` (via each child's persisted `tainted` bit), `subagent_list` detail answers, and prior Subagent continuation turns, querying the Store when evicted from Hot. Missing, incomplete, or unreadable rows fail closed to tainted.
-- **Trusted MCP servers**: A server with a succeeded Action in the same Run skips repeat tainted Auto review on read-only calls. Explicit Ask rules still win, and failed or timed-out calls never trust a server.
-- **Scrubbing & fencing**: Masks sensitive keys and credential patterns, then scrubs User Message (or verified Automation prompt), Bot name/role, and arguments in one Vault pass before clipping. Overlong arguments keep head, tail, and URLs; User requests sit inside a dynamically sized `<`/`>` fence.
-- **Verdict & staleness**: Auto review requires a single-line `{decision, reason}` JSON verdict and rechecks approval mode and Ask rules before allowing.
+- **Configuration**: Operator configures review Model by ID or name (ties prefer Space default, then lowest ID) and `review_timeout` (`1s–30s`, default `10s`). Invalid config refuses startup; unusable or Personal Models degrade silently to Standard.
+- **Taint & trusted MCP**: Taint scans external Actions, Watchers, external `read_history(call_id)`, `consumed_deliveries` (child's durable `tainted` bit), Subagent details, and continuations from Store if evicted. Missing or unreadable rows fail closed; one succeeded call trusts that MCP server for read-only calls (`readOnlyHint` + read name; Ask wins).
+- **Scrubbing & verdict**: Inputs mask sensitive patterns and pass one Vault scrub before clipping (keeping head, tail, and URLs), wrapping User requests in a dynamic `<`/`>` fence. Review requires one-line `{decision, reason}` JSON and rechecks approval mode and Ask rules before allowing.
 
-## Space management boundaries
+## Space management and replay
 
-- **Action & replay**: Space management writes record ordinary Action and `SpaceManagement` Approval before invoking shared Bot, Group, and Board handlers via `CommandPlane`. Deterministic command ID and parameter fingerprint make replay idempotent; lost-`ActionFinished` recovery records the committed handler result.
-- **Lasting & audience guards**: Handler and projection MUST refuse `lasting=true` for Bot/Board deletion, instructions, Model/thinking, Group/Board Grants, human member changes, tainted cards, and Unattended Runs. Both layers restrict Group/Board management Approval audience to Acting User or Bot owner.
-- **Read projection bounds**: Read models select permitted metadata, Bot instructions, and readable Board overviews. They omit Chat Messages, `note`/`user` Memory, Vault values, and MCP launch secrets.
-- **Auto review exclusions**: Excludes always-ask writes, clean attended Runs, Ask rules, and calls naming a Bot not owned by Acting User. Also excludes Group creation with human Users or `public: true`, and Bot updates touching `full_access`, `grants`, or `manage_bots`.
-
-## Replay and idempotency
-
-- **Binding & outcomes**: Approvals record Computer or MCP server, Step, call ordinal, and prior skipped calls; Allow replays finished calls and binds by index without re-executing. Deny records refusal and blocks identical repeats in that Run; denied Watcher checks end silently without a Message.
-- **Restart recovery**: Undecided Approvals stay waiting across restarts; decided or expired Approvals resume from the Record.
+- **CommandPlane**: Space management writes record Action and `SpaceManagement` Approval before invoking `CommandPlane` with deterministic command ID and fingerprint. Lost-finish recovery commits handler results idempotently without re-running.
+- **Dual guards**: Handler and projection MUST refuse `lasting=true` on restricted, tainted, or Unattended cards and restrict Group/Board audience to Acting User or owner. Read projections MUST omit private Messages, Memory, Vault, and MCP secrets.
+- **Binding & recovery**: Approvals bind `(target, Step, ordinal, skipped calls, sealed snapshot)`; `Allow` replays finished calls without re-running, and `Deny` blocks identical repeats (denied Watchers end silently). Undecided Approvals survive restarts while decided or expired ones resume from the Record.

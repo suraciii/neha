@@ -2,22 +2,11 @@
 
 ## Why
 
-A User wants their Bot to reach Context7, Linear, Notion, or mail without leaving Neha or wiring scattered setup screens. Grouping tools and instructions into one Plugin gives every Space a clear place to browse, install, and govern extensions.
+A User wants their Bot to reach external tools and services without leaving Neha or wiring scattered setup screens. Grouping tools and instructions into one Plugin gives every Space one place to browse, install, and govern extensions.
 
 ## Why this way
 
-Keeping MCP servers and companion Skills inside one Plugin aligns tools with the instructions that explain how to use them.
-
-Embedding a read-only official Plugin index gives every new Space first-party remote capabilities with zero configuration. Keeping credentials User-owned and Bot bindings owner-controlled lets shared Plugins serve personal accounts safely while Neha's built-in Kernel stays fixed.
-
-## Principles
-
-- **Plugins extend Bots.** A Plugin contributes MCP tools and Skills as data while Neha's built-in Kernel stays fixed.
-- **Official by default.** The embedded official Plugin index is read-only and enabled without configuration.
-- **Admins manage the Space.** Only Admins install, update, remove, enable, or disable Plugins; every signed-in User can read what is installed.
-- **Users stay in control.** Users connect their own credentials and choose which owned Bots use each component.
-- **Credentials stay private.** MCP credentials live in the Vault and never enter a Bot's context.
-- **Updates preserve use.** Same-source updates keep matching component identities, credentials, Bot bindings, and Approval rules.
+Keeping MCP servers and companion Skills in one Plugin aligns tools with instructions. Embedding a read-only official index gives every Space first-party capabilities with zero setup, while User-owned credentials and owner bindings keep shared Plugins safe over a fixed Kernel.
 
 ## User stories
 

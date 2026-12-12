@@ -2,21 +2,15 @@
 
 ## Why
 
-On a Friday the User creates a writer, gives it one job and two Guidelines, and by the next launch it still knows the Guidelines, the voice, and where the drafts live.
+On a Friday the User creates a writer, gives it one job and two Guidelines, and by the next launch it still knows the Guidelines, voice, and draft locations.
 
-A Bot is an intimate teammate close to the human. It remembers how the User works across Chats, Groups, and Boards, stays trustworthy, and drives installed software, browsers, and specialist coding agents such as `pi` or Codex through Skills in the User's own language.
+A Bot is an intimate teammate close to the human. It remembers how the User works across Chats, Groups, and Boards, stays trustworthy, and drives installed software, browsers, and specialist agents through Skills.
 
 ## Why this way
 
-Memory belongs to the Bot rather than one Chat so knowledge carries across conversations. A template copies only the Bot's instructions and active `owner` Guidelines, leaving Notes and Chats behind.
+Memory belongs to the Bot rather than one Chat so knowledge carries across conversations. Behavior evolves in conversation, keeping details panels focused on durable settings.
 
-Behavior is shaped in conversation because preferences emerge during work. The details panel holds only durable visible and revocable settings: name, picture, Computer, access, Model, and memory.
-
-A Bot starts on its owner's Default Computer so it works without setup. Its owner MAY place or move it onto a Local or SSH Computer they control when the work lives there.
-
-Access belongs to the Bot's owner (`owner_only`, `everyone`, or `named`). What a Bot does for another User runs under that User's authority, never the owner's.
-
-A Primary Bot with Space management sees across its owner's Boards, routes stray ideas to the right Board, and handles surrounding work. Work stays visible and interruptible—steer, queue, or stop—and Schedules, Watchers, and Subagents extend the same model.
+A Bot starts on its owner's Default Computer with zero setup and MAY move to a Local or SSH Computer when work lives there. Access belongs to the owner, and work for another User always runs under that User's authority.
 
 ## User stories
 

@@ -1,10 +1,8 @@
 # Subagents
 
-A Bot MAY delegate concurrent background work to a Subagent inside a Chat, Group Thread, or Board Task Thread while keeping the parent Conversation responsive. This page states Subagent authority, delivery, and limits; [design.md](design.md) states lane and Event boundaries.
-
 ## Authority
 
-Owned by bot. Depends on [Space](../../space/product.md#runaway-controls) for Subagent concurrency and Run limits, [Approvals](../approvals/product.md#expiry-and-cancellation) for unattended expiry, and [Board](../../board/product.md#blocked-work) for Board Task Subagent settlement.
+Owned by bot; [design.md](design.md) states lane and Event boundaries. Depends on [Space](../../space/product.md#runaway-controls), [Approvals](../approvals/product.md#expiry-and-cancellation), and [Board](../../board/product.md#blocked-work).
 
 ## Laws
 
@@ -15,14 +13,12 @@ Owned by bot. Depends on [Space](../../space/product.md#runaway-controls) for Su
 
 ## Behavior and bounds
 
-- **Isolation**: Starts in an isolated context with only the delegated request; no identity, Chat, Memory, roster entry, or direct User messages.
-- **Follow-ups**: Parent Bots MAY continue a Subagent via `subagent_send`, queuing behind any active child Run. Subagents read only their own prior inputs and answers across turns.
-- **Capabilities**: Reads Conversation history and Files under parent boundaries and writes deliverables to the shared Workspace, naming paths in its answer. MUST NOT post Messages, Files, or Pages, hand off, ask Questions, request Screen control, use screen or app tools, write Memory or Automations, or manage Bots.
-- **Delivery & expiry**: Finished Subagents return silently and wake the parent once (coalescing multiple finished children before the next parent turn). Chat and Group Subagent Runs are [Unattended Runs](../../../CONTEXT.md) using unattended Approval expiry; Board Task Subagents follow the Board Task's no-unattended-expiry rule.
+- **Isolation & capabilities**: Starts with only the delegated request (no identity, Chat, Memory, or roster entry); follow-ups queue behind active child Runs reading only own prior turns. Reads Conversation history/Files under parent bounds and writes Workspace files, but MUST NOT post Messages/Files/Pages, hand off, ask Questions, use screen/app/Control tools, write Memory/Automations, or manage Bots.
+- **Delivery & expiry**: Finished children return silently and coalesce to wake the parent once. Chat/Group Subagents use unattended expiry ([Approvals](../approvals/product.md#expiry-and-cancellation)); Board Task Subagents never expire unattended.
 
-| Bound | Default | Overflow behavior |
+| Bound | Default | Overflow |
 | --- | --- | --- |
-| Concurrent Subagents per Bot | 4 | Additional spawns wait in queue |
-| Nesting depth | 1 | Nested spawn refused |
-| Per-Run limits | 30 minutes / 100 Actions (or stricter global limit) | Run stops before next Action |
-| Auto-deliveries | 8 between User Messages (or per Task Run until User Message resets) | Later finished Subagents wait for next User Message |
+| Concurrent Subagents per Bot | 4 | Spawns queue |
+| Nesting depth | 1 | Refused |
+| Per-Run limits | 30 minutes / 100 Actions (or stricter global) | Stops before next Action |
+| Auto-deliveries | 8 between User Messages (or per Task Run) | Waits for User Message |

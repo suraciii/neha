@@ -208,14 +208,14 @@ def test_non_english_and_code_cache_and_size_and_avoid() -> None:
         result = run(root)
         assert result.returncode == 0, result.stdout
         assert "source file path cached in spec" in result.stdout
-        assert "pixel literal outside design-system.md" in result.stdout
+        assert "pixel literal cached in spec" in result.stdout
         assert "avoided term 'standing work'" in result.stdout
         strict = run(root, "--strict")
         assert strict.returncode == 1, strict.stdout
         write(
             root,
             "specs/topic/product.md",
-            "# Topic\n\n## Contract\n\n" + "".join(f"- Rule {i}.\n" for i in range(360)),
+            "# Topic\n\n## Contract\n\n" + "".join(f"- Rule {i}.\n" for i in range(260)),
         )
         strict = run(root, "--strict")
         assert strict.returncode == 1, strict.stdout
@@ -400,6 +400,49 @@ def test_tracked_corpus_excludes_untracked_files() -> None:
         assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_anti_code_cache_rules_and_strict_terms() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_fixture(root)
+        write(
+            root,
+            "specs/client/design-system.md",
+            "# Design system\n\n## Floors\n\n- Controls stay at `40px`.\n",
+        )
+        write(
+            root,
+            "specs/identity/design.md",
+            "# Identity\n\n## Routes\n\n"
+            "- Sign in uses `/api/{id}` on `PROTOCOL_VERSION = 30` (protocol 30..=30).\n",
+        )
+        strict = run(root, "--strict", "--all")
+        assert strict.returncode == 1, strict.stdout
+        assert "pixel literal cached in spec" in strict.stdout
+        assert "HTTP /api/ route cached in spec" in strict.stdout
+        assert "hardcoded protocol/schema version number cached in spec" in strict.stdout
+
+        # Non-version numeric ranges and external https:// URLs must not false-positive.
+        (root / "specs/client/design-system.md").unlink()
+        write(
+            root,
+            "specs/identity/design.md",
+            "# Identity\n\n## Limits\n\n"
+            "- Ports stay within `1024..=65535`; see https://example.com/api/docs.\n",
+        )
+        ok_non_cache = run(root, "--strict", "--all")
+        assert ok_non_cache.returncode == 0, ok_non_cache.stdout + ok_non_cache.stderr
+
+        # Avoided terms fail under --strict even when presentation is clean.
+        write(
+            root,
+            "specs/identity/design.md",
+            "# Identity\n\n## Scope\n\n- The deployment root owns accounts.\n",
+        )
+        term_strict = run(root, "--strict", "--all")
+        assert term_strict.returncode == 1, term_strict.stdout
+        assert "avoided term 'deployment root'" in term_strict.stdout
+
+
 def main() -> int:
     tests = (
         test_clean,
@@ -420,6 +463,7 @@ def main() -> int:
         test_only_normalizes_paths_and_rejects_empty_selection,
         test_fenced_and_inline_code_is_not_prose,
         test_tracked_corpus_excludes_untracked_files,
+        test_anti_code_cache_rules_and_strict_terms,
     )
     for test in tests:
         test()
