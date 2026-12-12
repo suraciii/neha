@@ -1856,6 +1856,122 @@ async fn a_replayed_bot_deletion_still_wakes_its_board() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_bot_deletion_schedules_only_the_boards_it_changed() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider) = scripted_provider(vec![text("unrelated Board work")]).await;
+    let (victim, _, _) = tool_bot(&mut socket, base).await;
+    let (other, _, _) = hosted_bot(&mut socket).await;
+    let _changed = standalone_board(&mut socket, vec![victim], vec![victim], vec![]).await;
+    let unrelated = standalone_board(&mut socket, vec![other], vec![], vec![]).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: unrelated,
+            text: "unrelated work".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    assert_eq!(task_show(&mut socket, task).await["state"], "ready");
+    // Add the Bot as a claimant without letting that command schedule the
+    // Board; only a later Bot deletion replay could wake it.
+    neha_space::test_support::commands::fail_board_schedule_for_test(unrelated);
+    let added = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardUpdate {
+            board: unrelated,
+            name: None,
+            claimants: Some(vec![other]),
+            tags: None,
+        },
+    )
+    .await;
+    assert!(
+        added.is_err(),
+        "the claimant update commits without scheduling"
+    );
+    assert_eq!(task_show(&mut socket, task).await["state"], "ready");
+
+    let command_id = Id::new();
+    command(
+        &mut socket,
+        command_id,
+        CommandCall::BotDelete { bot: victim },
+    )
+    .await;
+    // The retry replays the recorded deletion; it must schedule the Boards
+    // that deletion changed, never an unrelated one.
+    command(
+        &mut socket,
+        command_id,
+        CommandCall::BotDelete { bot: victim },
+    )
+    .await;
+    let shown = task_show(&mut socket, task).await;
+    assert_eq!(
+        shown["state"], "ready",
+        "an unrelated Board keeps its Task waiting"
+    );
+    assert_eq!(shown["active_run"], json!(null));
+
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_bot_deletion_revokes_its_channel_target() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider) = scripted_provider(vec![text("unused")]).await;
+    let (victim, _, _) = tool_bot(&mut socket, base).await;
+    let board = standalone_board(&mut socket, vec![victim], vec![victim], vec![]).await;
+    let connection =
+        neha_space::test_support::server::seed_channel_target_for_test(&running, Id::new(), victim)
+            .await;
+    assert!(
+        neha_space::test_support::server::channel_target_exists_for_test(&running, connection)
+            .await
+    );
+
+    // The deletion commits, then its scheduling fails. The retry replays the
+    // record and must still revoke the channel connection.
+    neha_space::test_support::commands::fail_board_schedule_for_test(board);
+    let command_id = Id::new();
+    let first = try_command(
+        &mut socket,
+        command_id,
+        CommandCall::BotDelete { bot: victim },
+    )
+    .await;
+    assert!(
+        first.is_err(),
+        "the Board schedule failed after the deletion committed"
+    );
+    command(
+        &mut socket,
+        command_id,
+        CommandCall::BotDelete { bot: victim },
+    )
+    .await;
+    assert!(
+        !neha_space::test_support::server::channel_target_exists_for_test(&running, connection)
+            .await,
+        "a retried deletion still revokes its channel target"
+    );
+
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_legacy_attached_board_still_honors_its_tag_filter() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
@@ -1968,19 +2084,39 @@ async fn board_results_and_waiting_cards_never_reach_the_one_to_one_channel() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider) = scripted_provider(vec![
+        text("chat answer"),
         tool(
             neha_loop::tools::ASK_USER,
             json!({"text": "Approve?", "options": ["yes", "no"]}),
         ),
-        text("chat answer"),
+        tool(
+            neha_loop::tools::ASK_USER,
+            json!({"text": "Chat question?", "options": ["yes", "no"]}),
+        ),
     ])
     .await;
     let (bot, chat, _) = tool_bot(&mut socket, base).await;
+    let server = neha_space::test_support::server::server_for_test(&running);
+
+    // A private Chat result still resolves, so the refusals below are about
+    // the Conversation, not about the delivery code being idle.
+    let sent = submit(&mut socket, chat, "chat work", None).await;
+    let chat_run = run_of(&sent);
+    wait_status(&mut socket, chat_run, "succeeded").await;
+    let events = live_record(&running).await;
+    let finished = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(chat_run))
+        .expect("the Chat Run ends");
+    let data: RunFinished = serde_json::from_value(finished.data.clone()).unwrap();
+    assert_eq!(
+        neha_space::channel::outbound::finished_run_for_test(&server, &data).await,
+        Some((chat, bot))
+    );
+
     let board = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
     let (task, _root, run) = create_task_claimed(&mut socket, board, None, "ask the owner").await;
     wait_status(&mut socket, run, "waiting").await;
-    let server = neha_space::test_support::server::server_for_test(&running);
-    let server = server.as_ref();
 
     let events = live_record(&running).await;
     let waiting = events
@@ -1989,10 +2125,25 @@ async fn board_results_and_waiting_cards_never_reach_the_one_to_one_channel() {
             event.kind == EventKind::QuestionRequested && event.data["chat"] == json!(board)
         })
         .expect("the Board Task asks a Question");
-    assert_eq!(
-        neha_space::channel::outbound::waiting_delivery_for_test(server, waiting).await,
-        Some((board, false)),
-        "the waiting card resolves but the channel refuses the Board"
+    assert!(
+        !neha_space::channel::outbound::deliver_waiting_for_test(&server, waiting).await,
+        "the real waiting entry point refuses the Board before any delivery"
+    );
+
+    // A private Chat waiting card passes the same gate.
+    let sent = submit(&mut socket, chat, "chat question", None).await;
+    let chat_question = run_of(&sent);
+    wait_status(&mut socket, chat_question, "waiting").await;
+    let events = live_record(&running).await;
+    let waiting = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::QuestionRequested && event.data["chat"] == json!(chat)
+        })
+        .expect("the Chat Run asks a Question");
+    assert!(
+        neha_space::channel::outbound::deliver_waiting_for_test(&server, waiting).await,
+        "the gate admits a private Chat"
     );
 
     command(&mut socket, Id::new(), CommandCall::TaskCancel { task }).await;
@@ -2004,26 +2155,18 @@ async fn board_results_and_waiting_cards_never_reach_the_one_to_one_channel() {
         .expect("the cancelled Board Run ends");
     let data: RunFinished = serde_json::from_value(finished.data.clone()).unwrap();
     assert!(
-        neha_space::channel::outbound::finished_run_for_test(server, &data)
+        neha_space::channel::outbound::finished_run_for_test(&server, &data)
             .await
             .is_none(),
         "a Board Run's result never reaches the channel"
     );
 
-    // A private Chat result still resolves, so the refusal above is the Board.
-    let sent = submit(&mut socket, chat, "chat work", None).await;
-    let chat_run = run_of(&sent);
-    wait_status(&mut socket, chat_run, "succeeded").await;
-    let events = live_record(&running).await;
-    let finished = events
-        .iter()
-        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(chat_run))
-        .expect("the Chat Run ends");
-    let data: RunFinished = serde_json::from_value(finished.data.clone()).unwrap();
-    assert_eq!(
-        neha_space::channel::outbound::finished_run_for_test(server, &data).await,
-        Some((chat, bot))
-    );
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RunStop { run: chat_question },
+    )
+    .await;
 
     provider.abort();
     socket.close(None).await.unwrap();

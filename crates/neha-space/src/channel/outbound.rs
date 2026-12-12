@@ -150,7 +150,9 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event) {
         EventKind::ApprovalRequested
         | EventKind::QuestionRequested
         | EventKind::VaultRequested
-        | EventKind::RunWaiting => deliver_waiting(server, event).await,
+        | EventKind::RunWaiting => {
+            let _ = deliver_waiting(server, event).await;
+        }
         // Bot progress, tool calls, and reasoning never reach the phone.
         _ => {}
     }
@@ -1079,22 +1081,32 @@ struct WaitingPayload {
     card: PendingCard,
 }
 
-async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
-    let Some(WaitingPayload {
+/// Delivers one waiting Event to the channel.
+///
+/// Returns whether the Event passed the channel's own container gate. A Group,
+/// Board, or unknown Conversation is refused before any connection is read;
+/// the tests ask this entry point instead of repeating its parts.
+async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) -> bool {
+    let Some(payload) = waiting_payload(server, event).await else {
+        return false;
+    };
+    // The channel is one User's private Chat with one Bot. Nothing shared or
+    // Board-shaped may leak into it.
+    if !channel_container_allowed(server, payload.chat) {
+        return false;
+    }
+    deliver_waiting_card(server, payload).await;
+    true
+}
+
+async fn deliver_waiting_card(server: &Arc<SpaceServer>, payload: WaitingPayload) {
+    let WaitingPayload {
         run,
         chat,
         bot,
         acting,
         card,
-    }) = waiting_payload(server, event).await
-    else {
-        return;
-    };
-    // The channel is one User's private Chat with one Bot. Nothing shared or
-    // Board-shaped may leak into it.
-    if !channel_container_allowed(server, chat) {
-        return;
-    }
+    } = payload;
     let origin = server.store.channel_run_origin(run).await.ok().flatten();
     let Some(connection_id) = reply_connection_id(
         origin,
@@ -1437,15 +1449,13 @@ pub async fn finished_run_for_test(server: &SpaceServer, data: &RunFinished) -> 
         .map(|run| (run.chat, run.bot))
 }
 
-/// The waiting delivery's resolved Conversation and whether the channel gate
-/// admits it, for the channel's tests.
+/// Drives the real waiting delivery entry point for the channel's tests.
+///
+/// A false answer is the container gate's refusal: no connection, card,
+/// approval tag, or external send is reached for that Event.
 #[cfg(feature = "test-support")]
-pub async fn waiting_delivery_for_test(server: &SpaceServer, event: &Event) -> Option<(Id, bool)> {
-    let payload = waiting_payload(server, event).await?;
-    Some((
-        payload.chat,
-        channel_container_allowed(server, payload.chat),
-    ))
+pub async fn deliver_waiting_for_test(server: &Arc<SpaceServer>, event: &Event) -> bool {
+    deliver_waiting(server, event).await
 }
 
 /// Returns whether the Approval the event named still waits for an answer.

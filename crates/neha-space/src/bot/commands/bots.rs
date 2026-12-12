@@ -1021,9 +1021,10 @@ pub(crate) async fn bot_delete_inner(
     if let Some(mut outcome) =
         replay_owned(context.store, command_id, &fingerprint, account).await?
     {
-        // The deletion committed before its follow-up scheduling; a retry
-        // repeats that idempotent tail instead of returning an unwoken answer.
-        outcome.queued = schedule_replayed_bot_deletion(context).await?;
+        // The deletion committed before its follow-up work; a retry repeats
+        // the same recorded Board set and still revokes the channel target.
+        let boards = deleted_bot_boards(&outcome.result);
+        outcome.queued = finish_deleted_bot(context, &boards, bot).await?;
         return Ok(outcome);
     }
     // Deleting a management-capable Bot waits for a management write that
@@ -1079,7 +1080,8 @@ pub(crate) async fn bot_delete_inner(
         drop(_decisions);
         drop(_library);
         drop(_management);
-        outcome.queued = schedule_replayed_bot_deletion(context).await?;
+        let boards = deleted_bot_boards(&outcome.result);
+        outcome.queued = finish_deleted_bot(context, &boards, bot).await?;
         return Ok(outcome);
     }
     let history_groups = context
@@ -1344,7 +1346,10 @@ pub(crate) async fn bot_delete_inner(
     for notice in notice_drafts {
         drafts.extend(notice);
     }
-    let result = json!({"bot": bot, "deleted": true, "user": account.id});
+    // The recorded Board set is the deletion's scheduling tail, so a replay
+    // repeats exactly the Boards this commit touched.
+    let mut result = json!({"bot": bot, "deleted": true, "user": account.id});
+    result["boards"] = json!(scheduled_boards);
     let appended = append_confirming(
         context.store,
         command_id,
@@ -1366,7 +1371,8 @@ pub(crate) async fn bot_delete_inner(
         drop(_decisions);
         drop(_library);
         drop(_management);
-        outcome.queued = schedule_deleted_bot_boards(context, &scheduled_boards).await?;
+        let boards = deleted_bot_boards(&outcome.result);
+        outcome.queued = finish_deleted_bot(context, &boards, bot).await?;
         return Ok(outcome);
     }
     // Nothing was torn down before the append. A failed delete left the watch
@@ -1391,19 +1397,9 @@ pub(crate) async fn bot_delete_inner(
     drop(_management);
 
     // Releasing a claimed Task or clearing an assignee can make a ready Task
-    // runnable on a Board that still has an idle claimant.
-    queued.extend(schedule_deleted_bot_boards(context, &scheduled_boards).await?);
-
-    // A deleted Bot must not stay a channel's target: the connection is
-    // revoked here, credentials included, so nothing posts to a removed Bot.
-    if let Err(error) = revoke_channel_target(context, bot).await {
-        tracing::warn!(
-            target: "neha::channel",
-            event = "channel.target_revoke_failed",
-            error = %error,
-            "a deleted Bot's channel connection could not be revoked"
-        );
-    }
+    // runnable on a Board that still has an idle claimant. The channel target
+    // is revoked whether or not that scheduling pass succeeds.
+    queued.extend(finish_deleted_bot(context, &scheduled_boards, bot).await?);
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -1434,39 +1430,43 @@ async fn schedule_deleted_bot_boards(
     Ok(queued)
 }
 
-/// Schedules every standalone Board for a replayed Bot deletion.
+/// Repeats the work a committed Bot deletion does outside its transaction.
 ///
-/// A committed deletion no longer shows which Boards it touched: the Grants,
-/// claimant entries, and assignees are already gone. Scheduling every Board
-/// repeats the idempotent tail so a ready Task is not left waiting for an
-/// unrelated event after a scheduling failure.
-async fn schedule_replayed_bot_deletion(context: &CommandContext<'_>) -> Result<Vec<Id>, ApiError> {
-    let boards = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .boards
-            .values()
-            .filter(|board| board.standalone)
-            .map(|board| board.board)
-            .collect::<Vec<_>>()
-    };
-    let mut queued = Vec::new();
-    for board in boards {
-        queued.extend(
-            crate::commands::schedule_container(
-                context.store,
-                context.state,
-                context.locks.groups(),
-                context.runs,
-                board,
-            )
-            .await?,
+/// The Boards are the ones the commit recorded, so a replay schedules the same
+/// set the first attempt did. The channel revocation runs whether or not that
+/// scheduling succeeds: a removed Bot must never stay a target.
+async fn finish_deleted_bot(
+    context: &CommandContext<'_>,
+    boards: &std::collections::BTreeSet<Id>,
+    bot: Id,
+) -> Result<Vec<Id>, ApiError> {
+    let queued = schedule_deleted_bot_boards(context, boards).await;
+    if let Err(error) = revoke_channel_target(context, bot).await {
+        tracing::warn!(
+            target: "neha::channel",
+            event = "channel.target_revoke_failed",
+            error = %error,
+            "a deleted Bot's channel connection could not be revoked"
         );
     }
-    Ok(queued)
+    queued
+}
+
+/// The Boards one recorded Bot deletion scheduled.
+///
+/// A commit from before the Board set was recorded names none: only the
+/// channel revocation repeats for it.
+fn deleted_bot_boards(result: &serde_json::Value) -> std::collections::BTreeSet<Id> {
+    result
+        .get("boards")
+        .and_then(serde_json::Value::as_array)
+        .map(|boards| {
+            boards
+                .iter()
+                .filter_map(|board| serde_json::from_value(board.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Revokes every channel connection whose target is one deleted Bot.

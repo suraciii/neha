@@ -21,7 +21,8 @@ use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::record::{
     ApprovalRequested, Author, Event, EventKind, MessageAdded, NotificationScope,
-    QuestionRequested, RunFinished, RunOrigin, RunStatus, StandingWorkStopped, VaultRequested,
+    QuestionRequested, RunFinished, RunOrigin, RunStatus, StandingWorkStopped, TaskState,
+    TaskStateChanged, VaultRequested,
 };
 use neha::seq::Seq;
 use p256::PublicKey;
@@ -1213,6 +1214,7 @@ fn event_notices(event: &Event, state: &State, projections: &PushNotifications) 
         EventKind::VaultRequested => credential(event, state, projections).into_iter().collect(),
         EventKind::QuestionRequested => question(event, state, projections).into_iter().collect(),
         EventKind::MessageAdded => mentions(event, state, projections),
+        EventKind::TaskStateChanged => task_notice(event, state, projections).into_iter().collect(),
         EventKind::StandingWorkStopped => stopped(event, state).into_iter().collect(),
         _ => Vec::new(),
     }
@@ -1262,6 +1264,11 @@ fn push_request(events: &[Event]) -> PushNotificationRequest {
                     if let Author::Bot(bot) = event.author {
                         bots.insert(bot);
                     }
+                }
+            }
+            EventKind::TaskStateChanged => {
+                if let Author::Bot(bot) = event.author {
+                    bots.insert(bot);
                 }
             }
             _ => {}
@@ -1350,23 +1357,7 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     // The container kind decides the route and scope. A Board Thread is not a
     // Group: it has its own Grants, its own Mutes, and its own link.
     let container = state.container_kind(run.chat)?;
-    // A Task Run's source is the Task Root, which no addressing Message
-    // mentions, and a delivery Run that finishes the claim may not carry the
-    // Board origin. Only the Run that ended the claim without pending children
-    // is the completion: the parent that left Subagents working records that
-    // in its own event, and a later reopen in the same batch cannot take the
-    // notice away from the event that earned it.
-    let task = state
-        .tasks
-        .values()
-        .find(|task| task.group == run.chat && task.root_message == source.id)
-        .filter(|_| !data.subagents_pending);
-    let account = if let Some(task) = task {
-        if event.acting != Some(run.acting) {
-            return None;
-        }
-        task.owner
-    } else if run.origin == RunOrigin::StandingWork {
+    let account = if run.origin == RunOrigin::StandingWork {
         state.standing_work_for_run(run.id)?.creator
     } else if container != ContainerKind::Chat {
         let Author::User(author) = source.author else {
@@ -1427,6 +1418,43 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
         url,
         tag: format!("chat-{}", run.chat),
         run: state.runs.contains_key(&run.id).then_some(run.id),
+    })
+}
+
+/// A Task's completion or failure addresses its owner.
+///
+/// The Task's terminal `TaskStateChanged` is the settlement fact. A Run may
+/// release its Task and keep working, fail its Task and finish successfully,
+/// or never finish at all when a delivery budget fails the Task, so neither a
+/// Run's own end nor the batch-end Task state proves who settled it.
+fn task_notice(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
+    let data: TaskStateChanged = serde_json::from_value(event.data.clone()).ok()?;
+    let kind = match data.state {
+        TaskState::Completed => "finished",
+        TaskState::Failed => "failed",
+        _ => return None,
+    };
+    let Author::Bot(bot) = event.author else {
+        return None;
+    };
+    let task = state.tasks.get(&data.task)?;
+    let container = state.container_kind(task.group)?;
+    if event.acting != Some(task.owner) || !state.reads_conversation(task.group, task.owner) {
+        return None;
+    }
+    let title = projections.bot_names.get(&bot)?.clone();
+    Some(Notice {
+        account: task.owner,
+        actor: None,
+        bot: Some(bot),
+        conversation: task.group,
+        scope: notice_scope(container, task.group, bot),
+        attention: crate::presence::NoticeKind::Result,
+        title,
+        kind,
+        url: format!("/?chat={}&thread={}", task.group, task.thread),
+        tag: format!("chat-{}", task.group),
+        run: None,
     })
 }
 

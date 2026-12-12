@@ -2194,28 +2194,31 @@ fn board_message(id: Id, board: Id, author: Author, mentions: Vec<Id>) -> Messag
     }
 }
 
+/// One Task transition recorded by a Bot acting for the Task's owner.
+fn task_event(bot: Id, acting: Id, task: Id, state: &str) -> Event {
+    let mut event = event(
+        EventKind::TaskStateChanged,
+        acting,
+        serde_json::json!({"task": task, "state": state, "by": acting}),
+    );
+    event.author = Author::Bot(bot);
+    event
+}
+
 #[tokio::test]
 async fn a_board_task_result_notifies_its_owner_without_an_addressing_message() {
-    let (mut state, owner, _bot, board, run, _root) = board_state();
+    let (mut state, owner, bot, board, _run, _root) = board_state();
+    let task = *state.tasks.keys().next().expect("the Task");
     let (_directory, push) = push().await;
-    let succeeded = event(
-        EventKind::RunFinished,
-        owner,
-        serde_json::json!({"run": run, "status": "succeeded"}),
-    );
-    let notices = push.notices(&succeeded, &state);
+    let completed = task_event(bot, owner, task, "completed");
+    let notices = push.notices(&completed, &state);
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].account, owner);
     assert_eq!(notices[0].scope, NotificationScope::Board { board });
     assert_eq!(notices[0].kind, "finished");
     assert!(notices[0].url.contains(&format!("chat={board}")));
 
-    state.tasks.values_mut().next().unwrap().state = neha::record::TaskState::Failed;
-    let failed = event(
-        EventKind::RunFinished,
-        owner,
-        serde_json::json!({"run": run, "status": "failed"}),
-    );
+    let failed = task_event(bot, owner, task, "failed");
     let notices = push.notices(&failed, &state);
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].kind, "failed");
@@ -2225,12 +2228,13 @@ async fn a_board_task_result_notifies_its_owner_without_an_addressing_message() 
     state
         .notification_mutes
         .insert((owner, NotificationScope::Board { board }), true);
-    assert!(push.notices(&succeeded, &state).is_empty());
+    assert!(push.notices(&completed, &state).is_empty());
 }
 
 #[tokio::test]
 async fn a_board_task_reports_one_completion_across_its_claim_and_delivery_runs() {
-    let (mut state, owner, _bot, _board, claim, _root) = board_state();
+    let (mut state, owner, bot, _board, claim, _root) = board_state();
+    let task = *state.tasks.keys().next().expect("the Task");
     let delivery = Id::new();
     let mut delivery_view = state.runs[&claim].clone();
     delivery_view.id = delivery;
@@ -2255,18 +2259,16 @@ async fn a_board_task_reports_one_completion_across_its_claim_and_delivery_runs(
             "subagents_pending": false,
         }),
     );
-    let notices = push.notices_for(&[claim_end, delivery_end], &state);
-    assert_eq!(
-        notices.len(),
-        1,
-        "only the Run that ended the claim without pending children completes it"
-    );
-    assert_eq!(notices[0].run, Some(delivery));
+    let completed = task_event(bot, owner, task, "completed");
+    let notices = push.notices_for(&[claim_end, delivery_end, completed], &state);
+    assert_eq!(notices.len(), 1, "one claim reports one completion");
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "finished");
 }
 
 #[tokio::test]
 async fn a_board_task_completion_survives_a_reopen_in_the_same_batch() {
-    let (mut state, owner, _bot, _board, run, _root) = board_state();
+    let (mut state, owner, bot, _board, run, _root) = board_state();
     let task = *state.tasks.keys().next().expect("the Task");
     state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Ready;
     let (_directory, push) = push().await;
@@ -2275,13 +2277,7 @@ async fn a_board_task_completion_survives_a_reopen_in_the_same_batch() {
         owner,
         serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
     );
-    let mut completed = event(
-        EventKind::TaskStateChanged,
-        owner,
-        serde_json::json!({"task": task, "state": "completed", "by": owner}),
-    );
-    completed.author = Author::User(owner);
-    completed.acting = None;
+    let completed = task_event(bot, owner, task, "completed");
     let mut reopened = event(
         EventKind::TaskStateChanged,
         owner,
@@ -2297,6 +2293,59 @@ async fn a_board_task_completion_survives_a_reopen_in_the_same_batch() {
     );
     assert_eq!(notices[0].account, owner);
     assert_eq!(notices[0].kind, "finished");
+}
+
+#[tokio::test]
+async fn a_released_board_task_sends_no_result_notice() {
+    let (mut state, owner, bot, _board, run, _root) = board_state();
+    let task = *state.tasks.keys().next().expect("the Task");
+    // `task_release` returns the Task to ready while its Run keeps working and
+    // later finishes normally.
+    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Ready;
+    let (_directory, push) = push().await;
+    let finished = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+    );
+    let released = task_event(bot, owner, task, "ready");
+    assert!(
+        push.notices_for(&[finished, released], &state).is_empty(),
+        "a released Task has not completed"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_board_task_notifies_with_the_failed_kind() {
+    let (mut state, owner, bot, _board, run, _root) = board_state();
+    let task = *state.tasks.keys().next().expect("the Task");
+    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Failed;
+    let (_directory, push) = push().await;
+    // The Run can finish successfully after failing its Task.
+    let finished = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+    );
+    let failed = task_event(bot, owner, task, "failed");
+    let notices = push.notices_for(&[finished, failed], &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "failed");
+}
+
+#[tokio::test]
+async fn a_delivery_budget_failure_notifies_the_task_owner() {
+    let (mut state, owner, bot, _board, _run, _root) = board_state();
+    let task = *state.tasks.keys().next().expect("the Task");
+    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Failed;
+    let (_directory, push) = push().await;
+    // The budget failure records no RunFinished at all.
+    let failed = task_event(bot, owner, task, "failed");
+    let notices = push.notices(&failed, &state);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "failed");
 }
 
 #[tokio::test]
