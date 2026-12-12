@@ -2319,35 +2319,32 @@ async fn a_released_run_cannot_spawn_another_subagent() {
         1,
         "a released Run cannot spawn another Subagent: {children:?}"
     );
-    // A Subagent tool call's answer is recorded as `SubagentAnswered`.
-    let refused = events.iter().any(|event| {
-        event.kind == EventKind::SubagentAnswered
-            && event.data["run"] == json!(run)
-            && event.data["answer"]
-                .as_str()
-                .is_some_and(|answer| answer.contains("no longer owns its Board Task"))
-    });
-    assert!(
-        refused,
-        "the refused spawn says why it was refused: {events:?}"
-    );
-    let children: Vec<Id> = events
+    // A Subagent tool call's answer is recorded as `SubagentAnswered`, one per
+    // call: the refused spawn and the refused follow-up must be two of them.
+    let refusals: Vec<(u32, String)> = events
         .iter()
         .filter(|event| {
-            event.kind == EventKind::RunQueued && event.data["origin"] == json!("subagent")
+            event.kind == EventKind::SubagentAnswered
+                && event.data["run"] == json!(run)
+                && event.data["answer"]
+                    .as_str()
+                    .is_some_and(|answer| answer.contains("no longer owns its Board Task"))
         })
-        .filter_map(|event| serde_json::from_value(event.data["subagent"].clone()).ok())
+        .filter_map(|event| {
+            Some((
+                event.data["step"].as_u64()? as u32,
+                event.data["call"].as_str()?.to_owned(),
+            ))
+        })
         .collect();
-    let refused_send = events.iter().any(|event| {
-        event.kind == EventKind::SubagentAnswered
-            && event.data["run"] == json!(run)
-            && event.data["answer"]
-                .as_str()
-                .is_some_and(|answer| answer.contains("no longer owns its Board Task"))
-    });
-    assert!(
-        refused_send,
-        "a released Run cannot continue the Subagent either: {events:?}"
+    assert_eq!(
+        refusals.len(),
+        2,
+        "the refused spawn and the refused follow-up are two calls: {refusals:?}"
+    );
+    assert_ne!(
+        refusals[0].0, refusals[1].0,
+        "the two refusals answer different steps: {refusals:?}"
     );
     let children_after: Vec<Id> = live_record(&running)
         .await
@@ -2358,8 +2355,9 @@ async fn a_released_run_cannot_spawn_another_subagent() {
         .filter_map(|event| serde_json::from_value(event.data["subagent"].clone()).ok())
         .collect();
     assert_eq!(
-        children_after, children,
-        "the stale send queued no new child lane"
+        children_after.len(),
+        1,
+        "the stale follow-up opened no new lane: {children_after:?}"
     );
 
     provider_task.abort();

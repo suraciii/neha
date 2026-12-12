@@ -1787,14 +1787,17 @@ impl Recorder for RunRecorder<'_> {
                         let readable = if chain.is_claim(parent) {
                             true
                         } else {
+                            // An ended Task leaves the Thread ordinary for its
+                            // ordinary children only; a parent the record
+                            // cannot name may belong to a canceled claim.
                             !crate::state::task_chain::is_bound(chain.task.state)
-                                && !matches!(
+                                && matches!(
                                     child_parent_origin(self.log.store(), self.log.state(), parent)
                                         .await
                                         .map_err(|error| LoopError::Record(error.to_string()))?,
                                     Some(
-                                        neha::record::RunOrigin::BoardTask
-                                            | neha::record::RunOrigin::SubagentDelivery
+                                        neha::record::RunOrigin::User
+                                            | neha::record::RunOrigin::StandingWork
                                     )
                                 )
                         };
