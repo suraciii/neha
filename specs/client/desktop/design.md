@@ -33,7 +33,9 @@ Owned by client. Wraps [Client](../design.md) and interacts with [Space](../../s
 
 ## Invitation links
 
-The installer registers `neha:` as an OS protocol; an unpackaged run opts in with `NEHA_DESKTOP_PROTOCOL=1`. Links arrive as `open-url` on macOS and as argv on Windows and Linux (cold start and `second-instance`). The shell accepts only `neha://join?code=…&origin=…`, validates `origin` with the **Add a Space** policy, and redeems the code through `session.defaultSession`, so the Host cookie lands in the Space view's jar; it then saves and opens the returned address. Malformed or refused links open nothing and are logged without their code.
+The installer registers `neha:` as an OS protocol; an unpackaged run opts in with `NEHA_DESKTOP_PROTOCOL=1`. Links arrive as `open-url` on macOS and as argv on Windows and Linux (cold start and `second-instance`).
+
+The shell accepts only `neha://join?code=…&origin=…` and validates `origin` with the **Add a Space** policy. It redeems the code through `session.defaultSession`, so the Host cookie lands in the Space view's jar. It then saves and opens the returned address; refused links open nothing and log no code.
 
 ## Local Computer pairing and controllers
 
