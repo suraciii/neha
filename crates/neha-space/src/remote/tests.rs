@@ -1129,6 +1129,7 @@ fn runtime_at_version(
         None,
         ScreenDeclaration::default(),
         version,
+        None,
     );
     let runtime = RemoteRuntime::new(
         Arc::clone(&link),

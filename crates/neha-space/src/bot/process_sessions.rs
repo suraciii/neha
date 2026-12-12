@@ -175,6 +175,12 @@ impl ProcessSessions {
     /// `active` is false when the Computer already reported the session's end
     /// before this answer named it: the notice was kept and the count starts
     /// corrected instead of permanently high.
+    ///
+    /// `connection` is the generation of the connection the start travelled
+    /// on, for a Computer with a channel. Its sessions were dropped when a
+    /// successor greeted, so an answer that arrives after that registers
+    /// nothing and answers `false`. `None` is a Computer this Space runs
+    /// itself, which has no connection to be replaced.
     pub(crate) fn opened(
         &self,
         computer: Id,
@@ -182,43 +188,53 @@ impl ProcessSessions {
         run: Id,
         session: &str,
         secrets: Arc<LaunchSecrets>,
-    ) {
-        let ended_early = {
+        connection: Option<&str>,
+    ) -> bool {
+        let registered = {
+            // Both tables are locked together, in the order `run_ended` takes
+            // them. An exit notice that overtakes this answer then either
+            // finds the session here or leaves its record to be found now;
+            // it can no longer fall between the two and leave the session
+            // counted as work forever.
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             let mut early = self
                 .early_ends
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            match early
+            let current = self.generation(computer);
+            if connection.is_some_and(|connection| current.as_deref() != Some(connection)) {
+                return false;
+            }
+            let ended_early = early
                 .iter()
                 .position(|ended| ended.computer == computer && ended.session == session)
-            {
-                Some(index) => {
+                .is_some_and(|index| {
                     early.remove(index);
                     true
-                }
-                None => false,
-            }
-        };
-        self.sessions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(
+                });
+            sessions.insert(
                 session.to_owned(),
                 Entry {
                     computer,
                     bot,
                     run,
                     active: !ended_early,
-                    connection: self.generation(computer),
+                    connection: current,
                     secrets,
                 },
             );
+            true
+        };
         self.runs
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .entry(run)
             .or_default()
             .insert(computer);
+        registered
     }
 
     /// Records that one Run is about to start a session on one Computer.
@@ -255,23 +271,30 @@ impl ProcessSessions {
     /// A notice that arrives before the start answer is kept until `opened`
     /// names the session, so the count cannot stay high for a session that was
     /// never active here.
-    pub(crate) fn ended(&self, computer: Id, run: Id, session: &str) {
-        {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if let Some(entry) = sessions.get_mut(session)
-                && entry.computer == computer
-            {
-                entry.active = false;
-                return;
-            }
-        }
+    ///
+    /// `connection` is the generation of the connection that reported the end.
+    /// A report from a replaced connection is stale and ignored: its sessions
+    /// were dropped when its successor greeted, and its ids cannot name the
+    /// successor's. `None` is an answer this Space's own request path read.
+    pub(crate) fn ended(&self, computer: Id, run: Id, session: &str, connection: Option<&str>) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut early = self
             .early_ends
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let current = self.generation(computer);
+        if connection.is_some_and(|connection| current.as_deref() != Some(connection)) {
+            return;
+        }
+        if let Some(entry) = sessions.get_mut(session)
+            && entry.computer == computer
+        {
+            entry.active = false;
+            return;
+        }
         if early
             .iter()
             .any(|ended| ended.computer == computer && ended.session == session)
@@ -285,7 +308,7 @@ impl ProcessSessions {
             computer,
             run,
             session: session.to_owned(),
-            connection: self.generation(computer),
+            connection: current,
         });
     }
 
@@ -414,13 +437,15 @@ impl ProcessSessions {
     /// Only the sessions in `checked` — the ones counted when the Computer was
     /// asked — are judged: a session started while the answer was in flight
     /// was not part of the question. A checked session the Computer no longer
-    /// lists ended without its notice reaching this Space.
+    /// runs ended without its notice reaching this Space. A Computer keeps a
+    /// session it no longer runs so that its output can still be read, so a
+    /// listing counts only the entries that are not `exited`.
     pub(crate) fn reconcile(
         &self,
         computer: Id,
         run: Id,
         checked: &[String],
-        listed: &[String],
+        listed: &[neha_computer::local::ProcessInfo],
     ) -> usize {
         let mut sessions = self
             .sessions
@@ -434,7 +459,10 @@ impl ProcessSessions {
             if entry.computer != computer || entry.run != run || !entry.active {
                 continue;
             }
-            if !listed.iter().any(|known| known == session) {
+            if !listed
+                .iter()
+                .any(|info| !info.exited && info.session == *session)
+            {
                 entry.active = false;
                 corrected += 1;
             }
@@ -749,12 +777,7 @@ async fn calibrate(plane: Arc<CommandPlane>) {
                     run: &run.to_string(),
                 })
                 .await;
-            let listed: Vec<String> = listed
-                .sessions
-                .into_iter()
-                .map(|session| session.session)
-                .collect();
-            sessions.reconcile(computer, run, &checked, &listed);
+            sessions.reconcile(computer, run, &checked, &listed.sessions);
             continue;
         }
         let Some(link) = plane.links.link(computer) else {
@@ -788,12 +811,7 @@ async fn calibrate(plane: Arc<CommandPlane>) {
         else {
             continue;
         };
-        let listed: Vec<String> = listed
-            .sessions
-            .into_iter()
-            .map(|session| session.session)
-            .collect();
-        sessions.reconcile(computer, run, &checked, &listed);
+        sessions.reconcile(computer, run, &checked, &listed.sessions);
     }
 }
 
@@ -842,10 +860,10 @@ mod tests {
         let other = Id::new();
         let first = Id::new();
         let second = Id::new();
-        sessions.opened(first, Id::new(), run, "process-1", no_secrets());
-        sessions.opened(first, Id::new(), run, "process-2", no_secrets());
-        sessions.opened(second, Id::new(), run, "process-3", no_secrets());
-        sessions.opened(first, Id::new(), other, "process-4", no_secrets());
+        sessions.opened(first, Id::new(), run, "process-1", no_secrets(), None);
+        sessions.opened(first, Id::new(), run, "process-2", no_secrets(), None);
+        sessions.opened(second, Id::new(), run, "process-3", no_secrets(), None);
+        sessions.opened(first, Id::new(), other, "process-4", no_secrets(), None);
         assert_eq!(sessions.active(first), 3);
         assert_eq!(sessions.active(second), 1);
 
@@ -875,7 +893,7 @@ mod tests {
         let bot = Id::new();
         let run = Id::new();
         sessions.connected(computer, "old".to_owned());
-        sessions.opened(computer, bot, run, "old-session", no_secrets());
+        sessions.opened(computer, bot, run, "old-session", no_secrets(), None);
         assert_eq!(sessions.active(computer), 1);
         sessions.connected(computer, "new".to_owned());
         assert_eq!(
@@ -883,7 +901,7 @@ mod tests {
             0,
             "the replaced connection's count is gone before its handler ends"
         );
-        sessions.opened(computer, bot, run, "new-session", no_secrets());
+        sessions.opened(computer, bot, run, "new-session", no_secrets(), None);
         sessions.disconnected(computer, "old");
         assert_eq!(
             sessions.active(computer),
@@ -905,8 +923,8 @@ mod tests {
         let second = Id::new();
         sessions.connected(first, "generation-a".to_owned());
         sessions.connected(second, "generation-b".to_owned());
-        sessions.opened(first, Id::new(), run, "computer-a-1", no_secrets());
-        sessions.opened(second, Id::new(), run, "computer-b-1", no_secrets());
+        sessions.opened(first, Id::new(), run, "computer-a-1", no_secrets(), None);
+        sessions.opened(second, Id::new(), run, "computer-b-1", no_secrets(), None);
         assert_eq!(sessions.active(first), 1);
         sessions.disconnected(first, "generation-a");
         assert_eq!(
@@ -934,8 +952,8 @@ mod tests {
         let computer = Id::new();
         let bot = Id::new();
         let run = Id::new();
-        sessions.ended(computer, run, "computer-a-1");
-        sessions.opened(computer, bot, run, "computer-a-1", no_secrets());
+        sessions.ended(computer, run, "computer-a-1", None);
+        sessions.opened(computer, bot, run, "computer-a-1", no_secrets(), None);
         assert_eq!(
             sessions.active(computer),
             0,
@@ -947,8 +965,20 @@ mod tests {
             "its window is still there for the final read"
         );
         // A later exit notice is not kept after the session is known.
-        sessions.ended(computer, run, "computer-a-1");
+        sessions.ended(computer, run, "computer-a-1", None);
         assert_eq!(sessions.active(computer), 0);
+    }
+
+    /// One session as a Computer lists it.
+    fn listed(session: &str, exited: bool) -> neha_computer::local::ProcessInfo {
+        neha_computer::local::ProcessInfo {
+            session: session.to_owned(),
+            command: String::new(),
+            pty: false,
+            exited,
+            stdout_cursor: 0,
+            stderr_cursor: 0,
+        }
     }
 
     /// The calibration sweep takes a session the Computer no longer lists out
@@ -959,16 +989,16 @@ mod tests {
         let computer = Id::new();
         let bot = Id::new();
         let run = Id::new();
-        sessions.opened(computer, bot, run, "known", no_secrets());
-        sessions.opened(computer, bot, run, "ended", no_secrets());
+        sessions.opened(computer, bot, run, "known", no_secrets(), None);
+        sessions.opened(computer, bot, run, "ended", no_secrets(), None);
         let checked = vec!["known".to_owned(), "ended".to_owned()];
         assert_eq!(
-            sessions.reconcile(computer, run, &checked, &["known".to_owned()]),
+            sessions.reconcile(computer, run, &checked, &[listed("known", false)]),
             1
         );
         assert_eq!(sessions.active(computer), 1);
         // A session opened after the question was asked is not judged by it.
-        sessions.opened(computer, bot, run, "late", no_secrets());
+        sessions.opened(computer, bot, run, "late", no_secrets(), None);
         assert_eq!(
             sessions.reconcile(computer, run, &["known".to_owned()], &[]),
             1,
@@ -981,14 +1011,127 @@ mod tests {
         );
     }
 
+    /// A Computer keeps a session it no longer runs so that the output can
+    /// still be read. A listing that still names such a session must correct
+    /// the count: an exit notice can be missed, and the calibration is then
+    /// the only way the count comes down.
+    #[test]
+    fn a_calibration_takes_no_kept_record_for_running_work() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        sessions.opened(computer, bot, run, "kept", no_secrets(), None);
+        assert_eq!(sessions.active(computer), 1);
+        let checked = ["kept".to_owned()];
+        assert_eq!(
+            sessions.reconcile(computer, run, &checked, &[listed("kept", true)]),
+            1,
+            "a session the Computer only keeps is not work it runs"
+        );
+        assert_eq!(sessions.active(computer), 0);
+    }
+
+    /// An answer or a notice that arrives after its connection was replaced
+    /// belongs to the replaced connection: it registers nothing and is
+    /// forgotten. Its sessions were dropped when the successor greeted, and
+    /// its ids cannot name the successor's.
+    #[test]
+    fn a_late_answer_from_a_replaced_connection_registers_nothing() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        sessions.connected(computer, "old".to_owned());
+        sessions.connected(computer, "new".to_owned());
+        assert!(
+            !sessions.opened(computer, bot, run, "old-1", no_secrets(), Some("old")),
+            "a late start answer of the replaced connection is refused"
+        );
+        assert_eq!(sessions.active(computer), 0);
+        assert!(
+            sessions.launch_secrets(computer, "old-1").is_none(),
+            "no startup rule is kept for it"
+        );
+        // Had the stale notice been kept, the registration that follows
+        // would have found it and started inactive.
+        sessions.ended(computer, run, "old-2", Some("old"));
+        assert!(
+            sessions.opened(computer, bot, run, "old-2", no_secrets(), None),
+            "the current connection's answer registers"
+        );
+        assert_eq!(
+            sessions.active(computer),
+            1,
+            "a stale exit notice is not held against a later registration"
+        );
+        // The current connection's own notice is kept as before.
+        sessions.ended(computer, run, "new-1", Some("new"));
+        assert!(sessions.opened(computer, bot, run, "new-1", no_secrets(), None));
+        assert_eq!(
+            sessions.active(computer),
+            1,
+            "the session whose exit the current connection reported is not active"
+        );
+    }
+
+    /// An exit notice can overtake its start answer. Whichever of the two
+    /// arrives first, the session ends up registered and not active, and no
+    /// notice is left behind.
+    #[test]
+    fn an_exit_notice_and_its_start_answer_merge_in_either_order() {
+        let sessions = std::sync::Arc::new(ProcessSessions::default());
+        let computer = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        for round in 0..400 {
+            let session = format!("session-{round}");
+            let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let register = std::thread::spawn({
+                let sessions = std::sync::Arc::clone(&sessions);
+                let start = std::sync::Arc::clone(&start);
+                let session = session.clone();
+                move || {
+                    start.wait();
+                    sessions.opened(computer, bot, run, &session, no_secrets(), None);
+                }
+            });
+            let end = std::thread::spawn({
+                let sessions = std::sync::Arc::clone(&sessions);
+                let start = std::sync::Arc::clone(&start);
+                let session = session.clone();
+                move || {
+                    start.wait();
+                    sessions.ended(computer, run, &session, None);
+                }
+            });
+            register.join().unwrap();
+            end.join().unwrap();
+            assert_eq!(
+                sessions.active(computer),
+                0,
+                "round {round}: a session whose exit was reported is never active"
+            );
+        }
+        assert_eq!(
+            sessions
+                .early_ends
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .len(),
+            0,
+            "no notice outlives the registration it waited for"
+        );
+    }
+
     #[test]
     fn an_ended_session_stops_counting_while_its_window_stays_readable() {
         let sessions = ProcessSessions::default();
         let computer = Id::new();
         let run = Id::new();
-        sessions.opened(computer, Id::new(), run, "process-1", no_secrets());
+        sessions.opened(computer, Id::new(), run, "process-1", no_secrets(), None);
         assert_eq!(sessions.active(computer), 1);
-        sessions.ended(computer, run, "process-1");
+        sessions.ended(computer, run, "process-1", None);
         assert_eq!(
             sessions.active(computer),
             0,

@@ -344,6 +344,10 @@ impl RedactingRuntime<'_> {
         if starting {
             self.process_sessions().opening(target, self.run);
         }
+        // The connection the request travels on. A session's answer is
+        // registered under it, so one that arrives after a replacement
+        // registers nothing under the new connection.
+        let connection = self.connection(target);
         // The last word before the frame: the Vault selection, the audit, and
         // the startup rules are all awaited work, and a stop, a revocation, a
         // drain, or the Run's end can land during any of them. The check runs
@@ -355,8 +359,30 @@ impl RedactingRuntime<'_> {
         let result = runtime
             .process(self.bot, self.run, call.clone(), cursors)
             .await;
-        self.finish_process(target, &call, result, &selection, launch)
-            .await
+        self.finish_process(
+            target,
+            &call,
+            result,
+            &selection,
+            launch,
+            connection.as_deref(),
+        )
+        .await
+    }
+
+    /// Returns the connection a process answer for one Computer travels on.
+    ///
+    /// A Computer with a channel is identified by the connection that carries
+    /// the request; a Computer this Space runs itself has none.
+    fn connection(&self, target: Id) -> Option<String> {
+        let links = self
+            .plane
+            .as_ref()
+            .map(|plane| &plane.links)
+            .or_else(|| self.deps.map(|deps| &deps.plane.links))?;
+        links
+            .link(target)
+            .and_then(|link| link.connection().map(ToOwned::to_owned))
     }
 
     /// Returns the Space's managed session registry.
@@ -381,6 +407,7 @@ impl RedactingRuntime<'_> {
         result: ActionResult,
         selection: &VaultSelection,
         launch: Option<std::sync::Arc<LaunchSecrets>>,
+        connection: Option<&str>,
     ) -> ActionResult {
         let windowed = matches!(
             call,
@@ -420,7 +447,7 @@ impl RedactingRuntime<'_> {
             None => self.scrubbed(&values),
         };
         let result = if result.status == neha_computer::ActionStatus::Succeeded && windowed {
-            self.window_process_result(computer, call, result, &scrubber, launch)
+            self.window_process_result(computer, call, result, &scrubber, launch, connection)
         } else {
             result
         };
@@ -473,6 +500,7 @@ impl RedactingRuntime<'_> {
         result: ActionResult,
         scrubber: &Scrubbed,
         launch: Option<std::sync::Arc<LaunchSecrets>>,
+        connection: Option<&str>,
     ) -> ActionResult {
         let Ok(reply) = serde_json::from_str::<neha_computer::ProcessReply>(&result.output.text)
         else {
@@ -486,10 +514,25 @@ impl RedactingRuntime<'_> {
                     "this session's startup rules are missing, so its answer was withheld",
                 );
             };
-            sessions.opened(computer, self.bot, self.run, &reply.session, launch);
+            if !sessions.opened(
+                computer,
+                self.bot,
+                self.run,
+                &reply.session,
+                launch,
+                connection,
+            ) {
+                // The connection that started the session was replaced before
+                // its answer was registered: the Computer ended the session
+                // with that connection, and nothing may be tracked under the
+                // new one.
+                return ActionResult::failed(
+                    "the Computer reconnected before the session's start was answered, so the session is gone; start it again",
+                );
+            }
         }
         if reply.exited {
-            sessions.ended(computer, self.run, &reply.session);
+            sessions.ended(computer, self.run, &reply.session, connection);
         }
         // A read names the cursors the Model was last answered at; a start
         // reads from the beginning and a stop carries none.
@@ -3286,6 +3329,7 @@ mod tests {
             None,
             ScreenDeclaration::default(),
             version,
+            None,
         );
         let runtime = RemoteRuntime::new(
             Arc::clone(&link),

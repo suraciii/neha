@@ -153,6 +153,36 @@ pub(super) struct ScreenQuery {
     session: String,
 }
 
+/// The Computer whose next greeting fails the check its link's publication
+/// is gated on, for a test.
+#[cfg(any(test, feature = "test-support"))]
+static REFUSED_FINAL_CHECKS: Mutex<Option<Id>> = Mutex::new(None);
+
+/// Makes the next connection of one Computer fail the check its link's
+/// publication is gated on, after the greeting itself passed; returns
+/// nothing. A test uses it to show that such a connection takes nothing from
+/// the one it found.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn refuse_next_final_check_for_test(computer: Id) {
+    *REFUSED_FINAL_CHECKS
+        .lock()
+        .expect("refused final checks lock") = Some(computer);
+}
+
+/// Whether one Computer's greeting fails the publication check for a test.
+#[cfg(any(test, feature = "test-support"))]
+fn final_check_refused_for_test(computer: Id) -> bool {
+    let mut next = REFUSED_FINAL_CHECKS
+        .lock()
+        .expect("refused final checks lock");
+    if *next == Some(computer) {
+        *next = None;
+        true
+    } else {
+        false
+    }
+}
+
 /// Copies a Computer's screen to the viewer waiting for it.
 async fn serve_screen_line(
     server: Arc<SpaceServer>,
@@ -566,9 +596,6 @@ async fn handle_computer_socket(
     let generation = connection
         .filter(|value| !value.is_empty() && value.len() <= 128)
         .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
-    server
-        .process_sessions()
-        .connected(computer, generation.clone());
 
     // A revoke may have deleted the token after the HTTP check and before this
     // Hello passed its checks. The gate makes the final authentication and the
@@ -585,7 +612,12 @@ async fn handle_computer_socket(
         }
         Ok(None) | Err(_) => false,
     };
+    #[cfg(any(test, feature = "test-support"))]
+    let still_allowed = still_allowed && !final_check_refused_for_test(computer);
     if !still_allowed {
+        // Nothing was switched: a greeting that fails here, as one whose token
+        // a revoke deleted after the HTTP check, leaves the previous
+        // connection's sessions, windows, and startup rules as they are.
         return;
     }
 
@@ -608,7 +640,15 @@ async fn handle_computer_socket(
         read_isolation.map(|report| *report),
         screen,
         version,
+        Some(generation.clone()),
     );
+    // The connection generation switches with the published link and under
+    // the gate the final authentication passed: everything the previous
+    // connection left counted is dropped exactly when a new one takes its
+    // place, and not for a greeting that was refused above.
+    server
+        .process_sessions()
+        .connected(computer, generation.clone());
     drop(revoking);
     // When a Computer reconnects, it replaces its old link and this handler
     // must stop: the Space already failed the old link's requests, and two
@@ -978,7 +1018,12 @@ async fn handle_computer_socket(
                     Ok(DeviceFrame::ProcessEnded { bot: _, run, session }) => {
                         let run = run.parse::<Id>().ok();
                         if let Some(run) = run {
-                            server.process_sessions().ended(computer, run, &session);
+                            // The report belongs to this connection: one that
+                            // arrives after a replacement is stale and the
+                            // registry ignores it.
+                            server
+                                .process_sessions()
+                                .ended(computer, run, &session, Some(&generation));
                         }
                     }
                     Ok(frame) => {

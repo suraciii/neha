@@ -2405,8 +2405,17 @@ async fn a_sweep_calibrates_a_session_the_computer_no_longer_runs() {
         {
             assert_eq!(listed_bot, bot.to_string());
             assert_eq!(listed_run, run.to_string());
+            // A daemon keeps a session it no longer runs so that the output
+            // can still be read. The listing must not pass it for work.
             let listed = neha_computer::ProcessListReply {
-                sessions: Vec::new(),
+                sessions: vec![neha_computer::local::ProcessInfo {
+                    session: "phantom-session".to_owned(),
+                    command: "npm run dev".to_owned(),
+                    pty: false,
+                    exited: true,
+                    stdout_cursor: 0,
+                    stderr_cursor: 0,
+                }],
             };
             send_device(
                 &mut device,
@@ -2518,6 +2527,64 @@ async fn a_replacement_connection_clears_the_old_count() {
 
     first.close(None).await.unwrap();
     second.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// A reconnect can pass its greeting and still fail the check the link's
+/// publication is gated on, as one whose token a revoke deleted after the
+/// upgrade. It must take nothing from the connection it found: the sessions,
+/// the windows, and the startup rules of the current generation stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_refused_at_its_final_check_keeps_the_old_generation() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(74)).await;
+    let mut current = connect_computer(&running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    let bot = Id::new();
+    let run = Id::new();
+    neha_space::test_support::server::register_managed_session(
+        &running,
+        computer,
+        bot,
+        run,
+        "current-connection-session",
+    );
+    assert_eq!(
+        neha_space::test_support::server::active_managed_sessions(&running, computer),
+        1
+    );
+
+    // The second connection greets like a replacement. Its final check, the
+    // one the link's publication is gated on, refuses it.
+    neha_space::test_support::server::refuse_next_final_check_for_test(computer);
+    let mut refused = raw_computer(&running, &machine).await;
+    send_hello(
+        &mut refused,
+        neha_computer::CHANNEL_VERSION,
+        &computer.to_string(),
+        true,
+    )
+    .await;
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), refused.next()).await;
+    assert!(
+        closed.is_ok(),
+        "the refused connection is closed instead of served"
+    );
+    assert_eq!(
+        neha_space::test_support::server::active_managed_sessions(&running, computer),
+        1,
+        "the refused reconnect took nothing from the current connection"
+    );
+    assert!(
+        running.test_fields().links.online(computer),
+        "the current link still serves the Computer"
+    );
+
+    let _ = current.close(None).await;
+    let _ = refused.close(None).await;
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
