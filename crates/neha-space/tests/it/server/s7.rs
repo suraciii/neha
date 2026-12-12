@@ -155,19 +155,11 @@ async fn a_chat_uses_the_codex_skill_to_build_verify_and_deliver_a_small_app() {
             .expect("git runs");
         assert!(status.success(), "git {arguments:?} failed");
     };
-    let configured = |key: &str| {
-        let output = std::process::Command::new("git")
-            .args(["config", key])
-            .current_dir(&repo_path)
-            .output()
-            .expect("git config runs");
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    };
     git(&["init", "-q"]);
-    // The repository's commit-identity guard rejects an environment override,
-    // so the temporary repository uses the configured identity.
-    git(&["config", "user.name", &configured("user.name")]);
-    git(&["config", "user.email", &configured("user.email")]);
+    // The temporary repository commits with its own identity: a CI runner has
+    // no configured one, and the guard only covers this checkout.
+    git(&["config", "user.name", "Neha Test"]);
+    git(&["config", "user.email", "neha-test@example.invalid"]);
     std::fs::write(repo_path.join("README.md"), "tiny app\n").unwrap();
     git(&["add", "README.md"]);
     git(&["commit", "-qm", "initial"]);
