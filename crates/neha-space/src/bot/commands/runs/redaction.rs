@@ -70,29 +70,63 @@ impl crate::bot::process_sessions::PrefixScrubber for Scrubbed {
         self.secrets.partial_suffix_len(raw)
     }
 
-    fn scrub_prefix(&self, raw: &str, limit: usize) -> (String, usize) {
+    fn scrub_prefix(&self, raw: &str, limit: usize, budget: usize) -> (String, usize) {
         // Every match is replaced with the same marker `scrub_text` writes, so
-        // a window and a whole-result scrub agree on the final text.
+        // a window and a whole-result scrub agree on the final text. The
+        // budget counts the scrubbed text: a whole match is answered as its
+        // short marker even when the match itself is much longer.
         let limit = limit.min(raw.len());
         let mut text = String::new();
         let mut cursor = 0;
-        let mut cut = limit;
         for (start, end) in self.secrets.match_spans(raw) {
             if start >= limit {
                 break;
             }
             if end > limit {
-                // This match crosses the answer's end. It is not emitted at
-                // all: the next read answers it once the whole match is known.
-                cut = start;
+                // This match crosses the safe end: the withheld tail may still
+                // complete it, so it waits for a later read.
                 break;
             }
-            text.push_str(&raw[cursor..start]);
+            if start > cursor {
+                let plain = &raw[cursor..start];
+                let room = budget.saturating_sub(text.len());
+                if room == 0 {
+                    return (text, cursor);
+                }
+                if plain.len() <= room {
+                    text.push_str(plain);
+                } else {
+                    let take = crate::bot::process_sessions::floor_char_boundary(plain, room);
+                    text.push_str(&plain[..take]);
+                    return (text, cursor + take);
+                }
+                cursor = start;
+            }
+            let room = budget.saturating_sub(text.len());
+            if room < crate::vault::REDACTED.len() {
+                if cursor == 0 && text.is_empty() {
+                    // The other stream spent the shared budget down to less
+                    // than one marker. A marker is short and is not the
+                    // secret: answering it over the cut moves this stream's
+                    // cursor instead of stalling it on every read.
+                    text.push_str(crate::vault::REDACTED);
+                    return (text, end);
+                }
+                // The bytes before the match were answered; the match waits
+                // for the next read.
+                return (text, cursor);
+            }
             text.push_str(crate::vault::REDACTED);
             cursor = end;
         }
-        text.push_str(&raw[cursor..cut]);
-        (text, cut)
+        let room = budget.saturating_sub(text.len());
+        if room == 0 {
+            return (text, cursor);
+        }
+        let tail = &raw[cursor..limit];
+        let take = crate::bot::process_sessions::floor_char_boundary(tail, tail.len().min(room));
+        text.push_str(&tail[..take]);
+        (text, cursor + take)
     }
 }
 
@@ -680,6 +714,7 @@ mod tests {
         let (text, covered) = crate::bot::process_sessions::PrefixScrubber::scrub_prefix(
             &scrubber,
             "hello supersecretvalue",
+            "hello supersecretvalue".len(),
             8,
         );
         assert_eq!(text, "hello ");
@@ -922,6 +957,10 @@ mod tests {
             neha_computer::local::MAX_PROCESS_READ_BYTES,
             "the answer is bounded by one increment"
         );
+        assert!(
+            !first.stdout.at_end,
+            "the Space still holds the rest, so the Computer's end is not the answer's"
+        );
         let second = sessions
             .windowed(
                 computer,
@@ -936,6 +975,113 @@ mod tests {
             "the rest waits for the next read"
         );
         assert_eq!(second.stdout.next_cursor, 20_000);
+        assert!(
+            second.stdout.at_end,
+            "the answer reaches the Space's retained end"
+        );
+    }
+
+    /// A 20 KiB secret that starts at the window's first byte is answered as
+    /// its short marker in one read: the budget counts the scrubbed text, so a
+    /// long match can never leave `covered` at zero and stall the cursor.
+    #[test]
+    fn a_long_secret_at_the_window_start_advances() {
+        let secret = format!("{}\n{}", "k".repeat(10_000), "v".repeat(10_000));
+        // A 20 KiB pattern with every encoded form takes the production set's
+        // builder about a minute, which is a pre-existing cost of very long
+        // Vault values and not this windowing test's subject. A plain-only
+        // pattern matches the same bytes and builds at once.
+        let mut builder = neha_mcp::redact::SecretSetBuilder::new();
+        builder.add_plain_only(&secret);
+        let scrubber = Scrubbed {
+            secrets: builder.build(),
+        };
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        let first = sessions
+            .windowed(
+                computer,
+                Some((0, 0)),
+                reply_at(0, secret.len() as u64, &secret, false, true, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(first.stdout.text, "[redacted]");
+        assert_eq!(
+            first.stdout.next_cursor,
+            secret.len() as u64,
+            "the whole match is consumed by its marker"
+        );
+        assert!(first.stdout.at_end, "nothing is left in the window");
+        let second = sessions
+            .windowed(
+                computer,
+                Some((first.stdout.next_cursor, 0)),
+                reply_at(secret.len() as u64, secret.len() as u64, "", false, true, 0),
+                &scrubber,
+            )
+            .expect("the window answers");
+        assert_eq!(second.stdout.text, "");
+        assert!(second.stdout.at_end);
+    }
+
+    /// Replacing many short secrets must not grow the answer past its budget:
+    /// the limit applies to the scrubbed text, not to the raw bytes consumed.
+    #[test]
+    fn short_secret_replacements_never_exceed_the_budget() {
+        let scrubber = Scrubbed::new(None, &["secret".to_owned()]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        // A separator keeps the matches distinct so each one gets its marker.
+        let raw = format!("{}secret", "secrety".repeat(3_999));
+        let expected_text = format!("{}[redacted]", "[redacted]y".repeat(3_999));
+        let mut reply = reply_at(0, raw.len() as u64, &raw, false, true, 0);
+        let mut expected = 0;
+        let mut answered = String::new();
+        let mut reads = 0;
+        loop {
+            reads += 1;
+            assert!(reads < 20, "the reads reach the end");
+            let window = sessions
+                .windowed(computer, Some((expected, 0)), reply, &scrubber)
+                .expect("the window answers");
+            assert!(
+                window.stdout.text.len() <= neha_computer::local::MAX_PROCESS_READ_BYTES,
+                "one answer stays within the budget: {}",
+                window.stdout.text.len()
+            );
+            assert!(
+                window.stdout.next_cursor > expected,
+                "the read advances the cursor"
+            );
+            expected = window.stdout.next_cursor;
+            answered.push_str(&window.stdout.text);
+            if window.stdout.at_end {
+                break;
+            }
+            reply = reply_at(raw.len() as u64, raw.len() as u64, "", false, true, 0);
+        }
+        assert_eq!(answered, expected_text, "every match is answered once");
+    }
+
+    /// A shared budget can leave the second stream less room than one marker.
+    /// The marker still moves that stream's cursor; the answer never stalls at
+    /// the same byte.
+    #[test]
+    fn a_marker_over_the_shared_budget_still_advances_the_other_stream() {
+        let scrubber = Scrubbed::new(None, &["secret".to_owned()]);
+        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let computer = Id::new();
+        let mut reply = reply_at(0, 16_380, &"a".repeat(16_384), false, true, 0);
+        reply.stderr = reply_at(0, 6, "secret", false, true, 0).stdout;
+        let window = sessions
+            .windowed(computer, Some((0, 0)), reply, &scrubber)
+            .expect("the window answers");
+        assert_eq!(window.stderr.text, "[redacted]");
+        assert_eq!(
+            window.stderr.next_cursor, 6,
+            "the stderr match is consumed even when the shared budget ran out"
+        );
     }
 
     /// The two streams withhold and answer independently: a held stdout tail

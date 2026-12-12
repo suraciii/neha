@@ -30,11 +30,17 @@ pub(crate) enum Stream {
 /// Scrubs a prefix of one raw output window.
 ///
 /// The scrubber answers the scrubbed text of as much of `raw` as it can prove
-/// whole: a secret match that crosses the requested end stops the prefix
-/// before its own first byte, so no read ever answers half a secret.
+/// whole: a secret match that crosses the safe end stops the prefix before its
+/// own first byte, so no read ever answers half a secret. The `budget` is the
+/// room the answer has for its *scrubbed* text: a whole match is always
+/// answered as its short marker, so a long secret never costs raw bytes of
+/// answer, and the result never exceeds the budget.
 pub(crate) trait PrefixScrubber {
     /// Returns the scrubbed prefix and how many raw bytes it covers.
-    fn scrub_prefix(&self, raw: &str, limit: usize) -> (String, usize);
+    ///
+    /// `limit` is the last raw byte that may be answered this time; `budget`
+    /// is the bytes of scrubbed text the answer may contain.
+    fn scrub_prefix(&self, raw: &str, limit: usize, budget: usize) -> (String, usize);
 
     /// Returns how many trailing raw bytes could still become a match.
     ///
@@ -474,14 +480,21 @@ impl ProcessSessions {
             } else {
                 scrubber.partial_suffix_len(&window.raw)
             };
-            let available = window.raw.len().saturating_sub(withheld);
-            let limit = available.min(budget);
-            let limit = floor_char_boundary(&window.raw, limit);
-            let (text, covered) = scrubber.scrub_prefix(&window.raw, limit);
+            let safe = window.raw.len().saturating_sub(withheld);
+            let safe = floor_char_boundary(&window.raw, safe);
+            let (text, covered) = scrubber.scrub_prefix(&window.raw, safe, budget);
+            debug_assert!(
+                covered > 0 || window.raw.is_empty() || safe == 0 || budget == 0,
+                "a read with a budget must answer something or wait for a secret's rest"
+            );
             window.raw.drain(..covered);
             let start = window.model;
             window.model += covered as u64;
             budget = budget.saturating_sub(text.len());
+            // The end marker belongs to the Space's own retention: the
+            // Computer may be done, but a tail the budget left behind is not
+            // the end of what the Model can still read.
+            chunk.at_end = chunk.at_end && window.raw.is_empty();
             chunk.cursor = start;
             chunk.next_cursor = window.model;
             chunk.text = text;
@@ -533,7 +546,7 @@ impl ProcessSessions {
 /// A window holds text, not bytes, so a limit that lands inside a character
 /// must not split it: the answer stops before that character and the rest
 /// waits for the next read.
-fn floor_char_boundary(text: &str, limit: usize) -> usize {
+pub(crate) fn floor_char_boundary(text: &str, limit: usize) -> usize {
     let mut limit = limit.min(text.len());
     while limit > 0 && !text.is_char_boundary(limit) {
         limit -= 1;
