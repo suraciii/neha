@@ -1,5 +1,5 @@
 // The Vault templates the browser renders before a write: which templates the
-// picker offers, the name rule a write must meet, and the readable or
+// add menu offers, the name rule a write must meet, and the readable or
 // write-only half of one entry's schema. The built-in schema shapes themselves
 // live in the shared Vault rules, because a Bot's panel reads the same titles.
 // The Space validates every write: these shapes decide what a form offers, not
@@ -8,8 +8,44 @@
 import type { VaultEntry, VaultSchema, VaultTemplate } from "@/shared/api";
 import { isSecretField, vaultEntrySchema } from "@/shared/lib/vault";
 
-/** The templates the User can start from, in the order the picker shows them. */
-export const VAULT_TEMPLATES: VaultTemplate[] = ["secret", "ssh", "login", "database", "custom"];
+/** The templates the add menu offers, the everyday ones first. */
+export const VAULT_TEMPLATES: VaultTemplate[] = [
+  "login",
+  "contact",
+  "secret",
+  "ssh",
+  "database",
+  "custom",
+];
+
+/** The templates a User starts from without opening the technical group. */
+export const VAULT_EVERYDAY_TEMPLATES: VaultTemplate[] = ["login", "contact"];
+
+/**
+ * The group a listing files one entry under. Logins and contact details are
+ * the everyday entries; every other template is a technical credential, which
+ * keeps its own group instead of competing with them.
+ */
+export type VaultCategory = "all" | "login" | "contact" | "other";
+
+/** The template a row acts as. A record written before templates holds a single
+ * secret value, which the secret template now names. */
+export function effectiveTemplate(entry: VaultEntry): VaultTemplate | null {
+  if (entry.template != null) return entry.template;
+  return entry.kind === "secret" ? "secret" : null;
+}
+
+/** The group one entry belongs to. */
+export function vaultCategoryOf(entry: VaultEntry): Exclude<VaultCategory, "all"> {
+  switch (effectiveTemplate(entry)) {
+    case "login":
+      return "login";
+    case "contact":
+      return "contact";
+    default:
+      return "other";
+  }
+}
 
 /** The longest entry name the Space accepts, in UTF-8 bytes. */
 const MAX_NAME_BYTES = 64;

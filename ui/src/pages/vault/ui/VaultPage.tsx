@@ -1,23 +1,41 @@
-// Settings owns the shared Vault read. This panel owns the filters, credential
-// editors, and read-only MCP list for as long as the section is open.
+// The Vault section of Settings: the entries a User holds, one entry's own
+// page, and the forms that add or change one. A phone shows one page at a time
+// under the Settings head; a wide pane keeps its own title row. The entries
+// themselves are the shell's shared read.
+import type { JSX } from "@solidjs/web";
 import type { Accessor } from "solid-js";
-import { createEffect, createSignal, For, Show } from "solid-js";
-import type { Bot, Commands, VaultEntry, VaultTemplate } from "@/shared/api";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import type {
+  Bot,
+  Commands,
+  McpServer,
+  VaultEntry,
+  VaultSet,
+  VaultTemplate,
+  VaultUpdate,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
-import ActionMenu from "@/shared/ui/ActionMenu";
-import CheckRow from "@/shared/ui/CheckRow";
-import { Input, Select } from "@/shared/ui/Field";
-import Icon, { type IconName } from "@/shared/ui/Icon";
-import InlineConfirm from "@/shared/ui/InlineConfirm";
-import { vaultBotsLabel, vaultLastUsedLabel, vaultVariableHint } from "../model/display";
-import { VAULT_TEMPLATES } from "../model/templates";
+import { vaultTemplateLabel } from "@/shared/lib/vault";
+import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
+import { effectiveTemplate } from "../model/templates";
 import { createVaultWorkspace, type VaultReadStatus } from "../model/workspace";
-import CreateCredentialDialog from "./CreateCredentialDialog";
-import EditCredentialDialog from "./EditCredentialDialog";
-import ReplaceSecretDialog from "./ReplaceSecretDialog";
+import CreateCredentialPage from "./CreateCredentialPage";
+import EditCredentialPage from "./EditCredentialPage";
+import ReplaceSecretPage from "./ReplaceSecretPage";
+import VaultAddMenu from "./VaultAddMenu";
+import VaultDetail from "./VaultDetail";
+import VaultList from "./VaultList";
 import "./VaultPage.css";
 import "./VaultForm.css";
+
+/** What a phone's Settings head shows while the Vault owns the pane. */
+export interface VaultHead {
+  title?: string;
+  action?: JSX.Element;
+  // What the head's Back does; the Settings list is the default.
+  onBack?: () => void;
+}
 
 export interface VaultPageProps {
   mcpEvents: Accessor<number>;
@@ -27,262 +45,25 @@ export interface VaultPageProps {
   status: Accessor<VaultReadStatus>;
   onRefresh: () => Promise<"ready" | "error" | "superseded">;
   onOpenPlugins: () => void;
+  // Narrows the phone's Settings head to the page that is open.
+  onHead?: (head: VaultHead | null) => void;
 }
 
-// Keep the snapshot that opened a form. Live reads must not reset a draft.
-type VaultDialog =
+type VaultView =
+  | { kind: "list" }
+  | { kind: "detail"; id: string }
   | { kind: "create"; template: VaultTemplate }
-  | { kind: "edit" | "replace"; entry: VaultEntry };
+  | { kind: "edit"; id: string }
+  | { kind: "replace"; id: string };
 
-const templateIcons: Record<VaultTemplate, IconName> = {
-  secret: "key",
-  ssh: "terminal",
-  login: "globe",
-  database: "server",
-  custom: "grid",
-};
-
-function EmptyVault(props: { onAdd: (template: VaultTemplate) => void }) {
-  return (
-    <div class="vault-start">
-      <h3>{t("vault.empty.title")}</h3>
-      <p>{t("vault.empty.text")}</p>
-      <div class="vault-start__choices">
-        <For each={VAULT_TEMPLATES}>
-          {(template) => (
-            <button
-              class="btn btn--ghost vault-start__choice"
-              type="button"
-              aria-label={t("vault.addTemplate", {
-                template: vaultTemplateLabel(template) ?? template,
-              })}
-              onClick={() => props.onAdd(template)}
-            >
-              <Icon name={templateIcons[template]} />
-              {vaultTemplateLabel(template)}
-              <Icon name="chevron-right" size="sm" />
-            </button>
-          )}
-        </For>
-      </div>
-    </div>
-  );
+function viewTemplate(current: VaultView): VaultTemplate | null {
+  return current.kind === "create" ? current.template : null;
 }
 
-function VaultToolbar(props: {
-  workspace: ReturnType<typeof createVaultWorkspace>;
-  bots: Bot[];
-  total: number;
-}) {
-  const w = props.workspace;
-  const [open, setOpen] = createSignal(false);
-  const narrowed = () => w.query().trim() !== "" || w.filterCount() > 0;
-  let search: HTMLInputElement | undefined;
-  function clear() {
-    w.clearFilters();
-    search?.focus();
-  }
-
-  return (
-    <div class="vault-toolbar">
-      <div class="vault-toolbar__controls">
-        <div class="vault-toolbar__search">
-          <Icon name="search" size="sm" />
-          <Input
-            type="search"
-            name="vault_search"
-            ref={(input) => {
-              search = input;
-            }}
-            value={w.query()}
-            placeholder={t("vault.search")}
-            ariaLabel={t("vault.search")}
-            onInput={(event) => w.setQuery(event.currentTarget.value)}
-          />
-        </div>
-        <button
-          class="btn btn--quiet vault-toolbar__toggle"
-          type="button"
-          aria-expanded={open() ? "true" : "false"}
-          aria-controls="vault-filters"
-          onClick={() => setOpen((value) => !value)}
-        >
-          <Icon name="filter" size="sm" />
-          {t("vault.filters")}
-          <Show when={w.filterCount() > 0}>
-            <span class="chip__count">{w.filterCount()}</span>
-          </Show>
-        </button>
-      </div>
-      <div class="vault-filters" id="vault-filters" hidden={!open()}>
-        <div class="vault-filters__fields">
-          <div class="field">
-            <label class="field__label" for="vault-type">
-              {t("vault.filter.template")}
-            </label>
-            <Select
-              id="vault-type"
-              name="vault_template_filter"
-              value={w.templateFilter()}
-              onChange={(event) =>
-                w.setTemplateFilter(
-                  VAULT_TEMPLATES.find((type) => type === event.currentTarget.value) ?? "all",
-                )
-              }
-            >
-              <option value="all">{t("vault.filter.template.all")}</option>
-              <For each={VAULT_TEMPLATES}>
-                {(type) => <option value={type}>{vaultTemplateLabel(type)}</option>}
-              </For>
-            </Select>
-          </div>
-          <div class="field">
-            <label class="field__label" for="vault-bot">
-              {t("vault.filter.bot")}
-            </label>
-            <Select
-              id="vault-bot"
-              name="vault_bot_filter"
-              value={w.botFilter()}
-              onChange={(event) => w.setBotFilter(event.currentTarget.value)}
-            >
-              <option value="all">{t("vault.filter.bot.all")}</option>
-              <For each={props.bots}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
-            </Select>
-          </div>
-        </div>
-        <CheckRow
-          label={t("vault.filter.repair")}
-          name="vault_repair_only"
-          status=""
-          checked={w.repairOnly()}
-          onChange={(next) => w.setRepairOnly(next)}
-        />
-      </div>
-      <Show when={narrowed()}>
-        <div class="vault-toolbar__result">
-          <span class="vault-count" role="status">
-            {t("vault.count", { shown: w.visible().length, total: props.total })}
-          </span>
-          <button class="btn btn--ghost btn--sm" type="button" onClick={clear}>
-            {t("vault.filter.clear")}
-          </button>
-        </div>
-      </Show>
-    </div>
-  );
-}
-
-function VaultDetails(props: { entry: VaultEntry }) {
-  return (
-    <div class="vault-details">
-      <p>{props.entry.hint}</p>
-      <dl>
-        <dt>{t("vault.field.name")}</dt>
-        <dd>
-          <code>{props.entry.name}</code>
-        </dd>
-        <For each={vaultShownValues(props.entry)}>
-          {(value) => (
-            <>
-              <dt>{value.title}</dt>
-              <dd>{value.text}</dd>
-            </>
-          )}
-        </For>
-        <Show when={props.entry.variables?.length}>
-          <dt>{t("vault.row.variables")}</dt>
-          <dd>
-            <For each={props.entry.variables}>
-              {(variable) => (
-                <code class="vault-details__variable" title={vaultVariableHint(variable)}>
-                  <Show when={variable.file}>
-                    <Icon name="file" size="sm" />
-                  </Show>
-                  {variable.variable}
-                </code>
-              )}
-            </For>
-          </dd>
-        </Show>
-      </dl>
-      <Show when={vaultLastUsedLabel(props.entry.last_used)}>
-        {(last) => <p class="vault-details__last">{last()}</p>}
-      </Show>
-    </div>
-  );
-}
-
-function VaultRow(props: {
-  entry: VaultEntry;
-  bots: Bot[];
-  busy: boolean;
-  armed: boolean;
-  onArm: () => void;
-  onCancel: () => void;
-  onRemove: () => Promise<void>;
-  onEdit: () => void;
-  onReplace: () => void;
-}) {
-  const [expanded, setExpanded] = createSignal(false);
-  let menu: HTMLButtonElement | undefined;
-  return (
-    <li class="vault-row" data-vault-entry={props.entry.entry}>
-      <div class="vault-row__head">
-        <button
-          type="button"
-          class="vault-row__toggle"
-          aria-expanded={expanded() ? "true" : "false"}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          <Icon name={templateIcons[props.entry.template ?? "secret"] ?? "key"} />
-          <span class="vault-row__copy">
-            <span class="vault-row__label">{props.entry.label}</span>
-            <span class="vault-row__meta">
-              {vaultTemplateLabel(props.entry.template) ?? t("vault.kind.secret")} ·{" "}
-              {vaultBotsLabel(props.entry.bots, props.bots)}
-            </span>
-          </span>
-          <Icon name={expanded() ? "chevron-up" : "chevron-down"} size="sm" />
-        </button>
-        <ActionMenu
-          label={t("vault.action.menu", { label: props.entry.label })}
-          onTrigger={(button) => {
-            menu = button;
-          }}
-          disabled={props.busy}
-          items={[
-            { label: t("vault.action.edit"), icon: "edit", onSelect: props.onEdit },
-            { label: t("vault.action.replace"), icon: "key", onSelect: props.onReplace },
-            { label: t("common.remove"), icon: "trash", danger: true, onSelect: props.onArm },
-          ]}
-        />
-      </div>
-      <Show when={props.entry.readable === false}>
-        <div class="vault-row__warning">
-          <Icon name="alert" size="sm" />
-          <span>
-            <b>{t("vault.row.needsAttention.title")}</b> {t("vault.row.needsAttention.text")}
-          </span>
-        </div>
-      </Show>
-      <Show when={expanded()}>
-        <VaultDetails entry={props.entry} />
-      </Show>
-      <InlineConfirm
-        armed={props.armed}
-        hiddenTrigger
-        fallback={() => menu}
-        label={t("common.remove")}
-        confirmLabel={t("vault.remove.confirm")}
-        hint={t("vault.remove.hint", { name: props.entry.name })}
-        disabled={props.busy}
-        onArm={props.onArm}
-        onCancel={props.onCancel}
-        onConfirm={props.onRemove}
-      />
-    </li>
-  );
+function viewEntryId(current: VaultView): string | null {
+  return current.kind === "detail" || current.kind === "edit" || current.kind === "replace"
+    ? current.id
+    : null;
 }
 
 function credentialLabel(kind: string): string {
@@ -307,214 +88,304 @@ export default function VaultPage(props: VaultPageProps) {
     mcpEvents: props.mcpEvents,
     refresh: props.onRefresh,
   });
-  const [dialog, setDialog] = createSignal<VaultDialog | null>(null);
-  const [latestEntry, setLatestEntry] = createSignal<VaultEntry | null>(null);
-  const [armed, setArmed] = createSignal<string | null>(null);
-  const createTemplate = () => {
-    const current = dialog();
-    return current?.kind === "create" ? current.template : null;
-  };
-  const editing = (kind: "edit" | "replace") => {
-    const current = dialog();
-    return current?.kind === kind ? current.entry : null;
-  };
+  const [view, setView] = createSignal<VaultView>({ kind: "list" });
+  const [searchOpen, setSearchOpen] = createSignal(false);
+  const [latest, setLatest] = createSignal<VaultEntry | null>(null);
+  // The entry a form opened for. A live read may replace the listing object
+  // after a conflict; the form keeps the snapshot it started from so the User's
+  // draft is never rebuilt under them.
+  const [formEntry, setFormEntry] = createSignal<VaultEntry | null>(null);
+
+  const entryOf = (id: string): VaultEntry | null =>
+    entries().find((entry) => entry.entry === id) ?? null;
+  const openId = (): string | null => viewEntryId(view());
+
+  function openList() {
+    workspace.clearError();
+    setView({ kind: "list" });
+  }
+
+  function openEntry(entry: VaultEntry) {
+    workspace.clearError();
+    setLatest(null);
+    setSearchOpen(false);
+    setView({ kind: "detail", id: entry.entry });
+  }
+
+  function startEdit(entry: VaultEntry) {
+    workspace.clearError();
+    setLatest(null);
+    setFormEntry(entry);
+    setView({ kind: "edit", id: entry.entry });
+  }
+
+  function startReplace(entry: VaultEntry) {
+    workspace.clearError();
+    setLatest(null);
+    setFormEntry(entry);
+    setView({ kind: "replace", id: entry.entry });
+  }
+
+  function startCreate(template: VaultTemplate) {
+    workspace.clearError();
+    workspace.clearNote();
+    setLatest(null);
+    setView({ kind: "create", template });
+  }
+
+  // An entry that another client removed must not leave its page open.
   createEffect(
-    () => {
-      const current = dialog();
-      return (
-        current &&
-        current.kind !== "create" &&
-        !entries().some((entry) => entry.entry === current.entry.entry)
-      );
-    },
-    (missing) => {
-      if (missing) closeDialog();
+    () => openId(),
+    (id) => {
+      if (id !== null && entryOf(id) === null) openList();
     },
   );
 
-  function showDialog(next: VaultDialog) {
-    workspace.clearError();
-    workspace.clearNote();
-    setArmed(null);
-    setLatestEntry(null);
-    setDialog(next);
+  // A phone names the open page in the Settings head and gives it one action.
+  // The callback's value is Solid's cleanup slot, so this body returns nothing.
+  createEffect(
+    () => head(),
+    (value) => {
+      props.onHead?.(value);
+    },
+  );
+  onCleanup(() => props.onHead?.(null));
+
+  function head(): VaultHead {
+    const current = view();
+    switch (current.kind) {
+      case "list":
+        return {
+          title: t("vault.title"),
+          action: (
+            <>
+              <IconButton
+                icon="search"
+                label={t("vault.search")}
+                onClick={() => setSearchOpen(true)}
+              />
+              <VaultAddMenu onPick={startCreate} compact buttonClass="icon-btn" />
+            </>
+          ),
+        };
+      case "detail": {
+        const entry = entryOf(current.id);
+        const typeName = entry
+          ? (vaultTemplateLabel(effectiveTemplate(entry)) ?? t("vault.template.custom"))
+          : t("vault.title");
+        return { title: typeName, onBack: openList };
+      }
+      case "create":
+        return {
+          title: t("vault.create.pageTitle", {
+            template: vaultTemplateLabel(current.template) ?? t("vault.template.custom"),
+          }),
+          onBack: openList,
+        };
+      case "edit": {
+        const entry = entryOf(current.id);
+        return {
+          title: t("vault.edit.pageTitle", {
+            template: entry
+              ? (vaultTemplateLabel(effectiveTemplate(entry)) ?? t("vault.template.custom"))
+              : t("vault.edit.title"),
+          }),
+          onBack: () => setView({ kind: "detail", id: current.id }),
+        };
+      }
+      case "replace":
+        return {
+          title: t("vault.replace.title"),
+          onBack: () => setView({ kind: "detail", id: current.id }),
+        };
+    }
   }
 
-  function closeDialog() {
-    setDialog(null);
-    setLatestEntry(null);
-    workspace.clearError();
+  async function create(input: VaultSet): Promise<boolean> {
+    if (!(await workspace.createEntry(input))) return false;
+    setView({ kind: "list" });
+    return true;
   }
 
-  // Only adopt the refreshed Bot access. Preserve every other form field.
+  async function update(input: VaultUpdate): Promise<boolean> {
+    const id = openId();
+    if (!(await workspace.updateEntry(input))) return false;
+    setView(id !== null && entryOf(id) !== null ? { kind: "detail", id } : { kind: "list" });
+    return true;
+  }
+
+  async function remove(entry: VaultEntry): Promise<void> {
+    if (await workspace.removeEntry(entry.entry)) setView({ kind: "list" });
+  }
+
+  // Adopting the refreshed access never resets the fields the User typed.
   function loadLatestAccess() {
-    const entry = editing("edit");
-    if (!entry) return;
+    const id = openId();
+    if (id === null) return;
     workspace.clearError();
-    setLatestEntry(entries().find((candidate) => candidate.entry === entry.entry) ?? null);
+    setLatest(entryOf(id));
   }
 
-  const hasEntries = () => entries().length > 0;
+  const detailEntry = () => {
+    const current = view();
+    return current.kind === "detail" ? entryOf(current.id) : null;
+  };
+
   return (
     <section class="settings-section vault" data-settings-vault>
-      <header class="vault__head">
-        <div>
+      <Show when={view().kind === "list"}>
+        <header class="vault__head">
           <h2 class="settings-section__title">{t("vault.title")}</h2>
-          <p class="vault__subtitle">{t("vault.subtitle")}</p>
-        </div>
-        <button
-          class="btn btn--primary"
-          type="button"
-          onClick={() => showDialog({ kind: "create", template: "secret" })}
-        >
-          <Icon name="plus" size="sm" />
-          {t("vault.add")}
-        </button>
-      </header>
-      <Show when={hasEntries()}>
-        <VaultToolbar workspace={workspace} bots={props.bots()} total={entries().length} />
+          <div class="vault__tools">
+            <IconButton
+              icon="search"
+              label={t("vault.search")}
+              onClick={() => setSearchOpen(true)}
+            />
+            <VaultAddMenu onPick={startCreate} buttonClass="btn btn--quiet vault__add" />
+          </div>
+        </header>
+        <Show when={workspace.note()}>
+          {(note) => (
+            <p class="vault__note" role="status">
+              <Icon name="check" size="sm" />
+              {t(note())}
+            </p>
+          )}
+        </Show>
+        <Show when={workspace.error()}>
+          {(message) => (
+            <p class="vault__error" role="alert">
+              {message()}
+            </p>
+          )}
+        </Show>
+        <Show when={props.status() === "error" && entries().length === 0}>
+          <div class="vault__status" role="alert">
+            <span>{t("vault.error.read")}</span>
+            <button class="btn btn--quiet" type="button" onClick={() => void props.onRefresh()}>
+              {t("common.retry")}
+            </button>
+          </div>
+        </Show>
+        <VaultList
+          workspace={workspace}
+          bots={props.bots()}
+          searchOpen={searchOpen()}
+          onCloseSearch={() => {
+            setSearchOpen(false);
+            workspace.setQuery("");
+            workspace.setBotScope(null);
+          }}
+          onOpen={openEntry}
+        />
+        <Show when={workspace.mcpServers().length > 0 || workspace.mcpStatus() === "error"}>
+          <section class="vault-mcp" aria-label={t("vault.mcp.title")}>
+            <h3>{t("vault.mcp.title")}</h3>
+            <p class="vault__subtitle">{t("vault.mcp.hint")}</p>
+            <Show when={workspace.mcpStatus() === "error"}>
+              <div class="vault__status" role="alert">
+                <span>{t("vault.mcp.error")}</span>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  onClick={() => void workspace.refreshMcp()}
+                >
+                  {t("common.retry")}
+                </button>
+              </div>
+            </Show>
+            <ul class="vault-rows">
+              <ForMcp servers={workspace.mcpServers()} onOpenPlugins={props.onOpenPlugins} />
+            </ul>
+          </section>
+        </Show>
       </Show>
-      <Show when={dialog() === null ? workspace.error() : null}>
-        {(message) => (
-          <p class="vault__status" role="alert">
-            {message()}
-          </p>
+
+      <Show when={detailEntry()} keyed>
+        {(entry) => (
+          <VaultDetail
+            entry={entry}
+            bots={props.bots()}
+            busy={workspace.busy()}
+            error={workspace.error()}
+            onBack={openList}
+            onEdit={() => startEdit(entry)}
+            onReplace={() => startReplace(entry)}
+            onRemove={() => remove(entry)}
+          />
         )}
       </Show>
-      <Show when={workspace.note()}>
-        {(note) => (
-          <p class="vault__note" role="status">
-            {t(note())}
-          </p>
-        )}
-      </Show>
-      <Show when={props.status() === "error"}>
-        <div class="vault__status" role="alert">
-          <span>{hasEntries() ? t("vault.error.read") : t("vault.error.title")}</span>
-          <button class="btn btn--quiet" type="button" onClick={() => void props.onRefresh()}>
-            {t("common.retry")}
-          </button>
-        </div>
-      </Show>
-      <Show when={!hasEntries() && (props.status() === "idle" || props.status() === "loading")}>
-        <p class="rows__empty" role="status">
-          {t("vault.loading")}
-        </p>
-      </Show>
-      <Show when={!hasEntries() && props.status() === "ready"}>
-        <EmptyVault onAdd={(template) => showDialog({ kind: "create", template })} />
-      </Show>
-      <Show when={hasEntries() && workspace.visible().length === 0}>
-        <div class="vault-state">
-          <h3>{t("vault.noMatch.title")}</h3>
-          <p>{t("vault.noMatch.text")}</p>
-        </div>
-      </Show>
-      <Show when={workspace.visible().length > 0}>
-        <ul class="vault-list" aria-label={t("vault.title")}>
-          {/* A live refresh replaces the data, not the open menu or details. */}
-          <For each={workspace.visible()} keyed={(entry) => entry.entry}>
-            {(entry) => (
-              <VaultRow
-                entry={entry()}
-                bots={props.bots()}
-                busy={workspace.busy()}
-                armed={armed() === entry().entry}
-                onArm={() => setArmed(entry().entry)}
-                onCancel={() => setArmed(null)}
-                onRemove={async () => {
-                  if (await workspace.removeEntry(entry().entry)) setArmed(null);
-                }}
-                onEdit={() => showDialog({ kind: "edit", entry: entry() })}
-                onReplace={() => showDialog({ kind: "replace", entry: entry() })}
-              />
-            )}
-          </For>
-        </ul>
-      </Show>
-      <Show when={workspace.mcpServers().length > 0 || workspace.mcpStatus() === "error"}>
-        <section class="vault-mcp" aria-label={t("vault.mcp.title")}>
-          <h3>{t("vault.mcp.title")}</h3>
-          <p class="vault__subtitle">{t("vault.mcp.hint")}</p>
-          <Show when={workspace.mcpStatus() === "error"}>
-            <div class="vault__status" role="alert">
-              <span>{t("vault.mcp.error")}</span>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                onClick={() => void workspace.refreshMcp()}
-              >
-                {t("common.retry")}
-              </button>
-            </div>
-          </Show>
-          <ul class="vault-list">
-            <For each={workspace.mcpServers()}>
-              {(server) => (
-                <li class="vault-mcp__row" data-vault-mcp={server.server}>
-                  <div class="vault-row__copy">
-                    <span class="vault-row__label">{server.name}</span>
-                    <span class="vault-row__meta">
-                      {server.scope === "space"
-                        ? t("vault.mcp.scope.space")
-                        : t("vault.mcp.scope.user")}{" "}
-                      · {server.by_name} ·{" "}
-                      {server.connected ? t("vault.mcp.connected") : t("vault.mcp.disconnected")}
-                    </span>
-                    <Show when={server.credential}>
-                      {(kind) => <span class="vault-row__meta">{credentialLabel(kind())}</span>}
-                    </Show>
-                  </div>
-                  <button class="btn btn--ghost" type="button" onClick={props.onOpenPlugins}>
-                    {t("vault.mcp.manage")}
-                    <Icon name="external" size="sm" />
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
-        </section>
-      </Show>
-      <Show when={createTemplate()} keyed>
+
+      <Show when={viewTemplate(view())} keyed>
         {(template) => (
-          <CreateCredentialDialog
-            initialTemplate={template}
+          <CreateCredentialPage
+            template={template}
             bots={props.bots()}
             entries={entries()}
             busy={workspace.busy()}
             error={workspace.error()}
-            onClose={closeDialog}
-            onSubmit={workspace.createEntry}
+            onBack={openList}
+            onSubmit={create}
           />
         )}
       </Show>
-      <Show when={editing("edit")} keyed>
+
+      <Show when={view().kind === "edit" ? formEntry() : null} keyed>
         {(entry) => (
-          <EditCredentialDialog
+          <EditCredentialPage
             entry={entry}
             bots={props.bots()}
             busy={workspace.busy()}
             error={workspace.error()}
             conflict={workspace.conflict()}
-            latest={latestEntry()}
+            latest={latest()}
             onLoadLatest={loadLatestAccess}
-            onClose={closeDialog}
-            onSave={workspace.updateEntry}
-            onReplace={() => showDialog({ kind: "replace", entry })}
+            onBack={() => setView({ kind: "detail", id: entry.entry })}
+            onSave={update}
           />
         )}
       </Show>
-      <Show when={editing("replace")} keyed>
+
+      <Show when={view().kind === "replace" ? formEntry() : null} keyed>
         {(entry) => (
-          <ReplaceSecretDialog
+          <ReplaceSecretPage
             entry={entry}
             busy={workspace.busy()}
             error={workspace.error()}
-            onClose={closeDialog}
-            onSubmit={(change) => workspace.replaceValue(entry.entry, change)}
+            onBack={() => setView({ kind: "detail", id: entry.entry })}
+            onSubmit={async (change) => {
+              if (!(await workspace.replaceValue(entry.entry, change))) return false;
+              setView({ kind: "detail", id: entry.entry });
+              return true;
+            }}
           />
         )}
       </Show>
     </section>
+  );
+}
+
+function ForMcp(props: { servers: McpServer[]; onOpenPlugins: () => void }) {
+  return (
+    <For each={props.servers}>
+      {(server) => (
+        <li class="vault-mcp__row" data-vault-mcp={server.server}>
+          <span class="vault-entry__copy">
+            <span class="vault-entry__label">{server.name}</span>
+            <span class="vault-entry__meta">
+              {server.scope === "space" ? t("vault.mcp.scope.space") : t("vault.mcp.scope.user")} ·{" "}
+              {server.by_name} ·{" "}
+              {server.connected ? t("vault.mcp.connected") : t("vault.mcp.disconnected")}
+              <Show when={server.credential}>{(kind) => <> · {credentialLabel(kind())}</>}</Show>
+            </span>
+          </span>
+          <button class="btn btn--ghost" type="button" onClick={props.onOpenPlugins}>
+            {t("vault.mcp.manage")}
+            <Icon name="external" size="sm" />
+          </button>
+        </li>
+      )}
+    </For>
   );
 }

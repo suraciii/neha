@@ -167,7 +167,7 @@ fn a_reserved_variable_is_refused() {
 }
 
 #[test]
-fn every_template_has_a_valid_schema_with_a_secret_field() {
+fn every_template_has_a_valid_schema() {
     for template in VaultTemplate::ALL {
         let Some(schema) = template.schema() else {
             assert_eq!(template, VaultTemplate::Custom);
@@ -175,7 +175,13 @@ fn every_template_has_a_valid_schema_with_a_secret_field() {
             continue;
         };
         assert_eq!(schema.check(), Ok(()), "{template:?}");
-        assert!(schema.secret_fields().next().is_some(), "{template:?}");
+        // A contact's details are public; every other built-in shape carries
+        // at least one secret.
+        assert_eq!(
+            schema.secret_fields().next().is_some(),
+            template != VaultTemplate::Contact,
+            "{template:?}"
+        );
         assert_eq!(
             serde_json::to_value(template).unwrap(),
             json!(template.as_str())
@@ -185,7 +191,59 @@ fn every_template_has_a_valid_schema_with_a_secret_field() {
             template
         );
     }
+    assert_eq!(
+        VaultTemplate::ALL.map(VaultTemplate::as_str),
+        ["secret", "ssh", "login", "database", "contact", "custom"]
+    );
     assert!(VaultTemplate::from_str("kubernetes").is_err());
+}
+
+#[test]
+fn a_contact_schema_holds_public_fields_only() {
+    let schema = VaultSchema::contact();
+    assert_eq!(schema.check(), Ok(()));
+    assert!(
+        schema.secret_fields().next().is_none(),
+        "no contact field is secret"
+    );
+    let fields: Vec<(&str, &str, bool)> = schema
+        .fields
+        .iter()
+        .map(|field| (field.key.as_str(), field.title.as_str(), field.secret))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("contact", "Contact", false),
+            ("phone", "Phone", false),
+            ("email", "Email", false),
+            ("address", "Address", false),
+        ]
+    );
+    assert_eq!(schema.required, ["contact"]);
+    assert_eq!(
+        schema.field("contact").unwrap().description.as_deref(),
+        Some("The person or place this entry names.")
+    );
+    assert!(
+        schema
+            .fields
+            .iter()
+            .all(|field| field.field_type == VaultFieldType::String)
+    );
+
+    assert_eq!(
+        VaultTemplate::Contact.schema(),
+        Some(VaultSchema::contact())
+    );
+    assert_eq!(
+        serde_json::to_value(VaultTemplate::Contact).unwrap(),
+        json!("contact")
+    );
+    assert_eq!(
+        VaultTemplate::from_str("contact").unwrap(),
+        VaultTemplate::Contact
+    );
 }
 
 #[test]
@@ -221,8 +279,9 @@ fn a_schema_checks_its_fields_and_required_list() {
         .collect();
     assert!(VaultSchema::new(too_many, Vec::new()).check().is_err());
 
-    let missing_secret = VaultSchema::new(vec![VaultFieldSpec::text("host", "Host")], Vec::new());
-    assert!(missing_secret.check().is_err());
+    // A schema without a secret field is a public-only entry; it is valid.
+    let public_only = VaultSchema::new(vec![VaultFieldSpec::text("host", "Host")], Vec::new());
+    assert_eq!(public_only.check(), Ok(()));
 
     for key in [
         "",
@@ -464,6 +523,58 @@ fn a_public_patch_clears_only_optional_fields() {
     merge.insert("username".to_owned(), json!("app"));
     let merged = schema.apply_public_patch(&BTreeMap::new(), &merge);
     assert_eq!(merged.get("host"), Some(&json!("db.test")));
+}
+
+#[test]
+fn a_values_save_without_secret_fields_needs_no_secret() {
+    let schema = VaultSchema::contact();
+    let public = BTreeMap::from([("contact".to_owned(), json!("Ada Lovelace"))]);
+    assert_eq!(schema.check_values(&public, &BTreeMap::new()), Ok(()));
+
+    // The one required public field is still required.
+    assert!(
+        schema
+            .check_values(&BTreeMap::new(), &BTreeMap::new())
+            .is_err()
+    );
+
+    // The public fields still take their declared values.
+    let wrong_type = BTreeMap::from([
+        ("contact".to_owned(), json!("Ada Lovelace")),
+        ("phone".to_owned(), json!(42)),
+    ]);
+    assert!(schema.check_values(&wrong_type, &BTreeMap::new()).is_err());
+
+    // A secret map cannot name a field the schema declares public.
+    let secret = BTreeMap::from([("contact".to_owned(), "Ada".to_owned())]);
+    assert!(schema.check_values(&public, &secret).is_err());
+
+    // A schema that declares secret fields still needs a non-empty one.
+    let login = VaultSchema::login();
+    let public = BTreeMap::from([
+        ("url".to_owned(), json!("https://example.test")),
+        ("username".to_owned(), json!("ada")),
+    ]);
+    assert!(login.check_values(&public, &BTreeMap::new()).is_err());
+    assert!(
+        login
+            .check_values(
+                &public,
+                &BTreeMap::from([("password".to_owned(), String::new())]),
+            )
+            .is_err()
+    );
+    assert_eq!(
+        login.check_values(
+            &public,
+            &BTreeMap::from([("password".to_owned(), "secret".to_owned())]),
+        ),
+        Ok(())
+    );
+
+    // A required non-secret string may not be saved empty.
+    let empty = BTreeMap::from([("contact".to_owned(), json!(""))]);
+    assert!(schema.check_values(&empty, &BTreeMap::new()).is_err());
 }
 
 #[test]

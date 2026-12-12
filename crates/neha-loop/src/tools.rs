@@ -958,7 +958,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     },
                     "template": {
                         "type": "string",
-                        "enum": ["secret", "ssh", "login", "database", "custom"],
+                        "enum": ["secret", "ssh", "login", "database", "contact", "custom"],
                         "description": "A built-in entry shape; omit it for a single secret value."
                     },
                     "schema": {
@@ -5451,7 +5451,7 @@ mod tests {
         let properties = &spec.parameters["properties"];
         assert_eq!(
             properties["template"]["enum"],
-            serde_json::json!(["secret", "ssh", "login", "database", "custom"])
+            serde_json::json!(["secret", "ssh", "login", "database", "contact", "custom"])
         );
         let field = &properties["schema"]["properties"]["fields"]["items"];
         assert_eq!(

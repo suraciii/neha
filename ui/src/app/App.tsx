@@ -45,7 +45,7 @@ import {
   type SettingsState,
 } from "@/pages/settings";
 import { SetupPage } from "@/pages/setup";
-import { VaultPage } from "@/pages/vault";
+import { type VaultHead, VaultPage } from "@/pages/vault";
 import {
   type Account,
   ApiError,
@@ -489,6 +489,9 @@ export default function App() {
     });
     openPluginsTab("added");
   };
+  // The Vault section names the page it opens in a phone's Settings head; the
+  // dialog reads this while the section owns the pane.
+  const [vaultHead, setVaultHead] = createSignal<VaultHead | null>(null);
   const { needsSetup, showChat, showManage, chatView, chatSurface, shellClass } = createChatShell({
     chat: chatState,
     workspace: () => shellState.workspace,
@@ -1879,6 +1882,7 @@ export default function App() {
                             mobile={isMobile}
                             onSection={(next) => chooseSettingsSection(next)}
                             onClose={closeSettings}
+                            sectionHead={() => vaultHead()}
                             vaultPanel={() => (
                               <VaultPage
                                 mcpEvents={libraryEvents}
@@ -1888,6 +1892,7 @@ export default function App() {
                                 status={() => settingsState.vaultStatus}
                                 onRefresh={refreshVault}
                                 onOpenPlugins={manageMcpCredentials}
+                                onHead={setVaultHead}
                               />
                             )}
                             onOpenDesktop={(bot) => void openDesktop(bot)}

@@ -3541,6 +3541,49 @@ fn a_saved_vault_entry_with_an_empty_required_string_still_replays() {
 }
 
 #[test]
+fn a_saved_vault_entry_without_a_secret_field_decodes() {
+    // A schema of public fields only is a valid entry; replaying its save must
+    // not fall back to the rule that every schema declares a secret.
+    let schema = VaultSchema::new(vec![VaultFieldSpec::text("notes", "Notes")], Vec::new());
+    let values = std::collections::BTreeMap::from([(
+        "notes".to_owned(),
+        serde_json::json!("Met at the conference."),
+    )]);
+    let saved = serde_json::to_value(VaultSaved {
+        entry: Id::new(),
+        owner: Id::new(),
+        kind: VaultKind::Secret,
+        name: "ada-contact".to_owned(),
+        label: "Ada's contact".to_owned(),
+        hint: "Reach Ada.".to_owned(),
+        bots: VaultBots::All,
+        request: None,
+        replaced: None,
+        sealed: Some(Id::new()),
+        template: Some(VaultTemplate::Custom),
+        schema: Some(Box::new(schema)),
+        values: Some(values),
+        ephemeral_run: None,
+    })
+    .unwrap();
+
+    assert!(EventKind::VaultSaved.check_version(2, &saved).is_ok());
+    let EventData::VaultSaved(decoded) = EventKind::VaultSaved
+        .decode(&saved)
+        .expect("a version two save without a secret decodes")
+    else {
+        panic!("a saved entry decodes to its data");
+    };
+    assert_eq!(
+        decoded
+            .values
+            .as_ref()
+            .and_then(|values| values.get("notes")),
+        Some(&serde_json::json!("Met at the conference."))
+    );
+}
+
+#[test]
 fn a_granted_vault_request_round_trips() {
     let granted = VaultRequestGranted {
         request: Id::new(),

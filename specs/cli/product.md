@@ -91,7 +91,9 @@ Only a Bot's Run token creates or updates a Page via `neha page save`. User cred
 
 ### Vault
 
-`neha vault set|edit|replace|submit` support templates (`secret` default, `ssh`, `login`, `database`, `custom` via `--schema-file`), `--field`/`--clear-field`, `--secret-file`/`--clear-secret`, Bot lists (`--all-bots`, `--bot`, `--no-bots`), and `--grant-entry`/`--ephemeral` on `submit` ([Vault](../vault/product.md)). Secret values arrive solely via `NEHA_VAULT_VALUE`, `--secret-file`, or hidden prompts (file path prompt for `multiline`); `list` marks unreadable entries `needs attention` and `replace` repairs them.
+`neha vault set|edit|replace|submit` support templates (`secret` default, `ssh`, `login`, `database`, `contact`, `custom` via `--schema-file`), `--field`/`--clear-field`, `--secret-file`/`--clear-secret`, Bot lists (`--all-bots`, `--bot`, `--no-bots`), and `--grant-entry`/`--ephemeral` on `submit` ([Vault](../vault/product.md)).
+
+Secret values arrive solely via `NEHA_VAULT_VALUE`, `--secret-file`, or hidden prompts (file path prompt for `multiline`); a schema that declares no secret field needs no `--secret-file`. `list` marks unreadable entries `needs attention`, and `replace` repairs them or directs a public-only entry to `edit`.
 
 ### Running and operating a Deployment
 

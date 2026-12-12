@@ -371,6 +371,12 @@ pub(super) async fn vault_entry_readable(
     schema: Option<&VaultSchema>,
     values: &mut HashMap<Id, StoredVaultValue>,
 ) -> bool {
+    // An entry whose schema declares no secret field has nothing to open, so
+    // it stays readable whatever its sealed row holds: nothing is delivered.
+    if schema.is_some_and(|schema| schema.secret_fields().next().is_none()) {
+        return true;
+    }
+
     for _ in 0..VAULT_DELIVERY_ATTEMPTS {
         // An entry is readable only when its plaintext is the shape its schema
         // names: a sealed row that opens to something else cannot serve a form
@@ -676,7 +682,15 @@ fn vault_secret_entries(
     Ok(state
         .usable_vault_entries(owner, bot, run)
         .into_iter()
-        .filter(|entry| entry.kind == VaultKind::Secret)
+        // A schema of public fields only seals nothing, so the entry reaches no
+        // action through the environment and records no use; a Bot reads its
+        // values from the listing instead.
+        .filter(|entry| {
+            entry.kind == VaultKind::Secret
+                && entry
+                    .entry_schema()
+                    .is_none_or(|schema| schema.secret_fields().next().is_some())
+        })
         .map(|entry| {
             (
                 VaultValueRef {

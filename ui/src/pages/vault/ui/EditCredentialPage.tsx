@@ -1,18 +1,18 @@
 // Editing a saved credential's metadata and its readable fields. The form
 // starts from the entry as the record holds it and sends only what the User
 // changed, so an untouched field keeps its value. A write-only field is never
-// part of this form; it has its own Replace secret action.
+// part of this form; it has its own Replace secret page.
 
 import { createEffect, createSignal, Show } from "solid-js";
 import type { Bot, VaultBots, VaultEntry, VaultUpdate } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { sameVaultBots, vaultTemplateLabel } from "@/shared/lib/vault";
-import DialogShell from "@/shared/ui/DialogShell";
 import { Input } from "@/shared/ui/Field";
 import VaultFieldForm from "@/shared/ui/VaultFieldForm";
 import { chosenBotIds } from "../model/display";
 import { entrySchemaSide, structuredEntry } from "../model/templates";
 import BotAccessFields from "./BotAccessFields";
+import VaultPageHead from "./VaultPageHead";
 
 // The readable fields the User changed, by schema key. Clearing an optional
 // field sends an explicit null; an untouched field is left out so the Space
@@ -39,7 +39,7 @@ function changedValues(
   return Object.keys(changed).length > 0 ? changed : null;
 }
 
-export default function EditCredentialDialog(props: {
+export default function EditCredentialPage(props: {
   entry: VaultEntry;
   bots: Bot[];
   busy: boolean;
@@ -49,9 +49,8 @@ export default function EditCredentialDialog(props: {
   // The refreshed entry the User asked to adopt after that conflict.
   latest?: VaultEntry | null;
   onLoadLatest?: () => void;
-  onClose: () => void;
+  onBack: () => void;
   onSave: (input: VaultUpdate) => Promise<boolean>;
-  onReplace: () => void;
 }) {
   // Writable derived seeds: the form starts from the entry and a write may
   // move the entry under it, so the draft follows the record until the User
@@ -134,167 +133,152 @@ export default function EditCredentialDialog(props: {
     setFieldErrors({});
     setRecovered(false);
     const input = changed();
-    if (await props.onSave(input)) props.onClose();
+    await props.onSave(input);
   }
 
   return (
-    <DialogShell
-      title={t("vault.edit.title")}
-      closeLabel={t("common.close")}
-      class="vault-drawer"
-      busy={props.busy}
-      onClose={props.onClose}
-      onSubmit={(event) => void submit(event)}
-      footer={{
-        cancel: { label: t("common.cancel"), onClick: props.onClose, disabled: props.busy },
-        confirm: {
-          label: t("vault.edit.submit"),
-          disabled: props.busy || !canSave(),
-        },
-      }}
-    >
-      <div class="vault-form" data-vault-edit>
-        <div class="vault-form__identity">
-          <span>{vaultTemplateLabel(props.entry.template) ?? t("vault.kind.secret")}</span>
-          <span class="vault-form__name mono">{props.entry.name}</span>
-        </div>
-
-        <div class="field-row">
-          <div class="field">
-            <label class="field__label" for="vault-edit-label">
-              {t("vault.field.label")}
-            </label>
-            <Input
-              id="vault-edit-label"
-              name="vault_edit_label"
-              value={label()}
-              maxlength={80}
-              disabled={props.busy}
-              ariaInvalid={formErrors().label !== undefined}
-              ariaDescribedBy={formErrors().label ? "vault-edit-label-error" : undefined}
-              onInput={(event) => {
-                setLabel(event.currentTarget.value);
-                setFormErrors((current) => ({ ...current, label: undefined }));
-              }}
-            />
-            <Show when={formErrors().label}>
-              {(text) => (
-                <p class="field__error" id="vault-edit-label-error" role="alert">
-                  {text()}
-                </p>
-              )}
-            </Show>
+    <>
+      <VaultPageHead title={t("vault.edit.title")} onBack={props.onBack} />
+      <form class="vault-page__form" novalidate onSubmit={(event) => void submit(event)}>
+        <div class="vault-page__body vault-form" data-vault-edit>
+          <div class="vault-form__identity">
+            <span>{vaultTemplateLabel(props.entry.template) ?? t("vault.kind.secret")}</span>
+            <span class="vault-form__name mono">{props.entry.name}</span>
           </div>
-          <div class="field">
-            <label class="field__label" for="vault-edit-hint">
-              {t("vault.field.hint")}
-            </label>
-            <Input
-              id="vault-edit-hint"
-              name="vault_edit_hint"
-              value={hint()}
-              maxlength={200}
-              disabled={props.busy}
-              ariaInvalid={formErrors().hint !== undefined}
-              ariaDescribedBy={formErrors().hint ? "vault-edit-hint-error" : undefined}
-              onInput={(event) => {
-                setHint(event.currentTarget.value);
-                setFormErrors((current) => ({ ...current, hint: undefined }));
-              }}
-            />
-            <Show when={formErrors().hint}>
-              {(text) => (
-                <p class="field__error" id="vault-edit-hint-error" role="alert">
-                  {text()}
-                </p>
-              )}
-            </Show>
+
+          <div class="field-row">
+            <div class="field">
+              <label class="field__label" for="vault-edit-label">
+                {t("vault.field.label")}
+              </label>
+              <Input
+                id="vault-edit-label"
+                name="vault_edit_label"
+                value={label()}
+                maxlength={80}
+                disabled={props.busy}
+                ariaInvalid={formErrors().label !== undefined}
+                ariaDescribedBy={formErrors().label ? "vault-edit-label-error" : undefined}
+                onInput={(event) => {
+                  setLabel(event.currentTarget.value);
+                  setFormErrors((current) => ({ ...current, label: undefined }));
+                }}
+              />
+              <Show when={formErrors().label}>
+                {(text) => (
+                  <p class="field__error" id="vault-edit-label-error" role="alert">
+                    {text()}
+                  </p>
+                )}
+              </Show>
+            </div>
+            <div class="field">
+              <label class="field__label" for="vault-edit-hint">
+                {t("vault.field.hint")}
+              </label>
+              <Input
+                id="vault-edit-hint"
+                name="vault_edit_hint"
+                value={hint()}
+                maxlength={200}
+                disabled={props.busy}
+                ariaInvalid={formErrors().hint !== undefined}
+                ariaDescribedBy={formErrors().hint ? "vault-edit-hint-error" : undefined}
+                onInput={(event) => {
+                  setHint(event.currentTarget.value);
+                  setFormErrors((current) => ({ ...current, hint: undefined }));
+                }}
+              />
+              <Show when={formErrors().hint}>
+                {(text) => (
+                  <p class="field__error" id="vault-edit-hint-error" role="alert">
+                    {text()}
+                  </p>
+                )}
+              </Show>
+            </div>
           </div>
+
+          <div class="vault-form__section">
+            <BotAccessFields
+              bots={props.bots}
+              allBots={everyBot()}
+              chosen={chosen()}
+              disabled={props.busy}
+              prefix="vault_edit"
+              onAll={setEveryBot}
+              onChosen={(id, next) =>
+                setChosen((current) =>
+                  next ? [...new Set([...current, id])] : current.filter((known) => known !== id),
+                )
+              }
+            />
+          </div>
+
+          <Show when={structured()}>
+            <section class="vault-form__fields" aria-labelledby="vault-edit-values-label">
+              <span class="field__label" id="vault-edit-values-label">
+                {t("vault.field.values")}
+              </span>
+              <Show
+                when={publicSchema()}
+                fallback={<p class="field__hint">{t("vault.form.noPublic")}</p>}
+              >
+                {(schema) => (
+                  <VaultFieldForm
+                    schema={schema()}
+                    values={publicValues()}
+                    secrets={{}}
+                    errors={fieldErrors()}
+                    disabled={props.busy}
+                    idPrefix="vault-edit-field"
+                    onChange={(next) => {
+                      setPublicValues(next);
+                      setFieldErrors({});
+                    }}
+                  />
+                )}
+              </Show>
+            </section>
+          </Show>
+
+          <Show when={props.error}>
+            {(text) => (
+              <p class="form__error" role="alert">
+                {text()}
+              </p>
+            )}
+          </Show>
+
+          <Show when={props.conflict === true}>
+            <div class="vault-conflict">
+              <p class="vault-conflict__text">{t("vault.conflict.text")}</p>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={props.busy}
+                onClick={props.onLoadLatest}
+              >
+                {t("vault.conflict.recover")}
+              </button>
+            </div>
+          </Show>
+
+          <Show when={recovered()}>
+            <p class="field__hint" role="status">
+              {t("vault.conflict.loaded")}
+            </p>
+          </Show>
         </div>
-
-        <div class="vault-form__section">
-          <BotAccessFields
-            bots={props.bots}
-            allBots={everyBot()}
-            chosen={chosen()}
-            disabled={props.busy}
-            prefix="vault_edit"
-            onAll={setEveryBot}
-            onChosen={(id, next) =>
-              setChosen((current) =>
-                next ? [...new Set([...current, id])] : current.filter((known) => known !== id),
-              )
-            }
-          />
-        </div>
-
-        <Show when={structured()}>
-          <section class="vault-form__fields" aria-labelledby="vault-edit-values-label">
-            <span class="field__label" id="vault-edit-values-label">
-              {t("vault.field.values")}
-            </span>
-            <Show
-              when={publicSchema()}
-              fallback={<p class="field__hint">{t("vault.form.noPublic")}</p>}
-            >
-              {(schema) => (
-                <VaultFieldForm
-                  schema={schema()}
-                  values={publicValues()}
-                  secrets={{}}
-                  errors={fieldErrors()}
-                  disabled={props.busy}
-                  idPrefix="vault-edit-field"
-                  onChange={(next) => {
-                    setPublicValues(next);
-                    setFieldErrors({});
-                  }}
-                />
-              )}
-            </Show>
-          </section>
-        </Show>
-
-        <div class="vault-form__replace">
-          <p class="field__hint">{t("vault.replace.hint")}</p>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={props.busy}
-            onClick={props.onReplace}
-          >
-            {t("vault.action.replace")}
+        <div class="vault-page__foot">
+          <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={props.onBack}>
+            {t("common.cancel")}
+          </button>
+          <button class="btn btn--primary" type="submit" disabled={props.busy || !canSave()}>
+            {t("vault.edit.submit")}
           </button>
         </div>
-
-        <Show when={props.error}>
-          {(text) => (
-            <p class="form__error" role="alert">
-              {text()}
-            </p>
-          )}
-        </Show>
-
-        <Show when={props.conflict === true}>
-          <div class="vault-conflict">
-            <p class="vault-conflict__text">{t("vault.conflict.text")}</p>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={props.busy}
-              onClick={props.onLoadLatest}
-            >
-              {t("vault.conflict.recover")}
-            </button>
-          </div>
-        </Show>
-
-        <Show when={recovered()}>
-          <p class="field__hint" role="status">
-            {t("vault.conflict.loaded")}
-          </p>
-        </Show>
-      </div>
-    </DialogShell>
+      </form>
+    </>
   );
 }

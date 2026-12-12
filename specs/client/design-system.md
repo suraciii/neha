@@ -73,7 +73,7 @@ Surfaces MUST NOT invent private status or switch chips outside these five primi
 | Tab pill | 32px (40px phone) 8px-corner view switch with `aria-selected` inside `role="tablist"`; transparent at rest, `--accent-soft` when chosen |
 | Segmented control | 32px (40px phone) sunken track with raised chosen item; equal-width items on phone |
 
-- **Dialogs & drawers**: Modal widths are 440px compact, 520px medium (auto height), and 1000×720 wide (Settings and Plugins), plus Search's shell. Vault Add/Edit/Replace use a 520px full-height end drawer (`>900px`; sheet `<=900px`); every footer and inline confirmation MUST put Cancel left and primary/destructive right.
+- **Dialogs**: Modal widths are 440px compact, 520px medium (auto height), and 1000×720 wide (Settings and Plugins), plus Search's shell. Every footer and inline confirmation MUST put Cancel left and primary/destructive right.
 - **Popovers & Action menus**: Popovers render in a top-level portal with shadow and no border, flipping vertically, clamping at 12px, tracking scroll/resize, and closing on Escape. Action menus place Delete last in danger ink with arrow, Home, End, and Escape navigation.
 - **Confirmations & snippets**: Inline confirmations arm in place focusing Cancel (danger ink destructive; neutral ink Move, Reset, Resume, Restore, Stop). `CommandSnippet` pairs selectable Geist Mono text with a 40px Copy control.
 
@@ -82,8 +82,9 @@ Surfaces MUST NOT invent private status or switch chips outside these five primi
 These rules govern surface composition; [product.md](product.md) owns interaction behavior.
 
 - **Streams & roster**: Bot bubbles start-align and ink User bubbles end-align without tails or borders (max 82%/84%/86% width; 4px same-author, 16px author-change, centered 13px time labels). Solid-ink Attention pills and opacity-only Group turn actions keep streams calm; desktop pins Primary Bot as a 52px avatar hero with corner star (phone keeps row + 16px star).
-- **Details, Settings & Vault**: Hairline label-value rows (no nested cards) sit under fixed headers and tabs. Settings uses a 224px rail (flat Personal above Space) with focus-restoring inline editors; Vault uses expandable hairline rows, search, expandable **Filters**, empty-state template rows, and `…` menus.
-- **Models & Plugins**: Model capability lines show context, image, tools, thinking, and rate (omitting unsupported items; info mark for defaults). Discover's continuous borderless directory narrows to one column and ends in an Added summary, while details place connection and Bot switches above folded Tools, Skills, and technical details.
+- **Details, Settings & Vault**: Hairline label-value rows (no nested cards) sit under fixed headers and tabs. Settings uses a 224px rail (flat Personal above Space) with focus-restoring inline editors, and Vault opens its list, entry, and form as pages inside the Settings pane.
+- **Vault pages**: A quiet group row carries counts and a light pill on the current group; one white card holds hairline entry rows, with search behind a header button. Each Vault page keeps its action bar sticky at the bottom, and a phone shows one page at a time under the Settings head's title and Back.
+- **Models & Plugins**: Model capability lines show context, image, tools, thinking, and rate (omitting unsupported items, info mark for defaults). Discover uses 2-column light cards and Added uses hairline rows with a 40px icon slot; Plugin details place connection and Bot switches above folded Tools, Skills, and technical details.
 - **Desktop Spaces picker**: Fixes its header while scrolling, placing each Space's chip mark beside its name with host and status below. Current Space gets a soft fill and check, keyboard focus rings the mark independently, Add aligns with names, and one hairline precedes the update footer.
 - **Desktop update footer**: Sits below page content without a card or shadow, keeping version, one status, and at most two 40px actions on one row. The Beta switch sits below, showing its explanation before enabling and keeping explanation and backup command visible while previews are on.
 - **Screen & Android updates**: Screen defaults to Fit in wide cards (max 60vh/520px) and phone full-viewport rooms (safe-area head/foot, 44px Fit/zoom). Android reserves a non-modal 44dp banner above WebView (40dp targets) and one platform dialog.
@@ -97,7 +98,7 @@ Bot Messages render the supported GFM subset ([product.md](product.md#a-chat)); 
 
 ## Accessibility floors
 
-- **Focus & naming**: Focus indicators MUST meet 3:1 contrast and controls MUST show pressed states. Row actions (including Vault `…` and Bot Vault grant/revoke) MUST pair visible action with item name.
+- **Focus & naming**: Focus indicators MUST meet 3:1 contrast and controls MUST show pressed states. List-row and entry actions (including Vault and Bot Vault grant/revoke) MUST pair visible action with item name.
 - **Touch targets**: Primary, row-action, phone language-switch, and 28px die-swatch hit areas MUST meet 40px. Phone navigation, attachment, and Screen Fit/zoom circles MUST use 44px, with 40px exceptions for Chat Back and compact composer `+` at `<=560px`.
 - **Mobile fields & Screens**: Mobile form fields MUST use at least 16px text to prevent browser focus zoom, and installed clients fill the dynamic viewport above the keyboard. Controlled Screens capture keyboard focus; watched Screens support local Fit, zoom, and arrow pan without sending remote input.
 - **Motion & assistive tech**: `prefers-reduced-motion` is honored everywhere, decorative phone sign-in art stays hidden from assistive technology, and Android's non-modal update banner stays reachable before entering the Space WebView.

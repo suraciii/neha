@@ -4940,6 +4940,26 @@ fn custom_secret_set(name: &str, endpoint: &str, api_key: &str) -> VaultSet {
     }
 }
 
+fn contact_set(name: &str, contact: &str) -> VaultSet {
+    VaultSet {
+        kind: VaultKind::Secret,
+        name: name.to_owned(),
+        label: "Ada's contact".to_owned(),
+        hint: "Reach Ada.".to_owned(),
+        value: None,
+        template: Some(neha::vault::VaultTemplate::Contact),
+        schema: None,
+        values: Some(BTreeMap::from([
+            ("contact".to_owned(), json!(contact)),
+            ("phone".to_owned(), json!("+15550100")),
+            ("email".to_owned(), json!("ada@example.test")),
+            ("address".to_owned(), json!("1 Analytical Engine Way")),
+        ])),
+        secrets: None,
+        bots: None,
+    }
+}
+
 #[tokio::test]
 async fn a_structured_entry_saves_lists_and_replaces_its_fields() {
     let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
@@ -5073,6 +5093,78 @@ async fn a_structured_entry_saves_lists_and_replaces_its_fields() {
     );
     let variables = listed["entries"][0]["variables"].as_array().unwrap();
     assert_eq!(variables[0]["variable"], json!("ACME_ERP_API_KEY"));
+}
+
+#[tokio::test]
+async fn a_contact_entry_saves_and_lists_without_a_secret() {
+    let (space, owner, _bot, _chat, _run, _command) = vault_space().await;
+    let context = space.context();
+    let entry = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-contact".to_owned(),
+            contact_set("ada-contact", "Ada Lovelace"),
+        )
+        .await
+        .unwrap(),
+    );
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state.vault_entry(entry).expect("the contact entry");
+        assert_eq!(view.template, Some(neha::vault::VaultTemplate::Contact));
+        assert_eq!(view.kind, VaultKind::Secret);
+        assert!(view.schema.is_none(), "the template owns the schema");
+        assert_eq!(
+            view.values
+                .as_ref()
+                .and_then(|values| values.get("contact")),
+            Some(&json!("Ada Lovelace"))
+        );
+        assert!(
+            view.variables().is_empty(),
+            "a contact entry delivers no variable"
+        );
+    }
+    // Every field is public, so the sealed payload holds no secret.
+    assert_eq!(vault_value(&space, entry).await.as_deref(), Some("{}"));
+
+    let listed = list(&space, owner.id, None).await;
+    assert_eq!(listed["entries"][0]["template"], json!("contact"));
+    assert_eq!(
+        listed["entries"][0]["values"]["contact"],
+        json!("Ada Lovelace")
+    );
+    assert_eq!(
+        listed["entries"][0]["variables"],
+        json!([]),
+        "a contact entry delivers no variable"
+    );
+    assert_eq!(listed["entries"][0]["readable"], json!(true));
+    let fields = listed["entries"][0]["schema"]["fields"]
+        .as_array()
+        .expect("the contact schema names its fields");
+    let keys: Vec<&str> = fields
+        .iter()
+        .map(|field| field["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["contact", "phone", "email", "address"]);
+    assert!(
+        fields.iter().all(|field| field.get("x-secret").is_none()),
+        "no contact field is secret: {}",
+        listed["entries"][0]["schema"]
+    );
+
+    // A sealed row can stop opening after a restore. A public-only entry has
+    // nothing to open, so it stays readable and needs no repair.
+    corrupt_vault_value(&space, entry).await;
+    let after = list(&space, owner.id, None).await;
+    assert_eq!(
+        after["entries"][0]["readable"],
+        json!(true),
+        "a contact entry does not depend on its sealed row"
+    );
 }
 
 #[tokio::test]

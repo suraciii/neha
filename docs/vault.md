@@ -1,92 +1,123 @@
 # Vault
 
-A Bot can ask you for a credential in a Chat, such as an API key, an SSH key, or a database password. The secret goes to the Space's Vault and never enters the Chat or Group, the Record, or the Bot's context. This guide shows how **Settings → Personal → Vault** lets you create, find, change, repair, and remove entries, how a Bot asks for one in a Chat, how you grant or revoke a Bot's access, and how MCP server credentials appear there. It follows [Quick start](quickstart.md), so the Space, a Bot, and a Chat already exist.
+A Bot can ask you for a credential in a Chat, such as an API key, an SSH key, or a database password. You can also save everyday details a Bot needs, such as a website login or a contact's phone number. Secret values go to the Space's Vault and never enter the Chat or Group, the Record, or the Bot's context. This guide shows how **Settings → Personal → Vault** lets you create, find, change, repair, and remove entries, how a Bot asks for one in a Chat, how you grant or revoke a Bot's access, and how MCP server credentials appear there. It follows [Quick start](quickstart.md), so the Space, a Bot, and a Chat already exist.
 
 ## What the Vault is
 
-The Vault is the Space's store of credentials. Each item is a Vault entry: it has a name, a template or a custom schema, a label, a hint on when to use it, the readable values its fields hold, and the Bots that may use it.
+The Vault is the Space's store of credentials and everyday details. Each item is a Vault entry: it has a name, a template or a custom schema, a label, a hint on when to use it, the readable values its fields hold, and the Bots that may use it.
 
-A template gives an entry its fields. [Templates](#templates) lists the four built-in templates and the fields a custom entry declares.
+A template gives an entry its fields. [Templates](#templates) lists the built-in templates and the fields a custom entry declares.
 
 A field marked secret is write-only. No client shows it again after you save it, and the Bot never reads it. The other fields are readable values: a Bot that may use the entry reads them, and you can change them later.
 
-An entry's name never changes. It derives the environment variables that carry the entry's secret values, and it is how a Bot names the entry. You can change its label, hint, readable values, and Bots, and replace its secret values.
+A contact entry has no secret value. It records a person or place and how to reach them, and a Bot may read those details.
 
-Each row's expansion shows when a Bot last used the entry, or that no Bot has used it yet.
+An entry's name never changes. It derives the environment variables that carry the entry's secret fields, and it is how a Bot names the entry. You can change its label, hint, readable values, and Bots, and replace its secret values.
 
 ## Templates
 
-| Template | Fields (`*` required, `x-secret` write-only) |
+| Template | Fields (`*` required, secret write-only) |
 | --- | --- |
-| `secret` | `value`* |
+| `secret` | `value`* (the API key, token, or single password) |
 | `ssh` | `host`*, `port` (default 22), `username`*, `private_key` (multiline secret), `passphrase` (secret), `password` (secret) |
 | `login` | `url`*, `username`*, `password`* (secret) |
 | `database` | `engine`, `host`*, `port`, `database`, `username`, `password`* (secret) |
-| `custom` | The fields a Bot's request or your schema file declares |
+| `contact` | `contact`* (the person or place), `phone`, `email`, `address` |
+| `custom` | The fields a Bot's request, the browser form, or your schema file declares |
 
 An `ssh` entry needs at least one secret value, so a key, a passphrase, or a password alone is enough. The other secret fields may stay empty.
 
+A `contact` entry has no secret field. Its values are public details a Bot may read, and the entry has nothing to replace.
+
 An `ssh` entry in the Vault stores a credential a Bot's shell or skill script uses; the secret reaches the command that needs it and never the Chat. An [SSH Computer](computer.md#add-an-ssh-computer) is a machine the Space signs in to on its own with a credential it seals, not a Vault entry.
 
-A custom schema is a flat JSON Schema object that declares one to twelve fields and at least one secret field. [Vault design](../specs/vault/design.md#schema) lists the allowed field types, formats, limits, and the `x-secret` rule.
+A custom schema is a flat JSON Schema object that declares one to twelve fields. [Vault design](../specs/vault/design.md#schema) lists the allowed field types, formats, limits, and the `x-secret` rule. The browser's field builder requires at least one secret field; a custom schema file can declare public fields alone.
 
 ## Open the Vault
 
-Open **Settings → Personal → Vault**. The section reads and changes your entries directly; it opens no separate page and does not return you to the main area.
+Open **Settings → Personal → Vault**. The Vault is a section inside the Settings panel. Its list, each entry page, and each form open in that panel.
 
-On a phone, the section opens in place of the Settings list. The header's **Back** returns to that list.
+On a phone, the Settings header names the page that is open, and its **Back** returns to the entry list or to the Settings list. On a wide screen, the list keeps its own title row, and each entry or form page has its own title row and **Back**.
 
-The section header holds **Add credential**. With no entry, it also offers each template: **API key**, **SSH key**, **Website login**, **Database**, and **Custom**. Choosing one opens **Add credential** with that template selected. A Bot can also ask for a credential in a Chat.
+The list header holds **Search** and **Add credential** on a wide screen; on a phone, the same actions sit in the Settings header. Search starts collapsed.
 
-With an entry, the section shows a search field and **Filters**. Choose **Filters** to expand the **Type** list, the **Bot** list, and the **Needs attention** switch. The control shows how many filters are active, and the search text does not count.
+**MCP credentials** appears below the list when an MCP server holds a credential.
 
-The section shows how many entries match only while a filter or the search narrows the list.
+## Browse the list
 
-**MCP credentials** appears below when an MCP server holds a credential.
+The Vault groups entries as **All**, **Logins**, **Contact**, and **Other**. Each group shows a count, and the counts follow the search and the Bot scope.
 
-Each row shows the entry's template icon, label, template type, and the Bots that may use it. A **Needs attention** mark shows on every row whose value the Space cannot read.
+**Logins** holds website logins, and **Contact** holds contact details. **Other** holds technical credentials, such as an API key, an SSH key, a database account, or a custom entry; it appears when you hold one.
 
-Choose a row to expand it. The expansion shows its hint, name, readable values, variables, and last use. A secret value never shows.
+Each row shows the entry's label and a short summary of its readable values. An entry with no readable values names its type. On a wide screen the row also names the Bots that may use it; the entry's own page shows its technical name.
 
-A row's **…** menu holds **Edit**, **Replace value**, and **Remove**. **Remove** names the entry by its unique name and asks you to confirm; choose **Remove entry?** to finish, or **Cancel** to keep the entry.
+A row whose saved value the Space cannot read shows **Needs attention** instead of the summary. Choose a row to open its entry page.
 
-**Add credential**, **Edit**, and **Replace value** open a form that slides in from the right on a wide screen and covers the screen on a phone. Closing the form returns to the same Settings section.
+## Search and narrow the list
 
-If nothing matches, choose **Clear filters** to see all your entries. A failed read keeps the rows the section already showed and offers Retry.
+Choose **Search** to open the search row. The search matches an entry's label, name, hint, and readable values; it never matches a secret value.
 
-## Create an entry in the browser
+The search row also narrows by Bot: **All Bots**, **No Bot can use it**, or one Bot. The Bot scope combines with the search text and the chosen group, and the counts follow the search text and the Bot scope.
 
-Choose **Add credential** in Settings → Personal → Vault. The **Template** list offers **API key** (the default), **SSH key**, **Website login**, **Database**, and **Custom**.
+Choose the search row's close button to clear the search text and the Bot scope. The selected group stays.
 
-The form takes a required label and hint, the template's fields, and the Bots that may use the entry. The name field starts from the label and updates with it until you change the name; the name derives the environment variables. The name and the template never change after you save.
+If nothing matches, choose **Clear filters** to clear the search text, the Bot scope, and the group. A failed read keeps the rows the Vault already showed; when the first read fails, the Vault offers **Retry**.
 
-Save the entry, and the section lists it. You do not need a Chat or a waiting request to create an entry.
+## Add an entry
 
-New entries default to **All current and future Bots**. Clear that checkbox to choose individual Bots. On a new entry the list starts empty; when editing, the list starts with the Bots that already have access. An empty list pauses access until you grant it later.
+Choose **Add credential**. The menu lists the entries you save most often first: **Website login** and **Contact**. A separator and the technical types follow: **API key**, **SSH key**, **Database**, and **Custom**.
+
+Choose a type to open a full-page form for that type. The form takes a required label, name, and hint, the template's fields, and the Bots that may use the entry. The name starts from the label and updates with it until you change the name; the name and the template never change after you save.
+
+A new entry starts with no Bot granted. To grant access, leave **All current and future Bots** unchecked and choose individual Bots, or check it to grant every Bot. An entry with no Bot is paused until you grant it later.
+
+Choose **Add credential** to save the entry; the Vault returns to the list. Choose **Cancel** to leave the form without saving. You do not need a Chat or a waiting request to create an entry.
+
+### Add contact details
+
+Choose **Contact** in the add menu. The form asks for the contact's name, phone, email, and address; only the contact name is required. These values are readable, so a Bot you grant access to can read them. A contact entry has no secret value, so it has no **Replace value** action; change its details with **Edit**.
 
 ### Create a custom entry
 
-Choose **Custom** to declare the entry's fields yourself: add a row for each field, and name its key, title, and type. Say whether the field is required, and whether it is secret.
+Choose **Custom** in the add menu. Add a row for each field, and name its key, title, and type. Say whether the field is required, and whether it is secret.
 
-A secret field is write-only: it is never shown again, and the entry needs at least one. A secret string may be multiline, for a private key or a certificate; you can load its value from a file instead of typing it.
+The form requires at least one secret field. A secret field is write-only: it is never shown again. A multiline secret string, for a private key or a certificate, can load its value from a file instead of typing it.
 
 A readable field may offer a list of choices or a default value. The key is lower case with underscores, unique in the entry. [Vault design](../specs/vault/design.md#schema) lists the field types, limits, and the `x-secret` rule.
 
 The form checks the schema before it saves. A refused field says what to fix, and nothing is created.
 
-## Find and filter entries
+## Open an entry
 
-The search field matches an entry's label, name, hint, and readable values; a secret value never matches.
+Choose an entry in the list to open its page. The page shows the entry's type and label, its readable fields, its hint, the Bots that may use it, when a Bot last used it, and the identifier a Bot uses. A saved secret value never appears on the page.
 
-**Filters** expands the **Type** list, the **Bot** list, and the **Needs attention** switch. The filters combine, and the control shows the number of active filters; search text does not count.
+The page offers **Edit**, a replace action (labeled **Replace value**, or **Replace secret** when the entry needs attention), and **Remove**. The replace action appears only for an entry with a secret field; a contact entry shows **Edit** and **Remove**.
 
-A Bot filter shows the entries that Bot may use. A Type filter shows one template. **Needs attention** shows the entries whose stored value the Space cannot read.
+## Change an entry
 
-Choose **All types** or **All Bots**, turn the switch off, or clear the search to widen the list. **Clear filters** clears the search and every filter.
+Choose **Edit** on the entry page. The form holds the label, the hint, the readable fields, and the Bots: choose every Bot, a list of them, or no Bot. The name and the template stay read-only.
+
+Leave a readable field empty to clear an optional one. Choose **Save changes**, and the entry page shows the new values.
+
+If another client changed the entry's Bots before you save, the form refuses the change and offers **Load latest access**. Load it, review the Bots, and save again; the values you typed stay.
+
+## Replace or repair a secret
+
+Choose **Replace value** on the entry page. A single-value entry shows one field that hides the value. A structured entry shows its secret fields, and you fill only the fields you want to change; a blank optional field keeps its stored value.
+
+Choose an optional field's **Clear** box to remove its stored value. A checked box ignores anything typed in that field, and a required secret field has no clear choice.
+
+Choose **Replace**, and the next action that carries the entry gets the new values. The replaced values are overwritten and never shown again.
+
+An entry marked **Needs attention** cannot be read. Open the entry, choose **Replace secret**, enter a new value for every required secret field, and save; the mark clears when the new values are readable. A contact entry has no secret field, so it has nothing to repair or replace; change its details with **Edit**.
+
+## Remove an entry
+
+Open the entry and choose **Remove**. The confirmation names the entry and its saved value, and states that Bots can no longer use it. Choose **Remove entry?** to finish, or **Cancel** to keep the entry.
 
 ## MCP server credentials
 
-The Vault shows MCP server credentials read-only. The section lists each server that holds a credential, with its name, who connected it, whether the server serves the Space or one User, where its credential is held, and whether it is connected.
+The Vault shows MCP server credentials read-only. The section lists each server that holds a credential, with its name, who connected it, whether the server serves the Space or one User, whether its credential is a Space one, a personal one, or both, and whether it is connected.
 
 The Vault never shows an MCP credential's value, and it never replaces or removes one. **Manage in Plugins** opens [Plugins](plugins.md#in-the-browser-client) on its Added list, which connects, replaces, and removes them. [MCP servers](mcp.md#in-the-browser-client) covers the connection.
 
@@ -102,7 +133,7 @@ The Card warns that secret values go to the Vault and are available to the Bot's
 
 ### With a new entry
 
-Fill the fields. A secret field hides what you type, and a multiline secret field also offers a file from your machine.
+Fill the fields. A secret field hides what you type, and a multiline secret field also offers a file from your machine. A request whose fields are all readable saves those values; the entry then holds no secret.
 
 The `Save to your Vault` switch is on by default. Leave it on to save the entry in the Vault. Turn it off to keep the entry for this Run only: the Vault does not list it, and its values and grant end when the Run finishes.
 
@@ -126,9 +157,11 @@ Do not paste a credential into the Chat: the Bot reads that text and keeps it.
 
 A single-value `secret` entry's name becomes an environment variable: the name in upper case, with each `-` changed to `_`. An entry named `weather-api-key` reaches the Bot's actions as `WEATHER_API_KEY`.
 
-A structured entry joins the name and the field: an entry named `prod-bastion` with a secret field `passphrase` reaches the action as `PROD_BASTION_PASSPHRASE`.
+A structured entry joins the name and each secret field: an entry named `prod-bastion` with a secret field `passphrase` reaches the action as `PROD_BASTION_PASSPHRASE`.
 
 A multiline secret value, such as a private key, is written to a private file in the action's sandbox. On Linux and macOS the file is readable only by its owner, with mode 0600. Its variable ends in `_FILE` and holds the file path: `prod-bastion` with a `private_key` field reaches the action as `PROD_BASTION_PRIVATE_KEY_FILE`. The file is removed when the action ends.
+
+A contact entry has no secret value, so it reaches no action environment and records no use. A Bot reads its details from the entry listing.
 
 The Space puts the values in the environment of a run's shell and skill-script actions, when the User the Bot acts for owns the entry and the entry lists that Bot. Delivery covers those actions on a Local Computer and a Hosted Computer, and the file tools receive no Vault value.
 
@@ -151,7 +184,7 @@ REQUEST_ID="<the request's id>"
 target/debug/neha vault submit "$REQUEST_ID"
 ```
 
-The command asks for the request's fields. Set a readable field with `--field <field>=<value>` and a secret field with `--secret-file <field>=<path>`, or answer the prompts. The terminal prints no secret value.
+The command asks for the request's fields. Set a readable field with `--field <field>=<value>` and a secret field with `--secret-file <field>=<path>`, or answer the prompts. A request whose schema has no secret field needs no secret file. The terminal prints no secret value.
 
 To answer with an entry you already hold:
 
@@ -206,6 +239,18 @@ target/debug/neha vault set acme-db \
   --secret-file password=/run/secrets/acme-db
 ```
 
+A contact entry declares its public fields with `--field`, and needs no secret file:
+
+```bash
+target/debug/neha vault set ada-contact \
+  --label "Ada Lovelace" --hint "Reach Ada about the project" \
+  --template contact \
+  --field contact="Ada Lovelace" --field phone="+15550100" \
+  --field email="ada@example.test"
+```
+
+A schema without a secret field has nothing for `--secret-file` to fill, and the command refuses the option. Set its fields with `--field` instead.
+
 A custom entry takes its schema from a local JSON file:
 
 ```json
@@ -227,6 +272,8 @@ target/debug/neha vault set acme-custom \
   --template custom --schema-file ./acme-schema.json \
   --field region=eu-west --secret-file token=/run/secrets/acme-token
 ```
+
+A custom schema file may declare public fields alone; then the command saves the values you set with `--field` and needs no secret value.
 
 By default the entry is offered to every Bot that acts for you. `--all-bots` states that explicitly, and a repeated `--bot <id>` offers the entry to those Bots only:
 
@@ -266,7 +313,7 @@ After the Run, the Space no longer holds the value to scrub it from a later Run'
 
 ## Grant or revoke a Bot's access
 
-An entry's Bots decide which Bots may use it. Change them in the Add credential or Edit form in Settings → Personal → Vault: choose every Bot, the Bots you pick, or no Bot. An entry with no Bot is paused, not removed.
+An entry's Bots decide which Bots may use it. Change them in the add form or in the entry page's **Edit** form: choose every Bot, the Bots you pick, or no Bot. An entry with no Bot is paused, not removed.
 
 To grant a Bot an entry you already hold, open the Bot's details panel from its Chat header and choose its **Vault** tab. Under **Granted access**, choose the entry in **Choose an existing entry**, then choose **Add**. The Bot joins the entry's Bots, and the entry's other Bots stay.
 
@@ -286,7 +333,7 @@ target/debug/neha vault list
 
 The command prints one row per entry: its id, label, template, name, hint, the Bots that may use it, its readable values, the environment variables that carry its secret values, and when a Bot last used it. It prints the Bots as `bots all`, `bots <ids>`, or `bots none`, so a paused entry reads `bots none`. An entry the Space cannot read is marked `needs attention`.
 
-A variable shown as `env` holds a secret value; a variable shown as `file_env` holds the path of a key file. The command prints no secret value.
+A variable shown as `env` holds a secret value; a variable shown as `file_env` holds the path of a key file. The command prints no secret value. A contact entry shows no variable, because it has no secret field.
 
 Remove an entry by its id:
 
@@ -295,17 +342,9 @@ ENTRY_ID="<the entry's id>"
 target/debug/neha vault remove "$ENTRY_ID"
 ```
 
-## Change an entry
+## Change an entry from the CLI
 
-An entry's name, kind, and schema never change, because the name derives the environment variables and is how the Bot names the entry.
-
-### In the browser
-
-Choose **Edit** in the row's **…** menu. Its form holds the label, the hint, the readable fields of a structured entry, and the Bots: choose every Bot, a list of them, or no Bot at all. The name and the template stay read-only.
-
-The readable fields of a structured entry show under Fields; leave a field empty to clear an optional one. Choose **Save changes**, and the expanded row shows the new values.
-
-### From the CLI
+An entry's name, kind, and schema never change; the name derives the environment variables of its secret fields and is how the Bot names the entry.
 
 `neha vault edit <entry>` changes one of your entries. Use the id that `neha vault list` prints:
 
@@ -319,25 +358,15 @@ target/debug/neha vault edit "$ENTRY_ID" --bot "$BOT_ID"
 target/debug/neha vault edit "$ENTRY_ID" --no-bots
 ```
 
-`--all-bots` offers the entry to every Bot, a repeated `--bot` offers it to those Bots only, and `--no-bots` pauses it with no Bot. Without any of them, the Bots do not change. The next action of a Bot that may use the entry gets the values under the same variables. The Bot reads the new hint the next time it lists your entries.
+`--all-bots` offers the entry to every Bot, a repeated `--bot` offers it to those Bots only, and `--no-bots` pauses it with no Bot. Without any of them, the Bots do not change. The next action of a Bot that may use a secret entry gets the values under the same variables. The Bot reads the new hint the next time it lists your entries.
 
 `--clear-field <key>` clears an optional readable field, and the option repeats. A required, secret, or unknown field is refused, and the option combines with `--field` to change other fields.
 
 An entry with no Bot is paused rather than removed. Deleting a Bot removes it from every entry that named it.
 
-## Replace secret values
+## Replace secret values from the CLI
 
-You can replace an entry's secret values without changing its name, so its variables and the Bots that may use it stay the same. The Vault keeps only the new values, and no client shows either value again.
-
-### In the browser
-
-Choose **Replace value** in the row's **…** menu. A single-value entry shows one field that hides the value. A structured entry shows its secret fields, and you fill only the fields you want to change; a blank optional field keeps its stored value.
-
-Choose an optional field's **Clear** box to remove its stored value. A checked box ignores anything typed in that field, and a required secret field has no clear choice.
-
-Choose Replace, and the next action that carries the entry gets the new values.
-
-### From the CLI
+You can replace an entry's secret values without changing its name, so its variables and the Bots that may use it stay the same. The replaced values are overwritten, and no client shows them again.
 
 ```bash
 ENTRY_ID="<the entry's id>"
@@ -353,7 +382,7 @@ target/debug/neha vault replace "$ENTRY_ID" --clear-secret passphrase
 
 `--clear-secret <key>` clears an optional secret field, and the option repeats. A required, non-secret, or unknown field is refused, and the Space refuses clearing the entry's last secret. The option combines with `--secret-file` to change other fields.
 
-The command prints no secret value. Replacing a value repairs an entry marked `needs attention`.
+The command prints no secret value. Replacing a value repairs an entry marked `needs attention`. An entry with no secret field, such as a contact entry, has nothing to replace; change its public fields with `neha vault edit`.
 
 ### If the Space stops during a replacement
 
@@ -363,7 +392,7 @@ The entry never holds a half-written value.
 
 ## If an entry needs attention
 
-The Space cannot read an entry's value when its stored value is missing or damaged, for example after a restore with a different master key. The Vault shows a **Needs attention** mark on the row, and `neha vault list` marks the entry `needs attention`.
+The Space cannot read an entry's value when its stored value is missing or damaged, for example after a restore with a different master key. The Vault shows a **Needs attention** mark on the row and on the entry page, and `neha vault list` marks the entry `needs attention`.
 
 An ordinary Bot action keeps working while an entry needs attention: the Space leaves that entry's variables out, delivers the other entries, and the action runs; no error about the value reaches the Bot.
 
@@ -371,7 +400,7 @@ If the Bot's Computer already received an earlier copy of that entry, a later ac
 
 Two paths refuse instead of running with a partial selection: a call to an MCP server whose answer must be scrubbed of the entry, and a recovered action whose output must be scrubbed of it. Their failure names the entry, never the value.
 
-Repair the entry by replacing its secret values in Settings → Personal → Vault or with `neha vault replace`; the warning clears when the new values are readable. If you no longer need the entry, remove it instead.
+Repair the entry by replacing its secret values from the entry page or with `neha vault replace`; the warning clears when the new values are readable. If you no longer need the entry, remove it instead.
 
 An upgrade from a version that kept Vault values in `secrets/vault-*.key` files does not import them. The Space leaves those files in place and logs one warning; entries created by that version need to be filled again.
 
@@ -391,7 +420,7 @@ No command reads a value out, so the Space cannot recover a value its master key
 
 ## Limits
 
-- Every entry is of kind `secret`; the `key`, `login`, `card`, and `contact` kinds are not available. The `login` template is a `secret` entry shaped for a site login.
+- Every entry is of kind `secret`; the `key`, `login`, `card`, and `contact` kinds are not available. The `login` and `contact` templates are `secret` entries shaped for a site login and contact details.
 - An entry's name is 1 to 64 bytes of lower-case letters, digits, and dashes, and it starts and ends with a letter or a digit.
 - An entry lists every Bot, some Bots, or none. Up to 64 Bots may be named, and an entry that names none is paused rather than removed.
 - A single-line secret value is at most 16 KiB with no control character. A multiline secret value is at most 64 KiB, may keep line breaks and tabs, and holds no other control character. One entry's secret values total at most 128 KiB.

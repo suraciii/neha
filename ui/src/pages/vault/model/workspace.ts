@@ -1,7 +1,8 @@
-// The Vault workspace's state: the narrowing the User chose, the one write in
-// flight, and the read-only MCP servers that hold a credential. The entries
-// themselves are the shell's shared Vault listing, refreshed by the record's
-// events; this model narrows them and writes through the same commands.
+// The Vault workspace's state: the group and search the User chose, the one
+// write in flight, and the read-only MCP servers that hold a credential. The
+// entries themselves are the shell's shared Vault listing, refreshed by the
+// record's events; this model narrows them and writes through the same
+// commands.
 
 import type { Accessor } from "solid-js";
 import { createEffect, createMemo, createSignal } from "solid-js";
@@ -11,20 +12,15 @@ import type {
   McpServer,
   VaultEntry,
   VaultSet,
-  VaultTemplate,
   VaultUpdate,
 } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import type { MessageKey } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { vaultValueText } from "@/shared/lib/vault";
+import { type VaultCategory, vaultCategoryOf } from "./templates";
 
 /** What the shell's shared Vault read is doing. */
 export type VaultReadStatus = "idle" | "loading" | "ready" | "error";
-
-/** The template a row may be narrowed to, or every template. */
-export type VaultTemplateFilter = "all" | VaultTemplate;
-/** The Bot a row may be narrowed to, or every Bot. */
-export type VaultBotFilter = "all" | string;
 
 export interface VaultWorkspaceDeps {
   commands: Commands;
@@ -37,20 +33,27 @@ export interface VaultWorkspaceDeps {
   refresh: () => Promise<"ready" | "error" | "superseded">;
 }
 
-// The template a row acts as. A record written before templates holds a single
-// secret value, which the secret template now names.
-export function effectiveTemplate(entry: VaultEntry): VaultTemplate | null {
-  if (entry.template != null) return entry.template;
-  return entry.kind === "secret" ? "secret" : null;
+/** One group's size, as the category row counts it. */
+export interface VaultCategoryCounts {
+  all: number;
+  login: number;
+  contact: number;
+  other: number;
+}
+
+// Whether an entry is readable at all. A record written before the flag says
+// nothing, so it answers readable.
+export function vaultReadable(entry: VaultEntry): boolean {
+  return entry.readable !== false;
 }
 
 export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
   const [query, setQuery] = createSignal("");
-  const [templateFilter, setTemplateFilter] = createSignal<VaultTemplateFilter>("all");
-  const [botFilter, setBotFilter] = createSignal<VaultBotFilter>("all");
-  const [repairOnly, setRepairOnly] = createSignal(false);
+  const [category, setCategory] = createSignal<VaultCategory>("all");
+  // The Bot a search is narrowed to, or an entry no Bot may use yet.
+  const [botScope, setBotScope] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
-  // The message a refused write showed; a dialog keeps it until it closes.
+  // The message a refused write showed; the form keeps it until it closes.
   const [error, setError] = createSignal<string | null>(null);
   // Whether that refusal was a compare-and-set conflict, so the editor can
   // offer to load the Bots another client moved.
@@ -83,31 +86,62 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     }
   }
 
-  const visible = createMemo(() => {
+  const chosenIds = (entry: VaultEntry): string[] =>
+    entry.bots === "all" ? [] : (entry.bots.chosen ?? []);
+
+  const matchesScope = (entry: VaultEntry): boolean => {
+    const scope = botScope();
+    if (scope === null) return true;
+    // A search narrowed to "none" finds the entries no Bot may use yet.
+    if (scope === "none") return entry.bots !== "all" && chosenIds(entry).length === 0;
+    return entry.bots === "all" || chosenIds(entry).includes(scope);
+  };
+
+  const matchesQuery = (entry: VaultEntry): boolean => {
     const needle = query().trim().toLowerCase();
-    const template = templateFilter();
-    const bot = botFilter();
-    const repair = repairOnly();
-    return entries().filter((entry) => {
-      if (repair && entry.readable !== false) return false;
-      if (bot !== "all") {
-        if (entry.bots !== "all" && !(entry.bots.chosen ?? []).includes(bot)) return false;
-      }
-      if (template !== "all" && effectiveTemplate(entry) !== template) return false;
-      if (needle !== "") {
-        // A readable value is part of what the User knows the entry by; a
-        // secret never reaches this list, so searching the public values can
-        // never match one.
-        const readable = Object.values(entry.values ?? {}).map(vaultValueText);
-        const text = [entry.name, entry.label, entry.hint, ...readable].join("\n").toLowerCase();
-        if (!text.includes(needle)) return false;
-      }
-      return true;
-    });
+    if (needle === "") return true;
+    // A readable value is part of what the User knows the entry by; a secret
+    // never reaches this list, so searching the public values can never match
+    // one.
+    const readable = Object.values(entry.values ?? {}).map(vaultValueText);
+    const text = [entry.name, entry.label, entry.hint, ...readable].join("\n").toLowerCase();
+    return text.includes(needle);
+  };
+
+  // The entries the search and the Bot scope leave. Each category counts this
+  // set, so a search that matches nothing still says where it looked.
+  const sought = createMemo(() =>
+    entries().filter((entry) => matchesQuery(entry) && matchesScope(entry)),
+  );
+
+  const counts = createMemo<VaultCategoryCounts>(() => {
+    const out: VaultCategoryCounts = { all: 0, login: 0, contact: 0, other: 0 };
+    for (const entry of sought()) {
+      out.all += 1;
+      out[vaultCategoryOf(entry)] += 1;
+    }
+    return out;
   });
 
-  const filterCount = createMemo(
-    () => [templateFilter() !== "all", botFilter() !== "all", repairOnly()].filter(Boolean).length,
+  const visible = createMemo(() => {
+    const group = category();
+    return sought().filter((entry) => group === "all" || vaultCategoryOf(entry) === group);
+  });
+
+  // A group with entries keeps its tab even when the current kind is filtered.
+  const hasOther = createMemo(() => entries().some((entry) => vaultCategoryOf(entry) === "other"));
+
+  // Removing the last technical entry drops the Other group with it; the list
+  // returns to All instead of resting on a group that no longer has a tab.
+  createEffect(
+    () => !hasOther() && category() === "other",
+    (stale) => {
+      if (stale) setCategory("all");
+    },
+  );
+
+  const narrowed = createMemo(
+    () => query().trim() !== "" || botScope() !== null || category() !== "all",
   );
 
   // Settings owns the initial Vault read. Only MCP data is local to this pane.
@@ -115,22 +149,22 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     void readMcp();
   });
 
-  function clearFilters(): void {
+  function clearNarrowing(): void {
     setQuery("");
-    setTemplateFilter("all");
-    setBotFilter("all");
-    setRepairOnly(false);
+    setBotScope(null);
+    setCategory("all");
   }
 
-  // Once the last entry disappears, hidden filters must not hide the next one.
+  // Once the last entry disappears, a search or a group must not hide the next
+  // one.
   createEffect(
     () => deps.status() === "ready" && entries().length === 0,
     (empty) => {
-      if (empty) clearFilters();
+      if (empty) clearNarrowing();
     },
   );
 
-  // A refused write stays in its dialog with the Space's words. A conflict —
+  // A refused write stays in its form with the Space's words. A conflict —
   // another client changed the entry between the read and the write — reads
   // the listing again before showing the refusal, so the form and the rows
   // agree on what the Space holds now.
@@ -196,17 +230,19 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
   );
 
   return {
+    status: deps.status,
+    entries,
     query,
     setQuery,
-    templateFilter,
-    setTemplateFilter,
-    botFilter,
-    setBotFilter,
-    repairOnly,
-    setRepairOnly,
-    filterCount,
-    clearFilters,
+    category,
+    setCategory,
+    botScope,
+    setBotScope,
+    counts,
+    hasOther,
+    narrowed,
     visible,
+    clearNarrowing,
     mcpServers: mcpWithCredential,
     mcpStatus,
     mcpError,

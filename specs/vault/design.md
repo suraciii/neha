@@ -12,7 +12,7 @@ Owned by vault. It depends on [Space](../space/design.md#secrets) for the master
 2. Secret values reach a Bot only through an action's environment under derived variable names; a `multiline` value arrives as a file path.
 3. Every result, Card, `ui://` document, error, and `app_context` entry the Space records is scrubbed of every Vault secret, Run token, and MCP credential in scope.
 4. An unreadable Vault value is omitted from an action's environment and records no use; an MCP call that cannot read one fails before calling the server.
-5. An entry's name is unique per User and derives its environment variable names.
+5. An entry's name is unique per User and derives the variable names of its secret fields.
 6. The schema alone decides how stored secret values decode; no stored value's text decides decoding.
 
 ## Schema
@@ -25,12 +25,13 @@ Every new entry carries a flat JSON Schema (`type: object`, ordered `fields`, an
 | `ssh` | `host`* (`string`), `port` (`integer`, default `22`), `username`* (`string`), `private_key` (`string`, `multiline`, `x-secret`), `passphrase` (`string`, `x-secret`), `password` (`string`, `x-secret`) |
 | `login` | `url`* (`string`, `uri`), `username`* (`string`), `password`* (`string`, `x-secret`) |
 | `database` | `engine` (`string`, `enum` `postgres`/`mysql`/`redis`/`mongodb`/`sqlite`), `host`* (`string`), `port` (`integer`), `database` (`string`), `username` (`string`), `password`* (`string`, `x-secret`) |
+| `contact` | `contact`* (`string`), `phone` (`string`), `email` (`string`), `address` (`string`) |
 
 - **Property types**: A property carries `type` `string`, `integer`, `number`, or `boolean` (no object, array, or null). Optional keys are `title`, `description`, `format`, `enum`, `default`, and `x-secret`.
 - **Metadata bounds**: `title` is 1–80 bytes and `description` is 1–200 bytes, with no control characters. Field keys are 1–32 bytes matching `^[a-z][a-z0-9_]*$`, unique within 1–12 fields.
 - **Formats and enums**: Strings MAY use `format` `uri`, `email`, or `multiline`. Non-secret strings MAY declare an `enum` of 2–20 choices (1–64 bytes, no control characters) and a type-matched non-secret `default`.
-- **Secret fields**: `x-secret: true` marks a write-only `string`; only a secret `string` MAY be `multiline`. Every schema declares at least one secret property.
-- **Save validation**: Saving supplies every `required` property and at least one non-empty secret value. The `ssh` template therefore accepts any combination of key, passphrase, or password.
+- **Secret fields**: `x-secret: true` marks a write-only `string`; only a secret `string` MAY be `multiline`. A schema MAY declare no secret field and hold public values alone.
+- **Save validation**: Saving supplies every `required` property; a schema with secret fields also carries at least one non-empty secret value. The `ssh` template therefore accepts any combination of key, passphrase, or password.
 - **Plaintext encoding**: A schema-shaped entry seals a JSON object mapping field keys to secret strings. An unschematized legacy entry seals one raw string, even if it starts with `{`.
 
 ## Names and limits
@@ -53,6 +54,7 @@ Every new entry carries a flat JSON Schema (`type: object`, ordered `fields`, an
 - **Run-scoped grants**: A persistent grant adds the Bot to `bots`; a one-Run grant admits the Bot during the asking Run alone. A one-off credential admits only its `ephemeral_run`.
 - **Action scope**: Delivery covers `shell`, `run_skill_script`, and `process_start` on Local and Hosted Computers (auditing `neha.vault.used` and refusing `process_start` if redaction values cannot resolve). File tools, `process_read`, `process_write`, and SSH Computers receive no Vault values.
 - **Environment injection**: Single-value entries bind their derived variable directly. Schema-shaped entries bind single-line secrets to variables and write `multiline` secrets to `0600` sandbox files removed when the action ends.
+- **Public-only entries**: An entry whose schema declares no secret field delivers no environment value and records no use.
 - **Order and freshness**: Entries apply in recorded order, so later matching variables override earlier ones. Bot-list changes, edited hints, and replaced secrets take effect on the next action or `list_credentials` call.
 
 ## Unreadable values

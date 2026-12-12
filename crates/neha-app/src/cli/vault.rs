@@ -82,7 +82,7 @@ pub(super) struct VaultSetArgs {
     /// When a Bot should use the entry.
     #[arg(long)]
     hint: String,
-    /// The shape of the entry: secret, ssh, login, database, or custom.
+    /// The shape of the entry: secret, ssh, login, database, contact, or custom.
     #[arg(long, value_parser = parse_vault_template, value_name = "TEMPLATE")]
     template: Option<VaultTemplate>,
     /// Set one non-secret field, as KEY=VALUE; repeatable.
@@ -191,7 +191,7 @@ fn parse_vault_template(value: &str) -> Result<VaultTemplate> {
     value
         .parse::<VaultTemplate>()
         .map_err(|error: neha::vault::UnknownVaultTemplate| {
-            anyhow!("{error}; a Vault template is secret, ssh, login, database, or custom")
+            anyhow!("{error}; a Vault template is secret, ssh, login, database, contact, or custom")
         })
 }
 
@@ -205,7 +205,8 @@ fn accept_vault_kind(kind: VaultKind) -> Result<()> {
     }
     bail!(
         "`neha vault set` saves a secret entry; this build cannot store a {kind} Vault entry. \
-         Pass `<name> --template <secret|ssh|login|database|custom>` to shape the entry instead"
+         Pass `<name> --template <secret|ssh|login|database|contact|custom>` to shape the entry \
+         instead"
     )
 }
 
@@ -322,6 +323,14 @@ fn vault_set(args: VaultSetArgs, interactive: bool) -> Result<(String, VaultSet)
     let bots = vault_bots(args.all_bots, args.no_bots, args.bot);
     let field_pairs = parse_pairs(&args.field, "--field")?;
     let secret_pairs = parse_pairs(&args.secret_file, "--secret-file")?;
+    // A schema without a secret field has nothing for `--secret-file` to fill;
+    // name the option that sets its public fields instead of guessing a key.
+    if !secret_pairs.is_empty() && schema.secret_fields().next().is_none() {
+        bail!(
+            "the {template} template declares no secret field, so `--secret-file` has nothing to \
+             fill; set its fields with `--field <field>=<value>`"
+        );
+    }
 
     // A plain secret with no structured input keeps the legacy single-value
     // shape, so the environment source works exactly as it always has.
@@ -693,10 +702,13 @@ fn fill_missing_secrets(
             missing.join(", ")
         );
     }
-    if values.is_empty() {
+    // A schema that declares secret fields must carry one; a schema of public
+    // fields only, such as a contact, seals nothing and needs no secret.
+    if values.is_empty() && schema.secret_fields().next().is_some() {
         bail!(
-            "a Vault entry carries at least one secret value; set --secret-file <field>=<path> \
-             when stdin is not a terminal (a single-value secret also accepts NEHA_VAULT_VALUE)"
+            "a Vault entry with secret fields carries at least one secret value; set \
+             --secret-file <field>=<path> when stdin is not a terminal (a single-value secret \
+             also accepts NEHA_VAULT_VALUE)"
         );
     }
     Ok(())
@@ -847,6 +859,19 @@ async fn vault_replace(credential: &Credential, args: VaultReplaceArgs) -> Resul
     let clear = args.clear_secret;
     let schema = entry_schema(&entry);
     let interactive = interactive_input();
+    // A schema of public fields only has no secret value to rotate; its fields
+    // change through an edit instead of a replacement.
+    if schema
+        .as_ref()
+        .is_some_and(|schema| schema.secret_fields().next().is_none())
+    {
+        bail!(
+            "Vault entry {} declares no secret field; change its public fields with \
+             `neha vault edit {}`",
+            args.entry,
+            args.entry
+        );
+    }
     // Only a record written before templates existed holds the legacy single
     // `value`; a `secret` template stores the same one value as a secret field.
     let legacy = entry.template.is_none() && entry.schema.is_none();
@@ -1458,6 +1483,10 @@ mod tests {
 
         // Template and legacy kind parsing refuse what they do not know.
         assert_eq!(parse_vault_template("ssh").unwrap(), VaultTemplate::Ssh);
+        assert_eq!(
+            parse_vault_template("contact").unwrap(),
+            VaultTemplate::Contact
+        );
         assert!(parse_vault_template("password").is_err());
         assert!(parse_vault_kind("secret").is_ok());
         assert!(parse_vault_kind("password").is_err());
@@ -2115,6 +2144,78 @@ mod tests {
             refused.contains("private_key") || refused.contains("secret"),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn a_contact_entry_needs_no_secret_file() {
+        let (shown, set) = vault_set(
+            VaultSetArgs {
+                names: vec!["ada-contact".to_owned()],
+                label: "Ada's contact".to_owned(),
+                hint: "Reach Ada.".to_owned(),
+                template: Some(VaultTemplate::Contact),
+                field: vec![
+                    "contact=Ada Lovelace".to_owned(),
+                    "phone=+15550100".to_owned(),
+                    "email=ada@example.test".to_owned(),
+                    "address=1 Analytical Engine Way".to_owned(),
+                ],
+                secret_file: Vec::new(),
+                schema_file: None,
+                all_bots: false,
+                no_bots: false,
+                bot: Vec::new(),
+            },
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(shown, "ada-contact, contact");
+        assert_eq!(set.kind, VaultKind::Secret);
+        assert_eq!(set.template, Some(VaultTemplate::Contact));
+        assert!(set.schema.is_none(), "a built-in template owns its schema");
+        assert_eq!(
+            set.values.as_ref().unwrap(),
+            &BTreeMap::from([
+                ("contact".to_owned(), serde_json::json!("Ada Lovelace")),
+                ("phone".to_owned(), serde_json::json!("+15550100")),
+                ("email".to_owned(), serde_json::json!("ada@example.test")),
+                (
+                    "address".to_owned(),
+                    serde_json::json!("1 Analytical Engine Way"),
+                ),
+            ])
+        );
+        assert!(
+            set.secrets
+                .as_ref()
+                .is_some_and(|secrets| secrets.is_empty()),
+            "a contact entry seals no secret"
+        );
+
+        // `--secret-file` has nothing to fill on a schema without a secret
+        // field, and the refusal names the option that does fill its fields.
+        let directory = tempfile::tempdir().unwrap();
+        let path = write(&directory, "value", "x\n");
+        let refused = vault_set(
+            VaultSetArgs {
+                names: vec!["ada-contact".to_owned()],
+                label: "Ada's contact".to_owned(),
+                hint: "Reach Ada.".to_owned(),
+                template: Some(VaultTemplate::Contact),
+                field: vec!["contact=Ada Lovelace".to_owned()],
+                secret_file: vec![format!("value={path}")],
+                schema_file: None,
+                all_bots: false,
+                no_bots: false,
+                bot: Vec::new(),
+            },
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("no secret field"), "{refused}");
+        assert!(refused.contains("--field"), "{refused}");
     }
 
     #[test]
