@@ -254,6 +254,11 @@ pub(crate) async fn run_stop(
                 .active
                 .as_ref()
                 .ok_or_else(|| ApiError::invalid_argument("the run is no longer active"))?;
+            // Ending a Task's binding settles the Task and cascades its
+            // claim in the same transaction: the record has to name the
+            // whole claim first, or the Run would end with its Task still
+            // bound to it.
+            refuse_unreadable_claim(context, run).await?;
             let (drafts, confirmation) = stop_end_events(context, active)?;
             // The commit reactor settles the Task from this Run end and ends
             // every other live participant of its claim in the same batch, so
@@ -279,6 +284,33 @@ pub(crate) async fn run_stop(
                 events: appended.events,
             })
         }
+    }
+}
+
+/// Refuses to end a Task's binding while the record cannot name its claim.
+///
+/// The stop of a binding Run settles the Task and ends every participant of
+/// the claim with it. The reactor settles nothing on a partial claim, so the
+/// stop writes nothing and answers with an error the caller can retry.
+async fn refuse_unreadable_claim(context: &CommandContext<'_>, run: Id) -> Result<(), ApiError> {
+    let task = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .tasks
+            .values()
+            .find(|task| {
+                task.active_run == Some(run) && crate::state::task_chain::is_bound(task.state)
+            })
+            .cloned()
+    };
+    match task {
+        Some(task) => crate::commands::resolve_claim(context.store, context.state, &task)
+            .await
+            .map(|_| ()),
+        None => Ok(()),
     }
 }
 
@@ -314,6 +346,9 @@ async fn settle_bound_task(
         // transition names the owner as its author.
         let _ = account;
     }
+    // The Task is released and its claim ends here: the record has to name
+    // the whole claim before anything is written.
+    let chain = crate::commands::resolve_claim(context.store, context.state, &view).await?;
     let mut drafts = vec![EventDraft::new(
         EventKind::TaskStateChanged,
         Author::User(account.id),
@@ -328,9 +363,6 @@ async fn settle_bound_task(
         .map_err(crate::commands::json_error)?,
     )];
     {
-        let chain = crate::state::task_chain::resolve(context.store, context.state, &view)
-            .await
-            .map_err(crate::commands::store_error)?;
         let state = context
             .state
             .read()

@@ -217,10 +217,18 @@ impl State {
             claim_seqs.push(run.seq);
             match (run.origin, run.subagent_parent) {
                 (RunOrigin::SubagentDelivery, Some(parent)) => current = Some(parent),
-                _ => break,
+                _ => {
+                    // The Run that opened the claim is a Board Task Run. A
+                    // chain that ends anywhere else is a link the record does
+                    // not explain, not a claim.
+                    if run.origin != RunOrigin::BoardTask {
+                        complete = false;
+                    }
+                    break;
+                }
             }
         }
-        let children = self.claim_children(task, &claim, &claim_seqs);
+        let children = self.claim_children(task, &claim, &claim_seqs, acting);
         TaskChain {
             task: task.clone(),
             claim,
@@ -239,7 +247,13 @@ impl State {
     /// queued after the Run that spawned it. A claim whose cursor the walk did
     /// not read cannot vouch for a child of that Run, and the child is left out
     /// until [`resolve`] completes the walk.
-    fn claim_children(&self, task: &TaskView, claim: &[Id], claim_seqs: &[Seq]) -> HashSet<Id> {
+    fn claim_children(
+        &self,
+        task: &TaskView,
+        claim: &[Id],
+        claim_seqs: &[Seq],
+        acting: Option<Id>,
+    ) -> HashSet<Id> {
         let mut children = HashSet::new();
         for run in self.runs.values() {
             if run.subagent.is_none() {
@@ -256,7 +270,8 @@ impl State {
             };
             let in_scope = run.chat == task.group
                 && run.thread_id.unwrap_or(run.message) == task.thread
-                && task.claimed_by == Some(run.bot);
+                && task.claimed_by == Some(run.bot)
+                && acting.is_none_or(|acting| run.acting == acting);
             // A child is queued after the Run that spawned it, for the same
             // Acting User.
             let ordered = run.seq > *parent_seq;
@@ -327,6 +342,11 @@ pub(crate) async fn resolve(
             chain.claim_seqs.push(run.seq);
             chain.unresolved = Some(parent);
         } else {
+            if run.origin != RunOrigin::BoardTask {
+                // Same rule as the Hot walk: only a Board Task Run opens a
+                // claim.
+                chain.complete = false;
+            }
             chain.claim_seqs.push(run.seq);
         }
     }
@@ -336,7 +356,7 @@ pub(crate) async fn resolve(
         let state = state.read().map_err(|_| {
             crate::store::StoreError::Corrupt("the Space state is locked".to_owned())
         })?;
-        let children = state.claim_children(task, &chain.claim, &chain.claim_seqs);
+        let children = state.claim_children(task, &chain.claim, &chain.claim_seqs, chain.acting);
         chain.children = children;
     }
     Ok(chain)
@@ -661,6 +681,61 @@ mod tests {
         assert_eq!(chain.claim.last(), Some(&origin));
         assert_eq!(chain.claim_start().map(|seq| seq.as_i64()), Some(1));
         assert_eq!(chain.relation(&state.runs[&origin]), Relation::Member);
+    }
+
+    #[test]
+    fn a_chain_that_does_not_end_in_a_board_task_run_is_no_claim() {
+        let ids = ids();
+        let mut state = State::default();
+        // A delivery that continues an ordinary Run of the Thread did not
+        // continue a Task's claim: the record cannot explain the link.
+        let outside = run(&mut state, &ids, "1", RunOrigin::User, None);
+        let binding = run(
+            &mut state,
+            &ids,
+            "2",
+            RunOrigin::SubagentDelivery,
+            Some(outside),
+        );
+        let task = task(&ids, binding);
+        state.tasks.insert(ids.task, task.clone());
+
+        let chain = state.task_chain(&task);
+        assert!(
+            !chain.is_complete(),
+            "a claim opens with a Board Task Run, whatever else continues it"
+        );
+        assert_eq!(
+            chain.relation(&state.runs[&binding]),
+            Relation::Member,
+            "the binding itself is still known"
+        );
+    }
+
+    #[test]
+    fn a_child_of_another_acting_user_is_not_a_participant() {
+        let ids = ids();
+        let mut state = State::default();
+        let origin = run(&mut state, &ids, "1", RunOrigin::BoardTask, None);
+        let own = child(&mut state, &ids, origin);
+        let task = task(&ids, origin);
+        state.tasks.insert(ids.task, task.clone());
+        // The same Bot and Thread, but a child another User acts for.
+        let foreign = child(&mut state, &ids, origin);
+        state.runs.get_mut(&foreign).unwrap().acting = Id::new();
+
+        let chain = state.task_chain(&task);
+        assert!(chain.is_complete());
+        assert!(chain.is_child(own));
+        assert!(
+            !chain.is_child(foreign),
+            "a child belongs to a claim only for the User its claim acts for"
+        );
+        assert_eq!(chain.relation(&state.runs[&foreign]), Relation::Foreign);
+        assert!(
+            !chain.ending_runs(&state).contains(&foreign),
+            "the cascade of a settlement does not end another User's child"
+        );
     }
 
     #[test]

@@ -624,3 +624,170 @@ async fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles
         assert_eq!(task.active_run, None);
     }
 }
+
+/// Removes one Run's projection row, as a record that lost it would read.
+async fn lose_projection_row(space: &TestSpace, run: Id) {
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(space.home.db_path());
+    let pool = sqlx::sqlite::SqlitePool::connect_with(options)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM proj_runs WHERE run_id = ?")
+        .bind(run.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
+    let (mut scope, first, second, _working, _delivered) = second_delivery().await;
+    let (result, subagent) = (Id::new(), Id::new());
+    scope
+        .record(
+            vec![
+                scope.queued(result, "subagent", Some(second), Some((subagent, "Result"))),
+                scope.started(result, Some(subagent)),
+                scope.finished(result, RunStatus::Succeeded),
+            ],
+            "result",
+        )
+        .await;
+    // The record loses the first delivery: the chain cannot be walked to
+    // the Run that opened the claim.
+    lose_projection_row(&scope.space, first).await;
+    let recorded = scope
+        .space
+        .plane
+        .store
+        .events_from(Seq::ZERO, 10_000)
+        .await
+        .unwrap()
+        .events
+        .len();
+    {
+        let space = &scope.space;
+        let task = space.plane.state.read().unwrap().tasks[&scope.task].clone();
+        let chain =
+            crate::state::task_chain::resolve(&space.plane.store, &space.plane.state, &task)
+                .await
+                .unwrap();
+        assert!(!chain.is_complete());
+
+        let account = crate::identity::Account {
+            id: scope.owner,
+            ..account(false)
+        };
+        let refused = |error: Option<crate::error::ApiError>, what: &str| {
+            let error = error.unwrap_or_else(|| panic!("{what} needs the whole claim"));
+            assert_eq!(
+                error.code(),
+                neha::error::ErrorCode::Unavailable,
+                "the refusal is one the caller can retry: {}",
+                error.test_message()
+            );
+        };
+        // Stop, release, and cancel all end the claim: none is written.
+        refused(
+            crate::commands::run_stop(
+                &space.context(),
+                &account,
+                Id::new(),
+                "stop".to_owned(),
+                second,
+            )
+            .await
+            .err(),
+            "a stop",
+        );
+        refused(
+            crate::commands::settle_from_bot(
+                BoardWrite {
+                    store: &space.plane.store,
+                    state: &space.plane.state,
+                    groups: space.plane.locks.groups(),
+                    runs: &space.plane.runs,
+                    plane: &space.plane,
+                },
+                BoardRun {
+                    bot: scope.bot,
+                    run: second,
+                    acting: scope.owner,
+                },
+                scope.task,
+                neha::record::TaskState::Failed,
+                Some("stale".to_owned()),
+            )
+            .await
+            .err(),
+            "a release",
+        );
+        refused(
+            crate::commands::board::task_cancel(
+                &space.context(),
+                &account,
+                Id::new(),
+                "cancel".to_owned(),
+                scope.task,
+            )
+            .await
+            .err(),
+            "a cancel",
+        );
+        {
+            let state = space.plane.state.read().unwrap();
+            assert_eq!(
+                state.tasks[&scope.task].state,
+                neha::record::TaskState::Claimed
+            );
+            assert_eq!(state.tasks[&scope.task].active_run, Some(second));
+            assert_eq!(state.runs[&second].status, RunStatus::Running);
+        }
+        assert_eq!(
+            space
+                .plane
+                .store
+                .events_from(Seq::ZERO, 10_000)
+                .await
+                .unwrap()
+                .events
+                .len(),
+            recorded,
+            "a refused write records nothing"
+        );
+    }
+
+    // The binding then ends on its own: the reactor settles nothing it cannot
+    // read, and no delivery is queued for a claim it would refuse to bind.
+    scope
+        .record(
+            vec![scope.finished(second, RunStatus::Succeeded)],
+            "second-end",
+        )
+        .await;
+    let (hot, sql, replayed) = scope.task_everywhere().await;
+    for task in [&hot, &sql, &replayed] {
+        assert_eq!(task.state, neha::record::TaskState::Claimed);
+        assert_eq!(task.active_run, Some(second));
+    }
+    let space = &scope.space;
+    let child = space
+        .plane
+        .store
+        .reader()
+        .runs_by_ids(&[result])
+        .await
+        .unwrap()
+        .runs
+        .remove(0)
+        .run;
+    let decision =
+        crate::commands::board::delivery_decision_locked(&space.plane, scope.bot, &child)
+            .await
+            .unwrap();
+    assert_eq!(
+        decision,
+        crate::commands::DeliveryDecision::Wait,
+        "no delivery continues a claim the record cannot walk to its start"
+    );
+}
