@@ -106,11 +106,11 @@ impl ProcessSessions {
             .managers
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        Arc::clone(
-            managers
-                .entry(computer)
-                .or_insert_with(|| Arc::new(ProcessManager::new())),
-        )
+        Arc::clone(managers.entry(computer).or_insert_with(|| {
+            // The session id names the Computer, so two in-process Computers
+            // never answer to the same id.
+            Arc::new(ProcessManager::with_scope(format!("{computer}-local")))
+        }))
     }
 
     /// Returns the manager a Computer already has, when it has one.
@@ -208,6 +208,24 @@ impl ProcessSessions {
             .keys()
             .copied()
             .collect()
+    }
+
+    /// Marks every session of one Computer as ended after its channel closed.
+    ///
+    /// The Computer ends every session it started when its channel ends, so
+    /// none of them may keep the Computer active any more. The read windows
+    /// stay: a read that arrives before the Run's end answers the Computer's
+    /// own refusal rather than pretending the session never existed.
+    pub(crate) fn disconnected(&self, computer: Id) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for entry in sessions.values_mut() {
+            if entry.computer == computer {
+                entry.active = false;
+            }
+        }
     }
 
     /// Returns how many sessions keep one Computer active.
@@ -491,6 +509,36 @@ mod tests {
         assert!(
             sessions.run_ended(run).is_empty(),
             "a second end finds nothing to tell"
+        );
+    }
+
+    /// A channel that ends ends every session it started, so none of them may
+    /// keep its Computer active any more. A read window stays until the Run's
+    /// end answers the Computer's own refusal.
+    #[test]
+    fn a_disconnected_computer_ends_its_active_sessions() {
+        let sessions = ProcessSessions::default();
+        let run = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        sessions.opened(first, run, "computer-a-1", no_secrets());
+        sessions.opened(second, run, "computer-b-1", no_secrets());
+        assert_eq!(sessions.active(first), 1);
+        sessions.disconnected(first);
+        assert_eq!(
+            sessions.active(first),
+            0,
+            "the closed channel's sessions end"
+        );
+        assert_eq!(
+            sessions.active(second),
+            1,
+            "another Computer's channel still runs its session"
+        );
+        assert_eq!(
+            sessions.cursors(first, "computer-a-1"),
+            (0, 0),
+            "the window stays for a late read"
         );
     }
 

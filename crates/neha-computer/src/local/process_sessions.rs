@@ -54,6 +54,17 @@ pub struct Owner<'a> {
     pub run: &'a str,
 }
 
+/// One session whose process ended, as a channel reports it to the Space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionEnded {
+    /// The Bot whose session ended.
+    pub bot: String,
+    /// The Run that owned the session.
+    pub run: String,
+    /// The session that ended.
+    pub session: String,
+}
+
 /// What one session start asks the Computer for.
 #[derive(Clone, Copy, Debug)]
 pub struct StartRequest<'a> {
@@ -295,6 +306,9 @@ struct Session {
     /// process group named after it, can belong to an unrelated process. Every
     /// later stop, cancel, or drop then sends no signal at all.
     kill_armed: AtomicBool,
+    /// Where this session's natural exit is reported, when the Computer has a
+    /// channel to the Space.
+    ended: Option<tokio::sync::mpsc::UnboundedSender<SessionEnded>>,
     state: Mutex<SessionState>,
     notify: Notify,
     input: tokio::sync::Mutex<Option<SessionInput>>,
@@ -698,6 +712,13 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
         }
     }
     session.notify.notify_waiters();
+    if let Some(ended) = &session.ended {
+        let _ = ended.send(SessionEnded {
+            bot: session.bot.clone(),
+            run: session.run.clone(),
+            session: session.id.clone(),
+        });
+    }
 }
 
 /// One Bot's and Run's sessions plus the starts in flight.
@@ -719,17 +740,61 @@ impl Registry {
 }
 
 /// The sessions one Computer channel started.
-#[derive(Default)]
 pub struct ProcessManager {
     registry: Mutex<Registry>,
     ids: AtomicU64,
+    /// What every session id this manager makes starts with.
+    ///
+    /// A session id reaches the Space, which keys its sessions by it. Two
+    /// managers must never produce the same id: a new channel on the same
+    /// Computer, or two Computers in one Space process, would otherwise
+    /// overwrite the other's record and its withheld window.
+    scope: String,
+    /// Where one session's natural exit is reported, when the Computer has a
+    /// channel to the Space. A Computer the Space runs in its own process has
+    /// none: its exit is recorded where the Space reads it.
+    ended: Option<tokio::sync::mpsc::UnboundedSender<SessionEnded>>,
+}
+
+impl Default for ProcessManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ProcessManager {
-    /// Builds an empty manager.
+    /// Builds an empty manager with the generic process scope.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self::with_scope("process")
+    }
+
+    /// Builds an empty manager whose session ids start with `scope`.
+    ///
+    /// A daemon names the Computer and its connection generation, so an id is
+    /// unique across Computers and reconnects; the Space names the Computer it
+    /// serves in its own process.
+    #[must_use]
+    pub fn with_scope(scope: impl Into<String>) -> Self {
+        Self {
+            registry: Mutex::new(Registry::default()),
+            ids: AtomicU64::new(0),
+            scope: scope.into(),
+            ended: None,
+        }
+    }
+
+    /// Reports every session's natural exit through `ended`.
+    ///
+    /// A daemon uses this so the Space stops counting a finished session as
+    /// active work even when no read ever asks for its exit.
+    #[must_use]
+    pub fn with_exit_notice(
+        mut self,
+        ended: tokio::sync::mpsc::UnboundedSender<SessionEnded>,
+    ) -> Self {
+        self.ended = Some(ended);
+        self
     }
 
     /// Starts one session and returns its command's first output.
@@ -763,7 +828,11 @@ impl ProcessManager {
                 ));
             }
             *registry.starting.entry(request.bot.to_owned()).or_insert(0) += 1;
-            format!("process-{}", self.ids.fetch_add(1, Ordering::SeqCst) + 1)
+            format!(
+                "{}-{}",
+                self.scope,
+                self.ids.fetch_add(1, Ordering::SeqCst) + 1
+            )
         };
         let _ticket = StartingTicket {
             manager: self,
@@ -800,6 +869,7 @@ impl ProcessManager {
             #[cfg(target_os = "linux")]
             start_time: super::process::process_start_time(spawned.pid),
             kill_armed: AtomicBool::new(true),
+            ended: self.ended.clone(),
             state: Mutex::new(SessionState::default()),
             notify: Notify::new(),
             input: tokio::sync::Mutex::new(None),
@@ -1385,6 +1455,7 @@ mod tests {
             run: "run-1",
         };
         let marker = _directory.path().join("alive");
+        let ready = _directory.path().join("ready");
         let reply = manager
             .start(
                 &runtime,
@@ -1392,7 +1463,8 @@ mod tests {
                     bot: owner.bot,
                     run: owner.run,
                     command: &format!(
-                        "setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 & sleep 30",
+                        "setsid sh -c 'echo ready > {}; sleep 0.6; echo alive > {}' >/dev/null 2>&1 & sleep 30",
+                        ready.display(),
                         marker.display()
                     ),
                     pty: false,
@@ -1403,6 +1475,17 @@ mod tests {
             )
             .await
             .expect("the session starts");
+        // Wait until the descendant exists before stopping: the stop kills the
+        // tree it can observe, and a process forked after that snapshot is the
+        // kernel's race, not the session's.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the session's descendant starts"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         manager
             .stop(owner, &reply.session, Cursors::default())
             .await
@@ -1476,6 +1559,30 @@ mod tests {
             super::interrupt_note(false, false).is_none(),
             "a Unix pipe session's process group receives SIGINT"
         );
+    }
+
+    /// Two managers never make the same session id: the Space keys its
+    /// records by id, so a reconnect's session must not overwrite a record
+    /// and a withheld window the previous connection left behind.
+    #[tokio::test]
+    async fn managers_with_different_scopes_never_share_an_id() {
+        let (_directory, runtime) = workspace();
+        let first = ProcessManager::with_scope("computer-a");
+        let second = ProcessManager::with_scope("computer-b");
+        let request = || StartRequest {
+            bot: "bot-1",
+            run: "run-1",
+            command: "true",
+            pty: false,
+            wait: Duration::from_millis(0),
+            env: &[],
+            secret_files: &[],
+        };
+        let a = first.start(&runtime, request()).await.expect("the start");
+        let b = second.start(&runtime, request()).await.expect("the start");
+        assert!(a.session.starts_with("computer-a-"), "{a:?}");
+        assert!(b.session.starts_with("computer-b-"), "{b:?}");
+        assert_ne!(a.session, b.session, "two managers share an id");
     }
 
     /// A cancelled Run takes its session records with it: unread output,

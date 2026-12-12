@@ -2921,3 +2921,117 @@ async fn a_lost_channel_ends_a_process_tree() {
         "a lost channel ends every session it started"
     );
 }
+
+/// A daemon reports a session's natural exit even when nobody reads it: the
+/// Space must stop counting it as active work without waiting for a request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_natural_session_exit_is_reported_without_a_read() {
+    let workspace = tempfile::tempdir().unwrap();
+    let bot = Id::new();
+    let (_folder, runtimes) = managed_bot(workspace.path(), bot);
+    let (listener, address) = space_listener().await;
+    let space = tokio::spawn({
+        let bot = bot.to_string();
+        async move {
+            let mut socket = accept_space(listener).await;
+            send_space_frame(
+                &mut socket,
+                HostFrame::ProcessStart {
+                    id: 1,
+                    bot: bot.clone(),
+                    run: "run-1".to_owned(),
+                    command: "printf done".to_owned(),
+                    pty: false,
+                    working_dir: None,
+                    access: AccessFrame::default(),
+                    env: Vec::new(),
+                    secret_files: Vec::new(),
+                    wait_ms: 0,
+                },
+            )
+            .await;
+            let _ = expect_process_reply(&mut socket, 1).await;
+            // The exit notice has no request to answer, so it can arrive
+            // beside the start's own answer.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the session's exit is reported"
+                );
+                match next_space_answer(&mut socket).await {
+                    DeviceFrame::ProcessEnded {
+                        bot: ended_bot,
+                        run,
+                        session,
+                    } => {
+                        assert_eq!(ended_bot, bot);
+                        assert_eq!(run, "run-1");
+                        assert!(
+                            session.starts_with("01890a5d-ac96-774b-bcce-b302099a8057-"),
+                            "the id names the Computer: {session}"
+                        );
+                        break;
+                    }
+                    // The start's answer may still be in flight.
+                    DeviceFrame::Result { .. } => continue,
+                    other => panic!("expected the session's exit, got {other:?}"),
+                }
+            }
+            let _ = socket.close(None).await;
+        }
+    });
+    let daemon = serve_daemon(address, workspace.path().to_path_buf(), runtimes);
+    space.await.unwrap();
+    daemon.await.unwrap();
+}
+
+/// Two connections from one daemon never reuse a session id: the Space keys
+/// its records by id, so a reconnect must not overwrite an earlier session's
+/// record and withheld window.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_daemon_connections_never_share_a_session_id() {
+    let workspace = tempfile::tempdir().unwrap();
+    let bot = Id::new();
+    let mut ids = Vec::new();
+    for id in 1..=2u64 {
+        let (listener, address) = space_listener().await;
+        let (_folder, runtimes) = managed_bot(workspace.path(), bot);
+        let space = tokio::spawn({
+            let bot = bot.to_string();
+            async move {
+                let mut socket = accept_space(listener).await;
+                send_space_frame(
+                    &mut socket,
+                    HostFrame::ProcessStart {
+                        id,
+                        bot: bot.clone(),
+                        run: "run-1".to_owned(),
+                        command: "sleep 30".to_owned(),
+                        pty: false,
+                        working_dir: None,
+                        access: AccessFrame::default(),
+                        env: Vec::new(),
+                        secret_files: Vec::new(),
+                        wait_ms: 0,
+                    },
+                )
+                .await;
+                let reply = expect_process_reply(&mut socket, id).await;
+                let _ = socket.close(None).await;
+                reply.session
+            }
+        });
+        let daemon = serve_daemon(address, workspace.path().to_path_buf(), runtimes);
+        let session = space.await.unwrap();
+        daemon.await.unwrap();
+        ids.push(session);
+    }
+    assert_ne!(ids[0], ids[1], "a reconnected daemon reuses a session id");
+    for id in &ids {
+        assert!(
+            id.starts_with("01890a5d-ac96-774b-bcce-b302099a8057-"),
+            "the id names the Computer: {id}"
+        );
+    }
+}

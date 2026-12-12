@@ -960,6 +960,12 @@ async fn handle_computer_socket(
                             .screens
                             .report(&session, computer, crate::screens::ScreenEvent::Stopped);
                     }
+                    // A managed session may end while nothing is reading it.
+                    // The Space stops counting it as active work at once, so it
+                    // cannot keep a Worker awake for the rest of the Run.
+                    Ok(DeviceFrame::ProcessEnded { session, .. }) => {
+                        server.process_sessions().ended(computer, &session);
+                    }
                     Ok(frame) => {
                         if let Some((id, answer)) = computer_link::answer(frame) {
                             link.deliver(id, answer);
@@ -977,7 +983,12 @@ async fn handle_computer_socket(
         }
     }
 
-    let _ = server.links.disconnect(&link);
+    if server.links.disconnect(&link) {
+        // The Computer ends every session it started when its channel ends.
+        // A link a reconnect replaced is not this channel's to correct: the
+        // new connection owns the Computer's sessions now.
+        server.process_sessions().disconnected(computer);
+    }
     // A handler that opened a session always settles its own token. The meter
     // ignores a token another connection already replaced, so a replaced link
     // can neither lose its last slice nor close the new session.

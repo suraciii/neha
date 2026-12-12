@@ -683,6 +683,20 @@ pub enum DeviceFrame {
         /// The session that ended.
         session: String,
     },
+    /// Reports that one managed session's process ended on its own.
+    ///
+    /// The Space stops counting the session as active work at once instead of
+    /// waiting for a read that may never come, which could otherwise keep a
+    /// Worker awake for the rest of the Run. The withheld output window stays
+    /// until the next read or the Run's end.
+    ProcessEnded {
+        /// The Bot whose session ended.
+        bot: String,
+        /// The Run that owned the session.
+        run: String,
+        /// The session that ended.
+        session: String,
+    },
     /// Answers [`HostFrame::Ping`].
     Pong,
 }
