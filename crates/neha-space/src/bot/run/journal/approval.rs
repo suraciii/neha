@@ -282,6 +282,13 @@ pub(super) fn plan_approval_bound(
                 lasting_scope_display: None,
                 grant_folder: None,
                 read_grant_folder: None,
+                // A managed session's card names no source, no directory, and no
+                // SSH settings: the session holds the environment its start
+                // already approved, and these tools never run on an SSH host.
+                transfer_from: None,
+                cwd: None,
+                ssh_settings: None,
+                transfer_from_settings: None,
                 dispatched: Dispatched {
                     script: None,
                     mcp: None,
