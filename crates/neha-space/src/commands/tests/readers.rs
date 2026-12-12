@@ -820,7 +820,7 @@ impl ProjectionFixture {
     #[cfg(feature = "postgres")]
     async fn postgres() -> Option<Self> {
         let url = crate::postgres::test_database_url()?;
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
         let directory = tempfile::tempdir().unwrap();
         let space = Id::new();
         let record = Arc::new(Store::from_backend(

@@ -5,7 +5,7 @@ use tempfile::tempdir;
 
 use crate::home::Home;
 use crate::identity::Identity;
-use crate::postgres::{test_pool, test_pool_shared};
+use crate::postgres::{test_pool_shared, test_pool_shared_space};
 use crate::store::postgres::PostgresStore;
 use crate::store::{RecordBackend, Store};
 
@@ -59,15 +59,14 @@ impl ContractFixture for PostgresFixture {
             let _open_lock = super::PG_CONTRACT_LOCK.lock().await;
             test_pool_shared(&url).await.unwrap()
         } else {
-            let (pool, schema) = test_pool(&url).await.unwrap();
-            (pool, schema)
+            test_pool_shared_space(&url).await.unwrap()
         };
         Self::open_in_pool(&pool).await
     }
 
     async fn open_pair() -> (ContractStores, ContractStores) {
         let url = crate::postgres::test_database_url().unwrap();
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let first = Self::open_in_pool(&pool).await;
         let second = Self::open_in_pool(&pool).await;
         (first, second)

@@ -1582,7 +1582,7 @@ mod tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
         let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
@@ -2171,7 +2171,7 @@ mod tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
         let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
@@ -2226,7 +2226,7 @@ mod tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
         let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();

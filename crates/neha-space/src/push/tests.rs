@@ -1900,7 +1900,7 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
         eprintln!("skipping PostgreSQL push test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let control = crate::postgres::control_pool_from(&pool).await.unwrap();
     let directory = tempfile::tempdir().unwrap();
     let space = Id::new();

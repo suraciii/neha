@@ -1530,6 +1530,16 @@ impl WorkerRuntime {
         self.lock_lifecycle(computer).await
     }
 
+    /// Returns whether a pull failure is currently cached for one Computer.
+    ///
+    /// Tests use this to observe a recorded failure without taking the
+    /// lifecycle lock, which a held retry attempt may already own.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn has_pull_failure_for_test(&self, computer: Id) -> bool {
+        self.pull_failure(computer).is_some()
+    }
+
     /// Returns the shared pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn http_for_test(&self) -> &Arc<reqwest::Client> {
