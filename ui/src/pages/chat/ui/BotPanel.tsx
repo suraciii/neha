@@ -947,14 +947,16 @@ export default function BotPanel(props: BotPanelProps) {
                     <Show when={channelState()}>
                       {(channel) => (
                         <Row label={t("bot.info.channel")}>
-                          <span>{channelStateLabel(channel().status)}</span>
-                          <button
-                            class="link-btn"
-                            type="button"
-                            onClick={() => props.onOpenChannels?.()}
-                          >
-                            {t("bot.info.channel.open")}
-                          </button>
+                          <div class="bot-info-channel">
+                            <span>{channelStateLabel(channel().status)}</span>
+                            <button
+                              class="link-btn"
+                              type="button"
+                              onClick={() => props.onOpenChannels?.()}
+                            >
+                              {t("bot.info.channel.open")}
+                            </button>
+                          </div>
                         </Row>
                       )}
                     </Show>

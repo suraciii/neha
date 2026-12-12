@@ -22,6 +22,35 @@ SQLite and aws-lc-sys compile C code that ships inside the crates, so a build ne
 
 ## Commands
 
+`just` is the supported command surface; `just --list` prints every recipe grouped by purpose, and [Justfile](../Justfile) is the source.
+
+### Local build and install
+
+```bash
+just doctor               # check local toolchain readiness (--json for scripts, --strict for CI tools)
+just build                # build `neha` (release-fast) and `ui/dist`
+just install              # build and install `neha` and UI into ~/.local (or pass a custom prefix)
+just uninstall            # remove installed binary and UI (keeps NEHA_HOME)
+```
+
+`just install` and `python3 scripts/install.py` default to the `release-fast` Cargo profile (`-O2`, incremental, no LTO) and install `<prefix>/bin/neha` with `<prefix>/share/neha/ui`. `neha serve` locates the browser client in `--ui`, `NEHA_UI_DIR`, `./ui/dist`, `<executable-dir>/ui`, or `<prefix>/share/neha/ui`.
+
+### Verification and agent helpers
+
+```bash
+just ci-changed           # run only the gate recipes affected by local changes (--dry-run, --checks-only, --json)
+just fix                  # auto-format Rust and browser client sources
+just codegen              # regenerate ui/src/generated wire types and desktop preload channels
+just smoke                # build `neha` + UI and run the server-only end-to-end smoke check
+just checks               # the gate's fast half
+just ci                   # the full gate, including the browser client
+just verify ../neha-evidence   # run the gate and retain its evidence outside the repository
+```
+
+`just ci-changed` reuses `scripts/ci_changes.py` so local incremental checks match pull-request CI domain rules. `just ci` remains the required full gate before handoff; it does not build the Android APK, which belongs to the nightly workflow or a local release build.
+
+Underlying toolchain commands when running outside `just`:
+
 ```bash
 cargo build --locked --workspace
 cargo nextest run --locked --workspace --all-features
@@ -29,17 +58,6 @@ cargo test --locked --workspace --all-features --doc
 pnpm --dir ui install --frozen-lockfile
 pnpm --dir ui build
 ```
-
-`just` is the supported command surface; `just --list` prints every recipe with its comment, and the [Justfile](../Justfile) is the source. Three recipes matter most:
-
-```bash
-just checks               # the gate's fast half
-just ci                   # the full gate, including the browser client
-just verify ../neha-evidence   # run the gate and retain its evidence outside the repository
-```
-
-`just ci` does not build the Android APK; a release build is signed, and
-packaging belongs to the nightly workflow or a local release build.
 
 ## Release artifacts
 
@@ -62,18 +80,15 @@ tar -C dist -czf dist/neha-v2026.12.0-linux-x86_64.tar.gz neha-2026.12.0-linux-x
 ```
 
 The release workflow runs the browser smoke gate against that binary before it
-publishes. The same gate runs locally when Playwright is available:
+publishes. Locally, `just smoke` runs the server-only end-to-end smoke check
+(Owner setup, bundled-UI serving, and deployment backup/verify/restore), and
+`just smoke-browser` runs the full Playwright browser gate after Playwright
+Chromium is installed (`pnpm --dir scripts/e2e exec playwright install chromium`):
 
 ```bash
-pnpm --dir scripts/e2e install --frozen-lockfile
-pnpm --dir scripts/e2e exec playwright install chromium
-NEHA_SMOKE_BINARY=target/release/neha NEHA_SMOKE_UI=ui/dist \
-  node scripts/e2e/smoke.mjs
+just smoke                # server-only real entry point check
+just smoke-browser        # full Playwright browser check
 ```
-
-`node scripts/e2e/smoke.mjs --server-only` runs the same real entry point
-without a browser: Owner setup, bundled-UI serving, and deployment
-backup/verify/restore through the HTTP API and the `neha` binary.
 
 ## Package the desktop app for macOS
 

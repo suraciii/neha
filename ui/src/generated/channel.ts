@@ -26,7 +26,7 @@ auth_id: string,
  */
 qrcode_content: string, 
 /**
- * How long the QR stays valid.
+ * How long the QR stays valid, in seconds.
  */
 expires_in: number, };
 

@@ -5,7 +5,8 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
 
 - **Inter** — Copyright 2016 The Inter Project Authors
   (https://github.com/rsms/inter). The bundled file is the latin variable
-  subset served by Google Fonts (font family Inter v20).
+  subset served by Google Fonts (font family Inter v20), with the right arrow
+  glyph added from the Inter 4.1 variable font.
 - **Geist Mono** — Copyright 2024 The Geist Project Authors
   (https://github.com/vercel/geist-font).
 - **Noto Sans SC** — Copyright 2014-2021 Adobe (http://www.adobe.com/),

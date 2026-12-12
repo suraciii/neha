@@ -153,6 +153,18 @@
     padding-top: var(--sp-1);
   }
 
+  /* The Info row's channel state keeps a clear gap to the Settings jump, and
+     wraps under it rather than crowding the state at a narrow viewport. */
+
+  .bot-info-channel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
   .bot-panel__empty {
     padding-top: var(--sp-3);
   }

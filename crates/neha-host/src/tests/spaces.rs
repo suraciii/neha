@@ -1332,10 +1332,24 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
 
     let deleting_hosting = Arc::clone(&hosting);
     let deleting_account = account.clone();
+    // Commit the deletion and stop the late runtime directly. The public
+    // `delete_space` also revokes channel connections, which enters the serving
+    // map this test holds to keep the runtime unpublished; the durable delete
+    // and the stop below are the two steps the race is about.
     let deleting = tokio::spawn(async move {
-        deleting_hosting
-            .delete_space(&deleting_account, space_id, "Opening Space")
+        let deleted = deleting_hosting
+            .cp
+            .store
+            .delete_space(
+                space_id,
+                deleting_account.id,
+                "Opening Space",
+                neha::time::Timestamp::now().as_microseconds(),
+            )
             .await
+            .expect("the Space row is deleted");
+        deleting_hosting.stop_space_runtime(space_id).await;
+        deleted
     });
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -1353,10 +1367,7 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
         opening.await.expect("the open task"),
         Err(StatusCode::NOT_FOUND)
     ));
-    let deleted = deleting
-        .await
-        .expect("the delete task")
-        .expect("the Space deletion");
+    let deleted = deleting.await.expect("the delete task");
     assert_eq!(deleted.status, "deleted");
     assert!(neha_space::server::test_support::is_closed_for_test(
         &runtime.server

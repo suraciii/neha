@@ -15,11 +15,15 @@ DEFAULT_RECIPE = 'ci'
 
 RUST_RECIPES = frozenset({
     'bench-replay',
+    'build',
     'check-postgres-build',
     'clippy',
+    'codegen',
     'deny',
     'doc',
     'fmt',
+    'smoke',
+    'smoke-browser',
     'test',
     'test-bwrap',
     'test-chaos',

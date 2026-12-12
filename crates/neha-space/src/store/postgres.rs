@@ -848,6 +848,7 @@ impl RecordBackend for PostgresStore {
     fn claim_channel_connection<'a>(
         &'a self,
         id: Id,
+        generation: i64,
         pod_id: &'a str,
         lease_us: i64,
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
@@ -855,9 +856,26 @@ impl RecordBackend for PostgresStore {
             let _write = self.write_lock.lock().await;
             let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
             let claimed =
-                channel::claim_channel_connection(&mut tx.exec(), id, pod_id, lease_us).await?;
+                channel::claim_channel_connection(&mut tx.exec(), id, generation, pod_id, lease_us)
+                    .await?;
             tx.commit().await?;
             Ok(claimed)
+        })
+    }
+
+    fn release_channel_poll<'a>(
+        &'a self,
+        id: Id,
+        pod_id: &'a str,
+        generation: i64,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let released =
+                channel::release_channel_poll(&mut tx.exec(), id, pod_id, generation).await?;
+            tx.commit().await?;
+            Ok(released)
         })
     }
 
@@ -917,29 +935,19 @@ impl RecordBackend for PostgresStore {
         })
     }
 
-    fn update_channel_target(
+    fn update_channel_settings(
         &self,
         id: Id,
-        target: Option<Id>,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        target: Option<Option<Id>>,
+        sync_mode: Option<String>,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
-            channel::update_channel_target(&mut tx.exec(), id, target).await?;
+            let updated =
+                channel::update_channel_settings(&mut tx.exec(), id, target, sync_mode.as_deref())
+                    .await?;
             tx.commit().await?;
-            Ok(())
-        })
-    }
-
-    fn update_channel_sync_mode(
-        &self,
-        id: Id,
-        mode: String,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
-            channel::update_channel_sync_mode(&mut tx.exec(), id, &mode).await?;
-            tx.commit().await?;
-            Ok(())
+            Ok(updated)
         })
     }
 
@@ -949,10 +957,10 @@ impl RecordBackend for PostgresStore {
         context_token: String,
         last_inbound_at: i64,
         updated_at: i64,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;
-            channel::record_channel_inbound(
+            let written = channel::record_channel_inbound(
                 &mut tx.exec(),
                 id,
                 &context_token,
@@ -961,7 +969,7 @@ impl RecordBackend for PostgresStore {
             )
             .await?;
             tx.commit().await?;
-            Ok(())
+            Ok(written)
         })
     }
 
@@ -1012,22 +1020,6 @@ impl RecordBackend for PostgresStore {
                 .await?;
             tx.commit().await?;
             Ok(())
-        })
-    }
-
-    fn disable_channel_connection_with_secret(
-        &self,
-        id: Id,
-        secret_name: String,
-    ) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async move {
-            let _write = self.write_lock.lock().await;
-            let (mut tx, _) = self.begin_fenced_write().await?;
-            let disabled =
-                channel::disable_channel_connection_with_secret(&mut tx.exec(), id, &secret_name)
-                    .await?;
-            tx.commit().await?;
-            Ok(disabled)
         })
     }
 
@@ -1173,17 +1165,27 @@ impl RecordBackend for PostgresStore {
         })
     }
 
-    fn disable_channel_connections_for_user(
+    fn delete_channel_run_origin(&self, run: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            channel::delete_channel_run_origin(&mut tx.exec(), run).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn delete_channel_connections_for_user(
         &self,
         user: Id,
     ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>> {
         Box::pin(async move {
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            let disabled =
-                channel::disable_channel_connections_for_user(&mut tx.exec(), user).await?;
+            let removed =
+                channel::delete_channel_connections_for_user(&mut tx.exec(), user).await?;
             tx.commit().await?;
-            Ok(disabled)
+            Ok(removed)
         })
     }
 

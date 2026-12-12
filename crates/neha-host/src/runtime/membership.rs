@@ -559,18 +559,9 @@ impl Hosting {
             return Ok(());
         }
         // A departing Member keeps no channel credential in the Space; the
-        // cleanup continues even when the connection set cannot be ended, so a
-        // retry can finish both.
-        if let Err(error) = self.disable_user_channels(space_id, account_id).await {
-            tracing::warn!(
-                target: "neha::channel",
-                event = "channel.manager.user_disable_failed",
-                space = %space_id,
-                account = %account_id,
-                error = %error,
-                "a departing Member's channel connection could not be disabled"
-            );
-        }
+        // revocation must succeed before the cleanup is marked complete, or a
+        // retry would never revisit the live credential.
+        self.disable_user_channels(space_id, account_id).await?;
         let subject = self.cp.subject(space_id, account_id);
         let local = runtime
             .server

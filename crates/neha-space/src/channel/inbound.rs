@@ -401,9 +401,10 @@ async fn dispatch(
         ControlText::Tagged { kind, tag } => {
             return decide_tagged(server, connection, account, session, inbound, kind, tag).await;
         }
-        // `全部允许` is an answer to exactly one waiting Approval, so it is
-        // handled in the pending branch below instead of before a Question.
-        ControlText::AllowAll | ControlText::Skip | ControlText::Number(_) | ControlText::Text => {}
+        ControlText::AllowAll => {
+            return allow_all(server, connection, account, session, inbound, chat).await;
+        }
+        ControlText::Skip | ControlText::Number(_) | ControlText::Text => {}
     }
     if !text.is_empty()
         && let Some((question, options)) = pending_question(server, chat)
@@ -426,24 +427,6 @@ async fn dispatch(
     {
         match pending {
             Pending::Approval { approval, .. } => {
-                if matches!(control, ControlText::AllowAll) {
-                    let call = CommandCall::ApprovalDecide {
-                        approval,
-                        allow: true,
-                        lasting: true,
-                    };
-                    return finish(
-                        server,
-                        connection,
-                        account,
-                        session,
-                        inbound,
-                        b"approval-allow-all",
-                        call,
-                        "已总是允许该操作。",
-                    )
-                    .await;
-                }
                 if let Some(kind) = exact_approval_word(text) {
                     return decide_approval(
                         server, connection, account, session, inbound, approval, kind,
@@ -688,6 +671,77 @@ fn only_pending(server: &SpaceServer, chat: Id) -> Option<Pending> {
     }
 }
 
+/// Answers every pending Approval in this Chat with Allow once.
+///
+/// Each Approval gets its own command id, so a retried message replays one
+/// command per card instead of conflating them, and no card becomes a lasting
+/// rule.
+async fn allow_all(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    chat: Id,
+) -> Result<(), ApiError> {
+    let approvals = {
+        let Ok(state) = server.state.read() else {
+            return Err(ApiError::internal("state lock"));
+        };
+        pending_approvals(&state, chat)
+    };
+    if approvals.is_empty() {
+        reply(server, connection, "当前没有待批操作。").await;
+        return Ok(());
+    }
+    let mut allowed = 0_usize;
+    let mut failed = 0_usize;
+    for (index, approval) in approvals.iter().enumerate() {
+        let action = allow_all_action(index + 1);
+        let call = CommandCall::ApprovalDecide {
+            approval: *approval,
+            allow: true,
+            lasting: false,
+        };
+        match execute(server, account, session, inbound, action.as_bytes(), call).await {
+            Ok(_) => allowed += 1,
+            Err(error) => {
+                failed += 1;
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.allow_all_failed",
+                    approval = %approval,
+                    error = %error,
+                    "one pending Approval could not be allowed"
+                );
+            }
+        }
+    }
+    let text = if failed == 0 {
+        format!("已一次性允许 {allowed} 项待批操作。")
+    } else {
+        format!("已一次性允许 {allowed} 项待批操作，{failed} 项未能完成。")
+    };
+    reply(server, connection, &text).await;
+    Ok(())
+}
+
+/// Returns every Approval this Chat still waits on, oldest first.
+fn pending_approvals(state: &crate::state::State, chat: Id) -> Vec<Id> {
+    let mut waiting = state
+        .approvals
+        .iter()
+        .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
+        .collect::<Vec<_>>();
+    waiting.sort_by_key(|view| view.seq);
+    waiting.into_iter().map(|view| view.approval).collect()
+}
+
+/// Returns the deterministic action seed of the nth `全部允许` answer.
+fn allow_all_action(index: usize) -> String {
+    format!("approval-allow-all-{index}")
+}
+
 /// Maps a bare exact word to an Approval answer.
 fn exact_approval_word(text: &str) -> Option<TagKind> {
     match text.trim().to_ascii_lowercase().as_str() {
@@ -714,7 +768,6 @@ fn declines_vault(text: &str) -> bool {
     )
 }
 
-/// Allows every pending Approval in this Chat, one command each.
 /// Returns the Chat's waiting Question that any text may answer.
 fn pending_question(server: &SpaceServer, chat: Id) -> Option<(Id, Option<Vec<String>>)> {
     let state = server.state.read().ok()?;
@@ -1166,6 +1219,9 @@ async fn send_one(
                 message = %inbound.message_id,
                 "a channel message was recorded"
             );
+            // The User just wrote, so the indicator must appear at once rather
+            // than on the next heartbeat. It never blocks the delivery.
+            outbound::trigger_typing(server, connection);
             Ok(())
         }
         Err(error) => {
@@ -1233,6 +1289,8 @@ fn default_file_name(kind: &str, index: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::ApprovalView;
+
     use super::*;
 
     fn inbound(message_id: &str) -> ChannelInbound {
@@ -1435,5 +1493,93 @@ mod tests {
             command_id(&message, b"send"),
             command_id(&inbound("msg-2"), b"send")
         );
+        // Every Approval in one `全部允许` answer gets its own command.
+        assert_ne!(
+            command_id(&message, allow_all_action(1).as_bytes()),
+            command_id(&message, allow_all_action(2).as_bytes())
+        );
+        assert_eq!(
+            command_id(&message, allow_all_action(1).as_bytes()),
+            command_id(&message, allow_all_action(1).as_bytes())
+        );
+    }
+
+    fn approval_view(
+        chat: Id,
+        approval: Id,
+        seq: i64,
+        decided: bool,
+        expired: bool,
+    ) -> ApprovalView {
+        ApprovalView {
+            approval,
+            run: Id::new(),
+            bot: Id::new(),
+            computer: Id::new(),
+            chat,
+            thread: None,
+            subagent_title: None,
+            acting: Id::new(),
+            action: Id::new(),
+            index: 0,
+            step: 1,
+            call: "call-1".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: serde_json::json!({"command": "pwd"}),
+            summary: "run pwd".to_owned(),
+            reason: neha::record::ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: None,
+            path_style: None,
+            ssh_settings: None,
+            transfer_from: None,
+            transfer_from_settings: None,
+            cautions: Vec::new(),
+            decided: decided.then_some(true),
+            expires_at: None,
+            review_reason: None,
+            expired,
+            handoff: true,
+            seq: neha::seq::Seq::from_i64(seq).unwrap(),
+        }
+    }
+
+    #[test]
+    fn allow_all_finds_every_pending_approval_of_one_chat_in_order() {
+        let chat = Id::new();
+        let other_chat = Id::new();
+        let first = Id::new();
+        let second = Id::new();
+        let mut state = crate::state::State::default();
+        // The second old card is decided or expired and must not be answered.
+        state
+            .approvals
+            .push(approval_view(chat, first, 2, false, false));
+        state
+            .approvals
+            .push(approval_view(chat, second, 1, false, false));
+        state
+            .approvals
+            .push(approval_view(chat, Id::new(), 3, true, false));
+        state
+            .approvals
+            .push(approval_view(chat, Id::new(), 4, false, true));
+        state
+            .approvals
+            .push(approval_view(other_chat, Id::new(), 5, false, false));
+
+        // Oldest first, so a partial failure still answers the earlier cards.
+        assert_eq!(pending_approvals(&state, chat), vec![second, first]);
+        assert!(pending_approvals(&state, other_chat).len() == 1);
+        assert!(pending_approvals(&state, Id::new()).is_empty());
     }
 }

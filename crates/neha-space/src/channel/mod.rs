@@ -53,6 +53,11 @@ pub const POLLER_LEASE_US: i64 = 20 * 1_000_000;
 pub const TYPING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 /// One QR auth session survives this long in process memory.
 pub const AUTH_TTL_US: i64 = 5 * 60 * 1_000_000;
+/// The same lifetime in seconds, which is the unit the API reports.
+pub const AUTH_TTL_SECONDS: i64 = AUTH_TTL_US / 1_000_000;
+/// The most QR sessions one User may hold at once; a new scan replaces the
+/// oldest beyond this bound.
+pub const MAX_PENDING_AUTH_PER_USER: usize = 3;
 
 /// Returns the current time in the unit every channel timestamp uses.
 pub fn now_micros() -> i64 {

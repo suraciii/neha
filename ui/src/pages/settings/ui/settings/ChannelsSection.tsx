@@ -3,6 +3,7 @@ import {
   api,
   type Bot,
   type ChannelAuthPoll,
+  type ChannelAuthStarted,
   type ChannelSummary,
   type ChannelSyncMode,
 } from "@/shared/api";
@@ -14,10 +15,11 @@ import SegmentedControl from "@/shared/ui/SegmentedControl";
 import QrCode from "../QrCode";
 import "./ChannelsSection.css";
 
-// The QR login lives for five minutes in the Space; the browser stops asking
-// when that window closes and offers a fresh code instead.
+// The browser polls the login every two seconds. The Space names the code's own
+// lifetime in seconds; a missing or zero answer falls back to the five minutes a
+// QR login lives for.
 const AUTH_POLL_MS = 2_000;
-const AUTH_TIMEOUT_MS = 5 * 60 * 1_000;
+const AUTH_FALLBACK_MS = 5 * 60 * 1_000;
 
 type ReadState = "idle" | "loading" | "ready" | "error";
 
@@ -38,14 +40,28 @@ function pillOf(connection: ChannelSummary): { label: string; tone: string } {
   if (connection.status === "paused") {
     return { label: t("settings.channels.state.paused"), tone: "state-pill--attention" };
   }
-  if (!connection.proactive_window_active) {
-    return { label: t("settings.channels.state.dormant"), tone: "state-pill--attention" };
-  }
+  // The pill speaks for the connection's health alone. The 24-hour window is a
+  // quieter line below, so a healthy connection never reads as a warning.
   return { label: t("settings.channels.state.connected"), tone: "state-pill--connected" };
 }
 
 function syncModeOf(connection: ChannelSummary): ChannelSyncMode {
   return connection.sync_mode === "wechat_only" ? "wechat_only" : "smart";
+}
+
+// The QR lifetime is a duration in seconds. A non-positive or non-finite answer
+// keeps the documented five-minute fallback instead of expiring the code at once.
+function qrLifetimeMs(seconds: number): number {
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : AUTH_FALLBACK_MS;
+}
+
+// The state pill names the connection; this line adds what the 24-hour window
+// means for a healthy one. A connection that needs a new scan or is paused says
+// nothing about the window, because its real recovery is elsewhere.
+function windowNoticeOf(connection: ChannelSummary): "first" | "asleep" | null {
+  if (connection.status !== "active") return null;
+  if (connection.last_inbound_at === null) return "first";
+  return connection.proactive_window_active ? null : "asleep";
 }
 
 // Settings → Personal → Channels. One WeChat account is the User's own trust
@@ -92,6 +108,9 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
   }
 
   function closeScan() {
+    // Closing the dialog invalidates a QR-create request that is still in
+    // flight, so its late answer cannot reopen the surface the User dismissed.
+    authOperation += 1;
     stopPolling();
     setScan(null);
     setActionError(null);
@@ -142,6 +161,30 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
     setScan((current) =>
       current && current.status !== "confirmed" ? { ...current, status: "expired" } : current,
     );
+  }
+
+  function startPolling(id: string) {
+    const generation = pollGeneration;
+    pollTimer = setInterval(() => {
+      if (Date.now() >= deadline) {
+        expireScan();
+        return;
+      }
+      void poll(id, generation);
+    }, AUTH_POLL_MS);
+  }
+
+  // One answer from `auth/start` becomes the visible code and its poll. Both the
+  // first scan and a refresh end here, so they cannot drift apart.
+  function showScan(started: ChannelAuthStarted, targetBotId: string | null) {
+    setScan({
+      authId: started.auth_id,
+      content: started.qrcode_content,
+      status: "wait",
+      targetBotId,
+    });
+    deadline = Date.now() + qrLifetimeMs(started.expires_in);
+    startPolling(started.auth_id);
   }
 
   async function poll(id: string, generation: number) {
@@ -203,22 +246,32 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
       // A disconnect or another scan may win while the POST is in flight; a
       // hidden pane never starts a poll it would not show.
       if (operation !== authOperation || !mounted || !props.shown) return;
-      setScan({
-        authId: started.auth_id,
-        content: started.qrcode_content,
-        status: "wait",
-        targetBotId,
-      });
-      deadline = Date.now() + AUTH_TIMEOUT_MS;
-      const generation = pollGeneration;
-      const id = started.auth_id;
-      pollTimer = setInterval(() => {
-        if (Date.now() >= deadline) {
-          expireScan();
-          return;
-        }
-        void poll(id, generation);
-      }, AUTH_POLL_MS);
+      showScan(started, targetBotId);
+    } catch {
+      if (mounted) setActionError(t("settings.channels.error.connect"));
+    } finally {
+      if (mounted) setConnecting(false);
+    }
+  }
+
+  // A refresh keeps the dialog and the User's place. The expired code stays on
+  // screen while the footer shows the request in flight, and the new code
+  // replaces it in place; a refused request leaves the retry visible.
+  async function refreshAuth(targetBotId: string | null) {
+    if (connecting() || busy()) return;
+    const operation = ++authOperation;
+    readGeneration += 1;
+    // Stop the old code's poll before the new one starts; its late answer must
+    // not leak into the replacement.
+    stopPolling();
+    setConnecting(true);
+    setActionError(null);
+    try {
+      const started = await api.startChannelAuth(
+        targetBotId === null ? {} : { target_bot_id: targetBotId },
+      );
+      if (operation !== authOperation || !mounted || !props.shown) return;
+      showScan(started, targetBotId);
     } catch {
       if (mounted) setActionError(t("settings.channels.error.connect"));
     } finally {
@@ -358,11 +411,17 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
                     </span>
                   </div>
 
-                  <Show when={!current().proactive_window_active}>
-                    <div class="row channels-section__notice" role="status">
-                      <Icon name="bell" size="sm" />
-                      <span class="row__meta">{t("settings.channels.proactive.dormant")}</span>
-                    </div>
+                  <Show when={windowNoticeOf(current())}>
+                    {(notice) => (
+                      <div class="row channels-section__notice" role="status">
+                        <Icon name={notice() === "first" ? "message" : "bell"} size="sm" />
+                        <span class="row__meta">
+                          {notice() === "first"
+                            ? t("settings.channels.proactive.firstStep")
+                            : t("settings.channels.proactive.dormant")}
+                        </span>
+                      </div>
+                    )}
                   </Show>
 
                   <Show when={current().last_error}>
@@ -429,17 +488,26 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
                         }
                       }}
                     />
+                    <p class="row__meta channels-section__sync-hint">
+                      {syncModeOf(current()) === "smart"
+                        ? t("settings.channels.sync.smart.note")
+                        : t("settings.channels.sync.wechat.note")}
+                    </p>
                   </div>
 
                   <div class="row">
                     <div class="row__actions">
                       <button
-                        class="btn btn--quiet"
+                        class={`btn ${
+                          current().status === "reauth_required" ? "btn--primary" : "btn--quiet"
+                        }`}
                         type="button"
                         disabled={busy() || connecting()}
                         onClick={() => void beginAuth(current().target_bot_id ?? null)}
                       >
-                        {t("settings.channels.rescan")}
+                        {connecting()
+                          ? t("settings.channels.scan.connecting")
+                          : t("settings.channels.rescan")}
                       </button>
                       <InlineConfirm
                         armed={armedDisconnect()}
@@ -490,9 +558,11 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
               confirm:
                 current().status === "expired"
                   ? {
-                      label: t("settings.channels.scan.refresh"),
+                      label: connecting()
+                        ? t("settings.channels.scan.connecting")
+                        : t("settings.channels.scan.refresh"),
                       disabled: connecting(),
-                      onClick: () => void beginAuth(current().targetBotId),
+                      onClick: () => void refreshAuth(current().targetBotId),
                     }
                   : undefined,
             }}
@@ -512,12 +582,28 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
               <Show
                 when={current().status !== "expired"}
                 fallback={
-                  <p class="channels-scan__expired" role="status">
-                    {t("settings.channels.scan.expired")}
-                  </p>
+                  <Show
+                    when={connecting()}
+                    fallback={
+                      <p class="channels-scan__expired" role="status">
+                        {t("settings.channels.scan.expired")}
+                      </p>
+                    }
+                  >
+                    <p class="channels-scan__loading" role="status" aria-busy="true">
+                      {t("settings.channels.scan.connecting")}
+                    </p>
+                  </Show>
                 }
               >
-                <QrCode value={current().content} label={t("settings.channels.scan.qr")} />
+                <QrCode
+                  value={current().content}
+                  label={t("settings.channels.scan.qr")}
+                  save={{
+                    label: t("settings.channels.scan.save"),
+                    fileName: "wechat-clawbot-qr.png",
+                  }}
+                />
                 <p class="channels-scan__status" role="status">
                   {statusText(current())}
                 </p>

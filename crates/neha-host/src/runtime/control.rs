@@ -57,7 +57,7 @@ async fn pause_member_provision(space_id: Id) {
 
 /// One idempotent Owner-Pod action.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum ControlRequest {
+pub(crate) enum ControlRequest {
     /// Stop a durably disabled Space.
     Freeze { space_id: Id, epoch: u64 },
     /// Stop a durably deleted Space.
@@ -164,7 +164,7 @@ impl ControlRequest {
 
 /// Whether a cold Space made the control action unnecessary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ControlDelivery {
+pub(crate) enum ControlDelivery {
     /// The Owner finished the idempotent action.
     Completed,
     /// The Space has no Owner and was not activated.
@@ -270,7 +270,7 @@ impl Hosting {
         }
     }
 
-    pub(super) async fn deliver_control_to(
+    pub(crate) async fn deliver_control_to(
         &self,
         request: ControlRequest,
         owner: Owner,
@@ -278,6 +278,16 @@ impl Hosting {
     ) -> Result<ControlDelivery, HostingError> {
         match owner {
             Owner::Cold { .. } => {
+                // A cold Space has no open runtime to end its connections in
+                // memory, but the durable Record still holds them. Revoke them
+                // through the offline Space here instead of reporting the
+                // control complete and leaving a live credential behind.
+                if let Err(error) = self.revoke_control_channels(&request).await {
+                    if enqueue {
+                        self.enqueue_control(request, None).await;
+                    }
+                    return Err(error);
+                }
                 if let Some(epoch) = request.fenced_epoch() {
                     if let Err(error) = self
                         .stop_space_workers_for_control(request.space_id(), true, epoch)
@@ -296,6 +306,14 @@ impl Hosting {
                 Ok(ControlDelivery::Cold)
             }
             Owner::Unavailable => {
+                // No Pod answers for this Space right now, so the offline Record
+                // is again the only place the credentials can be revoked.
+                if let Err(error) = self.revoke_control_channels(&request).await {
+                    if enqueue {
+                        self.enqueue_control(request, None).await;
+                    }
+                    return Err(error);
+                }
                 if let Some(epoch) = request.fenced_epoch() {
                     if let Err(error) = self
                         .stop_space_workers_for_control(request.space_id(), true, epoch)
@@ -340,6 +358,67 @@ impl Hosting {
                     Err(error)
                 }
             },
+        }
+    }
+
+    /// Revokes the channel credentials a control action makes unusable.
+    ///
+    /// Only Freeze, Delete, AccountFreeze, and MemberCleanup end channel
+    /// connections. Their cold or unreachable Space paths delete the rows and
+    /// their sealed tokens through the offline Space, and any failure is
+    /// returned so the durable retry keeps the action pending instead of
+    /// claiming a cleanup that did not happen.
+    async fn revoke_control_channels(&self, request: &ControlRequest) -> Result<(), HostingError> {
+        match request {
+            ControlRequest::Freeze { space_id, .. } => {
+                let Some(space) = self.cp.store.space(*space_id).await? else {
+                    return Ok(());
+                };
+                // A retry after the Space became active again must not revoke
+                // the connection the User just created.
+                if space.status != "disabled" && space.deleted_at.is_none() {
+                    return Ok(());
+                }
+                self.disable_space_channels(*space_id).await
+            }
+            ControlRequest::Delete { space_id, .. } => {
+                let Some(space) = self.cp.store.space(*space_id).await? else {
+                    return Ok(());
+                };
+                if space.deleted_at.is_none() && space.status != "deleted" {
+                    return Ok(());
+                }
+                self.disable_space_channels(*space_id).await
+            }
+            ControlRequest::AccountFreeze {
+                space_id,
+                account_id,
+            } => {
+                let Some(account) = self.cp.store.account(*account_id).await? else {
+                    return Ok(());
+                };
+                if account.status != "disabled" {
+                    return Ok(());
+                }
+                self.disable_user_channels(*space_id, *account_id).await
+            }
+            ControlRequest::MemberCleanup {
+                space_id,
+                account_id,
+                generation,
+            } => {
+                if self
+                    .cp
+                    .store
+                    .pending_member_cleanup_generation(*space_id, *account_id)
+                    .await?
+                    != Some(*generation)
+                {
+                    return Ok(());
+                }
+                self.disable_user_channels(*space_id, *account_id).await
+            }
+            _ => Ok(()),
         }
     }
 
@@ -554,17 +633,9 @@ impl Hosting {
                     return Ok(StatusCode::CONFLICT);
                 }
                 // A frozen Account keeps no channel credential, whether or not
-                // this Pod still has the Space open.
-                if let Err(error) = self.disable_user_channels(space_id, *account_id).await {
-                    tracing::warn!(
-                        target: "neha::channel",
-                        event = "channel.manager.user_disable_failed",
-                        space = %space_id,
-                        account = %account_id,
-                        error = %error,
-                        "a frozen Account's channel connection could not be disabled"
-                    );
-                }
+                // this Pod still has the Space open. A failure propagates so the
+                // retry does not mark the Account cleanup complete.
+                self.disable_user_channels(space_id, *account_id).await?;
                 if !self.placement.is_cluster() && self.spaces.lock().await.get(&space_id).is_none()
                 {
                     return Ok(StatusCode::NO_CONTENT);
@@ -959,6 +1030,11 @@ impl Hosting {
         #[cfg(feature = "postgres")]
         match self.owner(space_id).await? {
             Owner::Cold { epoch } => {
+                // A cold Owner has no live runtime to revoke, but its rows
+                // still hold credentials. Do that here for the actions that
+                // end a connection, then let the fenced actions apply their
+                // durable status check below.
+                self.revoke_control_channels(&control).await?;
                 if control.fenced_epoch().is_some() {
                     Ok(self.apply_control(&control, epoch).await?.into_response())
                 } else if matches!(control, ControlRequest::MemberProvision { .. }) {

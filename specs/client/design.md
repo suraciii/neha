@@ -16,7 +16,7 @@ Owned by client. The Control Plane or Space serves the client, and the command s
 
 ## Serving
 
-The Control Plane or Space serves the built client from a directory. The directory defaults to `ui/dist` and can be set with `--ui` or `NEHA_UI_DIR`.
+The Control Plane or Space serves the built client from a directory. The directory is set with `--ui` or `NEHA_UI_DIR`; otherwise it searches `ui/dist`, `<executable-dir>/ui`, and `<prefix>/share/neha/ui`.
 
 A Local Space listens on `127.0.0.1` and serves the browser client from a hostname stable for its home, under `.localhost`. A Local Space MAY also serve one external HTTPS origin through a TLS proxy; [Space](../space/design.md#dual-origin) states the routing, cookie, HSTS, and Content Security Policy rules for both origins.
 

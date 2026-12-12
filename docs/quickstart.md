@@ -18,10 +18,10 @@ To run a published build instead of building here, follow [Install Neha](install
 Build the CLI and the browser client:
 
 ```bash
-cargo build --locked --workspace
-pnpm --dir ui install --frozen-lockfile
-pnpm --dir ui build
+just build dev
 ```
+
+To install `neha` and its browser client into `~/.local` so you can run `neha` from any directory instead of `target/debug/neha`, run `just install`.
 
 ## Start a Space
 
@@ -52,7 +52,7 @@ Open the `Setup` link. A Local Deployment asks for a username and a password of 
 
 The browser keeps the Host Session in an HttpOnly cookie shared by the Control Plane and default Space; no token appears in the page or its URL.
 
-The browser client is served from `ui/dist`. `neha serve` finds it automatically, or takes `--ui <directory>` or `NEHA_UI_DIR`.
+The browser client is served from `ui/dist`, `<executable-dir>/ui`, or `<prefix>/share/neha/ui`. `neha serve` finds it automatically, or takes `--ui <directory>` or `NEHA_UI_DIR`.
 
 The sign-in page has a language switch for English and Simplified Chinese. After sign-in, choose the language in Settings → Personal → Preferences. The choice persists in the browser and does not change the record.
 

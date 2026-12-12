@@ -7,6 +7,7 @@ use neha_space::commands::responses::{
     QuestionDecideStatus, Rule, RuleAddResult, RunShowResult, VaultSubmitResult,
 };
 use neha_space::state::{ChatListEntry, MessageView, QuestionView, ThreadSummary};
+use neha_space_api::channel::ChannelSummary;
 use serde_json::{Value, json};
 
 /// Builds one typed fixture from a JSON literal that names the fields a test
@@ -173,7 +174,10 @@ use super::{
 };
 
 use super::board::{BoardCommand, TaskCommand};
-use super::channel::{ChannelCommand, ChannelName};
+use super::channel::{
+    ChannelCommand, ChannelName, bot_id_by_name_or_id, confirm_disconnect, qr_lifetime,
+    status_label,
+};
 use super::chats::{
     ChatCommand, GroupCanvasCommand, GroupCommand, GroupGrantCommand, canvas_read_text,
     chat_list_row, chat_read_rows, group_read_rows, group_thread_row, space_file_name,
@@ -3682,17 +3686,156 @@ fn channel_list_prints_json_on_request() {
 }
 
 #[test]
-fn channel_status_and_disconnect_default_to_wechat() {
+fn channel_status_reads_every_connection_without_a_kind() {
     assert!(matches!(
         parse(&["channel", "status"]),
         Top::Channel {
-            command: ChannelCommand::Status { channel }
+            command: ChannelCommand::Status { channel: None }
+        }
+    ));
+    assert!(matches!(
+        parse(&["channel", "status", "wechat"]),
+        Top::Channel {
+            command: ChannelCommand::Status { channel: Some(channel) }
+        } if channel == "wechat"
+    ));
+}
+
+#[test]
+fn channel_disconnect_names_its_kind_and_accepts_yes() {
+    assert!(
+        Cli::try_parse_from(["neha", "channel", "disconnect"]).is_err(),
+        "a disconnect names the connected kind"
+    );
+    assert!(matches!(
+        parse(&["channel", "disconnect", "wechat"]),
+        Top::Channel {
+            command: ChannelCommand::Disconnect {
+                channel,
+                yes: false,
+            }
         } if channel == "wechat"
     ));
     assert!(matches!(
-        parse(&["channel", "disconnect"]),
+        parse(&["channel", "disconnect", "wechat", "--yes"]),
         Top::Channel {
-            command: ChannelCommand::Disconnect { channel }
+            command: ChannelCommand::Disconnect {
+                channel,
+                yes: true,
+            }
         } if channel == "wechat"
     ));
+}
+
+/// One connection as `neha channel status` reads it.
+fn channel_summary(status: &str) -> ChannelSummary {
+    ChannelSummary {
+        kind: "weixin".to_owned(),
+        connected: true,
+        status: status.to_owned(),
+        sync_mode: "smart".to_owned(),
+        target_bot_id: None,
+        target_bot_name: None,
+        proactive_window_active: true,
+        last_inbound_at: None,
+        last_error: None,
+    }
+}
+
+#[test]
+fn channel_status_label_keeps_paused_apart_from_the_window() {
+    let paused = channel_summary("paused");
+    assert_eq!(status_label(&paused), "暂时中断");
+    assert!(!status_label(&paused).contains("休眠"));
+    assert_eq!(status_label(&channel_summary("active")), "已连接");
+    assert_eq!(
+        status_label(&channel_summary("reauth_required")),
+        "需重新扫码"
+    );
+    let mut disconnected = channel_summary("disabled");
+    disconnected.connected = false;
+    assert_eq!(status_label(&disconnected), "未连接");
+}
+
+#[test]
+fn channel_disconnect_confirmation_accepts_only_yes() {
+    for (answer, accepted) in [
+        ("y\n", true),
+        ("yes\n", true),
+        ("YES\n", true),
+        ("\n", false),
+        ("no\n", false),
+        ("wechat\n", false),
+    ] {
+        let mut input = answer.as_bytes();
+        let mut output = Vec::new();
+        assert_eq!(
+            confirm_disconnect(&mut input, &mut output).is_ok(),
+            accepted,
+            "answer {answer:?}"
+        );
+        assert!(String::from_utf8(output).unwrap().contains("继续？[y/N]"));
+    }
+}
+
+#[test]
+fn channel_bot_resolution_reads_a_name_before_an_identifier() {
+    let named = Id::new();
+    let other = Id::new();
+    let bots: Vec<BotListEntry> = fixture(json!([
+        {
+            "id": named,
+            "owner": Id::new(),
+            "name": other.to_string(),
+            "computer": Id::new(),
+            "chat": Id::new(),
+        },
+        {
+            "id": other,
+            "owner": Id::new(),
+            "name": "Quill",
+            "computer": Id::new(),
+            "chat": Id::new(),
+        },
+    ]));
+    // A Bot named like another Bot's identifier wins over that identifier.
+    assert_eq!(
+        bot_id_by_name_or_id(&bots, &other.to_string()).unwrap(),
+        named
+    );
+    // A name that no Bot bears falls back to the identifier.
+    assert_eq!(
+        bot_id_by_name_or_id(&bots, &named.to_string()).unwrap(),
+        named
+    );
+    assert_eq!(bot_id_by_name_or_id(&bots, "Quill").unwrap(), other);
+    assert!(bot_id_by_name_or_id(&bots, "missing").is_err());
+}
+
+#[test]
+fn channel_bot_resolution_refuses_an_ambiguous_name() {
+    let bots: Vec<BotListEntry> = fixture(json!([
+        {
+            "id": Id::new(),
+            "owner": Id::new(),
+            "name": "Scout",
+            "computer": Id::new(),
+            "chat": Id::new(),
+        },
+        {
+            "id": Id::new(),
+            "owner": Id::new(),
+            "name": "Scout",
+            "computer": Id::new(),
+            "chat": Id::new(),
+        },
+    ]));
+    assert!(bot_id_by_name_or_id(&bots, "Scout").is_err());
+}
+
+#[test]
+fn channel_qr_lifetime_reads_seconds_with_a_floor() {
+    assert_eq!(qr_lifetime(300), std::time::Duration::from_secs(300));
+    assert_eq!(qr_lifetime(0), std::time::Duration::from_secs(1));
+    assert_eq!(qr_lifetime(-5), std::time::Duration::from_secs(1));
 }

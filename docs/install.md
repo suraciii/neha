@@ -70,14 +70,14 @@ The release publishes `neha-v<version>-linux-x86_64.tar.gz` and `neha-v<version>
    tar -xzf neha-v2026.12.0-beta.1-linux-x86_64.tar.gz
    ```
 
-2. The archive extracts to `neha-<version>-linux-x86_64/` and holds the release binary and the built browser client. Enter that directory and start the Space with a data directory you choose and the client directory from the archive:
+2. The archive extracts to `neha-<version>-linux-x86_64/` and holds the release binary and the built browser client under `./ui`. Enter that directory and start the Space with a data directory you choose:
 
    ```bash
    cd neha-<version>-linux-x86_64
-   NEHA_HOME=/srv/neha ./neha serve --ui ./ui
+   NEHA_HOME=/srv/neha ./neha serve
    ```
 
-   The archive's client lives at `./ui`, not `./ui/dist`; `--ui ./ui/dist` exits at startup because the directory does not exist.
+   `./neha serve` finds the sibling `./ui` directory automatically; pass `--ui ./ui` if you prefer to name it explicitly.
 
    Open the one-time `Setup:` line the process prints.
 
@@ -114,16 +114,25 @@ The macOS desktop build is packaged from source with [Building and verification]
 
 ## From source
 
-Build the Rust workspace and the browser client, then run the binary against a data directory:
+Check that the required build tools are present, build and install `neha` plus the browser client into `~/.local`, and start a Space from any directory:
 
 ```bash
-cargo build --locked --workspace
-pnpm --dir ui install --frozen-lockfile
-pnpm --dir ui build
-NEHA_HOME="$HOME/.local/share/neha" target/debug/neha serve --ui ui/dist
+just doctor
+just install
+NEHA_HOME="$HOME/.local/state/neha" neha serve
 ```
 
-[Building and verification](building.md) lists the toolchain, the sandbox package, the PostgreSQL and Android requirements, and the gates. [Quick start: chat with a Bot](quickstart.md) takes this path from setup through the first reply.
+Without `just`, run `python3 scripts/install.py` directly. `just install` uses the `release-fast` Cargo profile, installs `~/.local/bin/neha` and `~/.local/share/neha/ui`, and checks whether `~/.local/bin` is on `PATH`. `neha serve` discovers the installed browser client automatically. Keep `NEHA_HOME` separate from `~/.local/share/neha` so the data directory does not contain `~/.local/share/neha/ui`.
+
+Pass a custom prefix or profile when needed, upgrade in place after pulling, or uninstall without touching `NEHA_HOME`:
+
+```bash
+just install "$HOME/opt/neha" release
+git pull && just install
+just uninstall
+```
+
+[Building and verification](building.md) lists the toolchain, the sandbox package, the PostgreSQL and Android requirements, and the verification gates. [Quick start: chat with a Bot](quickstart.md) takes this path from setup through the first reply.
 
 ## Upgrade
 

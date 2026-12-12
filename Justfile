@@ -4,20 +4,221 @@ set dotenv-load := false
 default:
     @just --list
 
+# --- Local build and install ---
+
+# Check local toolchain readiness (pass --json for machines or --strict for CI tools).
+[group('install')]
+doctor *args:
+    @PYTHONDONTWRITEBYTECODE=1 python3 scripts/doctor.py {{args}}
+
+# Build the `neha` binary and browser client (`ui/dist`) for local use.
+[group('install')]
+build profile='release-fast': ui-deps
+    pnpm --dir ui run build
+    cargo build --locked --profile {{quote(profile)}} -p neha-app --bin neha
+
+# Build and install `neha` and its browser client to `prefix` (default: ~/.local).
+[group('install')]
+install prefix='~/.local' profile='release-fast':
+    @PYTHONDONTWRITEBYTECODE=1 python3 scripts/install.py --prefix {{quote(prefix)}} --profile {{quote(profile)}}
+
+# Remove the installed `neha` binary and browser client from `prefix` (keeps NEHA_HOME).
+[group('install')]
+uninstall prefix='~/.local':
+    @PYTHONDONTWRITEBYTECODE=1 python3 scripts/install.py --prefix {{quote(prefix)}} --uninstall
+
+# --- Agent and inner-loop helpers ---
+
+# Run only the gate recipes affected by local branch and working-tree changes.
+[group('dev')]
+ci-changed *args:
+    @PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_changed.py {{args}}
+
+# Auto-format Rust and browser client sources.
+[group('dev')]
+fix: ui-deps
+    cargo fmt --all
+    pnpm --dir ui exec biome check --write .
+
+# Regenerate committed TypeScript wire types and desktop preload channels.
+[group('dev')]
+codegen:
+    @tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; TS_RS_EXPORT_DIR="$tmp" cargo run --locked -q -p neha-wire --bin neha-wire && rm -rf ui/src/generated && cp -R "$tmp" ui/src/generated
+    pnpm --dir apps/desktop run channels
+
+# Build `neha` and the browser client, then run the server-only end-to-end smoke gate.
+[group('dev')]
+smoke profile='release-fast': (build profile)
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir={{quote(profile)}}
+    [ "$dir" = "dev" ] && dir="debug"
+    bin="${CARGO_TARGET_DIR:-target}/${dir}/neha"
+    NEHA_SMOKE_BINARY="$bin" NEHA_SMOKE_UI="ui/dist" node scripts/e2e/smoke.mjs --server-only
+
+# Build `neha` and the browser client, then run the Playwright browser smoke gate.
+[group('dev')]
+smoke-browser profile='release-fast': (build profile)
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir={{quote(profile)}}
+    [ "$dir" = "dev" ] && dir="debug"
+    bin="${CARGO_TARGET_DIR:-target}/${dir}/neha"
+    pnpm --dir scripts/e2e install --frozen-lockfile
+    NEHA_SMOKE_BINARY="$bin" NEHA_SMOKE_UI="ui/dist" node scripts/e2e/smoke.mjs
+
+# --- Static and domain checks ---
+
 # Check formatting without modifying files.
+[group('check')]
 fmt:
     cargo fmt --all -- --check
 
 # Lint the workspace; any warning fails. Clippy also type-checks every target.
+[group('check')]
 clippy:
     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
 # The Cluster Gateway binary path builds PostgreSQL without test-only hooks.
+[group('check')]
 check-postgres-build:
     cargo check --locked -p neha-app --features postgres
 
+# Regenerate the client's wire types from the Rust definitions and fail when
+# the committed files differ. The export runs in one process into a fresh
+# directory, so the comparison also catches a removed type's stale file and a
+# generated file nobody committed.
+[group('check')]
+wire-types:
+    @tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; TS_RS_EXPORT_DIR="$tmp" cargo run --locked -q -p neha-wire --bin neha-wire; diff -ru ui/src/generated "$tmp"
+
+# Install the browser client's locked dependencies.
+[group('check')]
+ui-deps:
+    pnpm --dir ui install --frozen-lockfile
+
+# Check and build the browser client.
+[group('check')]
+ui-check: ui-deps
+    pnpm --dir ui run check
+    pnpm --dir ui run fsd
+    pnpm --dir ui run build
+
+# Install the desktop shell's locked dependencies.
+[group('check')]
+desktop-deps:
+    pnpm --dir apps/desktop install --frozen-lockfile
+
+# Type-check the desktop shell's main process and run its unit checks.
+[group('check')]
+desktop-check: desktop-deps
+    pnpm --dir apps/desktop run check
+    pnpm --dir apps/desktop test
+
+# Fast Android shell lint for pull requests: syntax-check the web assets, compile
+# the plain-Java address/list rules for Java 8, and parse JSON configuration.
+# Needs Node and a JDK, but no Android SDK, Gradle, node_modules, or JUnit;
+# nightly owns the Gradle unit tests and APK packaging.
+[group('check')]
+android-lint:
+    python3 scripts/check_android.py
+
+# Validate Stable release versions and the Android update manifest contract.
+[group('check')]
+check-android-release:
+    python3 scripts/test_android_release.py
+
+# Install the Android shell's locked dependencies.
+[group('check')]
+android-deps:
+    pnpm --dir apps/android install --frozen-lockfile
+
+# Run the Android shell's unit tests.
+[group('check')]
+android-check: android-deps
+    pnpm --dir apps/android test
+
+# Check licenses, advisories, duplicate versions, and registry sources.
+[group('check')]
+deny:
+    cargo deny --locked check
+
+# Build the documentation; any rustdoc warning fails.
+[group('check')]
+doc:
+    RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
+
+# Reject Python bytecode and cache directories in the Git index.
+[group('check')]
+check-python-cache:
+    python3 scripts/check_python_cache.py
+
+# Compile tracked Python sources in memory without creating bytecode caches.
+[group('check')]
+check-python:
+    python3 -c 'import pathlib, subprocess; paths = subprocess.check_output(["git", "ls-files", "-z", "--", "*.py"]).split(b"\0"); [compile(pathlib.Path(path.decode()).read_bytes(), path.decode(), "exec") for path in paths if path]'
+
+# Reject broken links, heading defects, and presentation violations.
+[group('check')]
+check-specs: check-specs-tests
+    python3 scripts/check_specs.py --strict
+
+[group('check')]
+check-specs-tests:
+    python3 scripts/test_check_specs.py
+
+# Verify the CI path classifier's domain rules and fail-closed defaults.
+[group('check')]
+check-ci-changes:
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_ci_changes.py
+
+# Verify local build, install, doctor, and incremental CI helpers.
+[group('check')]
+check-local-dx:
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_local_dx.py
+
+# Check the N-1 generator's later-edit, stale-origin, and shallow cases.
+[group('check')]
+check-chaos-baseline:
+    PYTHONDONTWRITEBYTECODE=1 python3 eng/test_chaos_baseline.py -v
+
+# Documentation, Python, and CI classifier hygiene; needs no Rust, Node, or Java.
+[group('check')]
+checks-docs: check-python-cache check-python check-specs check-ci-changes check-local-dx check-chaos-baseline
+
+# Fast Rust formatting, dependency policy, and clippy lint checks.
+[group('check')]
+checks-rust-lint: fmt deny clippy
+
+# Rust feature-matrix build check, wire type drift check, and rustdoc check.
+[group('check')]
+checks-rust-build: check-postgres-build wire-types doc
+
+# Rust static checks; fail-fast formatting and policy checks run before compiles.
+[group('check')]
+checks-rust: checks-rust-lint checks-rust-build
+
+# Fast Android shell checks (web syntax, Java 8 rules, release version contract).
+[group('check')]
+checks-android: android-lint check-android-release
+
+# Check the container and Cluster deployment manifests and scripts.
+[group('check')]
+test-deploy:
+    python3 -m unittest discover -s deploy/tests -v
+    python3 deploy/k8s/tests/audit.py
+    bash deploy/k8s/tests/smoke-safety.sh
+    bash -n deploy/k8s/chaos.sh
+
+# The gate's fast half; none of it starts the sandbox or the S3 store.
+[group('check')]
+checks: checks-docs checks-rust ui-check desktop-check checks-android test-deploy
+
+# --- Test suites, benchmarks, and packaging ---
+
 # Run the workspace test suite. The integration binaries need the test-support
 # feature for the internals their fixtures reach.
+[group('test')]
 test:
     cargo nextest run --locked --workspace --all-features
     cargo test --locked --workspace --all-features --doc
@@ -25,26 +226,18 @@ test:
 # Run the real PostgreSQL multi-process failover and N/N-1 rollout suite.
 # This is deliberately outside the default gate: ten lease-expiry rounds take
 # several minutes. Set NEHA_TEST_DATABASE_URL to a disposable PostgreSQL 17 DB.
+[group('test')]
 test-chaos:
     ./eng/test-chaos.sh
 
 # Regenerate and validate the exact N-1 chaos baseline after a schema bump.
+[group('test')]
 chaos-baseline:
     python3 eng/chaos_baseline.py update
     python3 eng/chaos_baseline.py check
 
-# Check the N-1 generator's later-edit, stale-origin, and shallow cases.
-check-chaos-baseline:
-    PYTHONDONTWRITEBYTECODE=1 python3 eng/test_chaos_baseline.py -v
-
-# Regenerate the client's wire types from the Rust definitions and fail when
-# the committed files differ. The export runs in one process into a fresh
-# directory, so the comparison also catches a removed type's stale file and a
-# generated file nobody committed.
-wire-types:
-    @tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; TS_RS_EXPORT_DIR="$tmp" cargo run --locked -q -p neha-wire --bin neha-wire; diff -ru ui/src/generated "$tmp"
-
 # Run the Space and Control Plane tests with the S3 tests switched on; the environment comes from docs/storage.md.
+[group('test')]
 test-s3:
     cargo test --locked -p neha-space --all-features
     cargo test --locked -p neha-host --all-features
@@ -54,6 +247,7 @@ test-s3:
 # The gate needs no database: these tests skip without NEHA_TEST_DATABASE_URL.
 # One instance serves the run because every test makes its own isolated schema
 # and acquires schema-scoped initialization locks.
+[group('test')]
 test-pg:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -86,110 +280,27 @@ test-pg:
 
 # Replay synthetic records of 10^5, 10^6, and 10^7 events and report time and
 # memory. Not part of the gate: the largest record needs about 5 GB of disk.
+[group('test')]
 bench-replay:
     cargo bench --locked -p neha-space --bench replay
 
 # Run the machine-side tests with the fence switched on; needs bubblewrap (docs/building.md).
+[group('test')]
 test-bwrap:
     cargo test --locked -p neha-computer --all-features
 
-# Install the browser client's locked dependencies.
-ui-deps:
-    pnpm --dir ui install --frozen-lockfile
-
-# Check and build the browser client.
-ui-check: ui-deps
-    pnpm --dir ui run check
-    pnpm --dir ui run fsd
-    pnpm --dir ui run build
-
-# Install the desktop shell's locked dependencies.
-desktop-deps:
-    pnpm --dir apps/desktop install --frozen-lockfile
-
-# Type-check the desktop shell's main process and run its unit checks.
-desktop-check: desktop-deps
-    pnpm --dir apps/desktop run check
-    pnpm --dir apps/desktop test
-
-# Fast Android shell lint for pull requests: syntax-check the web assets, compile
-# the plain-Java address/list rules for Java 8, and parse JSON configuration.
-# Needs Node and a JDK, but no Android SDK, Gradle, node_modules, or JUnit;
-# nightly owns the Gradle unit tests and APK packaging.
-android-lint:
-    python3 scripts/check_android.py
-
-# Validate Stable release versions and the Android update manifest contract.
-check-android-release:
-    python3 scripts/test_android_release.py
-
-# Install the Android shell's locked dependencies.
-android-deps:
-    pnpm --dir apps/android install --frozen-lockfile
-
-# Run the Android shell's unit tests.
-android-check: android-deps
-    pnpm --dir apps/android test
-
 # Build the Android APK; a release APK is signed when NEHA_ANDROID_* names a keystore.
+[group('test')]
 android-apk: android-deps
     pnpm --dir apps/android run apk:release
 
-# Check licenses, advisories, duplicate versions, and registry sources.
-deny:
-    cargo deny --locked check
-
-# Build the documentation; any rustdoc warning fails.
-doc:
-    RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
-
-# Reject Python bytecode and cache directories in the Git index.
-check-python-cache:
-    python3 scripts/check_python_cache.py
-
-# Compile tracked Python sources in memory without creating bytecode caches.
-check-python:
-    python3 -c 'import pathlib, subprocess; paths = subprocess.check_output(["git", "ls-files", "-z", "--", "*.py"]).split(b"\0"); [compile(pathlib.Path(path.decode()).read_bytes(), path.decode(), "exec") for path in paths if path]'
-
-# Reject broken links, heading defects, and presentation violations.
-check-specs: check-specs-tests
-    python3 scripts/check_specs.py --strict
-
-check-specs-tests:
-    python3 scripts/test_check_specs.py
-
-# Verify the CI path classifier's domain rules and fail-closed defaults.
-check-ci-changes:
-    python3 scripts/test_ci_changes.py
-
-# Documentation, Python, and CI classifier hygiene; needs no Rust, Node, or Java.
-checks-docs: check-python-cache check-python check-specs check-ci-changes check-chaos-baseline
-
-# Fast Rust formatting, dependency policy, and clippy lint checks.
-checks-rust-lint: fmt deny clippy
-
-# Rust feature-matrix build check, wire type drift check, and rustdoc check.
-checks-rust-build: check-postgres-build wire-types doc
-
-# Rust static checks; fail-fast formatting and policy checks run before compiles.
-checks-rust: checks-rust-lint checks-rust-build
-
-# Fast Android shell checks (web syntax, Java 8 rules, release version contract).
-checks-android: android-lint check-android-release
-
-# The gate's fast half; none of it starts the sandbox or the S3 store.
-checks: checks-docs checks-rust ui-check desktop-check checks-android test-deploy
-
-# Check the container and Cluster deployment manifests and scripts.
-test-deploy:
-    python3 -m unittest discover -s deploy/tests -v
-    python3 deploy/k8s/tests/audit.py
-    bash deploy/k8s/tests/smoke-safety.sh
-    bash -n deploy/k8s/chaos.sh
+# --- Full gates and evidence ---
 
 # The full gate. Pull requests and main run the same recipes.
+[group('ci')]
 ci: checks test
 
 # Run a gate recipe and retain source provenance, output, and exit status.
+[group('ci')]
 verify evidence_dir recipe='ci':
     python3 scripts/verify.py {{quote(evidence_dir)}} {{quote(recipe)}}

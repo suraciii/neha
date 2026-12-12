@@ -119,6 +119,16 @@ def test_ci_infrastructure_and_unknown_paths_fail_closed() -> None:
         "scripts/ci_changes.py",
     ):
         assert active(classify_paths([path])) == expected, path
+    assert active(
+        classify_paths(
+            [
+                "scripts/ci_changed.py",
+                "scripts/doctor.py",
+                "scripts/install.py",
+                "scripts/test_local_dx.py",
+            ]
+        )
+    ) == {"docs"}
     assert active(classify_paths(["crates/neha/README.md"])) == {"docs", "rust", "platform"}
     assert classify_paths(["unexpected-new-root-file.txt"]) == all_domains()
     assert classify_paths([]) == all_domains()

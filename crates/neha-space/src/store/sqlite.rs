@@ -571,6 +571,7 @@ impl RecordBackend for SqliteStore {
     fn claim_channel_connection<'a>(
         &'a self,
         id: Id,
+        generation: i64,
         pod_id: &'a str,
         lease_us: i64,
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
@@ -579,7 +580,28 @@ impl RecordBackend for SqliteStore {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        channel::claim_channel_connection(&mut exec, id, &pod_id, lease_us).await
+                        channel::claim_channel_connection(
+                            &mut exec, id, generation, &pod_id, lease_us,
+                        )
+                        .await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn release_channel_poll<'a>(
+        &'a self,
+        id: Id,
+        pod_id: &'a str,
+        generation: i64,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        let pod_id = pod_id.to_owned();
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        channel::release_channel_poll(&mut exec, id, &pod_id, generation).await
                     })
                 })
                 .await
@@ -649,32 +671,23 @@ impl RecordBackend for SqliteStore {
         })
     }
 
-    fn update_channel_target(
+    fn update_channel_settings(
         &self,
         id: Id,
-        target: Option<Id>,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(
-                        async move { channel::update_channel_target(&mut exec, id, target).await },
-                    )
-                })
-                .await
-        })
-    }
-
-    fn update_channel_sync_mode(
-        &self,
-        id: Id,
-        mode: String,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        target: Option<Option<Id>>,
+        sync_mode: Option<String>,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        channel::update_channel_sync_mode(&mut exec, id, &mode).await
+                        channel::update_channel_settings(
+                            &mut exec,
+                            id,
+                            target,
+                            sync_mode.as_deref(),
+                        )
+                        .await
                     })
                 })
                 .await
@@ -687,7 +700,7 @@ impl RecordBackend for SqliteStore {
         context_token: String,
         last_inbound_at: i64,
         updated_at: i64,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             self.writer
                 .run_tx(move |mut exec| {
@@ -755,23 +768,6 @@ impl RecordBackend for SqliteStore {
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
                         channel::delete_channel_connection_with_secret(&mut exec, id, &secret_name)
-                            .await
-                    })
-                })
-                .await
-        })
-    }
-
-    fn disable_channel_connection_with_secret(
-        &self,
-        id: Id,
-        secret_name: String,
-    ) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::disable_channel_connection_with_secret(&mut exec, id, &secret_name)
                             .await
                     })
                 })
@@ -943,7 +939,19 @@ impl RecordBackend for SqliteStore {
         })
     }
 
-    fn disable_channel_connections_for_user(
+    fn delete_channel_run_origin(&self, run: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(
+                        async move { channel::delete_channel_run_origin(&mut exec, run).await },
+                    )
+                })
+                .await
+        })
+    }
+
+    fn delete_channel_connections_for_user(
         &self,
         user: Id,
     ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>> {
@@ -951,7 +959,7 @@ impl RecordBackend for SqliteStore {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        channel::disable_channel_connections_for_user(&mut exec, user).await
+                        channel::delete_channel_connections_for_user(&mut exec, user).await
                     })
                 })
                 .await

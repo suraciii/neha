@@ -24,6 +24,8 @@ pub(crate) enum UrlPolicyError {
     Host,
     /// A base URL carries a query string.
     Query,
+    /// A base URL carries a path.
+    Path,
     /// The URL carries a fragment.
     Fragment,
 }
@@ -37,6 +39,7 @@ impl fmt::Display for UrlPolicyError {
             Self::Scheme => "the URL is not HTTPS",
             Self::Host => "the URL host is not a WeChat host",
             Self::Query => "the base URL carries a query string",
+            Self::Path => "the base URL carries a path",
             Self::Fragment => "the URL carries a fragment",
         })
     }
@@ -84,6 +87,38 @@ pub(crate) fn check_base_url(raw: &str, allow_loopback: bool) -> Result<Url, Url
         return Err(UrlPolicyError::Fragment);
     }
     Ok(url)
+}
+
+/// Validates a server-issued API origin.
+///
+/// A login hands out a bare origin. A value that names its own path could
+/// redirect later requests to a different endpoint on the same host, so it is
+/// refused rather than normalized.
+pub(crate) fn check_origin(raw: &str, allow_loopback: bool) -> Result<Url, UrlPolicyError> {
+    let url = check_base_url(raw, allow_loopback)?;
+    if url.path() != "/" {
+        return Err(UrlPolicyError::Path);
+    }
+    Ok(url)
+}
+
+/// Validates the bare host a login redirect points later polls at.
+///
+/// The host must not carry its own scheme, path, query, fragment, or
+/// credentials; only the value is returned, so the caller can build the URL.
+pub(crate) fn check_redirect_host(
+    raw: &str,
+    allow_loopback: bool,
+) -> Result<String, UrlPolicyError> {
+    let host = raw.trim();
+    if host.is_empty() {
+        return Err(UrlPolicyError::MissingHost);
+    }
+    if host.contains(['/', '?', '#', '@', '\\']) || host.contains(char::is_whitespace) {
+        return Err(UrlPolicyError::Parse);
+    }
+    check_origin(&format!("https://{host}"), allow_loopback)?;
+    Ok(host.to_owned())
 }
 
 /// Returns whether a host belongs to WeChat.
@@ -161,5 +196,55 @@ mod tests {
             check_base_url("https://weixin.qq.com/?query=1", false).unwrap_err(),
             UrlPolicyError::Query
         );
+    }
+
+    #[test]
+    fn server_issued_origins_must_be_a_bare_wechat_origin() {
+        assert!(check_origin("https://idc-1.weixin.qq.com", false).is_ok());
+        assert!(check_origin("https://idc-1.weixin.qq.com/", false).is_ok());
+        for (target, expected) in [
+            ("http://idc-1.weixin.qq.com", UrlPolicyError::Scheme),
+            ("https://evil.example.com", UrlPolicyError::Host),
+            (
+                "https://weixin.qq.com.evil.example.com",
+                UrlPolicyError::Host,
+            ),
+            ("https://idc-1.weixin.qq.com/ilink", UrlPolicyError::Path),
+            (
+                "https://idc-1.weixin.qq.com/?token=x",
+                UrlPolicyError::Query,
+            ),
+            ("idc-1.weixin.qq.com", UrlPolicyError::Parse),
+        ] {
+            assert_eq!(
+                check_origin(target, false).unwrap_err(),
+                expected,
+                "{target}"
+            );
+        }
+        assert!(check_origin("http://127.0.0.1:8080", true).is_ok());
+    }
+
+    #[test]
+    fn redirect_hosts_must_be_a_bare_wechat_host() {
+        assert_eq!(
+            check_redirect_host(" idc-9.weixin.qq.com ", false).as_deref(),
+            Ok("idc-9.weixin.qq.com")
+        );
+        for target in [
+            "https://idc-9.weixin.qq.com",
+            "idc-9.weixin.qq.com/path",
+            "idc-9.weixin.qq.com?x=1",
+            "idc-9.weixin.qq.com#fragment",
+            "user@idc-9.weixin.qq.com",
+            "idc-9.weixin.qq.com\\path",
+            "idc 9.weixin.qq.com",
+            "evil.example.com",
+            "weixin.qq.com.evil.example.com",
+            "not a host",
+        ] {
+            assert!(check_redirect_host(target, false).is_err(), "{target}");
+        }
+        assert!(check_redirect_host("127.0.0.1:9000", true).is_ok());
     }
 }

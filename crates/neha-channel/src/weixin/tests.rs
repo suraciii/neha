@@ -14,9 +14,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use data_encoding::HEXLOWER;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
+use super::client::DOWNLOAD_TIMEOUT;
 use super::crypto;
 use super::{MAX_MEDIA_BYTES, WeixinClient, WeixinConfig};
 use crate::types::{ChannelError, InboundMedia, MediaKind, OutboundMedia, QrStatus};
@@ -117,6 +119,63 @@ impl TestServer {
     fn requests(&self) -> Vec<Recorded> {
         self.requests.lock().expect("the request log lock").clone()
     }
+}
+
+/// A raw TCP server that answers one request with fixed response bytes.
+///
+/// The in-process axum mock always sends a complete body, so a body that
+/// outlives the request timeout or stops before its declared length needs a
+/// hand-written response.
+struct RawServer {
+    base: String,
+    task: JoinHandle<()>,
+}
+
+impl Drop for RawServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Serves one response, then either closes the connection or holds it open
+/// without sending the rest of the declared body.
+async fn raw_server(head: String, body: Vec<u8>, hold_open: bool) -> RawServer {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the raw server binds");
+    let address = listener.local_addr().expect("the raw server address");
+    let task = tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut request = vec![0_u8; 8192];
+        let _ = socket.read(&mut request).await;
+        let _ = socket.write_all(head.as_bytes()).await;
+        let _ = socket.write_all(&body).await;
+        let _ = socket.flush().await;
+        if hold_open {
+            // The client's request timeout must fire first.
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    });
+    RawServer {
+        base: format!("http://{address}"),
+        task,
+    }
+}
+
+fn raw_client(server: &RawServer) -> WeixinClient {
+    WeixinClient::with_loopback(
+        WeixinConfig {
+            api_base: Some(server.base.clone()),
+            cdn_base: None,
+            bot_token: Some("bot-token-1".to_owned()),
+            channel_version: "9.9.9".to_owned(),
+            bot_agent: "Neha".to_owned(),
+        },
+        no_redirect_client(),
+    )
+    .expect("the loopback client builds")
 }
 
 async fn mock(responder: impl Fn(&Recorded) -> MockResponse + Send + Sync + 'static) -> TestServer {
@@ -258,10 +317,6 @@ fn percent_decode(value: &str) -> String {
 
 fn assert_common_headers(recorded: &Recorded, token: Option<&str>) {
     assert_eq!(recorded.header("content-type"), Some("application/json"));
-    assert_eq!(
-        recorded.header("AuthorizationType"),
-        Some("ilink_bot_token")
-    );
     assert_eq!(recorded.header("iLink-App-Id"), Some("bot"));
     assert_eq!(recorded.header("iLink-App-ClientVersion"), Some("1"));
     let uin = recorded.header("X-WECHAT-UIN").expect("the UIN header");
@@ -269,11 +324,20 @@ fn assert_common_headers(recorded: &Recorded, token: Option<&str>) {
     let text = String::from_utf8(decoded).expect("the UIN is text");
     text.parse::<u32>().expect("the UIN is a decimal u32");
     match token {
-        Some(token) => assert_eq!(
-            recorded.header("authorization"),
-            Some(format!("Bearer {token}").as_str())
-        ),
-        None => assert!(recorded.header("authorization").is_none()),
+        Some(token) => {
+            assert_eq!(
+                recorded.header("AuthorizationType"),
+                Some("ilink_bot_token")
+            );
+            assert_eq!(
+                recorded.header("authorization"),
+                Some(format!("Bearer {token}").as_str())
+            );
+        }
+        None => {
+            assert!(recorded.header("AuthorizationType").is_none());
+            assert!(recorded.header("authorization").is_none());
+        }
     }
 }
 
@@ -399,6 +463,11 @@ async fn poll_qr_maps_every_documented_status_and_refuses_a_401() {
             "unknown" => MockResponse::ok(json!({"status": "something_new"})),
             "server-error" => MockResponse::status(503),
             "unauthorized" => MockResponse::status(401),
+            "rate-limited" => MockResponse::status(429),
+            "forbidden" => MockResponse::status(403),
+            "not-found" => MockResponse::status(404),
+            "business-error" => MockResponse::ok(json!({"status": "wait", "ret": 7})),
+            "business-errcode" => MockResponse::ok(json!({"status": "expired", "errcode": 9})),
             "no-status" => MockResponse::ok(json!({"ret": 0})),
             _ => MockResponse::ok(json!({"status": "wait"})),
         }
@@ -435,12 +504,100 @@ async fn poll_qr_maps_every_documented_status_and_refuses_a_401() {
     );
     assert!(matches!(
         client.poll_qr("unauthorized").await,
-        Err(ChannelError::StaleToken)
+        Err(ChannelError::Http(401))
+    ));
+    assert!(matches!(
+        client.poll_qr("rate-limited").await,
+        Err(ChannelError::RateLimited)
+    ));
+    assert!(matches!(
+        client.poll_qr("forbidden").await,
+        Err(ChannelError::Http(403))
+    ));
+    assert!(matches!(
+        client.poll_qr("not-found").await,
+        Err(ChannelError::Http(404))
+    ));
+    assert!(matches!(
+        client.poll_qr("business-error").await,
+        Err(ChannelError::Protocol(_))
+    ));
+    assert!(matches!(
+        client.poll_qr("business-errcode").await,
+        Err(ChannelError::Protocol(_))
     ));
     assert!(matches!(
         client.poll_qr("no-status").await,
         Err(ChannelError::Protocol(_))
     ));
+}
+
+#[tokio::test]
+async fn poll_qr_refuses_a_server_supplied_url_outside_the_host_policy() {
+    let server = mock(|request| {
+        let qrcode = query_param(request, "qrcode").unwrap_or_default();
+        match qrcode.as_str() {
+            "bad-base-scheme" => MockResponse::ok(json!({
+                "status": "confirmed",
+                "bot_token": "bot-token-1",
+                "ilink_bot_id": "bot-1",
+                "ilink_user_id": "user-1",
+                "baseurl": "http://idc-1.weixin.qq.com",
+            })),
+            "bad-base-host" => MockResponse::ok(json!({
+                "status": "confirmed",
+                "bot_token": "bot-token-1",
+                "ilink_bot_id": "bot-1",
+                "ilink_user_id": "user-1",
+                "baseurl": "https://evil.example.com",
+            })),
+            "bad-base-path" => MockResponse::ok(json!({
+                "status": "confirmed",
+                "bot_token": "bot-token-1",
+                "ilink_bot_id": "bot-1",
+                "ilink_user_id": "user-1",
+                "baseurl": "https://idc-1.weixin.qq.com/ilink",
+            })),
+            "bad-base-query" => MockResponse::ok(json!({
+                "status": "confirmed",
+                "bot_token": "bot-token-1",
+                "ilink_bot_id": "bot-1",
+                "ilink_user_id": "user-1",
+                "baseurl": "https://idc-1.weixin.qq.com/?token=1",
+            })),
+            "bad-redirect-scheme" => MockResponse::ok(json!({
+                "status": "scaned_but_redirect",
+                "redirect_host": "https://evil.example.com",
+            })),
+            "bad-redirect-host" => MockResponse::ok(json!({
+                "status": "scaned_but_redirect",
+                "redirect_host": "evil.example.com",
+            })),
+            "bad-redirect-path" => MockResponse::ok(json!({
+                "status": "scaned_but_redirect",
+                "redirect_host": "idc-9.weixin.qq.com/path",
+            })),
+            _ => MockResponse::ok(json!({"status": "wait"})),
+        }
+    })
+    .await;
+    let client = client_for(&server, None);
+    for qrcode in [
+        "bad-base-scheme",
+        "bad-base-host",
+        "bad-base-path",
+        "bad-base-query",
+        "bad-redirect-scheme",
+        "bad-redirect-host",
+        "bad-redirect-path",
+    ] {
+        match client.poll_qr(qrcode).await {
+            Err(ChannelError::Protocol(message)) => {
+                assert!(!message.is_empty(), "{qrcode} produced an empty error");
+            }
+            other => panic!("{qrcode} was not refused: {other:?}"),
+        }
+    }
 }
 
 #[tokio::test]
@@ -546,6 +703,18 @@ async fn get_updates_parses_every_deliverable_item_and_advances_the_cursor() {
                     }],
                 },
                 {
+                    "seq": 161,
+                    "message_id": 10061,
+                    "from_user_id": "user-6",
+                    "item_list": [{
+                        "type": 1,
+                        "text_item": {"text": "reply three"},
+                        "ref_msg": {
+                            "message_item": {"type": 4, "file_item": {"file_name": "quoted.pdf"}},
+                        },
+                    }],
+                },
+                {
                     "seq": 17,
                     "message_id": 1007,
                     "from_user_id": "user-7",
@@ -574,7 +743,7 @@ async fn get_updates_parses_every_deliverable_item_and_advances_the_cursor() {
         .expect("the update batch");
     assert_eq!(batch.cursor, "cursor-2");
     assert_eq!(batch.longpolling_timeout_ms, Some(35_000));
-    assert_eq!(batch.messages.len(), 7);
+    assert_eq!(batch.messages.len(), 8);
 
     let text = &batch.messages[0];
     assert_eq!(text.external_message_id, "1001");
@@ -624,7 +793,8 @@ async fn get_updates_parses_every_deliverable_item_and_advances_the_cursor() {
         batch.messages[5].quoted_text.as_deref(),
         Some("nested quote")
     );
-    assert_eq!(batch.messages[6].external_message_id, "seq-99");
+    assert_eq!(batch.messages[6].quoted_text.as_deref(), Some("quoted.pdf"));
+    assert_eq!(batch.messages[7].external_message_id, "seq-99");
     assert!(batch.messages.iter().all(|message| {
         message.sender_id != "user-7"
             && message.sender_id != "user-8"
@@ -642,6 +812,86 @@ async fn get_updates_parses_every_deliverable_item_and_advances_the_cursor() {
             "base_info": {"channel_version": "9.9.9", "bot_agent": "Neha"},
         })
     );
+}
+
+#[tokio::test]
+async fn messages_without_a_server_id_get_a_stable_content_digest() {
+    let one = |sender: &str, time: u64, text: &str| {
+        json!({
+            "from_user_id": sender,
+            "create_time_ms": time,
+            "item_list": [{"type": 1, "text_item": {"text": text}}],
+        })
+    };
+    let server = mock(move |request| {
+        let cursor = request.json()["get_updates_buf"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let messages = match cursor.as_str() {
+            "same-batch" => vec![
+                one("user-1", 1_700_000_000_000, "same"),
+                one("user-1", 1_700_000_000_000, "same"),
+            ],
+            "repeat" => vec![one("user-1", 1_700_000_000_000, "same")],
+            "different-content" => vec![one("user-1", 1_700_000_000_000, "other")],
+            "different-sender" => vec![one("user-2", 1_700_000_000_000, "same")],
+            "different-time" => vec![one("user-1", 1_700_000_000_001, "same")],
+            _ => Vec::new(),
+        };
+        MockResponse::ok(json!({"ret": 0, "msgs": messages}))
+    })
+    .await;
+    let client = client_for(&server, Some("bot-token-1"));
+    let first = client
+        .get_updates("same-batch", Duration::from_secs(5))
+        .await
+        .expect("the first fallback batch");
+    assert_eq!(first.messages.len(), 2);
+    let first_id = first.messages[0].external_message_id.clone();
+    let second_id = first.messages[1].external_message_id.clone();
+    assert!(
+        first_id.starts_with("fallback-1700000000000-"),
+        "{first_id}"
+    );
+    assert!(
+        second_id.starts_with("fallback-1700000000000-"),
+        "{second_id}"
+    );
+    assert!(!first_id.starts_with("seq-"));
+    let digest = first_id
+        .strip_prefix("fallback-1700000000000-")
+        .expect("the digest suffix");
+    assert_eq!(digest.len(), 16);
+    assert!(
+        digest
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+    );
+
+    // The same content at the same position is the same message when it is
+    // redelivered; a different position or content is a different message.
+    let repeat = client
+        .get_updates("repeat", Duration::from_secs(5))
+        .await
+        .expect("the repeated batch");
+    assert_eq!(repeat.messages[0].external_message_id, first_id);
+    assert_ne!(second_id, first_id);
+    let different_content = client
+        .get_updates("different-content", Duration::from_secs(5))
+        .await
+        .expect("the different-content batch");
+    assert_ne!(different_content.messages[0].external_message_id, first_id);
+    let different_sender = client
+        .get_updates("different-sender", Duration::from_secs(5))
+        .await
+        .expect("the different-sender batch");
+    assert_ne!(different_sender.messages[0].external_message_id, first_id);
+    let different_time = client
+        .get_updates("different-time", Duration::from_secs(5))
+        .await
+        .expect("the different-time batch");
+    assert_ne!(different_time.messages[0].external_message_id, first_id);
 }
 
 #[tokio::test]
@@ -965,6 +1215,11 @@ async fn send_media_uploads_locally_encrypted_bytes_and_references_them() {
         STANDARD.encode(HEXLOWER.encode(&key))
     );
     assert_eq!(item["image_item"]["media"]["encrypt_type"], 1);
+    assert_eq!(
+        item["image_item"]["mid_size"],
+        crypto::encrypt(&key, &media.bytes).len() as u64
+    );
+    assert!(item["image_item"].get("video_size").is_none());
 }
 
 #[tokio::test]
@@ -999,6 +1254,50 @@ async fn send_media_for_a_file_carries_its_name_and_plaintext_length() {
     assert_eq!(
         item["file_item"]["media"]["encrypt_query_param"],
         "download-param-2"
+    );
+}
+
+#[tokio::test]
+async fn send_media_for_a_video_carries_the_ciphertext_size() {
+    let server = mock(|request| match request.path.as_str() {
+        "/ilink/bot/getuploadurl" => {
+            MockResponse::ok(json!({"ret": 0, "upload_param": "upload-param-3"}))
+        }
+        "/c2c/upload" => MockResponse::status(200).header("x-encrypted-param", "download-param-3"),
+        "/ilink/bot/sendmessage" => MockResponse::ok(json!({"ret": 0})),
+        _ => MockResponse::status(404),
+    })
+    .await;
+    let client = client_for(&server, Some("bot-token-1"));
+    let media = OutboundMedia {
+        kind: MediaKind::Video,
+        name: "clip.mp4".to_owned(),
+        media_type: "video/mp4".to_owned(),
+        bytes: b"the video bytes".to_vec(),
+    };
+    client
+        .send_media("user-3", "ctx-3", &media)
+        .await
+        .expect("the video send");
+
+    let requests = server.requests();
+    assert_eq!(requests[0].json()["media_type"], 2);
+    let key = crypto::parse_aes_key(
+        requests[0].json()["aeskey"]
+            .as_str()
+            .expect("the aeskey is a string"),
+    )
+    .expect("the aeskey is a key");
+    let ciphertext_len = crypto::encrypt(&key, &media.bytes).len() as u64;
+    assert_eq!(requests[0].json()["filesize"], ciphertext_len);
+
+    let item = &requests[2].json()["msg"]["item_list"][0];
+    assert_eq!(item["type"], 5);
+    assert_eq!(item["video_item"]["video_size"], ciphertext_len);
+    assert!(item["video_item"].get("mid_size").is_none());
+    assert_eq!(
+        item["video_item"]["media"]["encrypt_query_param"],
+        "download-param-3"
     );
 }
 
@@ -1055,6 +1354,33 @@ async fn a_cdn_client_error_fails_immediately() {
         Err(ChannelError::Http(403))
     ));
     assert_eq!(server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_cdn_unauthorized_upload_is_one_failed_media_item_not_a_stale_token() {
+    let server = mock(|request| match request.path.as_str() {
+        "/ilink/bot/getuploadurl" => {
+            MockResponse::ok(json!({"ret": 0, "upload_param": "upload-param"}))
+        }
+        "/c2c/upload" => MockResponse::status(401),
+        _ => MockResponse::status(404),
+    })
+    .await;
+    let client = client_for(&server, Some("bot-token-1"));
+    let error = client
+        .send_media("user-1", "ctx-1", &outbound_image())
+        .await
+        .expect_err("the CDN refuses the upload");
+    assert!(!error.is_stale_token(), "{error:?}");
+    assert!(matches!(error, ChannelError::Http(401)), "{error:?}");
+    // iLink's own 401 is still a stale login; only the CDN credential is
+    // scoped to a single media item.
+    let server = mock(|_| MockResponse::status(401)).await;
+    let client = client_for(&server, Some("bot-token-1"));
+    assert!(matches!(
+        client.send_text("user-1", "ctx-1", "hello").await,
+        Err(ChannelError::StaleToken)
+    ));
 }
 
 #[tokio::test]
@@ -1116,6 +1442,21 @@ async fn download_decrypts_a_complete_url_and_keeps_the_declared_type() {
     assert_eq!(downloaded.name, None);
 
     assert_eq!(server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_cdn_unauthorized_download_is_not_a_stale_token() {
+    let server = mock(|_| MockResponse::status(401)).await;
+    let client = client_for(&server, Some("bot-token-1"));
+    let media = inbound_media(&server, "/media/unauthorized", MediaKind::Image, None, None);
+    let error = client.download(&media).await.expect_err("the CDN refuses");
+    assert!(!error.is_stale_token(), "{error:?}");
+    assert!(matches!(error, ChannelError::Http(401)), "{error:?}");
+}
+
+#[test]
+fn media_downloads_use_an_explicit_single_request_timeout() {
+    assert_eq!(DOWNLOAD_TIMEOUT, Duration::from_secs(60));
 }
 
 #[tokio::test]
@@ -1255,4 +1596,43 @@ async fn get_updates_surfaces_a_connection_failure() {
         .await
         .expect_err("a refused connection is not an empty page");
     assert!(matches!(error, ChannelError::Transport(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn get_updates_keeps_the_cursor_when_only_the_body_times_out() {
+    let head = "HTTP/1.1 200 OK\r\n\
+                content-type: application/json\r\n\
+                content-length: 100\r\n\
+                connection: close\r\n\r\n"
+        .to_owned();
+    let server = raw_server(head, Vec::new(), true).await;
+    let client = raw_client(&server);
+    let updates = client
+        .get_updates("cursor-1", Duration::from_millis(100))
+        .await
+        .expect("a body timeout is a normal empty long-poll");
+    assert!(updates.messages.is_empty());
+    assert_eq!(updates.cursor, "cursor-1");
+}
+
+#[tokio::test]
+async fn get_updates_reports_a_broken_body_without_repeating_the_url() {
+    let head = "HTTP/1.1 200 OK\r\n\
+                content-type: application/json\r\n\
+                content-length: 100\r\n\
+                connection: close\r\n\r\n"
+        .to_owned();
+    let server = raw_server(head, b"{\"ret\":0}".to_vec(), false).await;
+    let client = raw_client(&server);
+    let error = client
+        .get_updates("cursor-1", Duration::from_secs(5))
+        .await
+        .expect_err("a truncated body is not an empty page");
+    match error {
+        ChannelError::Transport(message) => {
+            assert!(!message.contains("127.0.0.1"), "{message}");
+            assert!(!message.contains("http"), "{message}");
+        }
+        other => panic!("expected a transport error, got {other:?}"),
+    }
 }
