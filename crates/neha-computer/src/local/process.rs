@@ -365,7 +365,6 @@ pub(super) fn kill_descendants(pid: Option<u32>) {
     kill_tree_inner(pid, false);
 }
 
-#[cfg(unix)]
 fn kill_tree_inner(pid: Option<u32>, group: bool) {
     let Some(pid) = pid else {
         return;
@@ -374,27 +373,61 @@ fn kill_tree_inner(pid: Option<u32>, group: bool) {
     let descendants = process_descendants(pid);
     #[cfg(target_os = "macos")]
     let mut descendants = super::darwin_process::Tree::new(pid);
-    if group {
-        kill_group(Some(pid));
-    } else {
-        // No group signal here, so the leader itself is named.
-        // SAFETY: the caller checked this pid's identity and cannot have reaped
-        // it in between, so the number still names the session's leader.
-        unsafe {
-            libc::kill(pid as i32, libc::SIGKILL);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        // No process table walk here; the Windows Job owns the tree.
+        let _ = (pid, group);
+        return;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        if group {
+            kill_group(Some(pid));
+        } else {
+            // No group signal here, so the leader itself is named.
+            // SAFETY: the caller checked this pid's identity and cannot have reaped
+            // it in between, so the number still names the session's leader.
+            unsafe {
+                libc::kill(pid as i32, libc::SIGKILL);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        descendants.finish();
+        #[cfg(target_os = "linux")]
+        for (child, start_time) in descendants {
+            if process_start_time(child) != Some(start_time) {
+                continue;
+            }
+            // SAFETY: `child` names a live process with the recorded start time, so
+            // it is the descendant the snapshot saw and not a reused process id.
+            unsafe {
+                libc::kill(child as i32, libc::SIGKILL);
+            }
         }
     }
-    #[cfg(target_os = "macos")]
-    descendants.finish();
+}
+
+/// Delivers one signal to a leader and the descendants it recorded.
+///
+/// The session's group is never named here: only the task that owns the
+/// `Child` can hold the leader unreaped, so only it may signal a group whose
+/// process id could otherwise have been reused.
+#[cfg(unix)]
+pub(super) fn signal_descendants(pid: u32, signal: i32) {
+    // SAFETY: the caller confirmed this pid's identity, so it still names the
+    // session's leader.
+    unsafe {
+        libc::kill(pid as i32, signal);
+    }
     #[cfg(target_os = "linux")]
-    for (child, start_time) in descendants {
+    for (child, start_time) in process_descendants(pid) {
         if process_start_time(child) != Some(start_time) {
             continue;
         }
-        // SAFETY: `child` names a live process with the recorded start time, so
-        // it is the descendant the snapshot saw and not a reused process id.
+        // SAFETY: the recorded start time proves this is the descendant the
+        // snapshot saw, not a reused process id.
         unsafe {
-            libc::kill(child as i32, libc::SIGKILL);
+            libc::kill(child as i32, signal);
         }
     }
 }

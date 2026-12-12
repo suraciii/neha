@@ -561,10 +561,10 @@ impl Session {
         }
         #[cfg(unix)]
         {
-            // SAFETY: the leader was just checked against the start time it was
-            // spawned with, so `pid` names this session's live process-group
-            // leader; the negative id names its group and nothing else.
-            unsafe { libc::kill(-(self.pid as i32), libc::SIGINT) };
+            // The group is not named: only the task that owns the `Child` can
+            // hold the leader unreaped, so only it may signal a group. This
+            // path signals the leader and the descendants it recorded instead.
+            super::process::signal_descendants(self.pid, libc::SIGINT);
             Ok(())
         }
         #[cfg(windows)]
