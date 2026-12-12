@@ -11,7 +11,7 @@ const match: SearchResults = {
 function openSearch() {
   vi.useFakeTimers();
   const onSearch = vi.fn<(query: string) => Promise<SearchResults>>().mockResolvedValue(match);
-  const view = render(() => (
+  render(() => (
     <SearchDialog
       account={{ id: "u1", display_name: "Ada", is_admin: true, role: "owner" }}
       bots={[]}
@@ -24,7 +24,7 @@ function openSearch() {
   ));
   const field = screen.getByRole("searchbox");
   const type = (value: string) => flush(() => fireEvent.input(field, { target: { value } }));
-  return { view, field, type, onSearch };
+  return { field, type, onSearch };
 }
 
 afterEach(() => {
@@ -49,17 +49,16 @@ it("removes previous matches on edit and restores the empty hint immediately on 
 });
 
 it("labels a Board match as unsupported instead of a Group", async () => {
-  const { view, type, onSearch } = openSearch();
+  const { type, onSearch } = openSearch();
   onSearch.mockResolvedValueOnce({
     groups: [{ kind: "board", more: false, results: [{ id: "b1", title: "Launch board" }] }],
   });
   type("launch");
   await vi.runAllTimersAsync();
 
-  // A dialog from the previous case may still be mounted through its portal.
-  const results = screen.getAllByRole("region").at(-1) as HTMLElement;
-  expect(results.textContent).toContain("Boards (unsupported)");
-  expect(results.textContent).not.toContain("Groups");
+  const results = screen.getByRole("dialog").querySelector(".search__body");
+  expect(results?.textContent).toContain("Boards (unsupported)");
+  expect(results?.textContent).not.toContain("Groups");
 });
 
 it.each(["match", "error"])("ignores a late %s during debounce", async (outcome) => {

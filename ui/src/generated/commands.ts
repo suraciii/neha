@@ -456,7 +456,14 @@ deleted: boolean,
 /**
  * The User whose command it was.
  */
-user: string, };
+user: string, 
+/**
+ * The standalone Boards whose scheduling the deletion repeated.
+ *
+ * A retry replays this recorded set instead of scanning every Board. The
+ * field is additive and clients may ignore it.
+ */
+boards?: Array<string>, };
 
 /**
  * One Bot as `bot_list` and `bot_show` answer it.

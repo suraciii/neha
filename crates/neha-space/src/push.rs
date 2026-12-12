@@ -1354,6 +1354,23 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
         RunStatus::Failed => "failed",
         _ => return None,
     };
+    // A Task's claim and delivery Runs end here too, but a Task's owner is
+    // notified from its own terminal transition. The Task Root is the source
+    // both kinds use, whichever container holds the Task: a legacy Group Task
+    // Root can address its Bot, and a claim Run may finish before, or instead
+    // of, settling the Task.
+    let task_run = state
+        .tasks
+        .values()
+        .any(|task| task.group == run.chat && task.root_message == source.id);
+    if task_run
+        && matches!(
+            run.origin,
+            RunOrigin::BoardTask | RunOrigin::SubagentDelivery
+        )
+    {
+        return None;
+    }
     // The container kind decides the route and scope. A Board Thread is not a
     // Group: it has its own Grants, its own Mutes, and its own link.
     let container = state.container_kind(run.chat)?;

@@ -6,7 +6,8 @@ use super::*;
 use crate::home::Home;
 use crate::secrets::Secrets;
 use crate::state::{
-    BoardView, BotView, ChatView, GroupMemberView, MessageView, RunView, TaskView, UserView,
+    BoardView, BotView, ChatView, GroupMemberView, GroupView, MessageView, RunView, TaskView,
+    UserView,
 };
 
 const P256DH: &str =
@@ -229,6 +230,17 @@ fn push_requests_skip_batches_that_cannot_notify() {
     mentioned.author = Author::Bot(bot);
     let request = push_request(&[mentioned]);
     assert_eq!(request.messages, vec![message]);
+    assert_eq!(request.bots, vec![bot]);
+
+    // A Task transition names its Bot through the event's author; the notice
+    // reads that Bot's current name from the projection.
+    let mut transition = event(
+        EventKind::TaskStateChanged,
+        Id::new(),
+        serde_json::json!({"task": Id::new(), "state": "completed", "by": user}),
+    );
+    transition.author = Author::Bot(bot);
+    let request = push_request(&[transition]);
     assert_eq!(request.bots, vec![bot]);
 }
 
@@ -2168,6 +2180,74 @@ fn board_state() -> (State, Id, Id, Id, Id, Id) {
     (state, owner, bot, board, run, root)
 }
 
+/// A legacy Group Task whose Root addresses the Bot that claims it.
+fn group_task_state() -> (State, Id, Id, Id, Id, Id, Id) {
+    let (mut state, owner, bot, _chat, run) = state();
+    state.chats.clear();
+    state.messages = crate::state::HistoryCollection::default();
+    let group = Id::new();
+    let root = Id::new();
+    state.groups.insert(
+        group,
+        GroupView {
+            id: group,
+            owner,
+            name: "Team".to_owned(),
+            created: Timestamp::UNIX_EPOCH,
+            members: vec![
+                GroupMemberView {
+                    member: neha::record::GroupMemberRef::User { id: owner },
+                    added_by: None,
+                    role: neha::record::GroupRole::Manage,
+                    subscription: None,
+                },
+                GroupMemberView {
+                    member: neha::record::GroupMemberRef::Bot { id: bot },
+                    added_by: Some(owner),
+                    role: neha::record::GroupRole::Post,
+                    subscription: None,
+                },
+            ],
+            everyone: None,
+            status: crate::state::ChatStatus::Idle,
+            active_runs: Vec::new(),
+            deleted_bots: Vec::new(),
+            board_id: None,
+            background: None,
+            canvas: None,
+            canvas_present: None,
+        },
+    );
+    state
+        .messages
+        .push(board_message(root, group, Author::User(owner), vec![bot]));
+    let run_view = state.runs.get_mut(&run).unwrap();
+    run_view.chat = group;
+    run_view.message = root;
+    run_view.origin = neha::record::RunOrigin::BoardTask;
+    run_view.reply = None;
+    let task = Id::new();
+    state.tasks.insert(
+        task,
+        TaskView {
+            task,
+            group,
+            root_message: root,
+            thread: root,
+            owner,
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state: neha::record::TaskState::Completed,
+            active_run: None,
+            claimed_by: None,
+            created: Timestamp::UNIX_EPOCH,
+            changed_seq: Seq::ZERO,
+        },
+    );
+    (state, owner, bot, group, run, root, task)
+}
+
 fn board_message(id: Id, board: Id, author: Author, mentions: Vec<Id>) -> MessageView {
     MessageView {
         id,
@@ -2346,6 +2426,80 @@ async fn a_delivery_budget_failure_notifies_the_task_owner() {
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].account, owner);
     assert_eq!(notices[0].kind, "failed");
+}
+
+#[tokio::test]
+async fn a_legacy_group_task_release_sends_no_result_notice() {
+    let (mut state, owner, bot, _group, run, _root, task) = group_task_state();
+    // `task_release` returns the Task to ready while its Run keeps working.
+    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Ready;
+    let (_directory, push) = push().await;
+    let finished = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+    );
+    let released = task_event(bot, owner, task, "ready");
+    assert!(
+        push.notices_for(&[finished, released], &state).is_empty(),
+        "a released Group Task is not complete even though its Root addressed the Bot"
+    );
+}
+
+#[tokio::test]
+async fn a_legacy_group_task_failure_is_the_only_notice_and_says_failed() {
+    let (mut state, owner, bot, _group, run, _root, task) = group_task_state();
+    state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Failed;
+    let (_directory, push) = push().await;
+    // The Bot fails its Task and then finishes its turn successfully.
+    let finished = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({"run": run, "status": "succeeded", "subagents_pending": false}),
+    );
+    let failed = task_event(bot, owner, task, "failed");
+    let notices = push.notices_for(&[finished, failed], &state);
+    assert_eq!(notices.len(), 1, "a failed Task has one notice");
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "failed");
+}
+
+#[tokio::test]
+async fn a_legacy_group_tasks_claim_and_delivery_runs_report_one_completion() {
+    let (mut state, owner, bot, _group, claim, _root, task) = group_task_state();
+    let delivery = Id::new();
+    let mut delivery_view = state.runs[&claim].clone();
+    delivery_view.id = delivery;
+    delivery_view.origin = neha::record::RunOrigin::SubagentDelivery;
+    state.runs.insert(delivery, delivery_view);
+    let (_directory, push) = push().await;
+    let claim_end = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({
+            "run": claim,
+            "status": "succeeded",
+            "subagents_pending": true,
+        }),
+    );
+    let delivery_end = event(
+        EventKind::RunFinished,
+        owner,
+        serde_json::json!({
+            "run": delivery,
+            "status": "succeeded",
+            "subagents_pending": false,
+        }),
+    );
+    let completed = task_event(bot, owner, task, "completed");
+    let notices = push.notices_for(&[claim_end, delivery_end, completed], &state);
+    assert_eq!(
+        notices.len(),
+        1,
+        "the Task transition is the only completion notice"
+    );
+    assert_eq!(notices[0].account, owner);
+    assert_eq!(notices[0].kind, "finished");
 }
 
 #[tokio::test]

@@ -597,6 +597,13 @@ pub struct BotDeleteResult {
     pub deleted: bool,
     /// The User whose command it was.
     pub user: Id,
+    /// The standalone Boards whose scheduling the deletion repeated.
+    ///
+    /// A retry replays this recorded set instead of scanning every Board. The
+    /// field is additive and clients may ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub boards: Option<Vec<Id>>,
 }
 
 /// The Group a `group_create` made.
@@ -4328,5 +4335,24 @@ mod tests {
         // A Subagent that has not started keeps the key: `neha subagent show
         // --json` must not silently drop what the wire states.
         assert_eq!(serde_json::to_value(&answer).unwrap(), wire);
+    }
+
+    #[test]
+    fn a_bot_delete_result_declares_the_boards_it_replayed() {
+        let (bot, user, board) = (Id::new(), Id::new(), Id::new());
+        let wire = json!({
+            "bot": bot,
+            "deleted": true,
+            "user": user,
+            "boards": [board],
+        });
+        let answer: BotDeleteResult =
+            serde_json::from_value(wire.clone()).expect("the recorded Boards read");
+        assert_eq!(answer.boards, Some(vec![board]));
+        validate_declared("bot_delete", &wire);
+        // A record from before the field existed still replays.
+        let old = json!({"bot": bot, "deleted": true, "user": user});
+        let answer: BotDeleteResult = serde_json::from_value(old).expect("an older answer reads");
+        assert_eq!(answer.boards, None);
     }
 }
