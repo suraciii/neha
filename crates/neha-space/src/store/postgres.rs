@@ -5692,7 +5692,9 @@ mod runtime_read_tests {
                 chat,
                 acting,
                 thread: Some(thread),
+                since: None,
                 include_budget: true,
+                claim_deliveries_only: false,
             }),
         )
         .await
@@ -5708,6 +5710,48 @@ mod runtime_read_tests {
             context.deliveries_since_user, 1,
             "only this Space's delivery at 25 after User cursor at 10 counts"
         );
+        // A Task's claim cursor bounds the count too, and never hides the
+        // User Message that resets it: the later cursor is where it starts.
+        // A later human cursor at 40 and one more delivery at 42 decide it.
+        insert_scope_cursor(&pool, space, chat, Id::new(), 40, Some(thread), None).await;
+        let late_anchor = Id::new();
+        insert_scope_cursor(&pool, space, chat, late_anchor, 42, Some(thread), Some(bot)).await;
+        insert_scope_run(
+            &pool,
+            space,
+            Id::new(),
+            chat,
+            bot,
+            acting,
+            "subagent_delivery",
+            "succeeded",
+            late_anchor,
+            42,
+        )
+        .await;
+        for (since, expected) in [(Some(25), 1), (Some(43), 0), (None, 1)] {
+            let claimed = read_projection_snapshot(
+                &pool,
+                space,
+                ReadRequest::DeliveryContext(DeliveryContextQuery {
+                    bot,
+                    chat,
+                    acting,
+                    thread: Some(thread),
+                    since: since.and_then(Seq::from_i64),
+                    include_budget: true,
+                    claim_deliveries_only: false,
+                }),
+            )
+            .await
+            .unwrap()
+            .delivery_context()
+            .unwrap();
+            assert_eq!(
+                claimed.deliveries_since_user, expected,
+                "a claim opened at {since:?} counts the deliveries after the later cursor"
+            );
+        }
         let other_thread_ctx = read_projection_snapshot(
             &pool,
             space,
@@ -5716,7 +5760,9 @@ mod runtime_read_tests {
                 chat,
                 acting,
                 thread: Some(other_thread),
+                since: None,
                 include_budget: true,
+                claim_deliveries_only: false,
             }),
         )
         .await
@@ -5747,7 +5793,9 @@ mod runtime_read_tests {
                 chat,
                 acting,
                 thread: None,
+                since: None,
                 include_budget: true,
+                claim_deliveries_only: false,
             }),
         )
         .await

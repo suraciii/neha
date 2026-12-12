@@ -112,6 +112,32 @@ pub fn child_iterations_for_test() -> u64 {
     CHILD_ITERATIONS.load(Ordering::SeqCst)
 }
 
+/// The delivery reconciliations the main-lane pumps started and finished,
+/// which a test waits for before it asserts that a finished Subagent woke no
+/// delivery.
+#[cfg(any(test, feature = "test-support"))]
+static RECONCILE_PASSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(any(test, feature = "test-support"))]
+static RECONCILE_FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Resets the delivery reconciliation counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_reconcile_passes_for_test() {
+    RECONCILE_PASSES.store(0, Ordering::SeqCst);
+    RECONCILE_FINISHED.store(0, Ordering::SeqCst);
+}
+
+/// Returns how many delivery reconciliations the main-lane pumps started and
+/// finished.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reconcile_passes_for_test() -> (u64, u64) {
+    (
+        RECONCILE_PASSES.load(Ordering::SeqCst),
+        RECONCILE_FINISHED.load(Ordering::SeqCst),
+    )
+}
+
 /// The pumps that work the runs of each Bot.
 pub struct RunQueue {
     bots: Mutex<HashMap<Id, Pump>>,
@@ -1435,16 +1461,20 @@ async fn work_inner(
             if lane != Lane::Main {
                 CHILD_ITERATIONS.fetch_add(1, Ordering::SeqCst);
             }
-            if lane == Lane::Main
-                && let Err(error) = reconcile_deliveries(&deps, bot).await
-            {
-                tracing::warn!(
-                    target: "neha::runs",
-                    event = "subagent.deliveries.reconcile",
-                    bot_id = %bot,
-                    error = %error,
-                    "a finished Subagent could not be reconciled"
-                );
+            if lane == Lane::Main {
+                #[cfg(any(test, feature = "test-support"))]
+                RECONCILE_PASSES.fetch_add(1, Ordering::SeqCst);
+                if let Err(error) = reconcile_deliveries(&deps, bot).await {
+                    tracing::warn!(
+                        target: "neha::runs",
+                        event = "subagent.deliveries.reconcile",
+                        bot_id = %bot,
+                        error = %error,
+                        "a finished Subagent could not be reconciled"
+                    );
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                RECONCILE_FINISHED.fetch_add(1, Ordering::SeqCst);
             }
             // The Bot's admit lock covers choosing the work, snapshotting the
             // Computer it starts on, and recording `RunStarted`. A `bot_moved`
@@ -2515,6 +2545,70 @@ fn next_queued(
     Some(run)
 }
 
+/// Decides once whether one ending Run must leave its Board Task `claimed`.
+///
+/// Only a Run bound to a Task can defer: the answer says whether the Task's
+/// current claim still has a live child or an undelivered child result. The
+/// claim decides which children count, so a Subagent of another Run of the same
+/// Thread never defers a Task, and a claimed Task cannot stay claimed because a
+/// child nobody owns still runs.
+pub(crate) async fn subagents_pending(
+    store: &crate::store::ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    run: Id,
+) -> Result<bool, ApiError> {
+    let task = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let Some(view) = state.runs.get(&run) else {
+            return Ok(false);
+        };
+        if view.subagent.is_some() {
+            return Ok(false);
+        }
+        state
+            .tasks
+            .values()
+            .find(|task| task.active_run == Some(run))
+            .cloned()
+    };
+    let Some(task) = task else {
+        return Ok(false);
+    };
+    let chain = crate::state::task_chain::resolve(store, state, &task)
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        if chain.children.iter().any(|child| {
+            state
+                .runs
+                .get(child)
+                .is_some_and(|child| child.status.is_active())
+        }) {
+            return Ok(true);
+        }
+    }
+    let (Some(bot), Some(acting)) = (task.claimed_by, chain.acting()) else {
+        return Ok(false);
+    };
+    let pending = store
+        .reader()
+        .pending_deliveries(PendingDeliveryQuery {
+            bot,
+            chat: Some(task.group),
+            acting: Some(acting),
+            cancelled: false,
+        })
+        .await
+        .map_err(crate::commit::store_error)?;
+    Ok(pending.iter().any(|child| {
+        !child.delivered
+            && child
+                .subagent_parent
+                .is_some_and(|parent| chain.is_claim(parent))
+    }))
+}
+
 /// Queues one delivery Run for a finished Subagent.
 ///
 /// A main Run already working the same Conversation reads the finished
@@ -2562,8 +2656,11 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
             if child.bot != bot
                 || child.subagent.is_none()
                 || child.delivered
-                || !(child.status.is_terminal() && child.status != RunStatus::Cancelled)
+                || !child.status.is_terminal()
             {
+                continue;
+            }
+            if child.status == RunStatus::Cancelled {
                 continue;
             }
             let thread = state.run_thread_id(&child);
@@ -2577,18 +2674,18 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Returns one waking child per Conversation scope.
+/// Returns the children that can wake a delivery.
 ///
-/// Only a succeeded or failed Subagent wakes its parent: a stopped Subagent
-/// carries no result, so it must not claim its scope ahead of a later child.
+/// A stopped child carries no result. The queue asks the claim about each
+/// remaining child instead of letting the first child of a scope stand for the
+/// whole scope: a stale result of an earlier claim must not suppress the result
+/// of the claim that lives now.
 fn waking_deliveries(children: impl IntoIterator<Item = (RunView, Option<Id>)>) -> Vec<RunView> {
-    let mut seen = std::collections::HashSet::new();
     children
         .into_iter()
         .filter(|(child, _)| {
             !child.delivered && child.status.is_terminal() && child.status != RunStatus::Cancelled
         })
-        .filter(|(child, thread)| seen.insert((child.chat, child.acting, *thread)))
         .map(|(child, _)| child)
         .collect()
 }
@@ -2645,42 +2742,53 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     deps.plane
         .runs
         .wake_queued_subagents(deps, bot, child.subagent);
-    let needs = {
-        let context = delivery_context(deps, bot, child, false).await?;
-        let state = deps
-            .plane
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        delivery_needed(&state, bot, child, &context.active_runs)
-    };
-    if !needs {
-        return Ok(());
-    }
     let _admit = deps.plane.runs.admit(bot).await;
     let _gate = deps.plane.runs.gate(bot).await;
     let Some(current) = load_delivery_child(deps, child.id).await? else {
         return Ok(());
     };
-    let context = delivery_context(deps, bot, &current, true).await?;
-    let still_needed = {
-        let state = deps
-            .plane
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        delivery_needed(&state, bot, &current, &context.active_runs)
+    // The Board owns the decision for a Task's claim; an ordinary Chat or
+    // Group Thread keeps the queue's own rule. The decision is asked under the
+    // Bot's gate, so the claim it reads cannot move before the write below.
+    let parent = match deps.plane.board_delivery_locked(bot, &current).await? {
+        crate::commands::DeliveryDecision::Wait => return Ok(()),
+        crate::commands::DeliveryDecision::Settled { chat } => {
+            drop(_gate);
+            drop(_admit);
+            schedule_after_settlement(deps, chat).await;
+            return Ok(());
+        }
+        crate::commands::DeliveryDecision::Continue { parent } => Some(parent),
+        crate::commands::DeliveryDecision::Ordinary => {
+            let context = delivery_context(deps, bot, &current, true).await?;
+            let needs = {
+                let state = deps
+                    .plane
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                delivery_needed(&state, bot, &current, &context.active_runs)
+            };
+            if !needs {
+                // A Run that already reads the Thread consumes it; a stopped
+                // child carries no result.
+                return Ok(());
+            }
+            // A Chat or Group Thread delivers automatically only so many
+            // times between two User Messages.
+            if delivery_budget_exhausted(&context, deps) {
+                return Ok(());
+            }
+            None
+        }
     };
-    if !still_needed || delivery_budget_exhausted(&context, deps) {
-        return Ok(());
-    }
     let run = Id::new();
     let data = RunQueued {
         run,
-        chat: child.chat,
+        chat: current.chat,
         bot,
         command: run,
-        message: child.message,
+        message: current.message,
         settles_command: false,
         allow_silent: true,
         origin: RunOrigin::SubagentDelivery,
@@ -2695,14 +2803,17 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         session_time_zone: None,
         subagent: None,
         subagent_title: None,
-        subagent_parent: None,
+        // A Board Task's delivery continues the binding Run it was queued for:
+        // the record's claim chain follows this link. An ordinary delivery
+        // continues nothing, so its field stays empty.
+        subagent_parent: parent,
         input: None,
     };
     let data = serde_json::to_value(data).map_err(|error| ApiError::internal(error.to_string()))?;
-    let draft = EventDraft::new(EventKind::RunQueued, Author::Bot(bot), data).acting(child.acting);
-    // The projected store applies a new append to Hot State and publishes it.
-    // Re-applying here would run the RunQueued rule twice and fail the whole
-    // delivery, losing the wake-up for the parent Run.
+    let draft =
+        EventDraft::new(EventKind::RunQueued, Author::Bot(bot), data).acting(current.acting);
+    // The commit reactor binds the Task to this Run in the same transaction,
+    // so the Task and the Run that settles it never disagree.
     deps.plane
         .store
         .append(AppendRequest::new(
@@ -2717,11 +2828,13 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     Ok(())
 }
 
-/// Reads the Runs and cursors one delivery decision needs from the projection.
+/// Reads the Runs and cursors one ordinary delivery decides with from the
+/// projection.
 ///
-/// The caller re-reads the child from Hot before it asks, and the anchor
-/// Message's current row decides the Thread, so a Run queued before its
-/// Message existed still follows the Thread that Message joined later.
+/// The caller holds the Bot's gate and re-reads the child from Hot before it
+/// asks, and the anchor Message's current row decides the Thread, so a Run
+/// queued before its Message existed still follows the Thread that Message
+/// joined later.
 async fn delivery_context(
     deps: &RunDeps,
     bot: Id,
@@ -2744,10 +2857,58 @@ async fn delivery_context(
             chat: child.chat,
             acting: child.acting,
             thread,
+            since: None,
             include_budget,
+            // A Chat or Group delivery spends the Thread's budget; the claim
+            // filter belongs to the Board Task caller.
+            claim_deliveries_only: false,
         })
         .await
         .map_err(crate::commit::store_error)
+}
+
+/// Whether this Conversation has used its automatic wake-ups since the last
+/// User Message.
+///
+/// The budget counts the delivery Runs recorded after the Thread's latest
+/// human cursor. The cursor log keeps a repeated Message ID's earlier writes,
+/// so a later rewrite cannot hide the User Message the budget resets on.
+fn delivery_budget_exhausted(context: &DeliveryContext, deps: &RunDeps) -> bool {
+    context.deliveries_since_user >= u64::from(deps.plane.standing.limits.max_subagent_deliveries)
+}
+
+/// Claims the ready Tasks one settlement unlocks, once its gate is released.
+async fn schedule_after_settlement(deps: &RunDeps, chat: Id) {
+    let in_group = deps
+        .plane
+        .state
+        .read()
+        .is_ok_and(|state| state.groups.contains_key(&chat));
+    if !in_group {
+        return;
+    }
+    match commands::schedule_group(
+        &deps.plane.store,
+        &deps.plane.state,
+        deps.plane.locks.groups(),
+        &deps.plane.runs,
+        chat,
+    )
+    .await
+    {
+        Ok(queued) => {
+            for bot in queued {
+                deps.plane.runs.enqueue_deps(deps, bot);
+            }
+        }
+        Err(error) => tracing::warn!(
+            target: "neha::runs",
+            event = "board.schedule.fail",
+            chat_id = %chat,
+            error = %error,
+            "the Board scheduler could not claim a ready Task"
+        ),
+    }
 }
 
 /// Whether a delivery Run should wake the parent for this finished Subagent.
@@ -2769,6 +2930,35 @@ fn delivery_needed(
         return false;
     }
     let thread = state.run_thread_id(child);
+    // Which Run may read this result decides who suppresses its delivery: the
+    // claim reads what its claim spawned, and an ordinary result belongs to a
+    // Run outside that claim. Reading it the other way round would let a bound
+    // Task swallow ordinary work, or an ordinary Run starve the claim.
+    let (chain, claim_child) = match state.task_for_thread(child.chat, state.run_thread(child)) {
+        Some(task) => {
+            let chain = state.task_chain(task);
+            let claim_child = child
+                .subagent_parent
+                .is_some_and(|parent| chain.is_claim(parent))
+                || chain.is_child(child.id);
+            (Some(chain), claim_child)
+        }
+        None => (None, false),
+    };
+    // A delivery queued for the claim reads it before the queue binds it, so
+    // its recorded predecessor counts as membership too.
+    let in_claim = |run: &crate::state::RunView| -> bool {
+        chain.as_ref().is_some_and(|chain| {
+            chain.is_claim(run.id) || run.subagent_parent.is_some_and(|p| chain.is_claim(p))
+        })
+    };
+    let may_read = |run: &crate::state::RunView| -> bool {
+        match &chain {
+            Some(_) if claim_child => in_claim(run),
+            Some(_) => !in_claim(run) && run.origin != RunOrigin::BoardTask,
+            None => state.may_consume_deliveries(run),
+        }
+    };
     let working = active_runs.iter().any(|id| {
         state.runs.get(id).is_some_and(|run| {
             run.bot == bot
@@ -2777,6 +2967,7 @@ fn delivery_needed(
                 && run.subagent.is_none()
                 && run.status == RunStatus::Running
                 && state.run_thread_id(run) == thread
+                && may_read(run)
         })
     });
     let queued = active_runs.iter().any(|id| {
@@ -2788,10 +2979,13 @@ fn delivery_needed(
                 && run.status.is_active()
                 && run.status != RunStatus::Waiting
                 && state.run_thread_id(run) == thread
+                && may_read(run)
         })
     });
     // A User Run already queued behind the parent reads the finished child
-    // when it starts; a separate delivery Run would only duplicate it.
+    // when it starts; a separate delivery Run would only duplicate it. In a
+    // Board Task Thread only the binding Run or a delivery Run reads answers,
+    // so an ordinary User Run must not suppress the delivery.
     let user_queued = active_runs.iter().any(|id| {
         state.runs.get(id).is_some_and(|run| {
             run.origin == RunOrigin::User
@@ -2800,19 +2994,10 @@ fn delivery_needed(
                 && run.acting == child.acting
                 && run.status == RunStatus::Queued
                 && state.run_thread_id(run) == thread
+                && may_read(run)
         })
     });
     !working && !queued && !user_queued
-}
-
-/// Whether this Conversation has used its automatic wake-ups since the last
-/// User Message.
-///
-/// The budget counts the delivery Runs recorded after the Thread's latest
-/// human cursor. The cursor log keeps a repeated Message ID's earlier writes,
-/// so a later rewrite cannot hide the User Message the budget resets on.
-fn delivery_budget_exhausted(context: &DeliveryContext, deps: &RunDeps) -> bool {
-    context.deliveries_since_user >= u64::from(deps.plane.standing.limits.max_subagent_deliveries)
 }
 
 /// Resumes the runs whose wait for control ended because their screen was
@@ -3671,5 +3856,83 @@ mod tests {
             .expect("a cancelled owner wakes the waiting lane")
             .expect("the waiter does not panic");
         drop(first);
+    }
+}
+
+#[cfg(test)]
+mod delivery_guard_tests {
+    use super::*;
+
+    /// A minimal Run row for the delivery guard.
+    fn view(run: Id, subagent: Option<Id>, status: RunStatus) -> RunView {
+        serde_json::from_value(serde_json::json!({
+            "id": run,
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "acting": Id::new(),
+            "command": run,
+            "message": Id::new(),
+            "seq": "1",
+            "status": status,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+            "subagent": subagent,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_working_main_run_suppresses_its_thread_delivery() {
+        let bot = Id::new();
+        let child = view(Id::new(), Some(Id::new()), RunStatus::Succeeded);
+        let mut working = view(Id::new(), None, RunStatus::Running);
+        working.bot = bot;
+        working.chat = child.chat;
+        working.acting = child.acting;
+        let mut state = crate::state::State::default();
+        state.runs.insert(child.id, child.clone());
+        state.runs.insert(working.id, working.clone());
+        assert!(
+            !delivery_needed(&state, bot, &child, &[working.id]),
+            "a working main Run consumes the result at its next step"
+        );
+
+        // A delivery Run already queued for the same scope suppresses a second
+        // one even when no main Run works it.
+        let mut queued = view(Id::new(), None, RunStatus::Queued);
+        queued.bot = bot;
+        queued.chat = child.chat;
+        queued.acting = child.acting;
+        queued.origin = RunOrigin::SubagentDelivery;
+        state.runs.insert(queued.id, queued.clone());
+        assert!(
+            !delivery_needed(&state, bot, &child, &[queued.id]),
+            "one queued delivery Run owns the scope"
+        );
+
+        // A queued User Run reads it when it starts: no second lane is needed.
+        let mut user = view(Id::new(), None, RunStatus::Queued);
+        user.bot = bot;
+        user.chat = child.chat;
+        user.acting = child.acting;
+        state.runs.insert(user.id, user.clone());
+        state.runs.remove(&queued.id);
+        assert!(!delivery_needed(&state, bot, &child, &[user.id]));
+        user.status = RunStatus::Cancelled;
+        state.runs.insert(user.id, user.clone());
+        assert!(
+            delivery_needed(&state, bot, &child, &[user.id]),
+            "a cancelled queued Run must not starve the fallback delivery"
+        );
     }
 }

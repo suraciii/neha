@@ -136,5 +136,4 @@ The next Bot acts under the first Bot's Acting User's authority, and never more,
 - Standalone solo or shared Boards that own Grants, Canvas, Tasks, Outputs, and Archive state without requiring an attached Group are not yet implemented; Boards currently attach to Groups as tag-filtered schedulers.
 - Multi-document Board Canvas support is not yet implemented; only a single 64 KiB Group Canvas exists today.
 - Board-scoped Outputs views and `PageAccess::Board` are not yet implemented.
-- Spawning Subagents from a Board Task Run—and deferring Task settlement until those Subagents complete—is not yet implemented.
 - Archiving and restoring a Board are not yet implemented.

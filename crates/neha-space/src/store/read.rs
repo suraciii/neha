@@ -489,6 +489,11 @@ impl super::StoreReader {
     }
 
     /// Reads the Board Task currently bound to `run`, if any.
+    ///
+    /// The commit reactor reads Hot state for the same answer, so only recovery
+    /// tests still ask the projection; the read stays part of the projection
+    /// contract both backends implement.
+    #[allow(dead_code)]
     pub(crate) async fn active_task_for_run(&self, run: Id) -> Result<Option<Id>, StoreError> {
         self.backend
             .projection_read(ReadRequest::ActiveTaskForRun { run })
@@ -654,6 +659,7 @@ impl super::StoreReader {
     }
 
     /// Reads the Task identifiers a finishing Run owns and readies.
+    #[allow(dead_code)]
     pub(crate) async fn completion_task_ids(
         &self,
         run: Id,
@@ -863,6 +869,7 @@ pub(crate) struct PendingDeliveryQuery {
 /// The caller point-reads each identifier from Hot, which stays the authority
 /// for the row's fields and rechecks its state before writing a transition.
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub(crate) struct CompletionTaskIds {
     /// The Task whose `active_run_id` names the finishing Run.
     pub(crate) active: Option<Id>,
@@ -910,10 +917,23 @@ pub(crate) struct DeliveryContextQuery {
     pub(crate) acting: Id,
     /// The anchor Message's current Thread, absent for a private Chat line.
     pub(crate) thread: Option<Id>,
-    /// Whether to count automatic deliveries since the Thread's latest human
-    /// cursor. Skipped on the pre-lock check that only tests whether a delivery
-    /// Run is needed.
+    /// The cursor one claim started at.
+    ///
+    /// A Board Task counts the automatic wake-ups of its current claim only,
+    /// so a reopened or re-claimed Task never inherits the budget of a claim
+    /// that settled before it. The count still starts over at the Thread's
+    /// latest human cursor, whichever of the two is later. A Chat or Group
+    /// delivery counts since that human cursor alone, and leaves this absent.
+    pub(crate) since: Option<neha::seq::Seq>,
+    /// Whether to count automatic deliveries since the Thread's budget cursor.
+    /// A caller that only needs the active Runs skips the count.
     pub(crate) include_budget: bool,
+    /// Whether only deliveries that continue a claim count.
+    ///
+    /// A Board Task spends its own budget: an ordinary delivery beside it
+    /// records no predecessor and is not the Task's wake-up. A Chat or Group
+    /// Thread counts every delivery.
+    pub(crate) claim_deliveries_only: bool,
 }
 
 /// The Runs and cursors a finished Subagent's delivery decides with.

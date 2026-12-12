@@ -189,6 +189,12 @@ enum ScriptedReply {
         name: String,
         arguments: Value,
     },
+    /// A refusal inside a data frame the Provider sends once the test opens
+    /// the gate.
+    HoldStreamError {
+        code: String,
+        message: String,
+    },
     /// Tool calls the Provider sends only once the test opens the gate.
     HoldTools(Vec<(String, Value)>),
     Tool {
@@ -286,6 +292,7 @@ async fn gated_provider_with_script(
             reply,
             ScriptedReply::Hold { .. }
                 | ScriptedReply::HoldTool { .. }
+                | ScriptedReply::HoldStreamError { .. }
                 | ScriptedReply::HoldTools(_)
         ) {
             let (sender, receiver) = tokio::sync::watch::channel(false);
@@ -346,6 +353,12 @@ async fn gated_provider_with_script(
                         wait_for_gate(gate).await;
                         let chunk = json!({"choices":[{"delta":{"content":text}}]});
                         format!("data: {chunk}\n\ndata: [DONE]\n\n")
+                    }
+                    ScriptedReply::HoldStreamError { code, message } => {
+                        let gate = waits[chosen].clone().expect("a Hold reply has a gate");
+                        wait_for_gate(gate).await;
+                        let error = json!({"error": {"code": code, "message": message}});
+                        format!("data: {error}\n\ndata: [DONE]\n\n")
                     }
                     ScriptedReply::HoldTool { name, arguments } => {
                         let gate = waits[chosen].clone().expect("a Hold reply has a gate");
@@ -562,6 +575,15 @@ fn hold_tool(name: &str, arguments: Value) -> ScriptedReply {
     ScriptedReply::HoldTool {
         name: name.to_owned(),
         arguments,
+    }
+}
+
+/// A refused request the scripted Provider answers when the test opens its
+/// gate.
+fn hold_stream_error(code: &str, message: &str) -> ScriptedReply {
+    ScriptedReply::HoldStreamError {
+        code: code.to_owned(),
+        message: message.to_owned(),
     }
 }
 

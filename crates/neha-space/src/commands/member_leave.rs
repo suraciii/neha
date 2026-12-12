@@ -60,6 +60,41 @@ pub(crate) fn pause_member_leave_for_test(
 }
 
 #[cfg(feature = "test-support")]
+static CLAIM_RELEASE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, TestPause>>> =
+    std::sync::Mutex::new(None);
+
+/// Pauses a departure or a freeze after it read the Task claims it may
+/// release and before it takes the Bots' locks; returns (reached, release).
+///
+/// A test lets a claim settle in that window, then checks that the release
+/// re-verified the binding instead of resetting the settled Task.
+#[cfg(feature = "test-support")]
+pub(crate) fn pause_claim_release_for_test(account: Id) -> TestPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    CLAIM_RELEASE_PAUSES
+        .lock()
+        .expect("claim release pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(account, pause.clone());
+    pause
+}
+
+#[cfg(feature = "test-support")]
+async fn pause_claim_release(account: Id) {
+    let pause = CLAIM_RELEASE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&account)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+#[cfg(feature = "test-support")]
 async fn pause_member_leave(account: Id) {
     let pause = LEAVE_PAUSES
         .lock()
@@ -709,6 +744,22 @@ async fn stop_member_runs(
     .await
 }
 
+/// The Accounts a bound Task's claim belongs to: the User who owns the Task
+/// and the User who owns the Bot that claimed it.
+fn claim_accounts(
+    task: &crate::state::TaskView,
+    bot_owner: Option<Id>,
+) -> impl Iterator<Item = Id> {
+    std::iter::once(task.owner).chain(bot_owner)
+}
+
+/// The owner of the Bot that claimed one Task.
+fn claiming_bot_owner(state: &crate::state::State, task: &crate::state::TaskView) -> Option<Id> {
+    task.claimed_by
+        .and_then(|bot| state.bots.get(&bot))
+        .map(|bot| bot.owner)
+}
+
 /// Stops every Run that acts for one disabled Account or uses one of its Bots.
 pub(crate) async fn stop_account_runs(
     context: &CommandContext<'_>,
@@ -739,7 +790,12 @@ async fn stop_runs(
         crate::commands::in_lock_order_root(),
         "the Run stop path must enter a command root before taking admits"
     );
-    let bots = {
+    // The Bots this stop touches: the ones with a live Run of the Account, and
+    // the ones that hold a Task claim of the Account, whether the Account owns
+    // the Task or only the Bot. A claim whose Run already ended has no Run to
+    // stop, so the Task is released explicitly; stopping only its children
+    // would let the Task settle as completed from work nobody delivered.
+    let (bots, claimed) = {
         let state = context
             .state
             .read()
@@ -757,10 +813,26 @@ async fn stop_runs(
             })
             .map(|run| run.bot)
             .collect::<Vec<_>>();
+        let claimed = state
+            .tasks
+            .values()
+            .filter(|task| {
+                crate::board::is_bound(task.state)
+                    && claim_accounts(task, claiming_bot_owner(&state, task))
+                        .any(|owner| owner == account)
+            })
+            // The binding the Task held when this stop first read it. It is
+            // compared again under the gates: a claim that moved meanwhile is
+            // not the one this stop decided to release.
+            .map(|task| (task.task, task.active_run, task.claimed_by))
+            .collect::<Vec<_>>();
+        bots.extend(claimed.iter().filter_map(|(_, _, bot)| *bot));
         bots.sort_unstable();
         bots.dedup();
-        bots
+        (bots, claimed)
     };
+    #[cfg(feature = "test-support")]
+    pause_claim_release(account).await;
     if bots.is_empty() {
         return Ok(());
     }
@@ -772,7 +844,7 @@ async fn stop_runs(
     for bot in &bots {
         gates.push(context.runs.gate(*bot).await);
     }
-    let runs = {
+    let (runs, released) = {
         let state = context
             .state
             .read()
@@ -792,12 +864,45 @@ async fn stop_runs(
             .cloned()
             .collect::<Vec<_>>();
         runs.sort_by_key(|run| run.seq);
-        runs
+        // Only a claim that still holds the binding this stop read is
+        // released: a Task that completed, was canceled, or was claimed again
+        // in the meantime keeps the state it reached.
+        let released = claimed
+            .iter()
+            .filter(|(task, binding, bot)| {
+                state.tasks.get(task).is_some_and(|task| {
+                    crate::board::is_bound(task.state)
+                        && task.active_run == *binding
+                        && task.claimed_by == *bot
+                        && claim_accounts(task, claiming_bot_owner(&state, task))
+                            .any(|owner| owner == account)
+                })
+            })
+            .map(|(task, _, _)| (*task, state.tasks[task].owner))
+            .collect::<Vec<_>>();
+        (runs, released)
     };
-    if runs.is_empty() {
+    if runs.is_empty() && released.is_empty() {
         return Ok(());
     }
     let mut drafts = Vec::new();
+    for (task, owner) in &released {
+        drafts.push(EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(account),
+            serde_json::to_value(neha::record::TaskStateChanged {
+                task: *task,
+                state: neha::record::TaskState::Ready,
+                run: None,
+                bot: None,
+                by: *owner,
+                reason: Some(
+                    "the member behind the Task's claim can no longer work in the Space".to_owned(),
+                ),
+            })
+            .map_err(super::json_error)?,
+        ));
+    }
     let mut confirmations = Vec::new();
     for run in &runs {
         let (mut ended, confirmation) = stop_end_events(context, run)?;
@@ -811,6 +916,13 @@ async fn stop_runs(
     let mut identity = Vec::new();
     for run in &runs {
         identity.extend_from_slice(run.id.as_uuid().as_bytes());
+    }
+    // The key names the final set: a claim the recheck under the gates
+    // dropped, or kept, is a different stop.
+    let mut released_ids = released.iter().map(|(task, _)| *task).collect::<Vec<_>>();
+    released_ids.sort_unstable();
+    for task in &released_ids {
+        identity.extend_from_slice(task.as_uuid().as_bytes());
     }
     let command = Id::from_deterministic(
         0,

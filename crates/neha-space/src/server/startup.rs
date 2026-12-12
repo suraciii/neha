@@ -201,37 +201,12 @@ async fn replay_record(
     hosted: HostedBackend,
     space_id: Option<&str>,
 ) -> Result<(), ServerError> {
-    let missing_runs = {
+    settle_board_tasks(store).await?;
+    let recorded = {
         let shared = store.shared_state();
         let state = shared.read().map_err(|_| {
             ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
         })?;
-        state
-            .tasks
-            .values()
-            .filter_map(|task| task.active_run)
-            .filter(|run| !state.runs.contains_key(run))
-            .collect::<Vec<_>>()
-    };
-    let projected_runs = if missing_runs.is_empty() {
-        HashMap::new()
-    } else {
-        store
-            .reader()
-            .runs_by_ids(&missing_runs)
-            .await
-            .map_err(ServerError::Store)?
-            .runs
-            .into_iter()
-            .map(|snapshot| (snapshot.run.id, snapshot.run.status))
-            .collect()
-    };
-    let recorded = {
-        let shared = store.shared_state();
-        let mut state = shared.write().map_err(|_| {
-            ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
-        })?;
-        state.reconcile_board_tasks_with(&projected_runs);
         state
             .users
             .iter()
@@ -253,6 +228,92 @@ async fn replay_record(
                 ))
             })?
             .hosted_workspaces = workspaces;
+    }
+    Ok(())
+}
+
+/// Settles the Board Tasks whose bound Run ended before the restart, and holds
+/// the ones a live path can still settle.
+///
+/// No record event ends a Run that the restart interrupted, so a Task whose
+/// binding is gone or terminal is settled here with real events: Hot state,
+/// the projection, and a replay then agree. A Task whose Thread still holds a
+/// working Run, a waiting Run, or an undelivered answer keeps its claim, and
+/// the queue finishes the work after the restart. The decision itself is the
+/// Board's one continuation rule.
+async fn settle_board_tasks(store: &ProjectedStore) -> Result<(), ServerError> {
+    let tasks = {
+        let shared = store.shared_state();
+        let state = shared.read().map_err(|_| {
+            ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+        })?;
+        state
+            .tasks
+            .values()
+            .filter(|task| crate::board::is_bound(task.state))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if tasks.is_empty() {
+        return Ok(());
+    }
+    let missing_runs = tasks
+        .iter()
+        .filter_map(|task| task.active_run)
+        .filter(|run| {
+            let shared = store.shared_state();
+            let state = shared.read().ok();
+            state.is_none_or(|state| !state.runs.contains_key(run))
+        })
+        .collect::<Vec<_>>();
+    let projected = if missing_runs.is_empty() {
+        HashMap::new()
+    } else {
+        store
+            .reader()
+            .runs_by_ids(&missing_runs)
+            .await
+            .map_err(ServerError::Store)?
+            .runs
+            .into_iter()
+            .map(|snapshot| (snapshot.run.id, snapshot.run.status))
+            .collect()
+    };
+    for task in tasks {
+        let snapshot = crate::board::snapshot(
+            store,
+            &store.shared_state(),
+            &task,
+            &crate::board::Batch::default(),
+            &projected,
+        )
+        .await
+        .map_err(ServerError::Store)?;
+        let steps = crate::board::continuation_steps(&snapshot);
+        if steps.is_empty() {
+            continue;
+        }
+        let mut drafts =
+            crate::board::continuation_drafts(&task, &steps).map_err(ServerError::Store)?;
+        // A settling Task ends every live participant of its claim with it.
+        if steps
+            .iter()
+            .any(|step| matches!(step, crate::board::Step::Settle { .. }))
+        {
+            let shared = store.shared_state();
+            let state = shared.read().map_err(|_| {
+                ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
+            })?;
+            drafts.extend(crate::board::cascade_drafts(&state, &snapshot.chain));
+        }
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("board.task.recover:{}", task.task),
+                drafts,
+            ))
+            .await
+            .map_err(ServerError::Store)?;
     }
     Ok(())
 }
@@ -2376,6 +2437,21 @@ async fn recover_interrupted(
             .collect()
     };
     for run in interrupted {
+        // A cascade from an earlier item may have ended this Run since the
+        // snapshot above. Processing the stale copy again would write a second
+        // end for a Run that is already gone.
+        {
+            let state = state
+                .read()
+                .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+            if state
+                .runs
+                .get(&run.id)
+                .is_none_or(|current| !crate::state::waits::needs_startup_recovery(&state, current))
+            {
+                continue;
+            }
+        }
         if run.quiet {
             // Quiet checks recover through their recorded Action in the run
             // pump. The generic Model-reply recovery would invent a Message.
@@ -2479,6 +2555,7 @@ async fn fail_interrupted(
             usage,
             Some(error.clone()),
             run.tainted,
+            false,
         ),
     ];
     let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
