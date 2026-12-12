@@ -407,12 +407,17 @@ impl<'a> RunLog<'a> {
     /// tell. A claim the record cannot walk to its start is returned as it
     /// is, for the reader to treat strictly.
     async fn thread_claim(&self) -> Result<Option<crate::state::TaskChain>, LoopError> {
+        self.claim_of_thread(self.run).await
+    }
+
+    /// The claim of the Board Task in `run`'s Thread, as the record holds it.
+    async fn claim_of_thread(&self, run: Id) -> Result<Option<crate::state::TaskChain>, LoopError> {
         let task = {
             let state = self
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let Some(run) = state.runs.get(&self.run) else {
+            let Some(run) = state.runs.get(&run) else {
                 return Ok(None);
             };
             state
@@ -476,6 +481,7 @@ impl<'a> RunLog<'a> {
     async fn append_subagent(
         &self,
         parent: Id,
+        lane: Option<Id>,
         drafts: Vec<EventDraft>,
     ) -> Result<bool, LoopError> {
         let command = Id::new();
@@ -494,15 +500,18 @@ impl<'a> RunLog<'a> {
                 .cloned();
             (run, task)
         };
-        let chain = match &task {
-            Some(task) => Some(
-                crate::state::task_chain::resolve(&self.plane.store, self.state(), task)
-                    .await
-                    .map_err(|error| LoopError::Record(error.to_string()))?,
-            ),
-            None => None,
-        };
+        let chain = self.claim_of_thread(parent).await?;
         if !crate::state::task_chain::may_derive(&run, task.as_ref(), chain.as_ref()) {
+            return Ok(false);
+        }
+        // A follow-up names a lane: the lane's latest Run is read again under
+        // the gate and checked against the claim the record holds, not the
+        // one Hot state still shows.
+        if let Some(lane) = lane
+            && !self
+                .log_owns_lane(&run, lane, task.as_ref(), chain.as_ref())
+                .await?
+        {
             return Ok(false);
         }
         self.record_locked(request).await?;
@@ -531,10 +540,8 @@ impl<'a> RunLog<'a> {
         let Some(task) = task else {
             return Ok(true);
         };
-        let chain = crate::state::task_chain::resolve(&self.plane.store, self.state(), &task)
-            .await
-            .map_err(|error| LoopError::Record(error.to_string()))?;
-        if !crate::state::task_chain::may_derive(&caller, Some(&task), Some(&chain)) {
+        let chain = self.claim_of_thread(self.run).await?;
+        if !crate::state::task_chain::may_derive(&caller, Some(&task), chain.as_ref()) {
             return Ok(false);
         }
         for target in targets {
@@ -550,7 +557,7 @@ impl<'a> RunLog<'a> {
                 &target,
                 parent.as_ref(),
                 Some(&task),
-                Some(&chain),
+                chain.as_ref(),
             ) {
                 return Ok(false);
             }
@@ -581,6 +588,61 @@ impl<'a> RunLog<'a> {
             .into_iter()
             .next()
             .map(|snapshot| snapshot.run))
+    }
+
+    /// Whether `run` may continue the Subagent lane `lane`, by the lane's
+    /// latest Run and the claim `chain` the caller resolved under the gate.
+    async fn log_owns_lane(
+        &self,
+        run: &RunView,
+        lane: Id,
+        task: Option<&crate::state::TaskView>,
+        chain: Option<&crate::state::TaskChain>,
+    ) -> Result<bool, LoopError> {
+        // The lane is scoped the way the tool call is: the caller's Chat,
+        // Bot, Acting User, and Thread.
+        let thread = {
+            let state = self
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            state.run_thread_id(run)
+        };
+        let latest = self
+            .plane
+            .store
+            .subagent_runs(crate::store::read::SubagentQuery {
+                chat: Some(run.chat),
+                bot: Some(run.bot),
+                acting: Some(run.acting),
+                subagent: Some(lane),
+                thread: Some(thread),
+                limit: Some(1),
+                active_only: false,
+            })
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?
+            .runs
+            .into_iter()
+            .next()
+            .map(|meta| meta.id);
+        let Some(latest) = latest else {
+            return Ok(false);
+        };
+        let Some(latest) = self.run_view(latest).await? else {
+            return Ok(false);
+        };
+        let parent = match latest.subagent_parent {
+            Some(parent) => self.run_view(parent).await?,
+            None => None,
+        };
+        Ok(crate::state::task_chain::may_touch_lane(
+            run,
+            &latest,
+            parent.as_ref(),
+            task,
+            chain,
+        ))
     }
 
     /// Appends one run command with the Bot's gate already held.
@@ -4020,6 +4082,7 @@ impl RunRecorder<'_> {
             .log
             .append_subagent(
                 parent,
+                None,
                 vec![
                     self.log.bot_draft(EventKind::RunQueued, data),
                     self.subagent_answer_draft(step, &call.call, &answer)?,
@@ -4185,20 +4248,6 @@ impl RunRecorder<'_> {
                 "No such Subagent belongs to this Conversation.".to_owned(),
             ));
         };
-        {
-            let state = self
-                .log
-                .state()
-                .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let callable = state
-                .runs
-                .get(&parent)
-                .is_some_and(|run| state.may_continue_subagent(run, &latest));
-            if !callable {
-                return Ok(ToolOutput::full(NOT_YOUR_LANE.to_owned()));
-            }
-        }
         let (anchor, title, session_time_zone) = (
             latest.message,
             latest
@@ -4237,6 +4286,7 @@ impl RunRecorder<'_> {
             .log
             .append_subagent(
                 parent,
+                Some(subagent),
                 vec![
                     self.log.bot_draft(EventKind::RunQueued, data),
                     self.subagent_answer_draft(step, &call.call, &answer)?,
