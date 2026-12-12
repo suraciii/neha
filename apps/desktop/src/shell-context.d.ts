@@ -19,6 +19,8 @@ export interface ShellContext {
   beginRemoteConnect?: (url: any) => Promise<any>;
   binaryPath?: () => any;
   broadcastUpdaterState?: () => any;
+  handleDesktopLink?: (url: any) => any;
+  markDesktopLinkReady?: () => any;
   cancelRemoteLogin?: () => any;
   checkForUpdateFromMenu?: () => Promise<any>;
   cleanup?: () => any;
