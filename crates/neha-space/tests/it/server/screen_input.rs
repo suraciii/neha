@@ -8,7 +8,7 @@ use super::*;
 #[tokio::test]
 async fn a_pending_pointer_move_is_not_sent_after_a_release() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    neha_space::test_support::server::set_pointer_interval(&running, Duration::from_millis(300));
+    neha_space::test_support::server::set_pointer_interval(&running, Duration::from_millis(1_000));
     let (mut socket, token) = admin(&running, &invite).await;
     let (bot, _chat, _computer, mut device, provider_task) =
         worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
@@ -21,6 +21,9 @@ async fn a_pending_pointer_move_is_not_sent_after_a_release() {
         other => panic!("expected the control state, got {other:?}"),
     }
     expect_control_state(&mut controller, true).await;
+
+    let watcher = open_viewer(&running, bot, &token).await;
+    let (watcher_session, _) = next_screen_open(&mut device).await;
 
     // One move goes at once; the next is coalesced and waits for the interval.
     send_viewer(
@@ -39,11 +42,16 @@ async fn a_pending_pointer_move_is_not_sent_after_a_release() {
         json!({"type": "input", "event": {"kind": "pointer", "x": 300, "y": 400}}),
     )
     .await;
-    // Give the Space time to coalesce the move, then end the control from
-    // another face, as a second client's release would.
-    tokio::time::sleep(Duration::from_millis(25)).await;
-    let watcher = open_viewer(&running, bot, &token).await;
-    let (watcher_session, _) = next_screen_open(&mut device).await;
+    // A heartbeat is answered only after every frame before it was handled,
+    // so the reply proves the move is now waiting for its interval.
+    controller
+        .send(Message::Ping(Vec::new().into()))
+        .await
+        .unwrap();
+    match tokio::time::timeout(Duration::from_secs(5), controller.next()).await {
+        Ok(Some(Ok(Message::Pong(_)))) => {}
+        other => panic!("expected the heartbeat's reply, got {other:?}"),
+    }
     let view = running.test_fields().screens;
     assert!(
         view.release(&watcher_session).is_some(),
@@ -53,7 +61,7 @@ async fn a_pending_pointer_move_is_not_sent_after_a_release() {
     drop(watcher);
 
     // The waiting move's interval passes; it must never reach the Computer.
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    tokio::time::sleep(Duration::from_millis(1_050)).await;
     expect_no_control(&mut device).await;
 
     controller.close(None).await.ok();

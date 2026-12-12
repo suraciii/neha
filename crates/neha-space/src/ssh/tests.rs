@@ -579,7 +579,7 @@ async fn wait_for_signal_times(
     server: &MockSshServer,
     wanted: &str,
 ) -> Vec<(String, std::time::Instant)> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         let times = server.signal_times().await;
         if times.iter().any(|(name, _)| name.contains(wanted)) {
@@ -605,14 +605,24 @@ async fn a_cancelled_command_still_gets_term_then_kill() {
         generation,
         Duration::from_secs(30),
     );
+    let started = server.root().join("started");
     let task = tokio::spawn(async move {
         runtime
             .execute(Action::Shell {
-                command: "sleep 30".to_owned(),
+                command: "read _ || true; : > started; sleep 30".to_owned(),
             })
             .await
     });
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    // Wait until the shell observes stdin EOF, which happens only after the
+    // client accepted exec and armed RemoteShell's Drop cleanup.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !started.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the remote shell never started"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     task.abort();
     let times = wait_for_signal_times(&server, "KILL").await;
     let term = times

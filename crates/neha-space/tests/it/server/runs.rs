@@ -2643,8 +2643,17 @@ async fn a_subagent_lane_with_unstartable_work_parks_and_retires() {
     .expect("the queued Subagent Run is recorded");
     running.reset_child_iterations_for_test();
     running.enqueue_subagent_for_test(bot, subagent);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let first = running.child_iterations_for_test();
+    let first = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let iterations = running.child_iterations_for_test();
+            if iterations >= 1 {
+                return iterations;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the subagent lane runs its initial pass");
     tokio::time::sleep(Duration::from_millis(100)).await;
     let second = running.child_iterations_for_test();
     assert_eq!(

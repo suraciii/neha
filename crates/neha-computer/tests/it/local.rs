@@ -745,19 +745,33 @@ async fn cancel_in_flight_kills_the_running_shell() {
     let runtime = std::sync::Arc::new(runtime.with_timeout(Duration::from_secs(30)));
     assert!(!runtime.cancel_in_flight(), "nothing runs yet");
 
+    let ready = runtime.workspace().join("ready.txt");
     let running = tokio::spawn({
         let runtime = std::sync::Arc::clone(&runtime);
         async move {
             runtime
                 .execute(Action::Shell {
-                    command: "sleep 30".to_owned(),
+                    command: "printf ready > ready.txt; exec sleep 30".to_owned(),
                 })
                 .await
         }
     });
-    // The shell needs a moment to exist before it can be cancelled.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(runtime.cancel_in_flight(), "the running shell is cancelled");
+    // Wait until the shell has started and registered before cancelling it.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !ready.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the running shell did not create its readiness marker in time"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    while !runtime.cancel_in_flight() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the running shell was not cancelled in time"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     let started = std::time::Instant::now();
     let result = running.await.unwrap();

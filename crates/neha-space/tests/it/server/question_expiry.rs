@@ -105,7 +105,11 @@ async fn wait_online_yield(socket: &mut Socket, computer: Id) {
     .expect("the Computer comes online");
 }
 
-async fn restart_fixture(mut fixture: Fixture) -> Fixture {
+async fn restart_fixture(fixture: Fixture) -> Fixture {
+    restart_fixture_pausing(fixture, None).await
+}
+
+async fn restart_fixture_pausing(mut fixture: Fixture, pause_bot: Option<Id>) -> Fixture {
     let home = fixture.running.test_fields().home.clone();
     let clock = fixture.clock.clone();
     let recorded = fixture.recorded.clone();
@@ -121,7 +125,13 @@ async fn restart_fixture(mut fixture: Fixture) -> Fixture {
     fixture.events.close(None).await.unwrap();
     fixture.running.shutdown().await;
 
+    let pause = pause_bot.map(neha_space::test_support::server::pause_work_for_test);
     let running = start_with_clock(home, 0, clock.clone()).await.unwrap();
+    if let Some((reached, _)) = &pause {
+        tokio::time::timeout(Duration::from_secs(5), reached.notified())
+            .await
+            .expect("the restarted Bot pump pauses before the Computer reconnects");
+    }
     let token = login_client(&running, "Ada", "cli", "restart").await["token"]
         .as_str()
         .unwrap()
@@ -141,6 +151,9 @@ async fn restart_fixture(mut fixture: Fixture) -> Fixture {
     )
     .await;
     subscribe(&mut events).await;
+    if let Some((_, release)) = pause {
+        release.notify_one();
+    }
     Fixture {
         _directory: directory,
         running,
@@ -1978,7 +1991,7 @@ async fn an_expired_previous_step_keeps_its_skip_when_the_next_question_resumes_
         },
     )
     .await;
-    let mut fixture = restart_fixture(fixture).await;
+    let mut fixture = restart_fixture_pausing(fixture, Some(target)).await;
     let HostFrame::Action { id, action, .. } =
         tokio::time::timeout(Duration::from_secs(5), async {
             tokio::select! {

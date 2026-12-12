@@ -2289,6 +2289,10 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
                 .standing_firings
                 .get(&work)
                 .is_some_and(|history| history.len() == 1)
+                && state
+                    .runs
+                    .values()
+                    .any(|run| run.standing_work == Some(work) && run.status == RunStatus::Failed)
         })
         .await;
 
