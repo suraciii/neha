@@ -197,7 +197,7 @@ describe("App Run details", () => {
     ]);
     expect(rows[0]?.textContent).toContain("1 call");
     expect(rows[0]?.textContent).toContain("Succeeded");
-    expect(rows[0]?.querySelector(".bot-recent-runs__chev")?.textContent).toBe("›");
+    expect(rows[0]?.querySelector(".bot-recent-runs__chev svg")).toBeTruthy();
     expect(rows[2]?.textContent).toContain("4 calls");
 
     const trigger = rows[0] as HTMLButtonElement;

@@ -487,7 +487,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
               }}
             />
             <Show when={showErrors() && hostMissing()}>
-              <span class="field__hint field__hint--warn" id="ssh-host-error">
+              <span class="field__error" id="ssh-host-error" role="alert">
                 {t("settings.computers.ssh.error.host")}
               </span>
             </Show>
@@ -509,7 +509,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
               }}
             />
             <Show when={showErrors() && !portValid()}>
-              <span class="field__hint field__hint--warn" id="ssh-port-error">
+              <span class="field__error" id="ssh-port-error" role="alert">
                 {t("settings.computers.ssh.error.port")}
               </span>
             </Show>
@@ -533,7 +533,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             }}
           />
           <Show when={showErrors() && usernameMissing()}>
-            <span class="field__hint field__hint--warn" id="ssh-username-error">
+            <span class="field__error" id="ssh-username-error" role="alert">
               {t("settings.computers.ssh.error.username")}
             </span>
           </Show>
@@ -622,7 +622,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
                   }}
                 />
                 <Show when={showErrors() && credentialMissing()}>
-                  <span class="field__hint field__hint--warn" id="ssh-password-error">
+                  <span class="field__error" id="ssh-password-error" role="alert">
                     {t("settings.computers.ssh.error.password")}
                   </span>
                 </Show>
@@ -640,8 +640,8 @@ export default function SshComputerForm(props: SshComputerFormProps) {
                 spellcheck={false}
                 autocomplete="off"
                 value={sshPrivateKey()}
-                aria-invalid={showErrors() && credentialMissing() ? "true" : undefined}
-                aria-describedby={
+                ariaInvalid={showErrors() && credentialMissing()}
+                ariaDescribedBy={
                   showErrors() && credentialMissing() ? "ssh-key-error" : "ssh-key-hint"
                 }
                 ariaRequired={sshEditing() === null}
@@ -654,7 +654,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
                 {t("settings.computers.ssh.key.hint")}
               </span>
               <Show when={showErrors() && credentialMissing()}>
-                <span class="field__hint field__hint--warn" id="ssh-key-error">
+                <span class="field__error" id="ssh-key-error" role="alert">
                   {t("settings.computers.ssh.error.key")}
                 </span>
               </Show>
@@ -699,10 +699,9 @@ export default function SshComputerForm(props: SshComputerFormProps) {
               onInput={(event) => setSshWorkspace(event.currentTarget.value)}
             />
             <span
-              class={
-                showErrors() && workspaceInvalid() ? "field__hint field__hint--warn" : "field__hint"
-              }
+              class={showErrors() && workspaceInvalid() ? "field__error" : "field__hint"}
               id="ssh-workspace-hint"
+              role={showErrors() && workspaceInvalid() ? "alert" : undefined}
             >
               {showErrors() && workspaceInvalid()
                 ? t("settings.computers.ssh.error.workspace")
@@ -731,7 +730,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
               {testing() ? t("settings.computers.ssh.testing") : t("settings.computers.ssh.test")}
             </button>
             <Show when={credentialBlocked()}>
-              <span class="field__hint field__hint--warn">
+              <span class="field__error" role="alert">
                 {t("settings.computers.ssh.test.credentialRequired")}
               </span>
             </Show>

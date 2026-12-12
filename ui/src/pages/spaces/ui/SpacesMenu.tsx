@@ -10,6 +10,7 @@ import { t } from "@/shared/i18n";
 import { watchSystemTheme } from "@/shared/lib/theme";
 import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import SpaceList from "@/shared/ui/SpaceList";
 import "./SpacesMenu.css";
 
@@ -354,16 +355,15 @@ export default function SpacesMenu() {
               <Icon name="repeat" size="sm" />
               {syncing() ? t("common.loading") : t("spaces.sync.action")}
             </button>
-            <button
-              class="icon-btn dialog__close spaces__close"
-              type="button"
-              ref={closeButton}
-              aria-label={t("spaces.close")}
-              title={t("spaces.close")}
+            <IconButton
+              ref={(element) => {
+                closeButton = element;
+              }}
+              icon="x"
+              label={t("spaces.close")}
+              class="spaces__close"
               onClick={close}
-            >
-              <Icon name="x" size="sm" />
-            </button>
+            />
           </header>
 
           <Show when={syncNote()}>

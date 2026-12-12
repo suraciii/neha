@@ -1,6 +1,7 @@
 import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
+import StatePill from "@/shared/ui/StatePill";
 import type { createInstallFlow } from "../model/installFlow";
 import type { ServerOAuthInfo } from "../model/library";
 import PluginBotControls from "./PluginBotControls";
@@ -123,10 +124,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
         >
           {(bot) => (
             <div class="plugin-flow__enabled" role="status">
-              <span class="state state--done">
-                <span class="dot" />
-                {t("plugins.add.enabledFor", { bot: bot() })}
-              </span>
+              <StatePill state="connected" label={t("plugins.add.enabledFor", { bot: bot() })} />
               <button
                 class="btn btn--quiet btn--sm"
                 type="button"

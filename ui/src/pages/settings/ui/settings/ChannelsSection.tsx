@@ -12,6 +12,7 @@ import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import StatePill, { type PillState } from "@/shared/ui/StatePill";
 import QrCode from "../QrCode";
 import "./ChannelsSection.css";
 
@@ -30,19 +31,19 @@ interface Scan {
   targetBotId: string | null;
 }
 
-function pillOf(connection: ChannelSummary): { label: string; tone: string } {
+function pillOf(connection: ChannelSummary): { label: string; state: PillState } {
   if (connection.status === "reauth_required") {
-    return { label: t("settings.channels.state.reauth"), tone: "state-pill--attention" };
+    return { label: t("settings.channels.state.reauth"), state: "attention" };
   }
   if (connection.status === "disabled") {
-    return { label: t("settings.channels.state.disabled"), tone: "" };
+    return { label: t("settings.channels.state.disabled"), state: "idle" };
   }
   if (connection.status === "paused") {
-    return { label: t("settings.channels.state.paused"), tone: "state-pill--attention" };
+    return { label: t("settings.channels.state.paused"), state: "attention" };
   }
   // The pill speaks for the connection's health alone. The 24-hour window is a
   // quieter line below, so a healthy connection never reads as a warning.
-  return { label: t("settings.channels.state.connected"), tone: "state-pill--connected" };
+  return { label: t("settings.channels.state.connected"), state: "connected" };
 }
 
 function syncModeOf(connection: ChannelSummary): ChannelSyncMode {
@@ -410,10 +411,7 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
                     <div class="row__text">
                       <span class="row__name">{t("settings.channels.weixin.name")}</span>
                     </div>
-                    <span class={`state-pill ${pillOf(current()).tone}`}>
-                      <span class="state-pill__dot" />
-                      {pillOf(current()).label}
-                    </span>
+                    <StatePill state={pillOf(current()).state} label={pillOf(current()).label} />
                   </div>
 
                   <Show when={windowNoticeOf(current())}>

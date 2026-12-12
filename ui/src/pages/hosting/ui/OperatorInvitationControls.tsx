@@ -3,6 +3,7 @@
 import { createUniqueId, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import StatePill from "@/shared/ui/StatePill";
 import { invitationTime } from "../model/hostFormat";
 import type { Invitation } from "../model/hostTypes";
 
@@ -103,9 +104,17 @@ export default function OperatorInvitationControls(props: OperatorInvitationCont
                   <div class="host__invitation-main">
                     <code class="host__invitation-id">{invitation.id}</code>
                     <div class="host__invitation-meta">
-                      <span class={`host__status host__status--${status}`}>
-                        {t(invitationStatusKeys[status])}
-                      </span>
+                      <StatePill
+                        class="host__status"
+                        state={
+                          status === "used"
+                            ? "connected"
+                            : status === "pending"
+                              ? "attention"
+                              : "idle"
+                        }
+                        label={t(invitationStatusKeys[status])}
+                      />
                       <span>{t("host.operator.quota_value", { count: invitation.quota })}</span>
                       <span>
                         {t("host.operator.expires", {

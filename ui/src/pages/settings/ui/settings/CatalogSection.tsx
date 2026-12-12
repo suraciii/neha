@@ -124,7 +124,9 @@ export default function CatalogSection(props: {
                   <div class="detail-row__head">
                     <span class="detail-row__label">{t("settings.catalog.source")}</span>
                   </div>
-                  <div class="detail-row__value mono">{sourceLabel(catalog())}</div>
+                  <div class={`detail-row__value${catalog().builtin ? "" : " mono"}`}>
+                    {sourceLabel(catalog())}
+                  </div>
                 </div>
                 <div class="detail-row">
                   <div class="detail-row__head">

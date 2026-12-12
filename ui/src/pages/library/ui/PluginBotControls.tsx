@@ -1,7 +1,8 @@
-import { createEffect, createSignal, For } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For } from "solid-js";
 import type { Bot } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Switch from "@/shared/ui/Switch";
 import { botUsesWholePackage, type PackageContents } from "../model/selectors";
 
 export interface PluginBotControlsProps {
@@ -37,8 +38,9 @@ export default function PluginBotControls(props: PluginBotControlsProps) {
     <fieldset class="plugin-bots" aria-label={t("plugins.bots.title")}>
       <For each={props.bots}>
         {(bot) => {
+          const switchId = createUniqueId();
           return (
-            <label class="plugin-bot" data-plugin-bot={bot.id}>
+            <label class="plugin-bot" for={switchId} data-plugin-bot={bot.id}>
               <BotAvatar name={bot.name} picture={bot.picture} size="sm" />
               <span class="plugin-bot__text">
                 <span class="plugin-bot__name">{bot.name}</span>
@@ -46,23 +48,15 @@ export default function PluginBotControls(props: PluginBotControlsProps) {
                   {enabled(bot) ? t("package.enabled") : t("package.disabled")}
                 </span>
               </span>
-              <span class="switch plugin-bot__switch">
-                <input
-                  class="switch__input"
-                  type="checkbox"
-                  role="switch"
-                  aria-checked={enabled(bot) ? "true" : "false"}
-                  checked={enabled(bot)}
-                  disabled={props.busy}
-                  aria-label={t("plugins.bots.switch", { name: bot.name })}
-                  onChange={(event) =>
-                    void setBot(bot, event.currentTarget.checked).catch(() => undefined)
-                  }
-                />
-                <span class="switch__track" aria-hidden="true">
-                  <span class="switch__thumb" />
-                </span>
-              </span>
+              <Switch
+                embedded
+                id={switchId}
+                class="plugin-bot__switch"
+                checked={enabled(bot)}
+                disabled={props.busy}
+                ariaLabel={t("plugins.bots.switch", { name: bot.name })}
+                onChange={(next) => void setBot(bot, next).catch(() => undefined)}
+              />
             </label>
           );
         }}

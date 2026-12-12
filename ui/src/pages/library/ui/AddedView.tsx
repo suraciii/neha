@@ -14,6 +14,7 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SearchInput from "@/shared/ui/SearchInput";
 import StatePill from "@/shared/ui/StatePill";
 import { addedMatches, browseEntryFor, matchesAdded } from "../model/addedFilter";
 import { type BrowseFilter, browseFilterStart } from "../model/browseFilter";
@@ -158,15 +159,16 @@ function rowContent(props: {
           </span>
         }
       >
-        <button
+        <Button
+          variant="soft"
+          size="sm"
           class="added__signin"
-          type="button"
-          aria-label={t("plugins.tools.signInNamed", { name: props.name() })}
+          ariaLabel={t("plugins.tools.signInNamed", { name: props.name() })}
           disabled={props.disabled?.() === true}
           onClick={() => props.onSignIn?.()}
         >
           {t("integrations.signIn")}
-        </button>
+        </Button>
       </Show>
     </>
   );
@@ -602,42 +604,19 @@ export default function AddedView(props: AddedViewProps) {
             }
           >
             <div class="added__toolbar">
-              <div class="added__searchbox">
-                <Icon name="search" class="added__search-icon" />
-                <input
-                  ref={(element) => {
-                    searchInput = element;
-                  }}
-                  class="added__input"
-                  name="added_search"
-                  type="search"
-                  autocomplete="off"
-                  spellcheck={false}
-                  aria-label={t("plugins.added.search")}
-                  placeholder={t("plugins.added.search")}
-                  value={query()}
-                  onInput={(event) => setQuery(event.currentTarget.value)}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Escape" || event.currentTarget.value === "") return;
-                    event.preventDefault();
-                    setQuery("");
-                  }}
-                />
-                <Show when={query() !== ""}>
-                  <button
-                    class="added__clear"
-                    type="button"
-                    aria-label={t("browse.search.clear")}
-                    title={t("browse.search.clear")}
-                    onClick={() => {
-                      setQuery("");
-                      queueMicrotask(() => searchInput?.focus());
-                    }}
-                  >
-                    <Icon name="x" size="sm" />
-                  </button>
-                </Show>
-              </div>
+              <SearchInput
+                ref={(element) => {
+                  searchInput = element;
+                }}
+                class="added__search"
+                name="added_search"
+                spellcheck={false}
+                ariaLabel={t("plugins.added.search")}
+                placeholder={t("plugins.added.search")}
+                clearLabel={t("browse.search.clear")}
+                value={query()}
+                onInput={setQuery}
+              />
               <label class="added__picker">
                 <select
                   class="added__select"

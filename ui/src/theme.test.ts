@@ -100,6 +100,7 @@ const TEXT_PAIRS: [string, string][] = [
   ["--attention", "--bg"],
   ["--danger", "--danger-soft"],
   ["--danger", "--bg"],
+  ["--success", "--success-soft"],
   ["--success", "--bg"],
   // The primary button draws the ground on the ink, and a selection draws the
   // ink on the accent's wash.
@@ -345,6 +346,8 @@ describe("the theme's palette", () => {
       "--danger-soft",
       "--danger-line",
       "--success",
+      "--success-soft",
+      "--success-line",
     ]);
     const OLD_NEHA: [number, number, number][] = [
       [233, 234, 227], // paper ground

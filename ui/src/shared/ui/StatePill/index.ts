@@ -1,1 +1,1 @@
-export { default } from "./StatePill";
+export { default, type PillState } from "./StatePill";

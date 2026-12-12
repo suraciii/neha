@@ -18,9 +18,16 @@ export interface InputProps {
   name?: string;
   value?: string | number;
   placeholder?: string;
+  min?: string | number;
+  max?: string | number;
+  minlength?: number;
   maxlength?: number;
+  pattern?: string;
   step?: string;
   autocomplete?: string;
+  autocapitalize?: "off" | "none" | "on" | "sentences" | "words" | "characters";
+  spellcheck?: boolean;
+  autofocus?: boolean;
   inputmode?: "text" | "search" | "email" | "url" | "numeric" | "decimal" | "tel";
   disabled?: boolean;
   required?: boolean;
@@ -47,9 +54,16 @@ export function Input(props: InputProps) {
       name={props.name}
       value={props.value}
       placeholder={props.placeholder}
+      min={props.min}
+      max={props.max}
+      minlength={props.minlength}
       maxlength={props.maxlength}
+      pattern={props.pattern}
       step={props.step}
       autocomplete={props.autocomplete}
+      autocapitalize={props.autocapitalize}
+      spellcheck={props.spellcheck === undefined ? undefined : props.spellcheck ? "true" : "false"}
+      autofocus={props.autofocus}
       inputmode={props.inputmode}
       disabled={props.disabled}
       required={props.required}
@@ -165,15 +179,31 @@ export function Select(props: SelectProps) {
 
 export function Field(props: {
   label?: string;
+  forId?: string;
   hint?: string;
   hintId?: string;
+  error?: string;
+  errorId?: string;
   class?: string;
   children?: JSX.Element;
 }) {
   return (
     <div class={["field", props.class ?? ""].filter(Boolean).join(" ")}>
-      {props.label ? <span class="field__label">{props.label}</span> : null}
+      {props.label ? (
+        props.forId ? (
+          <label class="field__label" for={props.forId}>
+            {props.label}
+          </label>
+        ) : (
+          <span class="field__label">{props.label}</span>
+        )
+      ) : null}
       {props.children}
+      {props.error ? (
+        <p class="field__error" id={props.errorId} role="alert">
+          {props.error}
+        </p>
+      ) : null}
       {props.hint ? (
         <span class="field__hint" id={props.hintId}>
           {props.hint}

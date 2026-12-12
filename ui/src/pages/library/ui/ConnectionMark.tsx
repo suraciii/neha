@@ -1,5 +1,6 @@
 import { type Accessor, Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import StatePill, { type PillState } from "@/shared/ui/StatePill";
 import type { PackageConnection, ServerConnection } from "../model/selectors";
 
 export type ConnectionState = ServerConnection | PackageConnection;
@@ -20,10 +21,10 @@ export default function ConnectionMark(props: { state: Accessor<ConnectionState>
         return t("plugins.connection.notConnected");
     }
   };
-  const tone = () => {
+  const pillState = (): PillState => {
     switch (props.state()) {
       case "connected":
-        return "done";
+        return "connected";
       case "auth_required":
         return "attention";
       case "failed":
@@ -35,9 +36,8 @@ export default function ConnectionMark(props: { state: Accessor<ConnectionState>
   };
   return (
     <Show when={props.state() !== "none"}>
-      <span class={`state state--${tone()}`} data-connection-state={props.state()}>
-        <span class="dot" />
-        {label()}
+      <span data-connection-state={props.state()}>
+        <StatePill state={pillState()} label={label()} />
       </span>
     </Show>
   );

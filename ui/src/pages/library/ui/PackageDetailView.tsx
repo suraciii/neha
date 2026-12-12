@@ -3,6 +3,7 @@ import type { Bot, McpServer, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import StatePill from "@/shared/ui/StatePill";
 import type { ServerToolsRead, SkillDetailRead } from "../model/capabilities";
 import type { ServerOAuthInfo } from "../model/library";
 import { ownedBots } from "../model/selectors";
@@ -660,21 +661,10 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                 <span class="fact__label">{t("package.requires")}</span>
                 <span class="fact__value">
                   <span class="mono">{range()}</span>{" "}
-                  <Switch
-                    fallback={
-                      <span class="state state--done">
-                        <span class="dot" />
-                        {t("package.compatible")}
-                      </span>
-                    }
-                  >
-                    <Match when={!view().compatible}>
-                      <span class="state state--attention">
-                        <span class="dot" />
-                        {t("package.incompatible")}
-                      </span>
-                    </Match>
-                  </Switch>
+                  <StatePill
+                    state={view().compatible ? "connected" : "attention"}
+                    label={t(view().compatible ? "package.compatible" : "package.incompatible")}
+                  />
                 </span>
               </div>
             )}

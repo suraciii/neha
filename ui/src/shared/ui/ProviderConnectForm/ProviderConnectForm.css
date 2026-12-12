@@ -78,24 +78,6 @@
     font-weight: 600;
   }
 
-  .provider-preview__search {
-    position: relative;
-    display: flex;
-    align-items: center;
-  }
-
-  .provider-preview__search > .icon {
-    position: absolute;
-    inset-inline-start: 10px;
-    color: var(--ink-4);
-    pointer-events: none;
-  }
-
-  .provider-preview__search > .input {
-    width: 100%;
-    padding-inline-start: 32px;
-  }
-
   /* Flex column with flex: none rows keeps every row at its natural height
      inside the scrolling viewport rather than compressing grid tracks. */
   .provider-preview__list {
@@ -187,24 +169,6 @@
     gap: var(--sp-2);
   }
 
-  .provider-catalog__search {
-    position: relative;
-    display: flex;
-    align-items: center;
-  }
-
-  .provider-catalog__search > .icon {
-    position: absolute;
-    inset-inline-start: 10px;
-    color: var(--ink-4);
-    pointer-events: none;
-  }
-
-  .provider-catalog__search > .input {
-    width: 100%;
-    padding-inline-start: 32px;
-  }
-
   /* Onboarding quick chooser: the same raised hairline card as the API-key
      step and in-chat cards, holding a crisp grid of catalog tiles above a
      quiet footer for search and custom endpoints. */
@@ -280,6 +244,11 @@
     background: var(--raised);
   }
 
+  .provider-connect--step-card .provider-preview__list {
+    border-color: transparent;
+    background: var(--sunken);
+  }
+
   .provider-catalog__label {
     margin: var(--sp-1) 0 0;
     color: var(--ink-4);
@@ -329,10 +298,18 @@
     transform: translateY(1px);
   }
 
-  /* Quick onboarding tiles share the base catalog grid card geometry with a
-     slightly tighter horizontal inset so three columns stay crisp. */
+  /* Quick onboarding tiles live inside the raised `.provider-quick` card, so
+     they use a quiet recessed surface instead of nesting a second bordered
+     card frame. */
   .provider-catalog__card--quick {
     padding: 0 11px;
+    border-color: transparent;
+    background: var(--sunken);
+  }
+
+  .provider-catalog__card--quick:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--ink-hover-soft);
   }
 
   .provider-catalog__card-name {
@@ -400,6 +377,43 @@
   .provider-manual {
     display: grid;
     gap: var(--sp-2);
+  }
+
+  .model-marks {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .provider-model-entry {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .provider-model-entry .field {
+    flex: 1 1 220px;
+  }
+
+  /* A probe answer is a semantic tinted block, never a one-sided accent bar. */
+  .provider-test {
+    display: grid;
+    gap: 4px;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--success-line);
+    border-radius: var(--r-md);
+    background: var(--success-soft);
+  }
+
+  .provider-test--warn {
+    border-color: var(--attention-line);
+    background: var(--attention-soft);
+  }
+
+  .provider-test__line {
+    margin: 0;
+    font-size: var(--text-sm);
   }
 
   .provider-connect__error {

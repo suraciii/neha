@@ -317,7 +317,6 @@
     max-width: 560px;
     margin: 0 0 var(--sp-3);
     padding: var(--sp-3);
-    border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--sunken);
   }
@@ -916,11 +915,5 @@
     .plugin-manual .link-btn {
       min-height: 40px;
     }
-  }
-
-  html[lang="zh-CN"] .library__head h1,
-  html[lang="zh-CN"] .library-section__head h2,
-  html[lang="zh-CN"] .library__name h3 {
-    letter-spacing: 0;
   }
 }

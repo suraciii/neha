@@ -298,7 +298,7 @@ export default function SpaceComputersSection(props: {
                     onKeyDown={onQuotaInputKey}
                   />
                   <Show when={perUserQuota() === null}>
-                    <span class="field__hint field__hint--warn" id={quotaUserErrorId}>
+                    <span class="field__error" id={quotaUserErrorId} role="alert">
                       {t("settings.computers.quotas.range")}
                     </span>
                   </Show>
@@ -319,16 +319,16 @@ export default function SpaceComputersSection(props: {
                     onKeyDown={onQuotaInputKey}
                   />
                   <Show when={perSpaceQuota() === null}>
-                    <span class="field__hint field__hint--warn" id={quotaSpaceErrorId}>
+                    <span class="field__error" id={quotaSpaceErrorId} role="alert">
                       {t("settings.computers.quotas.range")}
                     </span>
                   </Show>
                 </label>
               </div>
               <Show when={relationInvalid()}>
-                <span class="field__hint field__hint--warn" id={quotaRelationErrorId}>
+                <p class="field__error" id={quotaRelationErrorId} role="alert">
                   {t("settings.computers.quotas.relation")}
-                </span>
+                </p>
               </Show>
               <div class="panel__foot panel__foot--end">
                 <button

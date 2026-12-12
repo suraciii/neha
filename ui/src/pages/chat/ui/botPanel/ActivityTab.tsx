@@ -310,7 +310,7 @@ export default function ActivityTab(props: ActivityTabProps) {
                       </span>
                     </span>
                     <span class="bot-recent-runs__chev" aria-hidden="true">
-                      ›
+                      <Icon name="chevron-right" size="sm" />
                     </span>
                   </button>
                 )}

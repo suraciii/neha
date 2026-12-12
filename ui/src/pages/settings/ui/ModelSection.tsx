@@ -37,6 +37,7 @@ import ProviderConnectForm, {
   type ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
 import ProviderMark from "@/shared/ui/ProviderMark";
+import SearchInput from "@/shared/ui/SearchInput";
 import type { SettingsReadStatus } from "../model/store";
 import CatalogSection from "./settings/CatalogSection";
 import ConnectedProviderCards from "./settings/ConnectedProviderCards";
@@ -495,16 +496,17 @@ export default function ModelSection(props: ModelSectionProps) {
       >
         <div ref={picker} class="model-picker__body">
           <p class="model-picker__title">{t("settings.models.default.title")}</p>
-          <input
-            ref={search}
-            class="input model-picker__search"
-            type="search"
+          <SearchInput
+            ref={(el) => {
+              search = el;
+            }}
+            size="sm"
+            class="model-picker__search"
             name="default_model_search"
-            aria-label={t("settings.models.default.search")}
+            ariaLabel={t("settings.models.default.search")}
             placeholder={t("settings.models.default.search")}
-            autocomplete="off"
             value={query()}
-            onInput={(event) => setQuery(event.currentTarget.value)}
+            onInput={setQuery}
             onKeyDown={searchKeyDown}
           />
           <Show
@@ -697,19 +699,14 @@ export default function ModelSection(props: ModelSectionProps) {
         <Show when={adding() === null}>
           <section class="model-quick" aria-label={t("settings.models.quick.title")}>
             <h3 class="model-list-head__title">{t("settings.models.quick.title")}</h3>
-            <label class="model-row__search">
-              <Icon name="search" size="sm" />
-              <input
-                class="input"
-                type="search"
-                name="provider_search"
-                aria-label={t("settings.models.quick.search")}
-                placeholder={t("settings.models.quick.search")}
-                autocomplete="off"
-                value={quickQuery()}
-                onInput={(event) => setQuickQuery(event.currentTarget.value)}
-              />
-            </label>
+            <SearchInput
+              size="sm"
+              name="provider_search"
+              ariaLabel={t("settings.models.quick.search")}
+              placeholder={t("settings.models.quick.search")}
+              value={quickQuery()}
+              onInput={setQuickQuery}
+            />
             <Show when={quickQuery().trim() === ""}>
               <Show when={popular().length > 0}>
                 <p class="model-quick__label">{t("settings.models.quick.popular")}</p>

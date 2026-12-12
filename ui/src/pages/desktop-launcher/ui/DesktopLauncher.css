@@ -151,7 +151,7 @@
     min-height: var(--h-ctl-lg);
     white-space: normal;
     border-radius: var(--r-pill);
-    font-size: 15px;
+    font-size: var(--text-md);
   }
 
   .launcher__stage .btn--primary {
@@ -200,6 +200,10 @@
     position: absolute;
     right: var(--sp-1);
     top: 50%;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    max-width: 32px;
+    max-height: 32px;
     transform: translateY(-50%);
   }
 
@@ -316,20 +320,23 @@
     width: 100%;
     min-height: var(--h-ctl-lg);
     padding: 0 var(--sp-3);
-    border: 1px solid var(--line);
+    border: 0;
     border-radius: var(--r-md);
-    background: var(--bg);
+    background: var(--sunken);
     color: var(--ink);
     font-size: var(--text-sm);
     text-align: left;
     transition:
       background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft);
+      transform 140ms var(--ease-soft);
   }
 
   .desktop__nav-row:hover {
-    border-color: var(--line-strong);
-    background: var(--ink-hover-soft);
+    background: var(--accent-soft);
+  }
+
+  .desktop__nav-row:active {
+    transform: translateY(1px);
   }
 
   .desktop__nav-label {
@@ -465,7 +472,6 @@
     display: grid;
     gap: 3px;
     padding: var(--sp-3);
-    border: 1px solid var(--line-soft);
     border-radius: var(--r-md);
     background: var(--sunken);
   }
@@ -485,9 +491,8 @@
     display: grid;
     gap: var(--sp-3);
     padding: var(--sp-3);
-    border: 1px solid var(--line-soft);
     border-radius: var(--r-md);
-    background: var(--sidebar);
+    background: var(--sunken);
   }
 
   .desktop__remote-actions {

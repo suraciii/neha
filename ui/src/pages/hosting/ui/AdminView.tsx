@@ -6,6 +6,7 @@ import type { RegistrationMode } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import StatePill from "@/shared/ui/StatePill";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import { invitationTime, statusLabel } from "../model/hostFormat";
 import type { AdminAccount, AdminSpace, AdminSystemView, AdminTab } from "../model/hostTypes";
@@ -288,9 +289,17 @@ export default function AdminView(props: AdminViewProps) {
                             </td>
                             <td data-label={t("host.admin.accounts.status")}>
                               <div>
-                                <span class={`host__status host__status--${entry.status}`}>
-                                  {statusLabel(entry.status)}
-                                </span>
+                                <StatePill
+                                  class="host__status"
+                                  state={
+                                    entry.status === "active"
+                                      ? "connected"
+                                      : entry.status === "disabled" || entry.status === "deleted"
+                                        ? "failed"
+                                        : "idle"
+                                  }
+                                  label={statusLabel(entry.status)}
+                                />
                                 <Show when={entry.has_authenticator === true}>
                                   <span class="host__account-auth">
                                     {t("host.admin.accounts.authenticator_on")}
@@ -447,9 +456,17 @@ export default function AdminView(props: AdminViewProps) {
                               <span class="host__email">{entry.owner_email}</span>
                             </td>
                             <td data-label={t("host.admin.spaces.status")}>
-                              <span class={`host__status host__status--${entry.status}`}>
-                                {statusLabel(entry.status)}
-                              </span>
+                              <StatePill
+                                class="host__status"
+                                state={
+                                  entry.status === "active"
+                                    ? "connected"
+                                    : entry.status === "disabled" || entry.status === "deleted"
+                                      ? "failed"
+                                      : "idle"
+                                }
+                                label={statusLabel(entry.status)}
+                              />
                               <Show
                                 when={entry.status === "deleted" && entry.deleted_at !== undefined}
                               >

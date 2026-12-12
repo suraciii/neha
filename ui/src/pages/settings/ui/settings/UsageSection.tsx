@@ -407,7 +407,7 @@ export default function UsageSection(props: {
                             : 0;
                         return (
                           <li class="usage-chart__row">
-                            <span class="usage-chart__day mono">{point.day.slice(5)}</span>
+                            <span class="usage-chart__day">{point.day.slice(5)}</span>
                             <div class="usage-chart__track" title={dailyTitle(point)}>
                               <Show when={depPct > 0}>
                                 <span

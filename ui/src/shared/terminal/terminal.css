@@ -42,7 +42,7 @@
 
   .terminal-approval__title {
     margin: 0 0 var(--sp-2);
-    font-size: 18px;
+    font-size: var(--text-lg);
     font-weight: 600;
     line-height: 1.35;
   }
@@ -137,10 +137,14 @@
   }
 
   .terminal-approval__check {
+    display: grid;
+    place-items: center;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
     margin-bottom: var(--sp-4);
+    border-radius: var(--r-pill);
+    background: var(--success-soft);
     color: var(--success);
-    font-size: 32px;
-    line-height: 1;
   }
 
   .terminal-approval__link {
@@ -184,8 +188,8 @@
 
     .terminal-approval__body {
       align-items: flex-start;
-      padding-top: max(var(--sp-7), env(safe-area-inset-top));
-      padding-bottom: max(var(--sp-7), env(safe-area-inset-bottom));
+      padding-top: max(var(--sp-7), var(--safe-top));
+      padding-bottom: max(var(--sp-7), var(--safe-bottom));
     }
 
     .terminal-approval__column {

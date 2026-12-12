@@ -78,7 +78,7 @@ export default function HelpPopover(props: HelpPopoverProps): JSX.Element {
               }}
               icon="x"
               label={props.closeLabel}
-              class="dialog__close help-popover__close"
+              class="help-popover__close"
               onClick={() => close(true)}
             />
           </div>

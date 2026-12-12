@@ -225,6 +225,8 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-4);
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--line);
   }
 
   /* The Space's default Model is one summary card: the value is a real
@@ -258,6 +260,9 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
   }
 
   .model-default-card__mark {
@@ -269,23 +274,17 @@
     font-weight: 400;
   }
 
-  .model-default-card__label {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-
   .model-default {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-3);
     width: 100%;
-    min-height: 44px;
+    min-height: var(--h-ctl-lg);
     padding: 8px 12px;
-    border: 1px solid var(--control-line);
+    border: 1px solid transparent;
     border-radius: var(--r-md);
-    background: var(--bg);
+    background: var(--sunken);
     color: var(--ink);
     font-size: var(--text-md);
     text-align: start;
@@ -296,7 +295,7 @@
   }
 
   .model-default:hover:not(:disabled) {
-    border-color: var(--ink);
+    border-color: var(--control-line);
     background: var(--ink-hover-soft);
   }
 
@@ -305,7 +304,7 @@
   }
 
   .model-default:disabled {
-    border-color: var(--line);
+    border-color: transparent;
     color: var(--ink-3);
   }
 
@@ -395,7 +394,6 @@
 
   .model-picker__search {
     flex: none;
-    height: 40px;
     margin: 4px 2px 2px;
   }
 
@@ -475,12 +473,6 @@
     font-size: var(--text-sm);
   }
 
-  .model-marks {
-    display: inline-flex;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-
   /* The connected Providers, as cards: a monogram, the name Readers know, the
      status and size, and one quiet menu for maintenance. The body carries the
      Models the Provider offers, each a line with its abilities and its own
@@ -515,6 +507,7 @@
 
   .provider-card__head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-3);
     padding: var(--sp-3) var(--sp-4);
@@ -543,20 +536,6 @@
     color: var(--ink-4);
     font-size: var(--text-sm);
     white-space: nowrap;
-  }
-
-  .provider-card__state {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .provider-card__state .dot {
-    background: var(--success);
-  }
-
-  .provider-card__state.is-paused .dot {
-    background: var(--ink-4);
   }
 
   .provider-card.is-paused .provider-card__name {
@@ -592,6 +571,7 @@
 
   .provider-card__actions {
     display: flex;
+    flex-wrap: wrap;
     flex: none;
     align-items: center;
     gap: 4px;
@@ -611,40 +591,9 @@
     gap: var(--sp-2);
   }
 
-  /* A search field inside a card, with its mark at the start. */
-
-  .model-row__search {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    padding: 0 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    background: var(--bg);
-  }
-
-  .model-row__search .icon {
-    flex: none;
-    color: var(--ink-4);
-  }
-
-  .model-row__search .input {
+  .provider-card__tools > .search-input {
     flex: 1;
     min-width: 0;
-    height: 38px;
-    padding: 0;
-    border: 0;
-    background: transparent;
-  }
-
-  .model-row__search:focus-within {
-    border-color: var(--ink);
-  }
-
-  .model-row__search .input:focus-visible {
-    outline: none;
   }
 
   .model-list {
@@ -890,17 +839,6 @@
     color: var(--ink-4);
   }
 
-  .provider-model-entry {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-
-  .provider-model-entry .field {
-    flex: 1 1 220px;
-  }
-
   /* The add form is the next block of the section, opened in place under the
    list it adds to. It is not a card, because the dialog is the surface. */
 
@@ -922,7 +860,12 @@
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
+    width: 100%;
     cursor: pointer;
+  }
+
+  .settings-choice > input[type="radio"] {
+    order: 3;
   }
 
   .settings-choice__icon {
@@ -938,15 +881,6 @@
 
   .settings-choice:hover .settings-choice__icon {
     color: var(--ink);
-  }
-
-  .settings-choice__input {
-    flex: none;
-    width: 18px;
-    height: 18px;
-    margin: 0;
-    accent-color: var(--accent);
-    cursor: pointer;
   }
 
   .settings-notifications__notes {
@@ -1222,6 +1156,7 @@
 
   .usage-usd-input {
     width: 120px;
+    font-variant-numeric: tabular-nums;
   }
 
   @media (max-width: 900px) {
@@ -1261,6 +1196,7 @@
     .settings__group-title {
       padding-inline: var(--sp-3);
     }
+    .model-head,
     .settings-section > .settings-section__title:first-child,
     .settings-section > .settings-section__title:first-child + .settings-section__meta {
       margin-top: 0;
@@ -1282,7 +1218,7 @@
       min-height: var(--h-ctl-lg);
       margin-inline-start: auto;
     }
-    .model-picker__search {
+    .model-picker__search .search-input__field {
       font-size: 16px;
     }
     .model-catalog__line {
@@ -1436,26 +1372,5 @@
     max-width: 100%;
     overflow-wrap: anywhere;
     word-break: break-word;
-  }
-
-  /* A probe answer is a status line, not a dialog: it stays beside the action
-     that asked and never blocks the form. */
-  .provider-test {
-    display: grid;
-    gap: 4px;
-    padding: var(--sp-2) var(--sp-3);
-    border: 1px solid var(--line);
-    border-left: 2px solid var(--success);
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-  }
-
-  .provider-test--warn {
-    border-left-color: var(--ink-3);
-  }
-
-  .provider-test__line {
-    margin: 0;
-    font-size: var(--text-sm);
   }
 }

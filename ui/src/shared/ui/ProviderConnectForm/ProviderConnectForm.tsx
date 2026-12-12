@@ -26,6 +26,7 @@ import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { providerTestMessage } from "@/shared/lib/providerTest";
 import Icon from "@/shared/ui/Icon";
 import ProviderMark from "@/shared/ui/ProviderMark";
+import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import VendorPicker from "@/shared/ui/VendorPicker";
 import "./ProviderConnectForm.css";
@@ -1234,22 +1235,17 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                     </button>
                   </div>
                 </Show>
-                <div class="provider-catalog__search">
-                  <Icon name="search" size="sm" />
-                  <input
-                    class="input input--sm"
-                    type="search"
-                    name="vendor_search"
-                    aria-label={t("settings.models.quick.search")}
-                    placeholder={t("settings.models.quick.search")}
-                    autocomplete="off"
-                    value={vendorQuery()}
-                    onInput={(event) => {
-                      setVendorQuery(event.currentTarget.value);
-                      if (!props.onboarding) setBrowseAll(false);
-                    }}
-                  />
-                </div>
+                <SearchInput
+                  size="sm"
+                  name="vendor_search"
+                  ariaLabel={t("settings.models.quick.search")}
+                  placeholder={t("settings.models.quick.search")}
+                  value={vendorQuery()}
+                  onInput={(value) => {
+                    setVendorQuery(value);
+                    if (!props.onboarding) setBrowseAll(false);
+                  }}
+                />
                 <Show when={vendorQuery().trim() === ""}>
                   <Show
                     when={!browseAll()}
@@ -1535,18 +1531,14 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               </Show>
               <Show when={curateOpen() && preview().models.length > 0}>
                 <Show when={preview().models.length > MODEL_SEARCH_THRESHOLD}>
-                  <div class="provider-preview__search">
-                    <Icon name="search" size="sm" />
-                    <input
-                      class="input input--sm"
-                      type="search"
-                      name="discovery_search"
-                      aria-label={t("settings.models.preview.search")}
-                      placeholder={t("settings.models.preview.search")}
-                      value={discoveryQuery()}
-                      onInput={(event) => setDiscoveryQuery(event.currentTarget.value)}
-                    />
-                  </div>
+                  <SearchInput
+                    size="sm"
+                    name="discovery_search"
+                    ariaLabel={t("settings.models.preview.search")}
+                    placeholder={t("settings.models.preview.search")}
+                    value={discoveryQuery()}
+                    onInput={setDiscoveryQuery}
+                  />
                 </Show>
                 <div class="provider-preview__tools">
                   <span class="caption" role="status">

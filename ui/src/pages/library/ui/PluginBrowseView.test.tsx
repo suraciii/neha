@@ -202,7 +202,7 @@ describe("PluginBrowseView", () => {
     expect(document.activeElement).toBe(search);
 
     flush(() => fireEvent.input(search, { target: { value: "notion" } }));
-    const clear = view.container.querySelector<HTMLButtonElement>(".browse__clear");
+    const clear = view.container.querySelector<HTMLButtonElement>(".search-input__clear");
     if (!clear) throw new Error("no clear-search button");
     flush(() => fireEvent.click(clear));
     expect(filter().query).toBe("");
