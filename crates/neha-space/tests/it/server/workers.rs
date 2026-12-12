@@ -510,7 +510,10 @@ async fn a_reset_refuses_a_hosted_workspace_symlink() {
     std::fs::create_dir(&target).unwrap();
     std::fs::write(target.join("keep.txt"), "do not delete").unwrap();
     std::fs::remove_dir_all(&workspace).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&target, &workspace).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(&target, &workspace).unwrap();
 
     let reset = try_command(
         &mut socket,
