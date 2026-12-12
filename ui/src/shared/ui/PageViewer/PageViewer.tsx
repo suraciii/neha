@@ -8,12 +8,12 @@ import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "sol
 import type { Account, BoardView, Commands, PageAccess, PageView, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
+import { pageContentUrl } from "@/shared/lib/pageUrl";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
-import { pageContentUrl } from "@/shared/lib/pageUrl";
 import "./PageViewer.css";
 
 interface PageViewerProps {

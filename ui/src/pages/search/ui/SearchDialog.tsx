@@ -420,8 +420,7 @@ export default function SearchDialog(props: SearchDialogProps) {
         <Show when={!error() && !loading() && answer() === null && query().trim() === ""}>
           <p class="search__state search__state-text search__hint">
             {t("search.kind.message")} · {t("search.kind.file")} · {t("search.kind.bot")} ·{" "}
-            {t("search.kind.group")} · {t("search.kind.board")} ·{" "}
-            {t("search.kind.canvas")}
+            {t("search.kind.group")} · {t("search.kind.board")} · {t("search.kind.canvas")}
           </p>
         </Show>
         <Show when={error()}>

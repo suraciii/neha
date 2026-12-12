@@ -510,20 +510,22 @@ describe("a standalone Board", () => {
     const view = await openChat();
     const entry = [...view.container.querySelectorAll<HTMLButtonElement>(".roster__search")][0];
     flush(() => fireEvent.click(entry!));
-    await waitFor(() => expect(element(view, ".search__input")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector(".search__input")).toBeTruthy());
     flush(() =>
-      fireEvent.input(element<HTMLInputElement>(view, ".search__input"), {
+      fireEvent.input(document.querySelector<HTMLInputElement>(".search__input")!, {
         target: { value: "launch" },
       }),
     );
-    await waitFor(() => expect(element(view, ".search__body").textContent).toContain("Boards"));
-    const row = [...view.container.querySelectorAll<HTMLButtonElement>(".search__row")].find(
-      (known) => known.textContent?.includes("Launch Board"),
+    await waitFor(() =>
+      expect(document.querySelector(".search__body")?.textContent).toContain("Boards"),
+    );
+    const row = [...document.querySelectorAll<HTMLButtonElement>(".search__row")].find((known) =>
+      known.textContent?.includes("Launch Board"),
     );
     flush(() => fireEvent.click(row!));
     await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());
     expect(element(view, ".board-view h1").textContent).toBe("Launch Board");
-    expect(view.container.querySelector(".search")).toBeNull();
+    expect(document.querySelector(".search")).toBeNull();
     expect(view.container.querySelector(".chat__name--group")).toBeNull();
   });
 
