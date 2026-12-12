@@ -20,7 +20,7 @@ A private `neha://ui` protocol serves `desktop.html` and `spaces.html` from the 
 | Member | Contract |
 | --- | --- |
 | `chooseLocal(useLocalComputer)` | Starts Local Space; enables fenced Local Computer by default unless `false` is passed |
-| `connectRemote(url)` | Adds the Space at `url` to the saved list and opens it; when the deployment root has no Session, returns `waiting` after opening the browser |
+| `connectRemote(url)` | Adds the Space at `url` to the saved list and opens it; when the Control Plane has no Session for this computer, returns `waiting` after opening the browser |
 | `waitRemoteLogin()` | Resolves when the browser sign-in `connectRemote` opened ends |
 | `cancelRemoteLogin()` | Stops waiting for that sign-in and returns its status |
 | `platform` | Exposes `process.platform` |
