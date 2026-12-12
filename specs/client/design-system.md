@@ -112,6 +112,8 @@ Stacking keeps four ordered tiers so no two overlay classes collide:
 
 Cards and panels use 12–14px corners, fields use 10px, and controls use 8–10px. A Chat bubble is rounder at 18px (20px on a phone), and phone sheets use 20px top corners. Pills are limited to the composer, small controls, avatars, dots, and counts.
 
+The desktop welcome flow makes one exception for its full-width primary pill.
+
 #### Control scale
 
 Controls MUST use one height scale across every surface (4px-grid steps plus 34px for Tab pills) rather than per-page overrides:
@@ -143,7 +145,9 @@ Controls MUST use one height scale across every surface (4px-grid steps plus 34p
 
 #### Motion
 
-Motion explains a change; it never decorates. Hover and press feedback takes 140ms and one easing token, `--ease-soft`. The client honors reduced motion and keeps one working indicator.
+Except for the desktop welcome die, motion explains a change and never decorates. Hover and press feedback takes 140ms and one easing token, `--ease-soft`. The client honors reduced motion and keeps one working indicator.
+
+The desktop welcome die MUST roll automatically only while visible on the welcome page. The User MUST be able to pause or resume it by activating the die. It MUST stay still on the address form and with reduced motion.
 
 ### Layout
 
@@ -206,6 +210,7 @@ First-run Provider setup remains inside the signed-in shell's 720px reading colu
 | Action menu | A quiet ellipsis trigger and a portaled menu of row actions; Delete stays last in danger ink | Closed, open, disabled; arrow keys, Home, End, and Escape work, and close returns focus to the trigger | [ActionMenu.tsx](../../ui/src/shared/ui/ActionMenu/ActionMenu.tsx) |
 | CommandSnippet | Selectable command, Copy control, copy result | Ready, copied, copy failed; 40px minimum target | [CommandSnippet.tsx](../../ui/src/pages/settings/ui/CommandSnippet.tsx) |
 | Settings row action | Visible action label inside a hairline row | Ready, working, disabled; 40px minimum target | [ModelSection.tsx](../../ui/src/pages/settings/ui/ModelSection.tsx), [ComputersSection.tsx](../../ui/src/pages/settings/ui/settings/ComputersSection.tsx) |
+| Desktop welcome | One centered column with a purple twenty-sided die above the heading. The local action uses solid ink with a quiet remote action below. The address form uses a smaller die. | Welcome, address, working, error | [DesktopLauncher.tsx](../../ui/src/pages/desktop-launcher/ui/DesktopLauncher.tsx), [WelcomeDie.tsx](../../ui/src/pages/desktop-launcher/ui/WelcomeDie.tsx) |
 | Desktop update footer | Quiet page foot with the installed version, one status line, and the available actions | Idle, checking, downloading, ready, dismissed, failed, unsupported | [SpacesMenu.tsx](../../ui/src/pages/spaces/ui/SpacesMenu.tsx), [DesktopLauncher.tsx](../../ui/src/pages/desktop-launcher/ui/DesktopLauncher.tsx) |
 | Android update banner | Native single-line row above the Space WebView, with version and size beside Update and Not now | Available, dismissed | [MainActivity.java](../../apps/android/android/app/src/main/java/ai/neha/android/MainActivity.java) |
 | Android update footer | Quiet chooser foot with the installed version and one update action | Idle, checking, available, cached, failed, unsupported | [chooser.js](../../apps/android/www/chooser.js) |

@@ -82,4 +82,5 @@ export {
   isBotColour,
   pictureColour,
 } from "./palette";
+export { useReducedMotion } from "./reducedMotion";
 export type { BotAvatarProps, BotSize, BotState } from "./types";

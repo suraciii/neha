@@ -613,7 +613,6 @@ const app = {
   "chat.waiting.takeover": "Waiting for you to take over",
   "chat.waiting.takeover.short": "Take over",
   "common.add": "Add",
-  "common.back": "Back",
   "common.remove": "Remove",
   "computer.appControl.access": "Access",
   "computer.appControl.available": "Available",
