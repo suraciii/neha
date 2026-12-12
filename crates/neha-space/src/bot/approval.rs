@@ -2544,4 +2544,39 @@ mod read_tests {
             }
         );
     }
+
+    #[test]
+    fn cautions_marks_not_undoable_only_for_built_in_execution_and_write_tools() {
+        let expected_not_undoable = std::collections::BTreeSet::from([
+            neha_loop::tools::SHELL,
+            neha_loop::tools::PROCESS_START,
+            neha_loop::tools::WRITE_FILE,
+            neha_loop::tools::RUN_SKILL_SCRIPT,
+        ]);
+        for tool in neha_loop::tools::NAMES
+            .iter()
+            .copied()
+            .chain(neha_loop::tools::SUBAGENT_NAMES.iter().copied())
+            .chain(std::iter::once(neha_loop::tools::REQUEST_TAKEOVER))
+        {
+            let expected = if expected_not_undoable.contains(tool) {
+                vec![super::Caution::NotUndoable]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(super::cautions(tool), expected, "built-in tool {tool}");
+        }
+        // MCP tools never alias built-in tool cautions even when sharing a suffix.
+        for mcp_tool in [
+            "mcp__srv__shell",
+            "mcp__srv__process_start",
+            "mcp__srv__write_file",
+            "mcp__srv__run_skill_script",
+        ] {
+            assert!(
+                super::cautions(mcp_tool).is_empty(),
+                "MCP tool {mcp_tool} must not emit built-in cautions"
+            );
+        }
+    }
 }

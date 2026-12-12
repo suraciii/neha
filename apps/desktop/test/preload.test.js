@@ -38,6 +38,66 @@ test("a root page gets no Space list or desktop bridge", () => {
   const { exposed } = load("root");
   assert.deepEqual(exposed, {});
   assert.deepEqual(load("root", "neha:").exposed, {});
+  // A non-neha: protocol never receives the trusted bridge even without flags.
+  assert.deepEqual(load("trusted", "https:").exposed, {});
+});
+
+test("preload exposes exact allowlisted bridge keys per page kind", () => {
+  const trusted = load("trusted", "neha:").exposed;
+  assert.deepEqual(Object.keys(trusted).sort(), ["nehaDesktop", "nehaSpaces", "nehaUpdater"]);
+  assert.deepEqual(Object.keys(trusted.nehaDesktop).sort(), [
+    "cancelRemoteLogin",
+    "chooseLocal",
+    "connectRemote",
+    "onRemoteAccessChanged",
+    "platform",
+    "remoteAccess",
+    "setLocale",
+    "setRemoteAccess",
+    "testRemoteAccess",
+    "waitRemoteLogin",
+  ]);
+  assert.deepEqual(Object.keys(trusted.nehaSpaces).sort(), [
+    "add",
+    "close",
+    "hostedRoot",
+    "list",
+    "onChanged",
+    "onLayout",
+    "open",
+    "openYourSpaces",
+    "remove",
+    "rename",
+    "sync",
+  ]);
+  assert.deepEqual(Object.keys(trusted.nehaUpdater).sort(), [
+    "check",
+    "dismiss",
+    "download",
+    "install",
+    "onChanged",
+    "openReleaseNotes",
+    "setReceiveBeta",
+    "state",
+  ]);
+
+  const space = load("space", "https:").exposed;
+  assert.deepEqual(Object.keys(space).sort(), ["nehaDesktop"]);
+  assert.deepEqual(Object.keys(space.nehaDesktop).sort(), [
+    "getSpaceLabel",
+    "hostedRoot",
+    "localComputerId",
+    "notify",
+    "onLocalComputerCode",
+    "onLocalComputerState",
+    "onNotificationOpen",
+    "onOpenPhoneConnect",
+    "onSpaceAttention",
+    "openSpaces",
+    "openYourSpaces",
+    "pairLocalComputer",
+    "setLocale",
+  ]);
 });
 
 test("a Space page can open its root but never receives the Space list", async () => {

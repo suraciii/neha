@@ -66,12 +66,14 @@ ANDROID_SCRIPTS = {
 }
 
 DOCS_SCRIPTS = {
+    "scripts/check_arch.py",
     "scripts/check_python_cache.py",
     "scripts/check_specs.py",
     "scripts/check_windows_paths.py",
     "scripts/ci_changed.py",
     "scripts/doctor.py",
     "scripts/install.py",
+    "scripts/test_check_arch.py",
     "scripts/test_check_specs.py",
     "scripts/test_check_windows_paths.py",
     "scripts/test_local_dx.py",

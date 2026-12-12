@@ -385,4 +385,79 @@ describe("the stylesheet invariants", () => {
       expect(declarations.get("scroll-behavior") ?? "").not.toBe("smooth");
     }
   });
+
+  it("keeps mobile form inputs at >= 16px and phone primary controls at >= 40px", () => {
+    const tokens = customProps(":root");
+    const parsePx = (value: string): number | null => {
+      const match = resolved(value, tokens).match(/^(\d*\.?\d+)px$/);
+      return match ? Number(match[1]) : null;
+    };
+    const isMobileMedia = (rule: FlatRule): boolean =>
+      rule.media.some((m) => /\(max-width:\s*(?:900|560|360)px\)/.test(m));
+
+    // Check both that a mobile rule sets the floor AND that no mobile rule in
+    // any stylesheet or higher @layer overrides it below the floor.
+    for (const selector of [
+      ".input",
+      ".input.mono",
+      ".input--sm",
+      ".locale-switch__select",
+      ".composer__input",
+    ]) {
+      const sizes: { where: string; px: number }[] = [];
+      for (const entry of flat) {
+        if (!isMobileMedia(entry) || !entry.selectors.includes(selector)) continue;
+        for (const decl of entry.declarations) {
+          if (decl.prop !== "font-size") continue;
+          const px = parsePx(decl.value);
+          if (px !== null) sizes.push({ where: `${entry.path} (${entry.layer ?? "none"})`, px });
+        }
+      }
+      expect(sizes.length, `${selector} establishes a mobile font-size`).toBeGreaterThan(0);
+      for (const { where, px } of sizes) {
+        expect(px, `${selector} in ${where} prevents iOS focus zoom`).toBeGreaterThanOrEqual(16);
+      }
+    }
+
+    for (const selector of [".btn", ".btn--icon-only", ".link-btn", ".locale-switch", ".switch"]) {
+      const heights: { where: string; prop: string; px: number }[] = [];
+      for (const entry of flat) {
+        if (!isMobileMedia(entry) || !entry.selectors.includes(selector)) continue;
+        for (const decl of entry.declarations) {
+          if (decl.prop !== "min-height" && decl.prop !== "height") continue;
+          const px = parsePx(decl.value);
+          if (px !== null) {
+            heights.push({
+              where: `${entry.path} (${entry.layer ?? "none"})`,
+              prop: decl.prop,
+              px,
+            });
+          }
+        }
+      }
+      expect(heights.length, `${selector} establishes a mobile touch height`).toBeGreaterThan(0);
+      for (const { where, prop, px } of heights) {
+        expect(px, `${selector} ${prop} in ${where} meets 40px touch floor`).toBeGreaterThanOrEqual(
+          40,
+        );
+      }
+    }
+
+    // Square icon-only buttons must also meet the 40px horizontal touch floor.
+    const iconWidths: { where: string; px: number }[] = [];
+    for (const entry of flat) {
+      if (!isMobileMedia(entry) || !entry.selectors.includes(".btn--icon-only")) continue;
+      for (const decl of entry.declarations) {
+        if (decl.prop !== "min-width" && decl.prop !== "width") continue;
+        const px = parsePx(decl.value);
+        if (px !== null) iconWidths.push({ where: `${entry.path} (${entry.layer ?? "none"})`, px });
+      }
+    }
+    expect(iconWidths.length, ".btn--icon-only establishes mobile touch width").toBeGreaterThan(0);
+    for (const { where, px } of iconWidths) {
+      expect(px, `.btn--icon-only width in ${where} meets 40px touch floor`).toBeGreaterThanOrEqual(
+        40,
+      );
+    }
+  });
 });

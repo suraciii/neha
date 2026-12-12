@@ -2521,3 +2521,98 @@ fn channel_qr_lifetime_reads_seconds_with_a_floor() {
     assert_eq!(qr_lifetime(0), std::time::Duration::from_secs(1));
     assert_eq!(qr_lifetime(-5), std::time::Duration::from_secs(1));
 }
+
+#[test]
+fn cli_exposes_no_raw_secret_value_flags() {
+    use clap::CommandFactory as _;
+
+    // Non-secret flags whose name contains a secret-adjacent word (field key
+    // selector, etc.) must be explicitly justified and actively matched.
+    const ALLOWED_NON_SECRET_FLAGS: &[(&str, &str)] = &[("neha vault replace", "clear-secret")];
+    // Shrinking ratchet of legacy raw-secret flags (hidden or env-backed).
+    // Never add new entries; remove an entry when its flag is retired.
+    const LEGACY_RAW_SECRET_FLAGS: &[(&str, &str)] = &[
+        ("neha email change", "password"),
+        ("neha supervisor", "token"),
+    ];
+    const SECRET_WORDS: &[&str] = &[
+        "password",
+        "passphrase",
+        "secret",
+        "token",
+        "api-key",
+        "private-key",
+        "master-key",
+        "kek",
+    ];
+
+    fn walk(
+        cmd: &clap::Command,
+        path: &str,
+        violations: &mut Vec<String>,
+        seen_allowed: &mut std::collections::BTreeSet<(String, String)>,
+        seen_legacy: &mut std::collections::BTreeSet<(String, String)>,
+    ) {
+        for arg in cmd.get_arguments() {
+            if !arg.get_action().takes_values() {
+                continue;
+            }
+            let names = arg
+                .get_long()
+                .into_iter()
+                .chain(arg.get_all_aliases().into_iter().flatten());
+            for long in names {
+                if long.ends_with("-file") || long.ends_with("-stdin") || long.ends_with("-env") {
+                    continue;
+                }
+                if !SECRET_WORDS.iter().any(|word| long.contains(word)) {
+                    continue;
+                }
+                if ALLOWED_NON_SECRET_FLAGS.contains(&(path, long)) {
+                    seen_allowed.insert((path.to_owned(), long.to_owned()));
+                    continue;
+                }
+                if LEGACY_RAW_SECRET_FLAGS.contains(&(path, long)) {
+                    seen_legacy.insert((path.to_owned(), long.to_owned()));
+                    continue;
+                }
+                violations.push(format!(
+                    "{path} --{long}: raw secret CLI flag is forbidden (read from TTY, stdin, file, or env instead)"
+                ));
+            }
+        }
+        for sub in cmd.get_subcommands() {
+            let next = format!("{path} {}", sub.get_name());
+            walk(sub, &next, violations, seen_allowed, seen_legacy);
+        }
+    }
+
+    let root = super::Cli::command();
+    let mut violations = Vec::new();
+    let mut seen_allowed = std::collections::BTreeSet::new();
+    let mut seen_legacy = std::collections::BTreeSet::new();
+    walk(
+        &root,
+        "neha",
+        &mut violations,
+        &mut seen_allowed,
+        &mut seen_legacy,
+    );
+    assert!(
+        violations.is_empty(),
+        "forbidden secret CLI flags:\n{}",
+        violations.join("\n")
+    );
+    for (cmd_path, flag) in ALLOWED_NON_SECRET_FLAGS {
+        assert!(
+            seen_allowed.contains(&((*cmd_path).to_owned(), (*flag).to_owned())),
+            "stale ALLOWED_NON_SECRET_FLAGS entry: {cmd_path} --{flag}"
+        );
+    }
+    for (cmd_path, flag) in LEGACY_RAW_SECRET_FLAGS {
+        assert!(
+            seen_legacy.contains(&((*cmd_path).to_owned(), (*flag).to_owned())),
+            "stale LEGACY_RAW_SECRET_FLAGS entry: {cmd_path} --{flag} — remove it to tighten the ratchet"
+        );
+    }
+}

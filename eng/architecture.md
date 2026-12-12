@@ -167,15 +167,15 @@ The repository root is a virtual manifest: the root `Cargo.toml` declares the me
 
 The Android shell keeps the Capacitor bridge on its bundled address and error pages. The Space is user-supplied content and runs in a plain `WebView` with no JavaScript interface; the two share Android's cookie jar, and a provider sign-in gets one temporary plain `WebView` so its bind nonce and callback stay in one browser. This is the shell's native security boundary, not a UI preference.
 
-Within `crates/neha-space`, modules follow a target five-tier Feature-Sliced Design layering (`shared` → `upstream` → `bot` → `board` → `app`) matching the unidirectional context map in [CONTEXT.md](../CONTEXT.md#relationships):
+Within `crates/neha-space`, modules follow a five-tier Feature-Sliced Design layering (`shared` → `upstream` → `bot` → `board` → `app`) declared in `crates/neha-space/src/lib.rs` (`// Tier 1` … `// Tier 5`) and enforced by [`scripts/check_arch.py`](../scripts/check_arch.py) (`just check-arch`):
 
-- **`shared`**: Unified database execution (`db`), Record storage (`store`, `commit`, `state`, `projection`, `entities`, `schema`), Control Plane seams (`seam`), lock ordering (`locks`), secrets/blobs/config, and observability (`diagnostics`, `metrics`).
-- **`upstream`**: Bounded contexts ordered below `bot`, `board`, and `app`: Messaging (`conversation`), Computer (`computer`, `computer_link`, `ssh`, `screens`, `remote`, `workers`), Model access (`model`), Billing (`billing`, `compute_meter`), Vault (`vault`), and Plugin/MCP re-exports from `neha-mcp`.
-- **`bot`**: Bot execution, Runs, Memory, Approvals, Questions, and Automations (`bot`).
-- **`board`**: Board access rules and the single commit-time policy reactor (`board::reactor`) installed on `ProjectedStore`, which derives `TaskStateChanged` drafts atomically from Run lifecycle events inside the write lock so `bot`, `vault`, `dispatch`, and `screens` never depend on `board`.
-- **`app`**: Cross-context coordinators (`dispatch`), command routing (`commands`), and the HTTP/WebSocket server (`server`, `space`).
+- **`shared` (Tier 1)**: storage, Record projections, Control Plane seams (`seam`), locks, secrets/blobs/config, and observability.
+- **`upstream` (Tier 2)**: Messaging, Computer/SSH/Workers/Screens, Model access, Billing, Vault, Channel, and MCP/Plugin re-exports.
+- **`bot` (Tier 3)**: Bot execution, Runs, Memory, Approvals, Questions, and Automations.
+- **`board` (Tier 4)**: Board access rules and commit-time `board::reactor` installed on `ProjectedStore`; only Tier 5 may import `board`.
+- **`app` (Tier 5)**: cross-context coordination (`dispatch`), command routing (`commands`), and HTTP/WebSocket delivery (`server`, `space`).
 
-Known implementation gaps against this target layering remain where runtime loops or command-plane helpers are tightly coupled: `workers` and `screens` hold `SpaceServer` (and `workers` calls `bot::run::fail_queued_runs_on_computer` / `fail_runs_on_computer`); `billing` wakes `workers` on balance changes; `bot` invokes command-plane helpers (`commands`, `server`), including Board tools and `commands::schedule_group`; and `config` validates defaults against `catalog`/`package_index`.
+`scripts/check_arch.py` enforces crate dependency rules, `neha-host::control_plane` isolation, `board` and `vault` boundaries, and a shrinking ratchet over legacy upward edges in `crates/neha-space/src/` (both new upward edges and stale allowlist entries fail CI).
 
 The Control Plane crate (`neha-host`) sits strictly above `neha-space` and organizes its code into five top-level modules (`auth`, `store`, `postgres`, `control_plane`, `runtime`) plus offline migration (`migrate`). `control_plane` owns Accounts, Sessions, keys, directory cache, Providers, credits, and root-domain routes, and never names `SpaceServer`, `HostedSpace`, `OpeningSpace`, or `DeploymentRuntime`. `runtime` implements the narrow seams in `neha_space::seam` and drives Space lifecycle through `neha_space::OpeningSpace` and `neha_space::HostedSpace`. PostgreSQL Host schema DDL, `migrate-schema`, and `PostgresAuthState` live in `neha-host`, so `neha-space` carries no `neha-host`, `neha-host-api`, `neha-gateway`, `webauthn-rs`, or `argon2` dependencies.
 
