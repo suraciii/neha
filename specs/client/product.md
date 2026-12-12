@@ -912,7 +912,7 @@ On a wide viewport the form opens as a centred dialog over the client, while the
 
 On a viewport 900 CSS pixels or narrower the same dialog rises from the bottom as a sheet. Its fields scroll on their own while Cancel and Create stay in reach, and closing it returns focus to the plus.
 
-A new form opens on a fresh random picture from the User's preferred engine (defaulting to `dice`), and keeps its roll or variant when the name or colour changes.
+A new form opens on a fresh random picture from the User's preferred engine (defaulting to `dice`), and keeps its pose or variant when the name or colour changes. Clicking **Roll again** on `dice` picks uniformly from the other nineteen poses and plays a short settling roll in the preview unless reduced motion is enabled.
 
 The client opens the new Bot's Chat. [Bot](../bot/product.md#creating-a-bot) owns what a new Bot starts with, and [Computer](../computer/product.md#adding-a-local-computer) owns when a paired Computer is online.
 

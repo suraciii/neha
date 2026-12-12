@@ -1,17 +1,23 @@
-import { t } from "@/shared/i18n";
 import { rollD20 } from "@/shared/lib/d20";
 import type { AvatarEngine } from "../../engine";
-import { botColour, hashName, isBotColour, pictureColour, randomBotColour } from "../../palette";
+import {
+  botColour,
+  botColourLabel,
+  hashName,
+  isBotColour,
+  pictureColour,
+  randomBotColour,
+} from "../../palette";
 import DiceAvatar, { type DicePicture } from "./DiceAvatar";
 import DiceControls from "./DiceControls";
-import { diceArt, dieValue, isValidDieValue } from "./diceArt";
+import { DICE_POSES, diceArt, dieValue, isValidDieValue } from "./diceArt";
 
 export type { DicePicture } from "./DiceAvatar";
-export type { DiceArt } from "./diceArt";
-export { diceArt, dieValue };
+export type { DiceArt, DiceArtOptions, DicePose } from "./diceArt";
+export { DICE_POSES, diceArt, dieValue };
 
-// Deterministic d20 result derived from a Bot's name on an independent hash
-// band from botColour(), so name-derived colour and value vary independently.
+// Deterministic d20 pose index derived from a Bot's name on an independent
+// hash band from botColour(), so name-derived colour and pose vary independently.
 export function botValue(name: string): number {
   return ((hashName(name) >>> 8) % 20) + 1;
 }
@@ -56,7 +62,7 @@ export const diceEngine: AvatarEngine<DicePicture> = {
     };
   },
   describe(picture) {
-    return t("bots.new.rolled", { value: picture.value });
+    return botColourLabel(picture.colour);
   },
   Render: DiceAvatar,
   Controls: DiceControls,

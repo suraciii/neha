@@ -27,9 +27,9 @@ export default function AuthShell(props: { title: string; hint?: string; childre
             drops its pictures below the form, so none can reach the form
             between them nor rise above the entry bar. */}
         <div class="auth__decor auth__decor--top" aria-hidden="true">
-          <BotAvatar name="Dune" class="auth__shape auth__shape--1" />
-          <BotAvatar name="Lark" class="auth__shape auth__shape--2" />
-          <BotAvatar name="Nimbus" class="auth__shape auth__shape--3" />
+          <BotAvatar name="Dune" size="lg" class="auth__shape auth__shape--1" />
+          <BotAvatar name="Lark" size="lg" class="auth__shape auth__shape--2" />
+          <BotAvatar name="Nimbus" size="lg" class="auth__shape auth__shape--3" />
         </div>
         <div class="auth__copy">
           <h1>{t("auth.headline")}</h1>
@@ -58,9 +58,9 @@ export default function AuthShell(props: { title: string; hint?: string; childre
           </div>
         </section>
         <div class="auth__decor auth__decor--bottom" aria-hidden="true">
-          <BotAvatar name="Halo" class="auth__shape auth__shape--4" />
-          <BotAvatar name="Kai" class="auth__shape auth__shape--5" />
-          <BotAvatar name="Echo" class="auth__shape auth__shape--6" />
+          <BotAvatar name="Halo" size="lg" class="auth__shape auth__shape--4" />
+          <BotAvatar name="Kai" size="lg" class="auth__shape auth__shape--5" />
+          <BotAvatar name="Echo" size="lg" class="auth__shape auth__shape--6" />
         </div>
       </div>
     </div>

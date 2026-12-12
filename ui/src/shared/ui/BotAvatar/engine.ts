@@ -12,6 +12,8 @@ export const DEFAULT_AVATAR_ENGINE: BotPictureEngine = "dice";
 export interface AvatarChangeMeta {
   /** True when the User explicitly picked a coat colour swatch. */
   colourChanged?: boolean;
+  /** Optional live status announcement when an action changes visuals without changing the static label. */
+  announcement?: string;
 }
 
 export interface AvatarRenderProps<P extends BotPicture = BotPicture> {

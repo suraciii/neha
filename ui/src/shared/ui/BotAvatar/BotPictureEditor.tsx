@@ -33,6 +33,12 @@ export interface BotPictureEditorProps {
 export function BotPictureEditor(props: BotPictureEditorProps) {
   const engines = () => props.engines ?? AVATAR_ENGINES;
   const resolved = createMemo(() => resolvePicture(props.picture, props.name, engines()));
+  const [announcement, setAnnouncement] = createSignal<{
+    text: string;
+    picture: BotPicture;
+    seq: number;
+  } | null>(null);
+  let announcementSeq = 0;
   // Session-local draft cache per engine id: populated once on first preview so
   // unvisited thumbnails stay stable across edits and clicking a series selects
   // the exact picture shown on its thumbnail.
@@ -62,26 +68,42 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
     drafts.set(current.engine.id, current.picture);
     const next = previewFor(engine);
     drafts.set(engine.id, next);
+    setAnnouncement(null);
     props.onChange(next);
   }
 
   function handleControlChange(next: BotPicture, meta?: AvatarChangeMeta) {
     drafts.set(next.engine, next);
+    if (meta?.announcement) {
+      announcementSeq += 1;
+      setAnnouncement({ text: meta.announcement, picture: next, seq: announcementSeq });
+    } else {
+      setAnnouncement(null);
+    }
     props.onChange(next, meta);
   }
 
-  const summary = () => describePicture(resolved().picture, props.name, engines());
+  // Only keep a transient action announcement while the rendered picture still
+  // matches the one that produced it; external changes (such as typing a Bot
+  // name in New Bot) immediately clear it.
+  const activeAnnouncement = () => {
+    const current = announcement();
+    if (current === null) return null;
+    return sameJson(current.picture, resolved().picture) ? current : null;
+  };
+  const summary = () =>
+    activeAnnouncement()?.text ?? describePicture(resolved().picture, props.name, engines());
+  // Re-keying the live region child on every explicit announcement or summary
+  // change forces a genuine DOM node replacement so consecutive identical rolls
+  // re-announce reliably to assistive tech without visual flicker.
+  const liveEntry = createMemo(() => ({
+    seq: activeAnnouncement()?.seq ?? 0,
+    text: summary(),
+  }));
 
   return (
     <div class="bpe">
-      <Show
-        when={props.showPreview}
-        fallback={
-          <span class="bpe__legend" role="status" aria-live="polite">
-            {summary()}
-          </span>
-        }
-      >
+      <Show when={props.showPreview}>
         <div class="bpe__preview">
           <BotAvatar
             name={props.name}
@@ -90,11 +112,16 @@ export function BotPictureEditor(props: BotPictureEditorProps) {
             pose="front"
             engines={engines()}
           />
-          <p class="bpe__summary" role="status" aria-live="polite">
+          <p class="bpe__summary" aria-hidden="true">
             {summary()}
           </p>
         </div>
       </Show>
+      <span class="bpe__legend" role="status" aria-live="polite" aria-atomic="true">
+        <Show when={liveEntry()} keyed>
+          {(entry) => <span>{entry.text}</span>}
+        </Show>
+      </span>
 
       <Show when={engines().length > 1}>
         <fieldset class="bpe__series">

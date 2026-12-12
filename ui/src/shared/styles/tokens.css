@@ -99,8 +99,7 @@
     --shadow-pop: 0 8px 24px rgb(0 0 0 / 8%);
     --dialog-shadow: 0 24px 64px rgb(0 0 0 / 16%);
 
-    /* A Bot's picture: the measured eleven die colours. The ink and cream numeral
-     tokens are the die's own paints, so they stay off the chrome. */
+    /* A Bot's picture: the measured eleven coat colours. */
     --bav-c-black: #000000;
     --bav-c-blue: #1e86fc;
     --bav-c-brown: #a06b39;
@@ -112,8 +111,6 @@
     --bav-c-red: #fb2b3e;
     --bav-c-violet: #8f59f9;
     --bav-c-yellow: #f59312;
-    --die-ink: #241632;
-    --die-number: #f6eee2;
 
     --text-sm: 13px;
     --text-md: 14px;
@@ -237,7 +234,7 @@
     --danger-line: #5b2a24;
     --success: #3fb950;
 
-    /* The dark-theme steps for the same eleven die colours. */
+    /* The dark-theme steps for the same eleven coat colours. */
     --bav-c-black: #d4d4d4;
     --bav-c-blue: #1884fc;
     --bav-c-brown: #a16b39;
@@ -249,8 +246,6 @@
     --bav-c-red: #fc2c3e;
     --bav-c-violet: #905afb;
     --bav-c-yellow: #f69412;
-    --die-ink: #1a1026;
-    --die-number: #f6eee2;
 
     --scrim: rgba(0, 0, 0, 0.6);
     --shadow-pop: 0 8px 24px rgb(0 0 0 / 40%);

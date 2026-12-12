@@ -11,10 +11,11 @@ export type {
   BotPictureEngine,
 } from "./engine";
 export { eraseAvatarEngine } from "./engine";
-export type { DiceArt, DicePicture } from "./engines";
+export type { DiceArt, DiceArtOptions, DicePicture, DicePose } from "./engines";
 export {
   AVATAR_ENGINES,
   botValue,
+  DICE_POSES,
   describePicture,
   diceArt,
   diceEngine,

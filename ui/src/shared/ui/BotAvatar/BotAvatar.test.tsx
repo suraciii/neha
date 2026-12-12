@@ -1,5 +1,6 @@
 import { cleanup, render } from "@solidjs/testing-library";
-import { afterEach, describe, expect, it } from "vitest";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BotPicture } from "@/shared/api";
 import BotAvatar, {
@@ -9,13 +10,17 @@ import BotAvatar, {
   type BotState,
   botColour,
   botValue,
+  DICE_POSES,
   describePicture,
   diceArt,
   dieValue,
   resolvePicture,
 } from "./index";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const STATES: BotState[] = ["idle", "working", "waiting", "blocked", "thinking", "done", "unread"];
 const SIZES = ["sm", "md", "lg", "xl"] as const;
@@ -53,33 +58,10 @@ function draw(
   };
 }
 
-function artFor(value: number) {
+function artFor(value: number, compact = false) {
   const host = document.createElement("div");
-  host.innerHTML = diceArt(value).markup;
+  host.innerHTML = diceArt(value, { clipId: `test-die-${value}`, compact }).markup;
   return host.querySelector("svg")!;
-}
-
-function facePoints(svg: SVGSVGElement): [number, number][] {
-  const d = svg.querySelector("[data-die-face]")?.getAttribute("d") ?? "";
-  const numbers = (d.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
-  return Array.from({ length: numbers.length / 2 }, (_, index) => [
-    numbers[index * 2]!,
-    numbers[index * 2 + 1]!,
-  ]);
-}
-
-function insideFace(svg: SVGSVGElement, x: number, y: number): boolean {
-  const points = facePoints(svg);
-  if (points.length < 3) return false;
-  const [a, b, c] = points as [[number, number], [number, number], [number, number]];
-  const cross = (px: number, py: number, qx: number, qy: number, rx: number, ry: number) =>
-    (qx - px) * (ry - py) - (qy - py) * (rx - px);
-  const values = [
-    cross(a[0], a[1], b[0], b[1], x, y),
-    cross(b[0], b[1], c[0], c[1], x, y),
-    cross(c[0], c[1], a[0], a[1], x, y),
-  ];
-  return values.every((value) => value >= 0) || values.every((value) => value <= 0);
 }
 
 describe("BotAvatar", () => {
@@ -87,7 +69,7 @@ describe("BotAvatar", () => {
     expect(BOT_COLOURS).toEqual(PRODUCT_COLOURS);
   });
 
-  it("derives every colour and d20 result from the name, and reaches the catalogue", () => {
+  it("derives every colour and d20 pose from the name, and reaches the catalogue", () => {
     const colours = new Set<string>();
     const values = new Set<number>();
     for (const name of CORPUS) {
@@ -120,25 +102,40 @@ describe("BotAvatar", () => {
     }
   });
 
-  it("draws the d20 face, its numeral, and a crit only on 20", () => {
+  it("draws all twenty Neha v1.0 faceted poses with white eyes and no numerals or crit stars", () => {
+    expect(DICE_POSES).toHaveLength(20);
     for (let value = 1; value <= 20; value += 1) {
-      const svg = artFor(value);
-      expect(svg.getAttribute("data-die-value"), String(value)).toBe(String(value));
-      const numeral = svg.querySelector("[data-die-numeral]");
-      expect(numeral?.textContent, String(value)).toBe(String(value));
-      expect(numeral?.getAttribute("font-size"), String(value)).toBe("30");
-      expect(svg.querySelectorAll("[data-die-live]"), String(value)).toHaveLength(1);
-      expect(svg.querySelector("img"), String(value)).toBeNull();
-      expect(svg.querySelector("[data-die-face]")?.getAttribute("fill"), String(value)).toBe(
-        "var(--die-ink)",
+      const regular = artFor(value, false);
+      expect(regular.getAttribute("viewBox"), String(value)).toBe("0 0 256 256");
+      expect(regular.getAttribute("data-die-value"), String(value)).toBe(String(value));
+      expect(regular.getAttribute("data-die-pose"), String(value)).toBe(String(value));
+      expect(regular.querySelector("text"), String(value)).toBeNull();
+      expect(regular.querySelector("[data-die-crit]"), String(value)).toBeNull();
+      expect(regular.querySelector("img"), String(value)).toBeNull();
+
+      const clip = regular.querySelector("clipPath");
+      expect(clip?.getAttribute("id"), String(value)).toBe(`test-die-${value}`);
+      expect(regular.querySelector("[data-die-body]")?.getAttribute("clip-path")).toBe(
+        `url(#test-die-${value})`,
       );
-      const crit = svg.querySelector("[data-die-crit]");
-      expect(Boolean(crit), String(value)).toBe(value === 20);
-      expect(crit?.querySelectorAll("path").length ?? 0, String(value)).toBe(value === 20 ? 3 : 0);
-      expect(facePoints(svg).length, String(value)).toBe(3);
-      const anchorX = Number(numeral?.getAttribute("x"));
-      const anchorY = Number(numeral?.getAttribute("y"));
-      expect(insideFace(svg, anchorX, anchorY), String(value)).toBe(true);
+      const pose = DICE_POSES[value - 1];
+      if (!pose) throw new Error(`missing pose ${value}`);
+      expect(regular.querySelectorAll("[data-die-body] path").length).toBe(pose.planes.length);
+
+      const regularEyes = regular.querySelectorAll("[data-die-eyes] rect");
+      expect(regularEyes).toHaveLength(2);
+      expect(regularEyes[0]?.getAttribute("width")).toBe("27");
+      expect(regularEyes[0]?.getAttribute("height")).toBe("48.00");
+
+      const compact = artFor(value, true);
+      const compactEyes = compact.querySelectorAll("[data-die-eyes] rect");
+      expect(compactEyes).toHaveLength(2);
+      expect(compactEyes[0]?.getAttribute("width")).toBe("29");
+      expect(compactEyes[0]?.getAttribute("height")).toBe("50.00");
+      const gazeAngle = pose.gaze[2];
+      expect(compact.querySelector("[data-die-eyes]")?.getAttribute("transform")).toContain(
+        `rotate(${gazeAngle * 1.375})`,
+      );
     }
     expect(dieValue(undefined, 4)).toBe(4);
     expect(dieValue(0, 4)).toBe(4);
@@ -146,14 +143,33 @@ describe("BotAvatar", () => {
     expect(dieValue(20, 4)).toBe(20);
   });
 
-  it("renders each picture independently", () => {
+  it("gives side-by-side avatars unique clipPath ids so inline SVGs never collide", () => {
     const view = render(() => (
       <>
-        <BotAvatar name="Ada" />
-        <BotAvatar name="Ada" />
+        <BotAvatar name="Ada" picture={{ engine: "dice", colour: "red", value: 1 }} />
+        <BotAvatar name="Nova" picture={{ engine: "dice", colour: "blue", value: 1 }} />
       </>
     ));
-    expect(view.container.querySelectorAll(".bav__art--dice > svg")).toHaveLength(2);
+    const clipIds = Array.from(view.container.querySelectorAll("clipPath")).map((node) =>
+      node.getAttribute("id"),
+    );
+    expect(clipIds).toHaveLength(2);
+    expect(clipIds[0]).toBeTruthy();
+    expect(clipIds[1]).toBeTruthy();
+    expect(clipIds[0]).not.toBe(clipIds[1]);
+  });
+
+  it("uses compact eyes at 32px and below and regular eyes at 42px and above", () => {
+    for (const size of ["sm", "md"] as const) {
+      const view = draw("Ada", "idle", size, { engine: "dice", colour: "violet", value: 5 });
+      expect(view.art.querySelector("svg")?.getAttribute("data-die-compact")).toBe("true");
+      cleanup();
+    }
+    for (const size of ["lg", "xl"] as const) {
+      const view = draw("Ada", "idle", size, { engine: "dice", colour: "violet", value: 5 });
+      expect(view.art.querySelector("svg")?.getAttribute("data-die-compact")).toBeNull();
+      cleanup();
+    }
   });
 
   it("uses a chosen picture over the name's derivation", () => {
@@ -180,7 +196,7 @@ describe("BotAvatar", () => {
     const root = view.container.querySelector(".bav");
     expect(root?.getAttribute("data-avatar-engine")).toBe("dice");
     expect(root?.classList.contains("bav-c--cyan")).toBe(true);
-    expect(describePicture(unknown, "Ada")).toContain(String(botValue("Ada")));
+    expect(describePicture(unknown, "Ada")).toBe("Cyan");
   });
 
   it("dispatches custom registered engines without changing the shell", () => {
@@ -221,23 +237,153 @@ describe("BotAvatar", () => {
     expect(root?.querySelector(".bav__dot")).toBeTruthy();
   });
 
-  it("runs the d20's live layer for the front preview and keeps stills static", () => {
-    const still = draw("Ada");
-    expect(still.art.querySelector("svg")?.getAttribute("data-die-value")).toBe(
-      String(botValue("Ada")),
-    );
-    expect(still.art.querySelector("[data-die-live]")?.getAttribute("transform")).toBeNull();
+  it("animates only on explicit roll in live preview, settles cleanly, and stays static in still mode", () => {
+    const callbacks = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextFrameId++;
+      callbacks.set(id, cb);
+      return id;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      callbacks.delete(id);
+    });
 
-    const live = render(() => (
-      <BotAvatar
-        name="Ada"
-        picture={{ engine: "dice", colour: "violet", value: 20 }}
-        pose="front"
-      />
+    const [picture, setPicture] = createSignal<BotPicture>({
+      engine: "dice",
+      colour: "violet",
+      value: 2,
+    });
+    const stillView = render(() => <BotAvatar name="Ada" picture={picture()} pose="still" />);
+    const liveView = render(() => (
+      <BotAvatar name="Ada" picture={picture()} size="xl" pose="front" />
     ));
-    const body = live.container.querySelector("[data-die-live]");
-    expect(live.container.querySelector("svg")?.getAttribute("data-die-value")).toBe("20");
-    expect(body?.getAttribute("transform")).toContain("translate(");
+
+    // Initial mount never starts an idle loop.
+    expect(callbacks.size).toBe(0);
+    expect(liveView.container.querySelector("svg")?.getAttribute("data-die-rolling")).toBeNull();
+
+    // Changing colour never triggers a roll animation.
+    flush(() => setPicture({ engine: "dice", colour: "green", value: 2 }));
+    expect(callbacks.size).toBe(0);
+
+    // Changing value triggers the 760ms roll in live mode while still stays static.
+    flush(() => setPicture({ engine: "dice", colour: "green", value: 18 }));
+    expect(stillView.container.querySelector("svg")?.getAttribute("data-die-rolling")).toBeNull();
+    expect(stillView.container.querySelector("svg")?.getAttribute("data-die-pose")).toBe("18");
+    expect(liveView.container.querySelector("svg")?.getAttribute("data-die-rolling")).toBe("true");
+    expect(liveView.container.querySelector("svg")?.getAttribute("data-die-value")).toBe("18");
+    expect(callbacks.size).toBeGreaterThan(0);
+
+    // Mid-roll frame rotates the body.
+    clock = 1380;
+    for (const cb of [...callbacks.values()]) {
+      callbacks.clear();
+      cb(clock);
+    }
+    expect(
+      liveView.container.querySelector("[data-die-body]")?.getAttribute("transform"),
+    ).toContain("rotate(");
+
+    // Reaching 760ms settles onto the persisted pose and stops the ticker.
+    clock = 1800;
+    for (const cb of [...callbacks.values()]) {
+      callbacks.clear();
+      cb(clock);
+    }
+    expect(liveView.container.querySelector("svg")?.getAttribute("data-die-rolling")).toBeNull();
+    expect(liveView.container.querySelector("svg")?.getAttribute("data-die-pose")).toBe("18");
+    expect(callbacks.size).toBe(0);
+  });
+
+  it("settles immediately on roll when prefers-reduced-motion is enabled", () => {
+    const previous = Object.getOwnPropertyDescriptor(window, "matchMedia");
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: () =>
+        ({
+          matches: true,
+          media: "(prefers-reduced-motion: reduce)",
+          onchange: null,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        }) as MediaQueryList,
+    });
+    try {
+      const [picture, setPicture] = createSignal<BotPicture>({
+        engine: "dice",
+        colour: "violet",
+        value: 3,
+      });
+      const view = render(() => (
+        <BotAvatar name="Ada" picture={picture()} size="xl" pose="front" />
+      ));
+      flush(() => setPicture({ engine: "dice", colour: "violet", value: 14 }));
+      expect(view.container.querySelector("svg")?.getAttribute("data-die-rolling")).toBeNull();
+      expect(view.container.querySelector("svg")?.getAttribute("data-die-pose")).toBe("14");
+    } finally {
+      if (previous) Object.defineProperty(window, "matchMedia", previous);
+      else delete (window as { matchMedia?: unknown }).matchMedia;
+    }
+  });
+
+  it("settles immediately on visibilitychange and cleans up ticker on mid-roll unmount", () => {
+    const callbacks = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    vi.spyOn(performance, "now").mockReturnValue(1000);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextFrameId++;
+      callbacks.set(id, cb);
+      return id;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      callbacks.delete(id);
+    });
+
+    const hiddenDesc = Object.getOwnPropertyDescriptor(document, "hidden");
+    let hidden = false;
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => hidden,
+    });
+
+    try {
+      const [picture, setPicture] = createSignal<BotPicture>({
+        engine: "dice",
+        colour: "violet",
+        value: 2,
+      });
+      const view = render(() => (
+        <BotAvatar name="Ada" picture={picture()} size="xl" pose="front" />
+      ));
+
+      flush(() => setPicture({ engine: "dice", colour: "violet", value: 15 }));
+      expect(view.container.querySelector("svg")?.getAttribute("data-die-rolling")).toBe("true");
+      expect(callbacks.size).toBeGreaterThan(0);
+
+      // Hiding the page mid-roll settles immediately onto pose 15 and stops ticking.
+      hidden = true;
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(view.container.querySelector("svg")?.getAttribute("data-die-rolling")).toBeNull();
+      expect(view.container.querySelector("svg")?.getAttribute("data-die-pose")).toBe("15");
+      expect(callbacks.size).toBe(0);
+
+      // Unmounting mid-roll cancels the rAF subscription cleanly.
+      hidden = false;
+      flush(() => setPicture({ engine: "dice", colour: "violet", value: 9 }));
+      expect(callbacks.size).toBeGreaterThan(0);
+      view.unmount();
+      expect(callbacks.size).toBe(0);
+    } finally {
+      if (hiddenDesc) Object.defineProperty(document, "hidden", hiddenDesc);
+      else delete (document as { hidden?: unknown }).hidden;
+    }
   });
 
   it("carries size and state as classes; only the states that need the User get a dot", () => {
