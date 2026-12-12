@@ -28,13 +28,6 @@ use neha::seq::Seq;
 
 use super::{RunView, SharedState, State, TaskView};
 
-/// How many claim Runs one walk follows before it reports the record broken.
-///
-/// Every hop is one delivery Run of this claim. The delivery budget bounds the
-/// hops a Space can create (`[limits].max_subagent_deliveries`), so a longer
-/// walk is a record that cannot be trusted, not a deep claim.
-const MAX_CLAIM_RUNS: usize = 64;
-
 /// How one Run relates to a Task's current claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Relation {
@@ -200,7 +193,11 @@ impl State {
         let mut complete = true;
         let mut current = task.active_run;
         while let Some(run_id) = current {
-            if claim.contains(&run_id) || claim.len() >= MAX_CLAIM_RUNS {
+            // A claim is as long as its deliveries made it, and a User Message
+            // lets a Task spend its delivery budget again, so the walk follows
+            // every link. A loop is impossible: each link's enqueue cursor is
+            // strictly earlier than the one before it.
+            if claim.contains(&run_id) {
                 complete = false;
                 break;
             }
@@ -300,9 +297,6 @@ pub(crate) async fn resolve(
         state.task_chain(task)
     };
     while let Some(missing) = chain.unresolved_run() {
-        if chain.claim.len() > MAX_CLAIM_RUNS {
-            break;
-        }
         let rows = store.reader().runs_by_ids(&[missing]).await?.runs;
         let Some(run) = rows.into_iter().next().map(|snapshot| snapshot.run) else {
             // The record does not hold the Run: the claim cannot be walked to
@@ -635,6 +629,38 @@ mod tests {
 
         let chain = state.task_chain(&task);
         assert!(!chain.is_complete(), "another Bot's Run cannot precede it");
+    }
+
+    #[test]
+    fn a_claim_is_walked_to_its_start_however_many_deliveries_continued_it() {
+        let ids = ids();
+        let mut state = State::default();
+        // The delivery budget allows 64 deliveries, and the Run that opened
+        // the claim makes the chain one Run longer.
+        const DELIVERIES: i64 = 64;
+        let origin = run(&mut state, &ids, "1", RunOrigin::BoardTask, None);
+        let mut previous = origin;
+        for seq in 2..=(DELIVERIES + 1) {
+            previous = run(
+                &mut state,
+                &ids,
+                &seq.to_string(),
+                RunOrigin::SubagentDelivery,
+                Some(previous),
+            );
+        }
+        let task = task(&ids, previous);
+        state.tasks.insert(ids.task, task.clone());
+
+        let chain = state.task_chain(&task);
+        assert!(
+            chain.is_complete(),
+            "a chain the budget allows is a complete claim, not a broken record"
+        );
+        assert_eq!(chain.claim.len(), DELIVERIES as usize + 1);
+        assert_eq!(chain.claim.last(), Some(&origin));
+        assert_eq!(chain.claim_start().map(|seq| seq.as_i64()), Some(1));
+        assert_eq!(chain.relation(&state.runs[&origin]), Relation::Member);
     }
 
     #[test]

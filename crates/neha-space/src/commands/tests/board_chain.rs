@@ -182,6 +182,23 @@ impl ClaimSpace {
         .acting(self.owner)
     }
 
+    /// `neha.run.reply` through which a main Run reads `child`'s result.
+    fn consumed(&self, run: Id, child: Id) -> EventDraft {
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(self.bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [],
+                "usage": null,
+                "consumed_deliveries": [child],
+            }),
+        )
+        .acting(self.owner)
+    }
+
     /// `neha.task.state_changed` binding the Task to `run`.
     fn claimed(&self, run: Id) -> EventDraft {
         EventDraft::new(
@@ -483,4 +500,127 @@ async fn the_last_released_wait_reclaims_the_task_without_a_hold() {
         ],
         "one block, one hold, one reclaim: {states:?}"
     );
+}
+
+#[tokio::test]
+async fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles_the_task() {
+    let mut scope = ClaimSpace::open().await;
+    let (child, subagent) = (Id::new(), Id::new());
+    scope
+        .record(
+            vec![
+                scope.queued(
+                    child,
+                    "subagent",
+                    Some(scope.parent),
+                    Some((subagent, "Only")),
+                ),
+                scope.started(child, Some(subagent)),
+                scope.finished(child, RunStatus::Succeeded),
+            ],
+            "child",
+        )
+        .await;
+    scope
+        .record(
+            vec![scope.finished(scope.parent, RunStatus::Succeeded)],
+            "parent-end",
+        )
+        .await;
+
+    // The delivery budget allows 64 wake-ups: 64 delivery Runs continue the
+    // claim one after another, and the record evicts each that ended.
+    const DELIVERIES: usize = 64;
+    let (mut previous, mut binding) = (scope.parent, scope.parent);
+    for index in 1..=DELIVERIES {
+        let delivery = Id::new();
+        scope
+            .record(
+                vec![
+                    scope.queued(delivery, "subagent_delivery", Some(previous), None),
+                    scope.started(delivery, None),
+                ],
+                &format!("delivery-{index}"),
+            )
+            .await;
+        if index < DELIVERIES {
+            scope
+                .record(
+                    vec![scope.finished(delivery, RunStatus::Succeeded)],
+                    &format!("delivery-end-{index}"),
+                )
+                .await;
+        }
+        previous = delivery;
+        binding = delivery;
+    }
+    assert!(
+        scope.evicted(scope.parent),
+        "only the binding stays resident"
+    );
+
+    // The claim is one Run longer than the budget: the binding and the 64
+    // Runs it continues are all read, so the last one still owns the Task.
+    let task = scope.space.plane.state.read().unwrap().tasks[&scope.task].clone();
+    let chain = crate::state::task_chain::resolve(
+        &scope.space.plane.store,
+        &scope.space.plane.state,
+        &task,
+    )
+    .await
+    .unwrap();
+    assert!(
+        chain.is_complete(),
+        "a chain the delivery budget allows is a complete claim"
+    );
+    assert_eq!(chain.claim.len(), DELIVERIES + 1);
+    assert_eq!(chain.claim.last(), Some(&scope.parent));
+    assert_eq!(chain.bound(), Some(binding));
+
+    // The binding reads the result its claim still owes.
+    let candidates = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .pending_deliveries(crate::store::read::PendingDeliveryQuery {
+            bot: scope.bot,
+            chat: Some(scope.group),
+            acting: Some(scope.owner),
+            cancelled: true,
+        })
+        .await
+        .unwrap();
+    let allowed = std::collections::HashSet::from([child]);
+    let readable = {
+        let state = scope.space.plane.state.read().unwrap();
+        crate::bot::run::deliveries_in_thread(
+            &state,
+            binding,
+            candidates,
+            Some(&chain),
+            Some(&allowed),
+        )
+    };
+    assert_eq!(
+        readable.iter().map(|run| run.id).collect::<Vec<_>>(),
+        [child],
+        "the last delivery consumes the result through the whole chain"
+    );
+
+    // It consumes that result and ends: the Task settles through the chain.
+    scope
+        .record(
+            vec![
+                scope.consumed(binding, child),
+                scope.finished(binding, RunStatus::Succeeded),
+            ],
+            "last-end",
+        )
+        .await;
+    let (hot, sql, replayed) = scope.task_everywhere().await;
+    for task in [&hot, &sql, &replayed] {
+        assert_eq!(task.state, neha::record::TaskState::Completed);
+        assert_eq!(task.active_run, None);
+    }
 }
