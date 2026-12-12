@@ -12,6 +12,8 @@
 //! exactly as it does for a screen.
 
 use std::collections::{HashMap, VecDeque};
+#[cfg(all(unix, not(target_os = "macos")))]
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -48,6 +50,18 @@ const KILL_RETRY: Duration = Duration::from_millis(100);
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const UNIDENTIFIED: &str =
     "cannot read the session's process identity, so the session was not started";
+/// How often a Darwin session asks whether its leader has ended.
+///
+/// Darwin has no subreaper and its leader must stay unreaped until the
+/// session's process group is ended (see `end_group_before_reap`), so the exit
+/// cannot be learned by reaping: it is polled. Twenty milliseconds keeps a
+/// waiting read's wake-up close to the exit for the cost of one `proc_pidinfo`
+/// call per tick.
+#[cfg(target_os = "macos")]
+const EXIT_POLL: Duration = Duration::from_millis(20);
+/// How often the processes below a Darwin session's leader are sampled.
+#[cfg(target_os = "macos")]
+const SAMPLE_INTERVAL: Duration = Duration::from_millis(200);
 
 /// The Bot and Run a session belongs to.
 ///
@@ -741,12 +755,13 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
         super::shell::SessionWait::Child(mut child) => {
             #[cfg(target_os = "macos")]
             {
-                match tree.as_mut() {
-                    Some(tree) => tree.observe(child.wait()).await,
-                    None => child.wait().await,
-                }
+                end_group_before_reap(&session, child, tree.as_mut()).await
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                supervised(&session, child.wait()).await
+            }
+            #[cfg(windows)]
             {
                 child.wait().await
             }
@@ -793,14 +808,6 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
             .unwrap_or_else(|error| error.into_inner())
             .take(),
     );
-    // A session that ended naturally must not leave a descendant behind: a
-    // process that moved to its own process group is no longer reached by the
-    // group signal, so the observed tree ends here before the exit is
-    // recorded.
-    #[cfg(target_os = "macos")]
-    if let Some(mut tree) = tree.take() {
-        tree.finish();
-    }
     // The command's exit does not always end its output: a descendant may keep
     // a pipe or the terminal open for a moment. A short grace lets the readers
     // deliver what the command wrote before the answer says it ended.
@@ -847,6 +854,104 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
             session: session.id.clone(),
         });
     }
+}
+
+/// Waits for a session's leader to end, retrying a kill the platform could
+/// not confirm.
+///
+/// This task holds the leader's child handle, so it is the one that can keep
+/// asking. Every retry reads the identity again: the kill is neither lost nor
+/// sent to a process this Computer cannot vouch for, and it stops as soon as
+/// the leader ends.
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn supervised(
+    session: &Arc<Session>,
+    wait: impl Future<Output = std::io::Result<std::process::ExitStatus>>,
+) -> std::io::Result<std::process::ExitStatus> {
+    tokio::pin!(wait);
+    loop {
+        tokio::select! {
+            biased;
+            status = &mut wait => return status,
+            _ = session.retry_kill.notified() => {
+                while session.kill_pending.load(Ordering::SeqCst) {
+                    tokio::select! {
+                        biased;
+                        status = &mut wait => return status,
+                        _ = tokio::time::sleep(KILL_RETRY) => session.kill(),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Ends a Darwin session's process group once its leader has ended, before
+/// the leader is reaped.
+///
+/// Darwin has no subreaper: a background child that outlives its leader is
+/// reparented to launchd, and one born and orphaned between two samples is
+/// never seen by the tree. It stays in the leader's process group, though. So
+/// the leader is watched without being waited for, and the group is ended
+/// while the leader is still in the process table: its process id is
+/// reserved for as long, so the group it names cannot be anyone else's. The
+/// observed tree is ended as well, for a descendant that moved to a group of
+/// its own.
+#[cfg(target_os = "macos")]
+async fn end_group_before_reap(
+    session: &Arc<Session>,
+    mut child: tokio::process::Child,
+    mut tree: Option<&mut super::darwin_process::Tree>,
+) -> std::io::Result<std::process::ExitStatus> {
+    let Some(pid) = child.id() else {
+        return child.wait().await;
+    };
+    let mut tick = tokio::time::interval(EXIT_POLL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // An interval's first tick completes at once; the loop's own check runs
+    // now instead.
+    tick.tick().await;
+    let mut since_sample = Duration::ZERO;
+    let mut retry_at: Option<tokio::time::Instant> = None;
+    while !super::darwin_process::exited_unreaped(pid) {
+        let retry = async {
+            match retry_at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            _ = tick.tick() => {
+                since_sample += EXIT_POLL;
+                if since_sample >= SAMPLE_INTERVAL {
+                    since_sample = Duration::ZERO;
+                    if let Some(tree) = tree.as_deref_mut() {
+                        tree.sample();
+                    }
+                }
+            }
+            _ = session.retry_kill.notified() => {}
+            _ = retry => {
+                session.kill();
+                retry_at = None;
+            }
+        }
+        // A kill that waits for an unreadable identity is asked again until
+        // the platform answers.
+        if session.kill_pending.load(Ordering::SeqCst) && retry_at.is_none() {
+            retry_at = Some(tokio::time::Instant::now() + KILL_RETRY);
+        }
+    }
+    // SAFETY: the leader is a zombie until `wait` below reaps it, so its
+    // process id is reserved and the negative id names this session's own
+    // process group and nothing else. SIGKILL needs no handler.
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+    if let Some(tree) = tree {
+        tree.finish();
+    }
+    child.wait().await
 }
 
 /// One start that has not been answered yet.
@@ -2591,6 +2696,55 @@ mod tests {
         );
     }
 
+    /// A parent that exits at once leaves a background child that no 200 ms
+    /// sample ever saw, still in the leader's process group. The group is
+    /// ended with the leader, before the leader is reaped, so the child does
+    /// not outlive the session.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_session_whose_leader_exits_at_once_ends_its_unobserved_group() {
+        let (directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let pid_file = directory.path().join("pid");
+        let command = format!(
+            "( sh -c 'echo $$ > \"{}\"; exec sleep 30' & ); exit 0",
+            pid_file.display()
+        );
+        manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    // The parent exits before a sample can see the child it
+                    // leaves behind in its process group.
+                    command: &command,
+                    pty: false,
+                    wait: Duration::from_secs(5),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !manager.list(owner).await.sessions[0].exited {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the session's leader exits at once"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The child names itself once it has started; the session's end has
+        // already killed it by then.
+        let pid = wait_for_pid(&pid_file).await;
+        wait_for_exit(pid).await;
+    }
+
     /// A signal path that cannot read its leader's identity neither signals
     /// nor gives up: one unreadable answer leaves the session armed, sends
     /// nothing, and the stop that follows still ends the process.
@@ -2642,6 +2796,56 @@ mod tests {
             .await
             .expect("the session stops");
         assert!(stopped.exited, "the stop ends the process");
+        wait_for_exit(pid).await;
+    }
+
+    /// A kill the platform could not confirm is not lost. With nobody asking
+    /// again, the task that holds the leader retries it on its own, and the
+    /// tree ends once the platform answers.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_kill_that_could_not_be_confirmed_is_retried_by_the_supervisor() {
+        let (directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let pid_file = directory.path().join("pid");
+        let command = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: &command,
+                    pty: false,
+                    wait: Duration::ZERO,
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let pid = wait_for_pid(&pid_file).await;
+        let session = manager
+            .session(owner, &started.session)
+            .expect("the session is registered");
+        // The platform fails to answer this one query.
+        super::super::process::fail_next_identity_queries(1);
+        session.kill();
+        assert!(session.is_armed(), "a failed query disarms nothing");
+        assert!(super::process_alive(pid), "nothing was signalled");
+        // Nobody asks again: the session's own task retries the kill.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !manager.list(owner).await.sessions[0].exited {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the retried kill ends the leader"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         wait_for_exit(pid).await;
     }
 
