@@ -13,7 +13,6 @@
 
 use std::collections::{HashMap, VecDeque};
 #[cfg(all(unix, not(target_os = "macos")))]
-use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -619,15 +618,7 @@ impl Session {
             job.terminate();
         }
         #[cfg(unix)]
-        {
-            super::process::kill_tree(Some(self.pid));
-            // The leader is still in the process table when this runs, so its
-            // process id is reserved and the group it names is this session's:
-            // a child forked just before the kill joined that group after the
-            // tree snapshot. Sweeping here rather than after the reap keeps a
-            // reused process id from naming someone else's group.
-            super::process::kill_group(Some(self.pid));
-        }
+        super::process::kill_tree(Some(self.pid));
     }
 
     /// Clears a pending kill: the platform answered.
@@ -762,14 +753,15 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
         .unwrap_or_else(|error| error.into_inner())
         .take();
     let status = match wait {
-        super::shell::SessionWait::Child(mut child) => {
+        super::shell::SessionWait::Child(child) => {
             #[cfg(target_os = "macos")]
             {
                 end_group_before_reap(&session, child, tree.as_mut()).await
             }
             #[cfg(all(unix, not(target_os = "macos")))]
             {
-                supervised(&session, child.wait()).await
+                let swept = end_group_before_reap(&session, child).await;
+                swept.await
             }
             #[cfg(windows)]
             {
@@ -860,29 +852,6 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
 /// This task holds the leader's child handle, so it is the one that can keep
 /// asking. Every retry reads the identity again: the kill is neither lost nor
 /// sent to a process this Computer cannot vouch for, and it stops as soon as
-/// the leader ends.
-#[cfg(all(unix, not(target_os = "macos")))]
-async fn supervised(
-    session: &Arc<Session>,
-    wait: impl Future<Output = std::io::Result<std::process::ExitStatus>>,
-) -> std::io::Result<std::process::ExitStatus> {
-    tokio::pin!(wait);
-    loop {
-        tokio::select! {
-            biased;
-            status = &mut wait => return status,
-            _ = session.retry_kill.notified() => {
-                while session.kill_pending.load(Ordering::SeqCst) {
-                    tokio::select! {
-                        biased;
-                        status = &mut wait => return status,
-                        _ = tokio::time::sleep(KILL_RETRY) => session.kill(),
-                    }
-                }
-            }
-        }
-    }
-}
 
 /// Ends a Darwin session's process group once its leader has ended, before
 /// the leader is reaped.
@@ -950,6 +919,62 @@ async fn end_group_before_reap(
         tree.finish();
     }
     child.wait().await
+}
+
+/// Ends a Linux session's process group once its leader has ended, before the
+/// leader is reaped.
+///
+/// A SIGKILLed leader runs no exit trap, and a child it forked at that instant
+/// joined the process group after the kill's own signal went out. The group is
+/// swept once more, but only while the leader is still in the process table:
+/// `waitid` reports the exit without reaping, so the process id stays reserved
+/// and the group it names cannot be another process's. The returned future
+/// leaves the reap to its caller.
+#[cfg(target_os = "linux")]
+async fn end_group_before_reap<'a>(
+    session: &Arc<Session>,
+    mut child: tokio::process::Child,
+) -> impl std::future::Future<Output = std::io::Result<std::process::ExitStatus>> + use<'a> {
+    let pid = child.id();
+    if let Some(pid) = pid {
+        // The retry loop keeps a kill asked again until the platform answers,
+        // exactly as `supervised` does for the waiting path.
+        let watched = tokio::task::spawn_blocking(move || {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: the child is not reaped yet, so its pid names it; the
+            // buffer is a live local and WNOWAIT leaves the zombie in place.
+            let outcome = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as _,
+                    &raw mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if outcome != 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+        tokio::pin!(watched);
+        loop {
+            tokio::select! {
+                biased;
+                _ = watched.as_mut() => break,
+                _ = session.retry_kill.notified() => {
+                    while session.kill_pending.load(Ordering::SeqCst) {
+                        session.kill();
+                        tokio::time::sleep(KILL_RETRY).await;
+                    }
+                }
+            }
+        }
+        // The leader is a zombie: its pid is reserved, so the group is this
+        // session's and nothing else's.
+        super::process::kill_group(Some(pid));
+    }
+    async move { child.wait().await }
 }
 
 /// One start that has not been answered yet.
@@ -1513,7 +1538,10 @@ impl ProcessManager {
             let _ = tokio::time::timeout(remaining, notified).await;
         }
         let reply = session.reply(cursors)?;
-        if session.exited() {
+        // The reply carries one snapshot of the exit, and the record goes only
+        // when that same snapshot says the session ended: a second read could
+        // disagree and leave the Space holding a record the Computer dropped.
+        if reply.exited {
             let mut registry = self
                 .registry
                 .lock()
