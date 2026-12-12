@@ -277,7 +277,7 @@ ticket to the bundled CLI over loopback. It MUST NOT expose the token to a page.
 
 ### Trusted launcher bridge
 
-The trusted launcher's `nehaDesktop` bridge carries only these members. A Space page and a root page get none of them.
+The trusted launcher's `nehaDesktop` bridge carries only these members. A root page gets none of them, and a Space page receives only `setLocale` from this table alongside its own narrow Space bridge.
 
 | Member | What the trusted page gets |
 | --- | --- |
@@ -285,6 +285,7 @@ The trusted launcher's `nehaDesktop` bridge carries only these members. A Space 
 | `connectRemote(url)` | Adds the Space at `url` to the saved list and opens it |
 | `platform` | The shell's `process.platform` |
 | `remoteAccess()` | The saved Remote Access configuration plus the Local Space's origin and running state |
+| `setLocale(locale, options)` | Persists the allowlisted interface language (`en-US` or `zh-CN`) and refreshes native menus and the tray; Space pages also receive this method |
 | `setRemoteAccess(config)` | Validates and saves the configuration, then restarts the Local Space when the change needs it; a refusal carries the User-facing message |
 | `testRemoteAccess(origin)` | Probes one external origin from the main process and reports the latency or the failure class |
 
@@ -308,9 +309,11 @@ While enabled, the shell MUST start the bundled Space with `--port <port>` and t
 
 The shell MAY keep the computer awake with Electron's `prevent-app-suspension` only while `enabled`, `preventSleep`, and a running Local Space all hold. It MUST release the blocker when any stops holding or the app quits.
 
-The menu MUST show `Remote access: Off` or `Remote access: On (127.0.0.1:<port>)` and offer the settings, **Connect phone**, and **Turn off Remote Access**.
+The native menu MUST show `Remote Access: Off` with **Remote Access Settings…** while off, and `Remote Access: On (127.0.0.1:<port>)` with **Connect Phone…** (when a Local Space is saved), **Remote Access Settings…**, and **Turn Off Remote Access** while on.
 
-**Connect phone** MUST focus the Local Space and send `desktop:space-open-phone-connect`, or load the Local Space with `#connect-phone` when its window is closed. Either way the client opens Settings → Personal → Account and the QR dialog.
+The tray folds those actions into a status-titled submenu and omits it when no Local Space is saved and Remote Access is off.
+
+**Connect Phone** MUST focus the Local Space and send `desktop:space-open-phone-connect`, or load the Local Space with `#connect-phone` when its window is closed. Either way the client opens Settings → Personal → Account and the QR dialog.
 
 ## Android updates
 

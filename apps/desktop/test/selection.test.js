@@ -32,6 +32,7 @@ const {
   rename,
   remoteLocalComputer,
   serialize,
+  setLocale,
   setRemoteBootstrap,
   setRemoteLocalComputer,
   setQuitOnClose,
@@ -1009,4 +1010,19 @@ test("saved views cover an evicted Space that still holds cookies", () => {
     hasOtherViewOnHost(views, "https://acme.example", "https://acme.example/"),
     false,
   );
+});
+
+test("v3 model persists allowlisted locale and rejects unknown values", () => {
+  const fresh = emptyModel();
+  assert.equal(fresh.locale, null);
+  assert.equal("locale" in serialize(fresh), false);
+
+  const saved = setLocale(fresh, "zh-CN");
+  assert.equal(saved.locale, "zh-CN");
+  const wire = serialize(saved);
+  assert.equal(wire.locale, "zh-CN");
+  assert.equal(readModel(wire).locale, "zh-CN");
+
+  assert.equal(setLocale(saved, "fr-FR").locale, "zh-CN");
+  assert.equal(readModel({ ...wire, locale: "fr-FR" }).locale, null);
 });

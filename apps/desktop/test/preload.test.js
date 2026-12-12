@@ -73,6 +73,10 @@ test("a Space page can open its root but never receives the Space list", async (
   assert.deepEqual(removed, ["desktop:local-computer-code"]);
   assert.equal((await exposed.nehaDesktop.openYourSpaces()).ok, true);
   assert.deepEqual(calls[3], ["desktop:open-your-spaces"]);
+  await exposed.nehaDesktop.setLocale("zh-CN");
+  assert.deepEqual(calls[4], ["desktop:set-locale", "zh-CN", undefined]);
+  await exposed.nehaDesktop.setLocale("zh-CN", { initial: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[5])), ["desktop:set-locale", "zh-CN", { initial: true }]);
   assert.equal(exposed.nehaDesktop.platform, undefined);
 });
 
@@ -84,6 +88,7 @@ test("a trusted page keeps the list bridge", () => {
   assert.equal(typeof exposed.nehaDesktop.setRemoteAccess, "function");
   assert.equal(typeof exposed.nehaDesktop.testRemoteAccess, "function");
   assert.equal(typeof exposed.nehaDesktop.onRemoteAccessChanged, "function");
+  assert.equal(typeof exposed.nehaDesktop.setLocale, "function");
   assert.equal(typeof exposed.nehaUpdater.state, "function");
   assert.equal(typeof exposed.nehaUpdater.onChanged, "function");
   assert.equal(exposed.nehaDesktop.platform, "darwin");

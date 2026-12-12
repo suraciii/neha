@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
-import { catalogs, locale, setLocale, t, toggleLocale } from "./i18n";
+import { applyRequestedLocale, catalogs, locale, setLocale, t, toggleLocale } from "./i18n";
 
 function placeholders(value: string): string[] {
   return [...value.matchAll(/\{(\w+)\}/g)]
@@ -238,5 +238,68 @@ describe("i18n", () => {
     flush(() => toggleLocale());
     expect(locale()).toBe("zh-CN");
     expect(document.documentElement.lang).toBe("zh-CN");
+  });
+
+  it("syncs locale changes with the desktop shell bridge when present", () => {
+    const sent: Array<[string, { initial?: boolean } | undefined]> = [];
+    const previous = window.nehaDesktop;
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      writable: true,
+      value: {
+        setLocale: (value: string, options?: { initial?: boolean }) => {
+          sent.push([value, options]);
+        },
+      },
+    });
+    try {
+      flush(() => setLocale("zh-CN"));
+      flush(() => setLocale("en-US"));
+    } finally {
+      if (previous === undefined) Reflect.deleteProperty(window, "nehaDesktop");
+      else {
+        Object.defineProperty(window, "nehaDesktop", {
+          configurable: true,
+          writable: true,
+          value: previous,
+        });
+      }
+    }
+    expect(sent).toEqual([
+      ["zh-CN", undefined],
+      ["en-US", undefined],
+    ]);
+  });
+
+  it("applies a shell-requested locale without writing localStorage or bouncing over IPC", () => {
+    const sent: string[] = [];
+    localStorage.setItem("neha.locale", "en-US");
+    const previous = window.nehaDesktop;
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      writable: true,
+      value: {
+        setLocale: (value: string) => {
+          sent.push(value);
+        },
+      },
+    });
+    try {
+      flush(() => applyRequestedLocale("zh-CN"));
+      expect(locale()).toBe("zh-CN");
+      expect(document.documentElement.lang).toBe("zh-CN");
+      expect(localStorage.getItem("neha.locale")).toBe("en-US");
+      expect(sent).toEqual([]);
+    } finally {
+      if (previous === undefined) Reflect.deleteProperty(window, "nehaDesktop");
+      else {
+        Object.defineProperty(window, "nehaDesktop", {
+          configurable: true,
+          writable: true,
+          value: previous,
+        });
+      }
+      flush(() => setLocale("en-US"));
+    }
   });
 });

@@ -3,7 +3,7 @@ import "@/shared/styles/base.css";
 import { render } from "@solidjs/web";
 
 import SpacesMenu from "@/pages/spaces";
-import { setLocale, useCatalogs } from "@/shared/i18n";
+import { applyRequestedLocale, useCatalogs } from "@/shared/i18n";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("The root element is missing.");
@@ -13,7 +13,7 @@ if (!root) throw new Error("The root element is missing.");
 // the Spaces popover renders in the same language as the page behind it.
 const requestedLocale = new URLSearchParams(window.location.search).get("locale");
 if (requestedLocale === "en-US" || requestedLocale === "zh-CN") {
-  setLocale(requestedLocale);
+  applyRequestedLocale(requestedLocale);
 }
 
 // The Spaces menu renders only the shared shell surfaces, so it never downloads

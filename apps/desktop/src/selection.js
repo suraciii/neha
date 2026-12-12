@@ -6,6 +6,7 @@
 // owns the file's shape and its rules.
 
 const { isIP } = require("node:net");
+const { validLocale } = require("./i18n");
 
 /** The key the one Local Space's entry uses. */
 const LOCAL_KEY = "local";
@@ -359,6 +360,7 @@ function emptyModel() {
     roots: [],
     last: null,
     quitOnClose: false,
+    locale: null,
     remoteAccess: emptyRemoteAccess(),
   };
 }
@@ -687,6 +689,7 @@ function readV3(body) {
   const model = readV2(body);
   if (!model) return null;
   model.quitOnClose = body.quitOnClose === true;
+  model.locale = validLocale(body.locale);
   const dismissed = new Set(model.dismissed);
   if (Array.isArray(body.dismissed)) {
     for (const value of body.dismissed) {
@@ -785,6 +788,7 @@ function readLast(value, model) {
 function serialize(model) {
   const body = { version: 3 };
   if (model.quitOnClose === true) body.quitOnClose = true;
+  if (validLocale(model.locale) !== null) body.locale = model.locale;
   body.remoteAccess = readRemoteAccess(model.remoteAccess);
   if (model.local) {
     body.local = {
@@ -808,6 +812,13 @@ function serialize(model) {
 /** Sets whether closing the last window quits instead of hiding the app. */
 function setQuitOnClose(model, value) {
   return { ...model, quitOnClose: value === true };
+}
+
+/** Records the user's explicit UI locale preference when allowlisted. */
+function setLocale(model, value) {
+  const safe = validLocale(value);
+  if (safe === null) return model;
+  return { ...model, locale: safe };
 }
 
 /**
@@ -1193,6 +1204,7 @@ module.exports = {
   rootHandoff,
   rootNavigationAllowed,
   serialize,
+  setLocale,
   setQuitOnClose,
   setRemoteBootstrap,
   sameRemoteAccess,

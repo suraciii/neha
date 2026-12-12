@@ -115,6 +115,9 @@ export interface LauncherBridge {
   // "Turn off Remote Access", so an open launcher updates without a reload.
   // An older shell omits the method.
   onRemoteAccessChanged?(callback: (view: RemoteAccessView) => void): () => void;
+  // Syncs the chosen interface language with the desktop shell's native menus
+  // and tray. An older shell omits the method.
+  setLocale?(locale: string, options?: { initial?: boolean }): Promise<unknown> | void;
   platform: string;
 }
 
@@ -176,6 +179,9 @@ export interface SpacePageBridge {
   // The shell's "Connect phone…" menu entry. A signed-in Space opens Settings
   // at Account and the Connect phone dialog; an older shell has no such method.
   onOpenPhoneConnect?(callback: () => void): () => void;
+  // Syncs the chosen interface language with the desktop shell's native menus
+  // and tray. An older shell omits the method.
+  setLocale?(locale: string, options?: { initial?: boolean }): Promise<unknown> | void;
 }
 
 export interface LocalComputerPairResult {

@@ -5,6 +5,7 @@
 // that gets nothing. A handler only reads its arguments and calls ctx.
 
 const { CHANNELS } = require("./ipc-channels");
+const { validLocale } = require("./i18n");
 const {
   MAX_LIVE_NOTIFICATIONS,
   allowNotification,
@@ -253,6 +254,19 @@ function registerIpc() {
     ctx.closePicker();
   });
 
+  ipcMain.handle(CHANNELS.setLocale, (event, locale, options) => {
+    const trusted = ctx.isTrustedPage(event.sender);
+    const spaceKey = trusted ? null : ctx.keyOf(event.sender);
+    if (!trusted && spaceKey === null) return { ok: false };
+    const safeLocale = validLocale(locale);
+    if (safeLocale === null) return { ok: false };
+    if (options?.initial === true && validLocale(ctx.model?.locale) !== null) {
+      return { ok: true, locale: ctx.effectiveLocale() };
+    }
+    ctx.setLocale(safeLocale);
+    return { ok: true, locale: ctx.effectiveLocale() };
+  });
+
   // A Space page's own narrow methods.
   ipcMain.handle(CHANNELS.spaceOpenPicker, (event, rect, locale) => {
     const key = ctx.keyOf(event.sender);
@@ -269,7 +283,7 @@ function registerIpc() {
             height: Number.isFinite(rect.height) ? Math.round(rect.height) : 0,
           }
         : null;
-    const safeLocale = locale === "en-US" || locale === "zh-CN" ? locale : null;
+    const safeLocale = validLocale(locale);
     void ctx.openPicker(anchor, safeLocale);
   });
 

@@ -116,10 +116,8 @@ test("macOS puts Spaces and the complete Local Computer menu in their own menus"
   assert.deepEqual(
     remote.submenu.map((item) => [item.label, item.enabled]),
     [
-      ["Remote access: Off", false],
-      ["Remote access settings…", undefined],
-      ["Connect phone…", false],
-      ["Turn off Remote Access", false],
+      ["Remote Access: Off", false],
+      ["Remote Access Settings…", undefined],
     ],
   );
 });
@@ -246,9 +244,10 @@ test("non-macOS keeps the existing Neha, Local Computer, Edit structure", () => 
         "Remote Access",
         "Open Logs Folder",
         "separator",
-        "quit",
+        "Quit Neha",
       ],
     );
+    assert.equal(menu[0].submenu.at(-1).role, "quit");
     assert.deepEqual(
       menu[1].submenu.map((item) => [item.label, item.enabled]),
       [["Online", false], ["Stop Local Computer", true]],
@@ -256,7 +255,7 @@ test("non-macOS keeps the existing Neha, Local Computer, Edit structure", () => 
   }
 });
 
-test("both platforms show Remote Access status and its three actions", () => {
+test("both platforms show Remote Access status and only actionable items", () => {
   const calls = { settings: 0, phone: 0, off: 0 };
   const menu = buildMenuTemplate(menuState({
     remoteAccess: { enabled: true, port: 7337 },
@@ -267,25 +266,55 @@ test("both platforms show Remote Access status and its three actions", () => {
   const remote = menu.find((item) => item.label === "Remote Access");
   assert.ok(remote);
   assert.deepEqual(
-    remote.submenu.map((item) => [item.label, item.enabled]),
+    remote.submenu.map((item) => [item.label ?? item.type, item.enabled]),
     [
-      ["Remote access: On (127.0.0.1:7337)", false],
-      ["Remote access settings…", undefined],
-      ["Connect phone…", true],
-      ["Turn off Remote Access", true],
+      ["Remote Access: On (127.0.0.1:7337)", false],
+      ["Connect Phone…", undefined],
+      ["Remote Access Settings…", undefined],
+      ["separator", undefined],
+      ["Turn Off Remote Access", undefined],
     ],
   );
   remote.submenu[1].click();
   remote.submenu[2].click();
-  remote.submenu[3].click();
+  remote.submenu[4].click();
   assert.deepEqual(calls, { settings: 1, phone: 1, off: 1 });
 
   // The same menu works from the app menu on Windows and Linux.
   const linux = buildMenuTemplate(menuState({ platform: "linux" }));
   const remoteOff = linux[0].submenu.find((item) => item.label === "Remote Access");
-  assert.equal(remoteOff.submenu[0].label, "Remote access: Off");
-  assert.equal(remoteOff.submenu[2].enabled, false);
-  assert.equal(remoteOff.submenu[3].enabled, false);
+  assert.deepEqual(
+    remoteOff.submenu.map((item) => [item.label, item.enabled]),
+    [
+      ["Remote Access: Off", false],
+      ["Remote Access Settings…", undefined],
+    ],
+  );
+});
+
+test("buildMenuTemplate localizes labels for zh-CN", () => {
+  const menu = buildMenuTemplate(menuState({
+    locale: "zh-CN",
+    driverLabels: null,
+    computerStatus: "Online (2 Spaces)",
+    canStopComputer: false,
+    remoteAccess: { enabled: true, port: 7337, hasLocalSpace: true },
+  }));
+  assert.deepEqual(
+    menu.map((item) => item.label ?? item.role),
+    ["Neha", "Spaces", "本地计算机", "远程访问", "editMenu", "窗口"],
+  );
+  assert.equal(menu[0].submenu[0].label, "关于 Neha");
+  assert.equal(menu[0].submenu[1].label, "关闭窗口时退出");
+  assert.equal(menu[2].submenu[0].label, "在线（2 个 Space）");
+  assert.deepEqual(
+    menu[3].submenu.map((item) => item.label ?? item.type),
+    ["远程访问：已开启 (127.0.0.1:7337)", "连接手机…", "远程访问设置…", "separator", "关闭远程访问"],
+  );
+
+  const winMenu = buildMenuTemplate(menuState({ platform: "win32", locale: "zh-CN", driverLabels: null }));
+  assert.equal(winMenu[0].submenu.at(-1).label, "退出 Neha");
+  assert.equal(winMenu[0].submenu.at(-1).role, "quit");
 });
 
 test("window close and all-windows-closed rules cover their truth tables", () => {

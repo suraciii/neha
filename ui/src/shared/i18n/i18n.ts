@@ -110,6 +110,26 @@ const [locale, setLocaleSignal] = createSignal<Locale>(activeLocale);
 // chunk arrived re-reads the copy it shows.
 const [catalogVersion, setCatalogVersion] = createSignal(0);
 
+function syncDesktopLocale(value: Locale, initial = false) {
+  if (typeof window === "undefined") return;
+  const bridge = (
+    window as Window & {
+      nehaDesktop?: {
+        setLocale?: (locale: string, options?: { initial?: boolean }) => Promise<unknown> | void;
+      };
+    }
+  ).nehaDesktop;
+  if (typeof bridge?.setLocale !== "function") return;
+  try {
+    const result = bridge.setLocale(value, initial ? { initial: true } : undefined);
+    if (result && typeof (result as Promise<unknown>).catch === "function") {
+      void (result as Promise<unknown>).catch(() => {});
+    }
+  } catch {
+    // Browser environments or older shells without locale IPC keep working.
+  }
+}
+
 function applyLanguage(value: Locale) {
   if (typeof document !== "undefined") {
     document.documentElement.lang = value;
@@ -117,6 +137,10 @@ function applyLanguage(value: Locale) {
 }
 
 applyLanguage(locale());
+{
+  const initialStored = storedLocale();
+  if (initialStored) syncDesktopLocale(initialStored, true);
+}
 
 export { locale };
 
@@ -164,20 +188,31 @@ export async function loadAllCatalogs(language: Locale): Promise<void> {
   setCatalogVersion((version) => version + 1);
 }
 
-export function setLocale(value: Locale) {
+function activateLocale(value: Locale) {
   activeLocale = value;
   setLocaleSignal(value);
   applyLanguage(value);
-  try {
-    localStorage.setItem(STORAGE_KEY, value);
-  } catch {
-    // A browser that blocks storage still switches for this page.
-  }
   const pending = usedDomains.filter((domain) => !loaded[value].has(domain));
   if (pending.length === 0) return;
   void Promise.all(pending.map((domain) => loadDomain(value, domain))).then(() => {
     setCatalogVersion((version) => version + 1);
   });
+}
+
+// Applies a locale forwarded by the desktop shell in a trusted page's URL
+// without persisting it to localStorage or bouncing it back over IPC.
+export function applyRequestedLocale(value: Locale) {
+  activateLocale(value);
+}
+
+export function setLocale(value: Locale) {
+  try {
+    localStorage.setItem(STORAGE_KEY, value);
+  } catch {
+    // A browser that blocks storage still switches for this page.
+  }
+  syncDesktopLocale(value);
+  activateLocale(value);
 }
 
 export function toggleLocale() {
