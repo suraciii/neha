@@ -280,7 +280,7 @@ function VendorCard(props: {
       name={`vendor:${props.vendor.id}`}
       onClick={() => props.onPick(props.vendor)}
     >
-      <ProviderMark name={props.vendor.name} />
+      <ProviderMark name={props.vendor.name} vendor={props.vendor.id} size="sm" bare />
       <span class="provider-catalog__card-name">{props.vendor.name}</span>
     </button>
   );
@@ -1197,6 +1197,8 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                     <For each={popularVendors()}>
                       {(entry) => <VendorCard vendor={entry} quick onPick={pickVendor} />}
                     </For>
+                  </div>
+                  <div class="provider-quick__footer">
                     <Show when={connectable().length > popularVendors().length}>
                       <button
                         class="provider-quick__action"
@@ -1214,6 +1216,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                       type="button"
                       onClick={() => chooseMode("custom")}
                     >
+                      <Icon name="edit" size="sm" />
                       <span>{t("setup.provider.custom")}</span>
                     </button>
                   </div>
@@ -1304,7 +1307,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
         >
           {(entry) => (
             <div class="provider-catalog__picked">
-              <ProviderMark name={entry().name} />
+              <ProviderMark name={entry().name} vendor={entry().id} size="sm" />
               <span class="provider-catalog__picked-name">{entry().name}</span>
               <button class="link-btn" type="button" onClick={changeVendor}>
                 {t("settings.providers.change")}

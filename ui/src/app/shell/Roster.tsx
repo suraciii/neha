@@ -1193,10 +1193,14 @@ export default function Roster(props: RosterProps) {
                     }
                   }
                   onCleanup(cancelLongPress);
+                  const isPrimary = () => bot.primary === true && bot.owner === props.account.id;
                   return (
-                    <div class="roster__item" data-bot-item={bot.id}>
+                    <div
+                      class={`roster__item${isPrimary() ? " roster__item--primary" : ""}`}
+                      data-bot-item={bot.id}
+                    >
                       <button
-                        class={`roster__row${active() ? " is-active" : ""}`}
+                        class={`roster__row${isPrimary() ? " roster__row--primary" : ""}${active() ? " is-active" : ""}`}
                         type="button"
                         aria-current={active() ? "page" : undefined}
                         aria-keyshortcuts="ContextMenu Shift+F10"
@@ -1243,7 +1247,18 @@ export default function Roster(props: RosterProps) {
                         }}
                       >
                         <span class="roster__avatar">
-                          <BotAvatar name={bot.name} state={state().mark} picture={bot.picture} />
+                          <BotAvatar
+                            name={bot.name}
+                            size={isPrimary() ? "lg" : "md"}
+                            state={state().mark}
+                            picture={bot.picture}
+                          />
+                          <Show when={isPrimary()}>
+                            <span class="roster__primary-mark" data-primary-bot={bot.id}>
+                              <Icon name="star" size="sm" />
+                              <span class="roster__sr">{t("roster.primary")}</span>
+                            </span>
+                          </Show>
                         </span>
                         <span class="roster__text">
                           <span class="roster__top">
@@ -1262,11 +1277,6 @@ export default function Roster(props: RosterProps) {
                                   {owner()}
                                 </span>
                               )}
-                            </Show>
-                            <Show when={bot.primary === true && bot.owner === props.account.id}>
-                              <span class="roster__badge badge" data-primary-bot={bot.id}>
-                                {t("roster.primary")}
-                              </span>
                             </Show>
                             <Show when={time()}>
                               {(at) => <span class="roster__time">{at()}</span>}

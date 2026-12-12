@@ -73,7 +73,8 @@ export type IconName =
   | "dot"
   | "wrench"
   | "sparkles"
-  | "gear";
+  | "gear"
+  | "star";
 
 interface IconProps {
   name: IconName;

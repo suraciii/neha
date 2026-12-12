@@ -385,7 +385,10 @@ export default function ProviderCard(props: {
         .join(" ")}
     >
       <header class="provider-card__head">
-        <ProviderMark name={name()} />
+        <ProviderMark
+          name={name()}
+          vendor={props.provider.vendor ?? props.provider.metadata_vendor}
+        />
         <div class="provider-card__identity">
           <h3 class="provider-card__name">{name()}</h3>
           <p class="provider-card__meta">

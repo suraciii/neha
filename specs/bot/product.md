@@ -20,7 +20,9 @@ A Space offers a joining User a Bot named Neha on their Default Computer, with i
 
 A User who receives no Bot can create one from the roster once a default Model exists. First-run setup asks for a Provider; it never asks the User to name the first Bot.
 
-The Space offers the same Bot to a User who has no Primary Bot on their next connection (and again if a Provider write later finds no prior offer). It offers one Bot per User: a User who deletes it receives no other.
+The Space offers the same Bot to a User who has no Primary Bot on their next connection, Provider write, or first Local Computer pairing. It offers one Bot per User: a User who deletes it receives no other.
+
+When a Space cannot provide a Hosted Computer, the offer attaches Neha to the User's paired Local Computer instead.
 
 A Space without a default Model has no New Bot in its roster: a Bot made there would follow that default. Its setup asks for a Provider first. A Bot with a Model of its own still runs.
 

@@ -805,7 +805,7 @@ export default function ModelSection(props: ModelSectionProps) {
 function VendorCard(props: { vendor: CatalogVendor; onPick: (vendor: CatalogVendor) => void }) {
   return (
     <button class="vendor-card" type="button" onClick={() => props.onPick(props.vendor)}>
-      <ProviderMark name={props.vendor.name} />
+      <ProviderMark name={props.vendor.name} vendor={props.vendor.id} size="md" />
       <span class="vendor-card__name">{props.vendor.name}</span>
     </button>
   );

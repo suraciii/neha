@@ -355,9 +355,11 @@
     /* Only a row that actually draws the `…` needs the wider name slot: an
      unavailable Chat keeps no row menu, and reserving the action's room on
      hover would clip its name for nothing. */
-    .roster__item:hover:has(> .roster__row-more) .roster__top:not(:has(.roster__time)),
-    .roster__item:has(> .roster__row-more:focus-visible) .roster__top:not(:has(.roster__time)),
-    .roster__item:has(> .roster__row-more[aria-expanded="true"])
+    .roster__item:not(.roster__item--primary):hover:has(> .roster__row-more)
+      .roster__top:not(:has(.roster__time)),
+    .roster__item:not(.roster__item--primary):has(> .roster__row-more:focus-visible)
+      .roster__top:not(:has(.roster__time)),
+    .roster__item:not(.roster__item--primary):has(> .roster__row-more[aria-expanded="true"])
       .roster__top:not(:has(.roster__time)) {
       padding-inline-end: 30px;
     }
@@ -412,6 +414,66 @@
     display: grid;
     flex: none;
     place-items: center;
+  }
+
+  /* Primary Bot hero on wide screens: Grok Bot's centered lead avatar with a
+     compact corner star mark, separating the default partner from the rest of
+     the roster without adding a text pill. */
+
+  .roster__item--primary {
+    margin-bottom: var(--sp-2);
+  }
+
+  .roster__row--primary {
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 12px 12px 14px;
+    border-radius: var(--r-lg);
+    text-align: center;
+  }
+
+  .roster__row--primary .bav {
+    --bav-size: 52px;
+  }
+
+  .roster__item--primary > .roster__row-more {
+    top: 8px;
+    right: 8px;
+    transform: none;
+  }
+
+  .roster__primary-mark {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border: 2px solid var(--sidebar);
+    border-radius: 50%;
+    background: var(--ink);
+    color: var(--bg);
+    pointer-events: none;
+  }
+
+  .roster__primary-mark .icon {
+    width: 10px;
+    height: 10px;
+  }
+
+  .roster__row.is-active .roster__primary-mark {
+    border-color: var(--accent-soft);
+  }
+
+  .roster__sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   /* The state dot's 2px cutout ring takes the ground the picture stands on,
@@ -488,6 +550,20 @@
     font-size: var(--text-sm);
     line-height: 1.25;
     font-variant-numeric: tabular-nums;
+  }
+
+  .roster__row--primary .roster__text {
+    align-items: center;
+    width: 100%;
+  }
+
+  .roster__row--primary .roster__top {
+    justify-content: center;
+    width: 100%;
+  }
+
+  .roster__row--primary .roster__time {
+    display: none;
   }
 
   /* The one state a row says when one applies: the waiting reason, the working
@@ -940,6 +1016,42 @@
       min-height: 56px;
       padding: 8px 12px;
       border-radius: var(--r-lg);
+    }
+    .roster__item--primary {
+      margin-bottom: 0;
+    }
+    .roster__row--primary {
+      flex-direction: row;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 12px;
+      text-align: left;
+    }
+    .roster__row--primary .bav {
+      --bav-size: 32px;
+    }
+    .roster__row--primary .roster__text {
+      align-items: stretch;
+    }
+    .roster__row--primary .roster__top {
+      justify-content: flex-start;
+    }
+    .roster__row--primary .roster__time {
+      display: inline;
+    }
+    .roster__item--primary > .roster__row-more {
+      top: 50%;
+      right: 6px;
+      transform: translateY(-50%);
+    }
+    .roster__primary-mark {
+      width: 16px;
+      height: 16px;
+      border-color: var(--raised);
+    }
+    .roster__primary-mark .icon {
+      width: 9px;
+      height: 9px;
     }
     /* The row's picture stands on the white ground now, not the sidebar grey. */
     .roster__row .bav {
