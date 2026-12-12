@@ -831,9 +831,56 @@ export type HostSpaceMemberView = { account_id: string, email: string | null, us
 export type HostSpaceMembersResponse = { members: Array<HostSpaceMemberView>, };
 
 /**
+ * The external identities linked to the signed-in Account.
+ */
+export type IdentitiesResponse = { 
+/**
+ * Every link, oldest first.
+ */
+identities: Array<LinkedIdentityView>, };
+
+/**
  * The Operator's Account invitation listing.
  */
 export type InvitationsResponse = { invitations: Array<HostInvitation>, };
+
+/**
+ * The identity one link just added.
+ */
+export type LinkedIdentityResponse = { 
+/**
+ * The provider the new link signs in through.
+ */
+provider_id: string, };
+
+/**
+ * One external identity the signed-in Account has linked.
+ */
+export type LinkedIdentityView = { 
+/**
+ * The link's identifier.
+ */
+id: string, 
+/**
+ * The configured provider this identity belongs to.
+ */
+provider_id: string, 
+/**
+ * `google`, `github`, `microsoft`, or `oidc`.
+ */
+kind: string, 
+/**
+ * The name the Account security page shows for the provider.
+ */
+display_name: string, 
+/**
+ * The address the provider reported when the link was last used.
+ */
+email: string | null, 
+/**
+ * When the link was made.
+ */
+created_at: number, };
 
 /**
  * The answer to an Operator's mail-delivery test.

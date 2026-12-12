@@ -4,7 +4,15 @@ import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 
 import App from "@/app/App";
-import type { Account, Author, Commands, EventKind, RecordEvent, User } from "@/shared/api";
+import type {
+  Account,
+  Author,
+  Commands,
+  DeploymentConfig,
+  EventKind,
+  RecordEvent,
+  User,
+} from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { setTheme, THEME_MEDIA_QUERY, THEME_STORAGE_KEY } from "@/shared/lib/theme";
@@ -53,8 +61,10 @@ export function anyPanelText(view: View, heading: string): string {
   return panel.textContent ?? "";
 }
 
-// Renders the client, signed in to the fake Space.
-export function renderApp(): View {
+// Renders the client, signed in to the fake Space. A test that needs the
+// deployment to answer differently from the harness's own passes the fields it
+// changes, such as the identity providers the Account page offers.
+export function renderApp(options: { deployment?: Partial<DeploymentConfig> } = {}): View {
   const fake = new FakeCommands() as unknown as Commands;
   vi.spyOn(api, "me").mockResolvedValue(space.account as Account);
   const hosted = space.hosted;
@@ -94,6 +104,7 @@ export function renderApp(): View {
       status: "active",
       created_at: 0,
     },
+    ...options.deployment,
   });
   // No WeChat channel is connected in the fake Space unless a test says so.
   vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });

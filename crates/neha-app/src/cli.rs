@@ -173,6 +173,11 @@ enum Top {
         #[command(subcommand)]
         command: account::EmailCommand,
     },
+    /// Manage the external identities linked to this Account.
+    Account {
+        #[command(subcommand)]
+        command: account::AccountCommand,
+    },
     /// Read or change how your Messages behave while a Bot works.
     Preference {
         #[command(subcommand)]
@@ -387,6 +392,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Logout { all } => account::logout(all).await,
         Top::Password { command } => account::password(command).await,
         Top::Email { command } => account::email(command).await,
+        Top::Account { command } => account::account(command).await,
         Top::Preference { command } => preferences::run(command).await,
         Top::Provider { command } => providers::provider(command).await,
         Top::Catalog { command } => providers::catalog(command).await,

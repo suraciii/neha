@@ -49,6 +49,13 @@ pub(crate) fn router(hosting: Arc<ControlPlane>) -> Router {
             "/api/host/oauth/{provider}/callback",
             get(external_sign_in_callback),
         )
+        .route("/api/host/identities", get(list_identities))
+        .route("/api/host/identities/{id}", delete(remove_linked_identity))
+        .route("/api/host/oauth/{provider}/link", post(start_identity_link))
+        .route(
+            "/api/host/identities/link/complete",
+            post(complete_identity_link),
+        )
         .route("/api/host/passkeys", get(list_passkeys))
         .route(
             "/api/host/passkeys/register/start",
@@ -549,6 +556,14 @@ impl From<HostingError> for HostApiError {
                 code: "external_sign_in_refused",
                 message: error.to_string(),
             },
+            HostingError::Host(super::HostError::IdentityMissing) => {
+                Self::not_found("no such linked account")
+            }
+            HostingError::Host(super::HostError::LastSignInMethod) => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "last_sign_in_method",
+                message: "that is the only way this Account can sign in".to_owned(),
+            },
             HostingError::IdentityTaken => Self {
                 status: StatusCode::CONFLICT,
                 code: "identity_taken",
@@ -931,8 +946,9 @@ pub use neha_host_api::routes::{
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
     CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
     EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
-    HostSpaceMembersResponse, InvitationsResponse, MailTestResponse, SessionView,
-    SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
+    HostSpaceMembersResponse, IdentitiesResponse, InvitationsResponse, LinkedIdentityResponse,
+    LinkedIdentityView, MailTestResponse, SessionView, SpaceInvitationComplete,
+    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 
 pub(crate) fn account_json(account: &HostAccount) -> Value {
@@ -1171,6 +1187,8 @@ async fn start_external_sign_in(
                 return_to: query.return_to,
                 invite: query.invite,
                 space_invite: query.space_invite,
+                link_account: None,
+                link_session: None,
             },
         )
         .await?;
@@ -1200,6 +1218,25 @@ async fn external_sign_in_callback(
     Ok(redirect_step(step))
 }
 
+/// Appends one step's cookies to a response built elsewhere.
+fn set_step_cookies(head: &mut axum::http::HeaderMap, cookies: Vec<String>) {
+    for cookie in cookies {
+        if let Ok(value) = HeaderValue::from_str(&cookie) {
+            head.append(SET_COOKIE, value);
+        }
+    }
+}
+
+/// The wire name of one provider kind.
+fn provider_kind_name(kind: neha_space::config::ExternalProviderKind) -> &'static str {
+    match kind {
+        neha_space::config::ExternalProviderKind::Google => "google",
+        neha_space::config::ExternalProviderKind::GitHub => "github",
+        neha_space::config::ExternalProviderKind::Microsoft => "microsoft",
+        neha_space::config::ExternalProviderKind::Oidc => "oidc",
+    }
+}
+
 /// Turns one external sign-in step into a redirect response.
 fn redirect_step(step: ExternalStep) -> Response {
     let mut response = StatusCode::FOUND.into_response();
@@ -1217,6 +1254,113 @@ fn redirect_step(step: ExternalStep) -> Response {
         }
     }
     response
+}
+
+/// Lists the external identities the signed-in Account has linked.
+async fn list_identities(
+    State(hosting): State<Arc<ControlPlane>>,
+    HostAuthed { account, .. }: HostAuthed,
+) -> Result<Json<IdentitiesResponse>, HostApiError> {
+    let providers = hosting.external_providers();
+    let identities = hosting
+        .store
+        .identities(account.id)
+        .await?
+        .into_iter()
+        .map(|identity| {
+            let provider = providers
+                .iter()
+                .find(|provider| provider.id == identity.provider_id);
+            LinkedIdentityView {
+                id: identity.id,
+                kind: provider
+                    .map_or("oidc", |provider| provider_kind_name(provider.kind))
+                    .to_owned(),
+                display_name: provider.map_or_else(
+                    || identity.provider_id.clone(),
+                    |provider| provider.brand_display_name().to_owned(),
+                ),
+                provider_id: identity.provider_id,
+                email: identity.email,
+                created_at: identity.created_at,
+            }
+        })
+        .collect();
+    Ok(Json(IdentitiesResponse { identities }))
+}
+
+/// Starts linking one provider to the signed-in Account.
+async fn start_identity_link(
+    State(hosting): State<Arc<ControlPlane>>,
+    HostAuthed { account, session }: HostAuthed,
+    AxumPath(provider): AxumPath<String>,
+    headers: HeaderMap,
+) -> Result<Response, HostApiError> {
+    let origin = external_origin(&hosting, &headers);
+    let step = hosting
+        .external_start(
+            &provider,
+            &headers,
+            &origin,
+            ExternalStart {
+                return_to: None,
+                invite: None,
+                space_invite: None,
+                link_account: Some(account.id),
+                link_session: Some(session.id),
+            },
+        )
+        .await?;
+    let mut response = Json(UrlResponse { url: step.location }).into_response();
+    set_step_cookies(response.headers_mut(), step.cookies);
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+struct CompleteLinkRequest {
+    token: String,
+}
+
+/// Finishes one link the provider proved, from the browser that started it.
+async fn complete_identity_link(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    HostAuthed { account, session }: HostAuthed,
+    Json(request): Json<CompleteLinkRequest>,
+) -> Result<Json<LinkedIdentityResponse>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let provider_id = hosting
+        .complete_identity_link(&account, &session, &request.token)
+        .await?;
+    Ok(Json(LinkedIdentityResponse { provider_id }))
+}
+
+/// Removes one external identity, refusing the Account's last way in.
+async fn remove_linked_identity(
+    State(hosting): State<Arc<ControlPlane>>,
+    HostAuthed { account, .. }: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<StatusCode, HostApiError> {
+    let identity: Id = id
+        .parse()
+        .map_err(|_| HostApiError::invalid("enter a linked account identifier"))?;
+    // A way in counts only when this Deployment can actually offer it.
+    let providers: Vec<&str> = hosting
+        .external_providers()
+        .iter()
+        .map(|provider| provider.id.as_str())
+        .collect();
+    hosting
+        .store
+        .unlink_identity(
+            account.id,
+            identity,
+            hosting.password_login(),
+            hosting.mailer().is_some(),
+            &providers,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn login(

@@ -1536,3 +1536,395 @@ async fn an_existing_account_from_a_space_invitation_lands_on_its_invitation_pag
     );
     assert!(invitation.used_at.is_none());
 }
+
+/// Starts linking one provider to the signed-in Account.
+///
+/// The browser leaves the page for the provider, so the answer is the address
+/// to follow rather than a redirect the test can read directly.
+async fn begin_link(fixture: &Fixture, idp: &MockIdp, cookie: &str) -> StartedSignIn {
+    let response = fixture
+        .post(
+            &format!("/api/host/oauth/{PROVIDER}/link"),
+            DOMAIN,
+            Some(cookie),
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let binding_header =
+        cookie_header(&response, "__Host-neha_oauth").expect("the browser-binding cookie");
+    let binding = cookie_pair(&binding_header);
+    let answer: Value = response.json().await.expect("the link answer");
+    let location = answer["url"].as_str().expect("the provider address");
+    assert!(
+        location.starts_with(&format!("{}/authorize?", idp.issuer())),
+        "the browser leaves for the provider's authorize endpoint: {location}"
+    );
+    let url = reqwest::Url::parse(location).expect("the provider redirect");
+    StartedSignIn {
+        state: query_value(&url, "state").expect("a state"),
+        nonce: query_value(&url, "nonce").expect("an OIDC nonce"),
+        binding,
+        binding_header,
+    }
+}
+
+/// Creates one password-protected Account and its Session cookie.
+async fn password_account(fixture: &Fixture, email: &str) -> (HostAccount, String) {
+    fixture.account_cookie_named(email, "Secured", 1).await
+}
+
+#[tokio::test]
+async fn the_linked_identities_list_names_the_providers_of_the_caller_only() {
+    let idp = MockIdp::start().await;
+    let (fixture, operator) = fixture_with_operator(auth(provider(&idp))).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+    let _ = operator;
+    let response = begin(&fixture, &idp).await;
+    idp.issue_identity(&response.nonce, Some(MEMBER_EMAIL), Some(true));
+    let cookie = assert_signed_in(
+        &callback(
+            &fixture,
+            &response,
+            Some(TEST_CODE),
+            None,
+            Some(&response.binding),
+        )
+        .await,
+    );
+    let me: Value = fixture
+        .get("/api/host/me", DOMAIN, Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("the signed-in Account");
+    let listed: Value = fixture
+        .get("/api/host/identities", DOMAIN, Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("the linked identities");
+    let identities = listed["identities"].as_array().expect("one list");
+    assert_eq!(identities.len(), 1, "{listed}");
+    assert_eq!(identities[0]["account_id"], Value::Null);
+    assert_eq!(identities[0]["provider_id"].as_str(), Some(PROVIDER));
+    assert_eq!(identities[0]["kind"].as_str(), Some("oidc"));
+    assert_eq!(identities[0]["display_name"].as_str(), Some("Corp SSO"));
+    assert_eq!(identities[0]["email"].as_str(), Some(MEMBER_EMAIL));
+    assert!(identities[0]["id"].is_string());
+    assert!(identities[0]["created_at"].as_i64().is_some());
+
+    // Another Account's link never appears in this one's list.
+    let (other, other_cookie) = password_account(&fixture, "other@example.com").await;
+    let other_list: Value = fixture
+        .get("/api/host/identities", DOMAIN, Some(&other_cookie))
+        .await
+        .json()
+        .await
+        .expect("the other Account's list");
+    assert!(
+        other_list["identities"]
+            .as_array()
+            .expect("one list")
+            .is_empty(),
+        "{other_list}"
+    );
+    let _ = (me, other);
+}
+
+#[tokio::test]
+async fn linking_a_provider_adds_it_to_the_account_that_started_the_link() {
+    let idp = MockIdp::start().await;
+    let (fixture, operator) = fixture_with_operator(auth(provider(&idp))).await;
+    let _ = operator;
+    let (account, cookie) = password_account(&fixture, "linked@example.com").await;
+    let started = begin_link(&fixture, &idp, &cookie).await;
+    idp.issue_identity(&started.nonce, Some(MEMBER_EMAIL), Some(true));
+    // The provider redirect is cross-site, so only the Lax binding cookie comes
+    // back; the Strict Session cookie is read by the same-origin confirmation.
+    let response = callback(
+        &fixture,
+        &started,
+        Some(TEST_CODE),
+        None,
+        Some(&started.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let waiting = waiting_token(&response);
+    let confirmed = fixture
+        .post(
+            "/api/host/identities/link/complete",
+            DOMAIN,
+            Some(&cookie),
+            serde_json::json!({"token": waiting}),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::OK);
+    let answer: Value = confirmed.json().await.expect("the linked provider");
+    assert_eq!(answer["provider_id"].as_str(), Some(PROVIDER));
+
+    let identities = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .identities(account.id)
+        .await
+        .expect("the linked identities");
+    assert_eq!(identities.len(), 1);
+    assert_eq!(identities[0].provider_id, PROVIDER);
+    assert_eq!(identities[0].subject, SUBJECT);
+}
+
+#[tokio::test]
+async fn a_second_account_cannot_link_an_identity_that_already_belongs_to_one() {
+    let idp = MockIdp::start().await;
+    let (fixture, operator) = fixture_with_operator(auth(provider(&idp))).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+    let _ = operator;
+    // The first Account takes the identity.
+    let signed_in = begin(&fixture, &idp).await;
+    idp.issue_identity(&signed_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let _ = assert_signed_in(
+        &callback(
+            &fixture,
+            &signed_in,
+            Some(TEST_CODE),
+            None,
+            Some(&signed_in.binding),
+        )
+        .await,
+    );
+    // A second Account asks for the same pair and is told it is taken.
+    let (_second, cookie) = password_account(&fixture, "second@example.com").await;
+    let started = begin_link(&fixture, &idp, &cookie).await;
+    idp.issue_identity(&started.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &started,
+        Some(TEST_CODE),
+        None,
+        Some(&started.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let waiting = waiting_token(&response);
+    let confirmed = fixture
+        .post(
+            "/api/host/identities/link/complete",
+            DOMAIN,
+            Some(&cookie),
+            serde_json::json!({"token": waiting}),
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::CONFLICT);
+    let body: Value = confirmed.json().await.expect("the refusal");
+    assert_eq!(body["code"].as_str(), Some("identity_taken"));
+}
+
+#[tokio::test]
+async fn a_link_started_by_one_session_cannot_be_confirmed_by_another() {
+    let idp = MockIdp::start().await;
+    let (fixture, operator) = fixture_with_operator(auth(provider(&idp))).await;
+    let _ = operator;
+    let (account, cookie) = password_account(&fixture, "resumed@example.com").await;
+    let started = begin_link(&fixture, &idp, &cookie).await;
+    idp.issue_identity(&started.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &started,
+        Some(TEST_CODE),
+        None,
+        Some(&started.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    let waiting = waiting_token(&response);
+
+    // The same Account signs in again and replays the waiting token.
+    let later = fixture
+        ._running
+        .hosting
+        .cp
+        .issue_host_session(account.id, "browser", "a later Session")
+        .await
+        .expect("a later Session");
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::HOST,
+        axum::http::HeaderValue::from_static(DOMAIN),
+    );
+    let later_cookie = fixture._running.hosting.cp.session_cookie(&headers, &later);
+    let confirmed = fixture
+        .post(
+            "/api/host/identities/link/complete",
+            DOMAIN,
+            Some(&later_cookie),
+            serde_json::json!({"token": waiting}),
+        )
+        .await;
+    // The waiting token belongs to another Session, so it is not the account's
+    // to finish: the same refusal an expired one gets.
+    assert_eq!(confirmed.status(), StatusCode::FORBIDDEN);
+    let body: Value = confirmed.json().await.expect("the refusal");
+    assert_eq!(body["code"].as_str(), Some("external_sign_in_refused"));
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store
+            .identities(account.id)
+            .await
+            .expect("the linked identities")
+            .is_empty(),
+        "another Session links nothing"
+    );
+}
+
+/// The waiting token one link callback hands back to the signed-in browser.
+fn waiting_token(response: &reqwest::Response) -> String {
+    let location = location(response);
+    location
+        .strip_prefix("/account?oauth_pending=")
+        .filter(|token| !token.is_empty())
+        .unwrap_or_else(|| panic!("a waiting token: {location}"))
+        .to_owned()
+}
+
+#[tokio::test]
+async fn removing_the_last_way_to_sign_in_is_refused_until_another_one_exists() {
+    let idp = MockIdp::start().await;
+    let (fixture, operator) = fixture_with_operator(auth(provider(&idp))).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+    let _ = operator;
+    // An Account that signed in through the provider has no password.
+    let started = begin(&fixture, &idp).await;
+    idp.issue_identity(&started.nonce, Some(MEMBER_EMAIL), Some(true));
+    let cookie = assert_signed_in(
+        &callback(
+            &fixture,
+            &started,
+            Some(TEST_CODE),
+            None,
+            Some(&started.binding),
+        )
+        .await,
+    );
+    let me: Value = fixture
+        .get("/api/host/me", DOMAIN, Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("the signed-in Account");
+    let account: Id = me["id"].as_str().expect("an id").parse().expect("an id");
+    let identities = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .identities(account)
+        .await
+        .expect("the linked identities");
+    let only = identities[0].id;
+
+    let refused = fixture
+        .delete(
+            &format!("/api/host/identities/{only}"),
+            DOMAIN,
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let body: Value = refused.json().await.expect("the refusal");
+    assert_eq!(body["code"].as_str(), Some("last_sign_in_method"));
+
+    // A password is another way in, so the link may go.
+    let set = fixture
+        .post(
+            "/api/host/password/change",
+            DOMAIN,
+            Some(&cookie),
+            serde_json::json!({"current": "", "new": "a long enough password"}),
+        )
+        .await;
+    assert_eq!(set.status(), StatusCode::NO_CONTENT);
+    let removed = fixture
+        .delete(
+            &format!("/api/host/identities/{only}"),
+            DOMAIN,
+            Some(&cookie),
+        )
+        .await;
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store
+            .identities(account)
+            .await
+            .expect("the linked identities")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn removing_another_accounts_identity_is_not_found() {
+    let idp = MockIdp::start().await;
+    let (fixture, operator) = fixture_with_operator(auth(provider(&idp))).await;
+    set_registration_mode(&fixture, crate::RegistrationMode::Open).await;
+    let _ = operator;
+    let started = begin(&fixture, &idp).await;
+    idp.issue_identity(&started.nonce, Some(MEMBER_EMAIL), Some(true));
+    let owner_cookie = assert_signed_in(
+        &callback(
+            &fixture,
+            &started,
+            Some(TEST_CODE),
+            None,
+            Some(&started.binding),
+        )
+        .await,
+    );
+    let me: Value = fixture
+        .get("/api/host/me", DOMAIN, Some(&owner_cookie))
+        .await
+        .json()
+        .await
+        .expect("the signed-in Account");
+    let owner: Id = me["id"].as_str().expect("an id").parse().expect("an id");
+    let identity = fixture
+        ._running
+        .hosting
+        .cp
+        .store
+        .identities(owner)
+        .await
+        .expect("the linked identities")[0]
+        .id;
+
+    let (_other, other_cookie) = password_account(&fixture, "stranger@example.com").await;
+    let response = fixture
+        .delete(
+            &format!("/api/host/identities/{identity}"),
+            DOMAIN,
+            Some(&other_cookie),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store
+            .identities(owner)
+            .await
+            .expect("the linked identities")
+            .len(),
+        1
+    );
+}

@@ -829,3 +829,86 @@ async fn postgres_claim_operator_serializes_concurrent_tokens_and_reserve_space_
 
     pool.close().await;
 }
+
+#[tokio::test]
+async fn a_postgres_link_guard_counts_only_the_ways_the_deployment_offers() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL identity guard test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let host = crate::HostStore::open_postgres((*pool).clone())
+        .await
+        .unwrap();
+    let account = host
+        .create_account("guard@example.com", "Guard", "a-hash", false, 1)
+        .await
+        .unwrap();
+    host.link_identity(
+        account.id,
+        "corp",
+        "guard-subject",
+        Some("guard@example.com"),
+    )
+    .await
+    .unwrap();
+    let link = host.identities(account.id).await.unwrap()[0].id;
+
+    // The only link, a password this Deployment refuses, and no email: refused.
+    assert!(matches!(
+        host.unlink_identity(account.id, link, false, false, &["corp"])
+            .await,
+        Err(crate::HostError::LastSignInMethod)
+    ));
+    // A provider that is no longer configured does not keep the Account usable.
+    assert!(matches!(
+        host.unlink_identity(account.id, link, false, false, &[])
+            .await,
+        Err(crate::HostError::LastSignInMethod)
+    ));
+    // Another Account never removes this one's link.
+    let other = host
+        .create_account("other-guard@example.com", "Other", "", false, 1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.unlink_identity(other.id, link, true, false, &["corp"])
+            .await,
+        Err(crate::HostError::IdentityMissing)
+    ));
+    assert_eq!(host.identities(account.id).await.unwrap().len(), 1);
+
+    // A second link to a removed provider is not a way in, so the live one is
+    // still the last; once both providers are configured it counts.
+    let later = host
+        .create_account("later-guard@example.com", "Later", "", false, 1)
+        .await
+        .unwrap();
+    host.link_identity(later.id, "corp", "later-1", None)
+        .await
+        .unwrap();
+    host.link_identity(later.id, "ghost", "later-2", None)
+        .await
+        .unwrap();
+    let live = host
+        .identities(later.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|identity| identity.provider_id == "corp")
+        .expect("the live link");
+    assert!(matches!(
+        host.unlink_identity(later.id, live.id, false, false, &["corp"])
+            .await,
+        Err(crate::HostError::LastSignInMethod)
+    ));
+    host.unlink_identity(later.id, live.id, false, false, &["corp", "ghost"])
+        .await
+        .expect("the ghost link is another way in once its provider is configured");
+
+    // Password sign-in being offered makes the stored hash a way in.
+    host.unlink_identity(account.id, link, true, false, &[])
+        .await
+        .unwrap();
+    assert!(host.identities(account.id).await.unwrap().is_empty());
+}

@@ -19,11 +19,12 @@ use subtle::ConstantTimeEq as _;
 use std::time::Duration;
 
 use super::*;
+use crate::oauth as protocol;
 use crate::oauth::{
-    AuthorizeRequest, GitHubEndpoints, IdTokenRules, Identity, OidcEndpoints, PendingSignIn,
-    ProtocolError, TokenSet, authorize_url, discover, exchange_code, github_authorize_url,
-    github_exchange_code, github_primary_verified_email, github_user, pkce_pair, random_token,
-    verify_id_token,
+    AuthorizeRequest, GitHubEndpoints, IdTokenRules, Identity, OidcEndpoints, PendingLink,
+    PendingSignIn, ProtocolError, TokenSet, authorize_url, discover, exchange_code,
+    github_authorize_url, github_exchange_code, github_primary_verified_email, github_user,
+    pkce_pair, random_token, verify_id_token,
 };
 
 /// How long a started authorization stays usable.
@@ -31,6 +32,12 @@ const PENDING_TTL: Duration = Duration::from_secs(600);
 
 /// The transient-state kind one in-flight authorization lives under.
 const PENDING_KIND: &str = "host-oauth";
+
+/// The transient-state kind one proved link waits under.
+const PENDING_LINK_KIND: &str = "host-oauth-link";
+
+/// How long a proved link waits for its same-origin confirmation.
+const PENDING_LINK_TTL: Duration = Duration::from_secs(120);
 
 /// The browser's query when it starts an external sign-in.
 #[derive(Clone, Debug, Default)]
@@ -41,6 +48,10 @@ pub(crate) struct ExternalStart {
     pub(crate) invite: Option<String>,
     /// A Space invitation token to redeem with a new Account.
     pub(crate) space_invite: Option<String>,
+    /// The Account a link ceremony belongs to; a sign-in leaves it unset.
+    pub(crate) link_account: Option<Id>,
+    /// The Session that Account held when it started the link.
+    pub(crate) link_session: Option<Id>,
 }
 
 /// The browser's query when the provider returns.
@@ -144,7 +155,12 @@ impl ControlPlane {
             .as_deref()
             .filter(|value| is_safe_return_to(value))
             .map(str::to_owned);
-        let page = refusal_page(request.invite.as_deref(), request.space_invite.as_deref());
+        let page = if request.link_account.is_some() {
+            // The User is signed in and adding a way in from the Account page.
+            "/account"
+        } else {
+            refusal_page(request.invite.as_deref(), request.space_invite.as_deref())
+        };
         let redirect_uri = provider.redirect_uri(&origin.origin);
         let (verifier, challenge) = pkce_pair();
         let state = random_token();
@@ -203,6 +219,8 @@ impl ControlPlane {
             return_to,
             invite: request.invite,
             space_invite: request.space_invite,
+            link_account_id: request.link_account.map(|account| account.to_string()),
+            link_session_id: request.link_session.map(|session| session.to_string()),
         };
         let expires_at = auth_state_now() + i64::try_from(PENDING_TTL.as_micros()).unwrap_or(0);
         self.auth_state
@@ -284,7 +302,12 @@ impl ControlPlane {
             ));
         };
         let return_to = pending.return_to.clone();
-        let page = refusal_page(pending.invite.as_deref(), pending.space_invite.as_deref());
+        let page = if pending.link_account_id.is_some() {
+            // The User is signed in and adding a way in from the Account page.
+            "/account"
+        } else {
+            refusal_page(pending.invite.as_deref(), pending.space_invite.as_deref())
+        };
         if pending.provider_id != provider.id {
             return Ok(ExternalStep::refused(
                 origin.secure,
@@ -347,6 +370,20 @@ impl ControlPlane {
                 ));
             }
         };
+        if pending.link_account_id.is_some() {
+            return match self
+                .link_external_identity(provider, &identity, &pending, headers, origin)
+                .await
+            {
+                Ok(step) => Ok(step),
+                Err(reason) => Ok(ExternalStep::refused(
+                    origin.secure,
+                    reason,
+                    page,
+                    return_to.as_deref(),
+                )),
+            };
+        }
         match self
             .resolve_external_account(provider, identity, &pending, headers)
             .await
@@ -479,6 +516,111 @@ impl ControlPlane {
                 })
             }
         }
+    }
+
+    /// Links one newly proved identity to the Account that started the link.
+    async fn link_external_identity(
+        &self,
+        provider: &ExternalProvider,
+        identity: &Identity,
+        pending: &PendingSignIn,
+        headers: &axum::http::HeaderMap,
+        origin: &HostOrigin,
+    ) -> Result<ExternalStep, &'static str> {
+        let account_id = pending
+            .link_account_id
+            .as_deref()
+            .ok_or("expired")?
+            .to_owned();
+        let session_id = pending
+            .link_session_id
+            .as_deref()
+            .ok_or("expired")?
+            .to_owned();
+        let Some(raw_email) = identity.email.as_deref() else {
+            return Err("refused");
+        };
+        let email = store::normalize_email(raw_email).map_err(|_| "refused")?;
+        if !admits_domain(provider, &email) {
+            return Err("domain");
+        }
+        if identity.email_verified != Some(true) && !provider.trust_unverified_email {
+            return Err("unverified");
+        }
+        // The Host Session cookie is `SameSite=Strict`, so this cross-site
+        // navigation cannot read it. The proved identity waits for one
+        // same-origin request from the browser that started the link, and only
+        // there are the Account and Session it named checked again.
+        let waiter = protocol::random_token();
+        let waiting = PendingLink {
+            account_id,
+            session_id,
+            provider_id: provider.id.clone(),
+            subject: identity.subject.clone(),
+            email: Some(email),
+        };
+        let expires_at =
+            auth_state_now() + i64::try_from(PENDING_LINK_TTL.as_micros()).unwrap_or(0);
+        self.auth_state
+            .put(
+                PENDING_LINK_KIND,
+                &waiter,
+                serde_json::to_vec(&waiting).map_err(|_| "failed")?,
+                expires_at,
+            )
+            .await
+            .map_err(|_| "failed")?;
+        let _ = headers;
+        Ok(ExternalStep {
+            location: format!("/account?oauth_pending={waiter}"),
+            cookies: vec![clear_binding_cookie(origin.secure)],
+        })
+    }
+
+    /// Finishes one link the provider just proved, for the signed-in browser.
+    ///
+    /// This runs same-origin, where the `SameSite=Strict` Session cookie is
+    /// sent, so the Account and Session the ceremony started with are the ones
+    /// that finish it.
+    pub(crate) async fn complete_identity_link(
+        &self,
+        account: &HostAccount,
+        session: &HostSession,
+        token: &str,
+    ) -> Result<String, HostingError> {
+        let Some(raw) = self
+            .auth_state
+            .consume(PENDING_LINK_KIND, token)
+            .await
+            .ok()
+            .flatten()
+        else {
+            return Err(HostingError::ExternalRefused(
+                "the link expired; start again",
+            ));
+        };
+        let waiting: PendingLink = serde_json::from_slice(&raw)
+            .map_err(|_| HostingError::ExternalRefused("the link expired; start again"))?;
+        if waiting.account_id != account.id.to_string()
+            || waiting.session_id != session.id.to_string()
+        {
+            return Err(HostingError::ExternalRefused(
+                "the link expired; start again",
+            ));
+        }
+        self.store
+            .link_identity(
+                account.id,
+                &waiting.provider_id,
+                &waiting.subject,
+                waiting.email.as_deref(),
+            )
+            .await
+            .map_err(|error| match error {
+                crate::store::HostError::IdentityTaken => HostingError::IdentityTaken,
+                other => HostingError::Host(other),
+            })?;
+        Ok(waiting.provider_id)
     }
 
     /// Resolves one proved identity to an Account and signs it in.

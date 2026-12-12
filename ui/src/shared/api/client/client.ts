@@ -9,9 +9,10 @@ import type {
   DeploymentConfig,
   DeviceApprovalResponse,
   EmailChangeResponse,
-  ExternalProviderView,
   HostAccount,
   HostMe,
+  IdentitiesResponse,
+  LinkedIdentityResponse,
   RegistrationMode,
   SessionView,
   SpaceDirectoryInvitation,
@@ -50,6 +51,9 @@ export type {
   ExternalProviderView,
   HostAccount,
   HostMe,
+  IdentitiesResponse,
+  LinkedIdentityResponse,
+  LinkedIdentityView,
   RegistrationMode,
   SessionView,
   SpaceInvitationStatus,
@@ -316,6 +320,24 @@ export const api = {
   spaceBootstrap: () => apiRequest<SpaceBootstrap>("/api/space/bootstrap"),
   deploymentConfig: () => apiRequest<DeploymentConfig>("/api/host/config"),
   hostMe: () => apiRequest<HostMe>("/api/host/me"),
+  // The external identities this Account linked, oldest first. Linking one is
+  // a browser navigation: the answer names the provider URL to hand the
+  // browser to.
+  identities: () => apiRequest<IdentitiesResponse>("/api/host/identities"),
+  linkIdentity: (providerId: string) =>
+    apiRequest<UrlResponse>(`/api/host/oauth/${encodeURIComponent(providerId)}/link`, {
+      method: "POST",
+    }),
+  // Finishes a link the provider just proved. The callback cannot check the
+  // Session cookie across sites, so it hands the one-time value back to the
+  // page that started the link; that same-origin request carries the cookie.
+  completeIdentityLink: (token: string) =>
+    apiRequest<LinkedIdentityResponse>("/api/host/identities/link/complete", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  unlinkIdentity: (id: string) =>
+    apiRequestVoid(`/api/host/identities/${encodeURIComponent(id)}`, { method: "DELETE" }),
   // Ends this client's session, or every session of the account, and clears
   // the session cookie the browser holds.
   logout: (all: boolean) =>

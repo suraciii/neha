@@ -29,8 +29,9 @@ pub use routes::{
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
     CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
     EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
-    HostSpaceMembersResponse, InvitationsResponse, MailTestResponse, SessionView,
-    SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
+    HostSpaceMembersResponse, IdentitiesResponse, InvitationsResponse, LinkedIdentityResponse,
+    LinkedIdentityView, MailTestResponse, SessionView, SpaceInvitationComplete,
+    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use store::{
     HostAccount, HostDeploymentConfig, HostIdentity, HostInvitation, HostSpace,
