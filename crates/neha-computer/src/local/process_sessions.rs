@@ -594,7 +594,11 @@ impl Session {
             *self
                 .signal_pending
                 .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some((libc::SIGINT, answer));
+                .unwrap_or_else(|error| error.into_inner()) = Some(SignalRequest {
+                signal: libc::SIGINT,
+                deadline: tokio::time::Instant::now() + STOP_GRACE,
+                answer,
+            });
             self.retry_kill.notify_one();
             match tokio::time::timeout(STOP_GRACE, confirmation).await {
                 Ok(Ok(result)) => result,
@@ -656,27 +660,37 @@ impl Session {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take();
-        if let Some((signal, answer)) = signal {
-            match self.leader() {
-                // The leader is not reaped while its owner runs this, so the
-                // group is this session's on every Unix.
-                Identity::Live(()) => {
-                    // The caller hears the kernel's answer, not just that the
-                    // request reached the owner.
-                    let outcome = super::process::signal_group(self.pid, signal)
-                        .map_err(|error| error.to_string());
-                    let _ = answer.send(outcome);
-                }
-                // The platform could not name the leader just now: the request
-                // goes back with its answer, so the caller hears the truth.
-                Identity::Unknown => {
-                    *self
-                        .signal_pending
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner()) = Some((signal, answer));
-                }
-                Identity::Gone => {
-                    let _ = answer.send(Err("the session's leader has already ended".to_owned()));
+        if let Some(request) = signal {
+            // A caller that stopped waiting must not have its signal delivered
+            // after it was told the request failed.
+            if tokio::time::Instant::now() >= request.deadline {
+                let _ = request
+                    .answer
+                    .send(Err("the interrupt was not delivered in time".to_owned()));
+            } else {
+                match self.leader() {
+                    // The leader is not reaped while its owner runs this, so the
+                    // group is this session's on every Unix.
+                    Identity::Live(()) => {
+                        // The caller hears the kernel's answer, not just that the
+                        // request reached the owner.
+                        let outcome = super::process::signal_group(self.pid, request.signal)
+                            .map_err(|error| error.to_string());
+                        let _ = request.answer.send(outcome);
+                    }
+                    // The platform could not name the leader just now: the request
+                    // goes back with its answer, so the caller hears the truth.
+                    Identity::Unknown => {
+                        *self
+                            .signal_pending
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) = Some(request);
+                    }
+                    Identity::Gone => {
+                        let _ = request
+                            .answer
+                            .send(Err("the session's leader has already ended".to_owned()));
+                    }
                 }
             }
         }
@@ -1257,8 +1271,16 @@ async fn watch_without_pidfd(pid: u32, session: &Arc<Session>) -> std::io::Resul
 }
 
 /// One interrupt waiting for the task that owns a session's `Child`.
+///
+/// The deadline is the caller's: a request it has stopped waiting for must not
+/// be delivered later, so the owner drops an expired one instead of signalling
+/// a session nobody is listening to.
 #[cfg(unix)]
-type SignalRequest = (i32, tokio::sync::oneshot::Sender<Result<(), String>>);
+struct SignalRequest {
+    signal: i32,
+    deadline: tokio::time::Instant,
+    answer: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
 
 /// One start that has not been answered yet.
 ///
