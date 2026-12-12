@@ -615,6 +615,8 @@ describe("Plugins Added and Manual add", () => {
     space.refuse.plugin_detail = undefined;
     click(element(view, ".banner--error button"));
     await waitFor(() => expect(view.container.querySelector(".banner--error")).toBeNull());
-    expect(view.container.querySelector('[data-package="g1"]')).toBeTruthy();
+    // Try again repeats the failed detail read rather than only refreshing
+    // the list around it.
+    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
   });
 });

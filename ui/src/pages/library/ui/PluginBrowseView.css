@@ -206,6 +206,15 @@
     color: var(--bg);
   }
 
+  /* A selected long category stays inside the same budget as the word More,
+     so the row cannot overflow on the narrowest phone. */
+  .browse__more > span {
+    max-width: 6em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .browse__more:focus-within {
     outline: 2px solid var(--ink);
     outline-offset: 2px;

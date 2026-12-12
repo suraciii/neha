@@ -4,11 +4,11 @@ import type { Account, Bot, Commands, IndexEntryView, PackageView } from "@/shar
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import { hasAddedResults } from "../model/addedFilter";
-import { type BrowseFilter, browseFilterStart } from "../model/browseFilter";
+import { type BrowseFilter, browseFilterStart, isBuiltinBrowseEntry } from "../model/browseFilter";
 import { createInstallFlow } from "../model/installFlow";
 import { createLibrary, type LibrarySection, type PluginsTab } from "../model/library";
 import { packageServerIds, updateEntry } from "../model/selectors";
-import { packageName } from "../model/text";
+import { displayPackageName, packageName } from "../model/text";
 import AddedView from "./AddedView";
 import AddFlowView from "./AddFlowView";
 import LibraryFrame from "./LibraryFrame";
@@ -69,6 +69,9 @@ export default function LibraryPage(props: LibraryPageProps) {
   const [manualKind, setManualKind] = createSignal<ManualKind>("mcp");
   const [manualSource, setManualSource] = createSignal("");
   const [browseFilter, setBrowseFilter] = createSignal<BrowseFilter>(browseFilterStart);
+  // The package read that the list-level error belongs to. Try again repeats
+  // that read instead of only rereading the lists around it.
+  const [retryRead, setRetryRead] = createSignal<(() => Promise<void>) | null>(null);
   const [scope, setScope] = createSignal<"space" | "user">("user");
   const noop = async () => {};
   const noopOAuthInfo = async () => null;
@@ -224,6 +227,16 @@ export default function LibraryPage(props: LibraryPageProps) {
     }
     actions.closeBrowsePreview();
     await flow.actions.startInstalled(installed);
+  }
+
+  async function openPackage(plugin: string) {
+    remember(`[data-package="${attribute(plugin)}"] .plugin-row__action`);
+    const retry = async () => {
+      await actions.openPackageDetail(plugin);
+    };
+    setRetryRead(() => retry);
+    await retry();
+    if (library.libraryError() === null) setRetryRead(null);
   }
 
   async function installSourcePreview() {
@@ -431,8 +444,10 @@ export default function LibraryPage(props: LibraryPageProps) {
                 type="button"
                 disabled={library.libraryBusy()}
                 onClick={() => {
+                  const retry = retryRead();
                   actions.clearError();
-                  void actions.reloadLibraries();
+                  if (retry !== null) void retry();
+                  else void actions.reloadLibraries();
                 }}
               >
                 {t("common.retry")}
@@ -456,10 +471,7 @@ export default function LibraryPage(props: LibraryPageProps) {
           error={library.libraryError()}
           scope={scope()}
           onScopeChange={setScope}
-          onPackageOpen={async (plugin) => {
-            remember(`[data-package="${attribute(plugin)}"] .plugin-row__action`);
-            await actions.openPackageDetail(plugin);
-          }}
+          onPackageOpen={openPackage}
           onServerConnect={async (server, token, scope) => {
             await actions.connectServer(server, token, scope);
           }}
@@ -528,10 +540,17 @@ export default function LibraryPage(props: LibraryPageProps) {
     const source = library.sourcePreview();
     if (source !== null) return source.view.name;
     const browse = library.browsePreview();
-    if (browse !== null) return packageName(browse.entry.name);
+    if (browse !== null) {
+      return isBuiltinBrowseEntry(browse.entry, library.browseView())
+        ? packageName(browse.entry.name)
+        : browse.entry.name;
+    }
     const page = library.packageDetail();
-    if (page !== null) return packageName(page.name);
-    if (flow.active()) return packageName(flow.name()) || t("plugins.title");
+    if (page !== null) return displayPackageName(page.name, page.source);
+    if (flow.active()) {
+      const view = flow.packageView();
+      return displayPackageName(view?.name ?? flow.name(), view?.source) || t("plugins.title");
+    }
     if (manualOpen()) return t("plugins.manual.title");
     return props.tab() === "added" ? t("plugins.tab.added") : t("plugins.title");
   }

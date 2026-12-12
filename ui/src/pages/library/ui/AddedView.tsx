@@ -26,7 +26,7 @@ import {
   packageServerIds,
   serverConnection,
 } from "../model/selectors";
-import { packageDescription, packageName } from "../model/text";
+import { displayPackageDescription, displayPackageName } from "../model/text";
 import ConnectionMark from "./ConnectionMark";
 import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
@@ -338,12 +338,16 @@ export default function AddedView(props: AddedViewProps) {
     return (
       <div class="added__row" data-package={pkg.plugin}>
         {rowContent({
-          icon: () => entry()?.icon ?? null,
+          // Official artwork belongs to the official source; an older record
+          // without a source identity must not borrow a same-name logo.
+          icon: () => (pkg.source === "builtin://official" ? (entry()?.icon ?? null) : null),
           glyph: "server",
-          name: () => (entry() === null ? pkg.name : packageName(pkg.name)),
+          name: () => displayPackageName(pkg.name, pkg.source),
           description: () => {
             const known = entry();
-            return known === null ? null : packageDescription(pkg.name, known.description);
+            return known === null
+              ? null
+              : displayPackageDescription(pkg.name, known.description, pkg.source);
           },
           status,
           update: () => entry()?.update_available ?? false,
@@ -355,7 +359,9 @@ export default function AddedView(props: AddedViewProps) {
         <button
           class="plugin-row__action"
           type="button"
-          aria-label={t("plugins.added.openNamed", { name: packageName(pkg.name) })}
+          aria-label={t("plugins.added.openNamed", {
+            name: displayPackageName(pkg.name, pkg.source),
+          })}
           disabled={props.busy}
           onClick={() => run(() => props.onPackageOpen(pkg.plugin))}
         ></button>

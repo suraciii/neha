@@ -46,14 +46,15 @@ function matchesText(
 ): boolean {
   const needle = query.trim().toLowerCase();
   if (needle === "") return true;
+  const official = isBuiltinBrowseEntry(entry, data);
   // Search covers every reader-facing word a row states: the package name, its
   // description in the reader's language, its keywords and category label, and
   // the index address that tells two sources apart.
   return [
     entry.name,
-    packageName(entry.name),
+    official ? packageName(entry.name) : "",
     entry.description ?? "",
-    packageDescription(entry.name, entry.description) ?? "",
+    official ? (packageDescription(entry.name, entry.description) ?? "") : "",
     entry.category ?? "",
     categoryLabel(entry.category),
     entry.keywords.join(" "),

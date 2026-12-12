@@ -59,6 +59,21 @@ export function packageName(name: string): string {
   return lookup(PACKAGE_NAMES, name) ?? name;
 }
 
+// Product branding belongs to the official index alone. A package from a
+// repository or another index keeps the name and words its manifest states.
+export function displayPackageName(name: string, source: string | null | undefined): string {
+  return source === "builtin://official" ? packageName(name) : name;
+}
+
+export function displayPackageDescription(
+  name: string,
+  fallback: string | null,
+  source: string | null | undefined,
+  language?: Locale,
+): string | null {
+  return source === "builtin://official" ? packageDescription(name, fallback, language) : fallback;
+}
+
 export function packageDescription(
   name: string,
   fallback: string | null,

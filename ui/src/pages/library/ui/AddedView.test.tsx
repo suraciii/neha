@@ -226,4 +226,51 @@ describe("AddedView", () => {
       false,
     );
   });
+
+  it("keeps a same-name package from another source in its own words", () => {
+    const installed = space.packages[0];
+    if (!installed) throw new Error("the fake Space has no installed package");
+    const external = {
+      ...installed,
+      plugin: "g9",
+      name: "gmail",
+      source: "https://example.com/gmail.zip",
+      source_identity: "index:https://index.example.com",
+    };
+    const browse = {
+      indexes: [
+        { url: "builtin://official", state: "ready" as const, error: null, fetched_at: null },
+        {
+          url: "https://index.example.com",
+          state: "ready" as const,
+          error: null,
+          fetched_at: null,
+        },
+      ],
+      packages: [
+        {
+          index: 1,
+          name: "gmail",
+          version: "1.0.0",
+          description: "Private mail bridge.",
+          category: "communication",
+          keywords: [],
+          installed: true,
+          icon: null,
+          installed_version: "1.0.0",
+          update_available: false,
+        },
+      ],
+      truncated: false,
+    };
+    const { view } = renderView({
+      packages: [external],
+      browse,
+      overview: browseFilterStart,
+    });
+    const row = within(view.container, '[data-package="g9"]');
+    expect(row.textContent).toContain("gmail");
+    expect(row.textContent).not.toContain("Gmail");
+    expect(row.textContent).toContain("Private mail bridge.");
+  });
 });

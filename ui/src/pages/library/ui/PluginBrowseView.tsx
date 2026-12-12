@@ -120,9 +120,16 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
       const measure = () => {
         if (categoryWrap === undefined || measureRow === undefined) return;
         const measured = [...measureRow.querySelectorAll<HTMLElement>("[data-measure]")];
-        const more = measured.pop();
         const all = measured.shift();
-        if (more === undefined || all === undefined) return;
+        if (all === undefined) return;
+        // More shows the selected category when one of its choices is hidden, so
+        // budget the widest label it can show, not just the word More.
+        const moreWidth = Math.max(
+          0,
+          ...[...measureRow.querySelectorAll<HTMLElement>("[data-more-measure]")].map(
+            (element) => element.offsetWidth,
+          ),
+        );
         const available = categoryWrap.clientWidth;
         // A layout engine that cannot measure (the test DOM) follows the phone
         // breakpoint; the browser measures at its real width.
@@ -141,7 +148,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
         let count = measured.length;
         while (count > 0 && widthFor(count) > available) count -= 1;
         if (count < measured.length) {
-          while (count > 0 && widthFor(count) + gap + more.offsetWidth > available) count -= 1;
+          while (count > 0 && widthFor(count) + gap + moreWidth > available) count -= 1;
         }
         setVisibleCount(count);
       };
@@ -452,9 +459,18 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                 </span>
               )}
             </For>
-            <span class="chip chip--button" data-measure>
-              {t("browse.more")}
+            <span class="browse__more" data-more-measure>
+              <span>{t("browse.more")}</span>
+              <Icon name="chevron-down" size="sm" />
             </span>
+            <For each={categories()}>
+              {(choice) => (
+                <span class="browse__more" data-more-measure>
+                  <span>{choice.label}</span>
+                  <Icon name="chevron-down" size="sm" />
+                </span>
+              )}
+            </For>
           </div>
         </div>
         <IconButton

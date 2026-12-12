@@ -76,6 +76,15 @@ describe("Discover filtering", () => {
     );
   });
 
+  it("does not search another index by the official localized copy", () => {
+    flush(() => setLocale("zh-CN"));
+    const remote = entry({ index: 1, description: "Private mail bridge." });
+    expect(matchesBrowseFilter(remote, data, { ...browseFilterStart, query: "收件箱" })).toBe(
+      false,
+    );
+    expect(matchesBrowseFilter(remote, data, { ...browseFilterStart, query: "gmail" })).toBe(true);
+  });
+
   it("keeps an entry whose index is unknown out of the built-in filter", () => {
     const manual = entry({ index: -1, name: "team-calendar" });
     expect(isBuiltinBrowseEntry(manual, data)).toBe(false);

@@ -275,6 +275,9 @@ filter narrows the list by source.
 
 **Refresh** reads the indexes again, and **Manual add** sits beside search.
 
+If a Plugin's details cannot be read, the error stays above Discover with
+**Try again**; the Added summary keeps its rows.
+
 Discover lists the Plugins you can add. A Plugin you already have appears in the
 Added summary; one with an update also stays in Discover so an Admin can update
 it. The summary lists the entries in the Space, with their connection state and
