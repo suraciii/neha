@@ -422,6 +422,7 @@ describe("the Vault tab", () => {
     space.vaultEntries = [entry({ bots: { chosen: ["b2"] } })];
     view.setEvents(1);
     await waitFor(() => expect(view.container.querySelector('[data-vault-entry="e1"]')).toBeNull());
+    expect(view.container.textContent).toContain("No Vault entries are granted to Scout yet.");
 
     // Access comes back from elsewhere. The row returns unarmed: nothing asks
     // the reader to confirm a removal they did not start in this state.

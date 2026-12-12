@@ -1013,20 +1013,37 @@ impl RedactingRuntime<'_> {
             Ok(runtime) => runtime,
             Err(error) => return neha_computer::ActionResult::failed(error),
         };
-        // A Computer whose channel predates secret files would silently run
-        // without the file the Vault delivered. Refuse now, before any
-        // `neha.vault.used` records a use that never happened.
-        if let Some(reason) = vault_delivery_refusal(
-            &action,
-            &selection.secret_files,
-            runtime_channel_version(&runtime),
-        ) {
+        let accepts_vault = crate::remote::action_accepts_vault_delivery(&action);
+        if accepts_vault && !selection.entries.is_empty() {
+            // A lazy runtime learns its channel version only when it binds.
+            // Bind now so an offline Computer or a channel that predates secret
+            // files fails visibly before `neha.vault.used` records a use that
+            // never happened.
+            let version = match runtime_channel_version(&runtime).await {
+                Ok(version) => version,
+                Err(error) => return neha_computer::ActionResult::failed(error),
+            };
+            if let Some(reason) = vault_delivery_refusal(&action, &selection.secret_files, version)
+            {
+                return neha_computer::ActionResult::failed(reason);
+            }
+        }
+        if self.is_closed() {
+            return neha_computer::ActionResult::failed("the Space is closed");
+        }
+        if let Some(reason) = self.draining_denial(target) {
+            return neha_computer::ActionResult::failed(reason);
+        }
+        // The final check: everything the action needed to build is ready,
+        // and a revocation that landed while a Worker woke or the Vault was
+        // read still stops it here before any Vault use is recorded.
+        if let Some(reason) = self.grant_denial(target) {
             return neha_computer::ActionResult::failed(reason);
         }
         // Only a shell and a skill script can read the Vault's values: another
         // action receives none and records no use. The selection still scrubs
         // its output, because a File may repeat a value the Computer holds.
-        if crate::remote::action_accepts_vault_delivery(&action) {
+        if accepts_vault {
             runtime.set_env(selection.environment.clone());
             runtime.set_secret_files(selection.secret_files.clone());
             // A refused call never reaches here, so the audit marks only the
@@ -1040,20 +1057,8 @@ impl RedactingRuntime<'_> {
             runtime.set_env(Vec::new());
             runtime.set_secret_files(Vec::new());
         }
-        if self.is_closed() {
-            return neha_computer::ActionResult::failed("the Space is closed");
-        }
         if let Ok(mut last) = self.last.lock() {
             *last = Some(target);
-        }
-        if let Some(reason) = self.draining_denial(target) {
-            return neha_computer::ActionResult::failed(reason);
-        }
-        // The final check: everything the action needed to build is ready,
-        // and a revocation that landed while a Worker woke or the Vault was
-        // read still stops it here.
-        if let Some(reason) = self.grant_denial(target) {
-            return neha_computer::ActionResult::failed(reason);
         }
         let result = runtime.execute_screen(action, screen_generation).await;
 
@@ -1493,13 +1498,14 @@ impl RedactingRuntime<'_> {
     }
 }
 
-/// Returns the channel version the bound runtime sends its actions over.
+/// Returns the channel version the bound runtime sends its actions over,
+/// binding a lazy remote runtime first.
 ///
 /// A process-local runtime has no channel, so it negotiates no version.
-fn runtime_channel_version(runtime: &RunRuntime) -> Option<u32> {
+async fn runtime_channel_version(runtime: &RunRuntime) -> Result<Option<u32>, String> {
     match runtime {
-        RunRuntime::Remote(remote) => remote.channel_version(),
-        RunRuntime::Managed(_) => None,
+        RunRuntime::Remote(remote) => remote.bind_channel_version().await.map(Some),
+        RunRuntime::Managed(_) => Ok(None),
     }
 }
 
@@ -1824,6 +1830,12 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         content,
                         arguments,
                     };
+                    if let Some(reason) = self.draining_denial(target) {
+                        return Ok(ActionResult::failed(reason));
+                    }
+                    if let Some(reason) = self.grant_denial(target) {
+                        return Ok(ActionResult::failed(reason));
+                    }
                     // Bind the Computer before deciding delivery: a wake or a
                     // reconnect here exposes the version the script will
                     // actually travel over.
@@ -1831,11 +1843,24 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Ok(runtime) => runtime,
                         Err(error) => return Ok(ActionResult::failed(error)),
                     };
-                    if let Some(reason) = vault_delivery_refusal(
-                        &script_action,
-                        &selection.secret_files,
-                        runtime_channel_version(&runtime),
-                    ) {
+                    if !selection.entries.is_empty() {
+                        let version = match runtime_channel_version(&runtime).await {
+                            Ok(version) => version,
+                            Err(error) => return Ok(ActionResult::failed(error)),
+                        };
+                        if let Some(reason) =
+                            vault_delivery_refusal(&script_action, &selection.secret_files, version)
+                        {
+                            return Ok(ActionResult::failed(reason));
+                        }
+                    }
+                    if self.is_closed() {
+                        return Ok(ActionResult::failed("the Space is closed"));
+                    }
+                    if let Some(reason) = self.grant_denial(target) {
+                        return Ok(ActionResult::failed(reason));
+                    }
+                    if let Some(reason) = self.draining_denial(target) {
                         return Ok(ActionResult::failed(reason));
                     }
                     runtime.set_env(selection.environment.clone());
@@ -1844,21 +1869,6 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         return Ok(ActionResult::failed(format!(
                             "the Vault's use could not be recorded: {error}"
                         )));
-                    }
-                    if let Some(reason) = self.grant_denial(target) {
-                        return Ok(ActionResult::failed(reason));
-                    }
-                    if let Some(worker) = self
-                        .plane
-                        .as_ref()
-                        .and_then(|plane| plane.worker_runtime.as_ref())
-                        .or_else(|| {
-                            self.deps
-                                .and_then(|deps| deps.plane.worker_runtime.as_ref())
-                        })
-                        && let Some(reason) = worker.draining_reason(target)
-                    {
-                        return Ok(ActionResult::failed(reason));
                     }
                     let result = runtime.execute(script_action).await;
 
@@ -2521,6 +2531,122 @@ mod tests {
             vault_uses(&space).await.len(),
             4,
             "a skill script records its delivered entries"
+        );
+    }
+
+    /// A lazy remote runtime binds on the first action that delivers Vault
+    /// credentials: an offline Computer or a version 12 channel fails before
+    /// any `neha.vault.used` records a use that never reached the Computer.
+    #[tokio::test]
+    async fn a_lazy_computer_refuses_offline_or_v12_delivery_before_auditing_use() {
+        use super::RemoteConnector;
+        use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
+
+        let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        let _entry = save_file_credential(&space, owner).await;
+        let groups = GroupLocks::default();
+
+        // First: an offline lazy Local Computer fails before auditing use.
+        let offline_connector = Arc::new(RemoteConnector::new(
+            computer,
+            owner,
+            owner,
+            run,
+            false,
+            "test-offline",
+            Arc::clone(&space.plane.links),
+            None,
+            None,
+            Arc::clone(&space.plane.runs),
+            space.plane.state.clone(),
+            space.plane.runs.stop_changes(),
+            None,
+        ));
+        let offline_inner = Arc::new(RunRuntime::Remote(RemoteRuntime::lazy(
+            offline_connector,
+            bot,
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            Duration::from_secs(5),
+        )));
+        let offline_runtime = runtime(
+            &space,
+            (owner, computer, bot, chat, run),
+            offline_inner,
+            &groups,
+        );
+        let offline = offline_runtime
+            .execute(Action::Shell {
+                command: "printf '%s' \"$PROD_BASTION_PRIVATE_KEY_FILE\"".to_owned(),
+            })
+            .await;
+        assert_eq!(offline.status, ActionStatus::Failed, "{offline:?}");
+        assert!(
+            vault_uses(&space).await.is_empty(),
+            "an offline lazy Computer records no Vault use"
+        );
+
+        // Second: a lazy runtime that binds to a version 12 link refuses the
+        // file credential before auditing use and sends no frame.
+        let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+        let _link = space.plane.links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::UNSUPPORTED,
+            None,
+            None,
+            ScreenDeclaration::default(),
+            neha_computer::channel::SECRET_FILES_VERSION - 1,
+        );
+        let v12_connector = Arc::new(RemoteConnector::new(
+            computer,
+            owner,
+            owner,
+            run,
+            false,
+            "test-v12",
+            Arc::clone(&space.plane.links),
+            None,
+            None,
+            Arc::clone(&space.plane.runs),
+            space.plane.state.clone(),
+            space.plane.runs.stop_changes(),
+            None,
+        ));
+        let v12_remote = RemoteRuntime::lazy(
+            v12_connector,
+            bot,
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            Duration::from_secs(5),
+        );
+        assert_eq!(
+            v12_remote.channel_version(),
+            None,
+            "lazy runtime starts unbound"
+        );
+        let v12_runtime = runtime(
+            &space,
+            (owner, computer, bot, chat, run),
+            Arc::new(RunRuntime::Remote(v12_remote)),
+            &groups,
+        );
+        let refused = v12_runtime
+            .execute(Action::Shell {
+                command: "printf '%s' \"$PROD_BASTION_PRIVATE_KEY_FILE\"".to_owned(),
+            })
+            .await;
+        assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
+        let error = refused.error.unwrap_or_default();
+        assert!(
+            error.contains("cannot receive the Vault file credential"),
+            "the refusal is visible to the run: {error}"
+        );
+        assert!(
+            outgoing.try_recv().is_err(),
+            "a refused lazy v12 action sends no frame"
+        );
+        assert!(
+            vault_uses(&space).await.is_empty(),
+            "a refused lazy v12 action records no Vault use"
         );
     }
 }

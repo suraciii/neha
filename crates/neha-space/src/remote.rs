@@ -474,6 +474,16 @@ impl RemoteRuntime {
         self.link.get().map(|(link, _)| link.channel_version())
     }
 
+    /// Binds the live channel when this runtime is lazy and returns the channel
+    /// version it negotiated.
+    ///
+    /// An action that delivers Vault credentials binds before auditing use so
+    /// an offline Computer or a channel that predates file credentials refuses
+    /// without recording a `neha.vault.used` event that never reached it.
+    pub async fn bind_channel_version(&self) -> Result<u32, String> {
+        self.ensure_link().await.map(|link| link.channel_version())
+    }
+
     /// Sets the directory this run's actions work in.
     #[must_use]
     pub fn with_working_dir(mut self, working_dir: impl Into<String>) -> Self {

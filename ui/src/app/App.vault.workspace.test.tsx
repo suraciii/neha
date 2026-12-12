@@ -747,6 +747,8 @@ describe("App Vault workspace", () => {
     // The phone's workspace carries its own Back to the Chat list; the roster
     // is visible again and a Chat opens from it.
     const back = element(restored, ".vault__back");
+    expect(back.classList.contains("page__back")).toBe(true);
+    expect(back.classList.contains("icon-btn")).toBe(true);
     expect(back.getAttribute("aria-label")).toBe("Back");
     const stack = history.length;
     flush(() => fireEvent.click(back));

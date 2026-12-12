@@ -3518,7 +3518,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  // Declines one credential request, so its Run ends.
+  // Declines one credential request; the Run resumes with the refusal.
   async function declineCredential(request: VaultRequest) {
     if (chatState.answering) return;
     const generation = runGeneration;

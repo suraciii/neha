@@ -2233,6 +2233,7 @@ const app = {
     "This entry cannot be read. Enter every required secret to repair it.",
   "vault.panel.subtitle":
     "The entries {name} may use. Grant an existing entry or revoke this Bot's access; values are never shown.",
+  "vault.panel.empty": "No Vault entries are granted to {name} yet.",
   "vault.panel.allBots.hint":
     "Every Bot can use this entry. To revoke it for this Bot, narrow its Bots on the Vault page.",
   "vault.panel.grant.choose": "Choose an entry to grant",
