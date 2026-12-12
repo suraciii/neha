@@ -35,6 +35,8 @@ def test_pure_docs_skips_code_builds() -> None:
         "eng/agent-desktop/README.md",
         ".github/PULL_REQUEST_TEMPLATE.md",
         ".github/ISSUE_TEMPLATE/bug_report.yml",
+        "scripts/check_arch.py",
+        "scripts/test_check_arch.py",
     ]
     assert active(classify_paths(paths)) == {"docs"}
 

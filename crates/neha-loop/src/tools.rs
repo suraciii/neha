@@ -5723,4 +5723,67 @@ mod tests {
         assert!(action(SCREENSHOT, r#"{"computer":"cmp_1"}"#).is_err());
         assert!(action(REQUEST_TAKEOVER, r#"{"computer":"cmp_1","reason":"x"}"#).is_err());
     }
+
+    #[test]
+    fn built_in_tool_names_are_unique_snake_case_and_never_alias_mcp() {
+        let mut all_names = std::collections::BTreeSet::new();
+        for name in NAMES
+            .iter()
+            .copied()
+            .chain(super::SUBAGENT_NAMES.iter().copied())
+            .chain(std::iter::once(REQUEST_TAKEOVER))
+        {
+            assert!(
+                all_names.insert(name),
+                "duplicate built-in tool name: {name}"
+            );
+            assert!(!name.is_empty(), "empty built-in tool name");
+            assert!(
+                !name.starts_with("mcp_"),
+                "built-in tool must not use mcp_ prefix: {name}"
+            );
+            assert!(
+                name.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    && name.as_bytes()[0].is_ascii_lowercase(),
+                "built-in tool must be lowercase snake_case: {name}"
+            );
+        }
+        // Every sub-table and offered ToolSpec must belong to the registered set.
+        for group in [
+            super::SCREEN_NAMES.as_slice(),
+            super::APP_NAMES.as_slice(),
+            super::PROCESS_NAMES,
+            super::SUBAGENT_NAMES,
+            super::SPACE_MANAGEMENT_NAMES.as_slice(),
+            super::RECORD_NAMES.as_slice(),
+            super::CREDENTIAL_NAMES.as_slice(),
+            super::AUTOMATION_NAMES.as_slice(),
+            super::GROUP_NAMES.as_slice(),
+            super::CANVAS_NAMES.as_slice(),
+        ] {
+            for name in group {
+                assert!(
+                    all_names.contains(name),
+                    "tool missing from registered built-in set: {name}"
+                );
+            }
+        }
+        for spec in super::specs()
+            .into_iter()
+            .chain(super::screen_specs())
+            .chain(super::app_specs())
+            .chain(super::subagent_specs())
+            .chain(super::multi_computer_specs())
+            .chain(super::space_management_specs())
+            .chain(std::iter::once(super::load_mcp_tools_spec()))
+            .chain(std::iter::once(super::takeover_spec()))
+        {
+            assert!(
+                all_names.contains(spec.name.as_str()),
+                "offered ToolSpec missing from registered built-in set: {}",
+                spec.name
+            );
+        }
+    }
 }
