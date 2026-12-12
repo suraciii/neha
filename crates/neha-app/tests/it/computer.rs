@@ -3086,3 +3086,80 @@ async fn two_daemon_connections_never_share_a_session_id() {
         );
     }
 }
+
+/// A folder a Run pinned but the owner revoked since is a one-off root, not a
+/// standing grant: a managed session on a fenced machine cannot write there.
+/// The same folder with a current standing grant is writable, so the check
+/// below is about the grant list and not about a path the fence never reaches.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_grant_is_not_writable_from_a_process_session() {
+    if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
+        eprintln!("skipping the real-Computer test: NEHA_TEST_BWRAP is not set");
+        return;
+    }
+    let workspace = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let bot = Id::new();
+    std::fs::create_dir(workspace.path().join(bot.to_string())).unwrap();
+    let written = shared.path().join("written");
+
+    for (current_grants, expect_written) in [
+        (
+            Some(vec![shared.path().to_string_lossy().into_owned()]),
+            true,
+        ),
+        (Some(Vec::new()), false),
+    ] {
+        let _ = std::fs::remove_file(&written);
+        let (listener, address) = space_listener().await;
+        let grants = current_grants.clone();
+        let space = tokio::spawn({
+            let bot = bot.to_string();
+            let command = format!("printf hi > '{}'", written.display());
+            let write_roots = vec![shared.path().to_string_lossy().into_owned()];
+            async move {
+                let mut socket = accept_space(listener).await;
+                send_space_frame(
+                    &mut socket,
+                    HostFrame::ProcessStart {
+                        id: 1,
+                        bot: bot.clone(),
+                        run: "run-1".to_owned(),
+                        command,
+                        pty: false,
+                        working_dir: None,
+                        access: AccessFrame {
+                            full_access: false,
+                            write_roots,
+                            read_roots: Vec::new(),
+                            current_grants: grants,
+                            current_read_grants: Some(Vec::new()),
+                        },
+                        env: Vec::new(),
+                        secret_files: Vec::new(),
+                        wait_ms: 2_000,
+                    },
+                )
+                .await;
+                let reply = expect_process_reply(&mut socket, 1).await;
+                let _ = read_until_exit(&mut socket, &bot, "run-1", reply).await;
+                let _ = socket.close(None).await;
+            }
+        });
+        // An empty cache lets the daemon build the fenced machine runtime the
+        // access names; the managed runtime a worker test caches would run
+        // the command unfenced.
+        let daemon = serve_daemon(address, workspace.path().to_path_buf(), empty_runtimes());
+        space.await.unwrap();
+        daemon.await.unwrap();
+        assert_eq!(
+            written.exists(),
+            expect_written,
+            "a standing grant is writable and a revoked one is not: {current_grants:?}"
+        );
+        if expect_written {
+            assert_eq!(std::fs::read_to_string(&written).unwrap(), "hi");
+        }
+    }
+}
