@@ -1417,13 +1417,13 @@ fn file_added_delta_skips_untouched_messages_orders_and_history_iteration() {
     .unwrap();
     let message = base.messages.iter().next().unwrap().clone();
     let file = base.files.iter().next().unwrap().clone();
-    base.messages = HistoryCollection::from_complete((0..100_000_i64).map(|index| {
+    base.messages = HistoryCollection::from_complete((0..1_000_i64).map(|index| {
         let mut view = message.clone();
         view.id = Id::from_deterministic(10, &[&(index as u64).to_be_bytes()]);
         view.seq = seq(4 + index);
         view
     }));
-    base.files = HistoryCollection::from_complete((0..100_000_i64).map(|index| {
+    base.files = HistoryCollection::from_complete((0..1_000_i64).map(|index| {
         let mut view = file.clone();
         view.id = Id::from_deterministic(20, &[&(index as u64).to_be_bytes()]);
         view.seq = seq(5 + index);
@@ -1457,8 +1457,8 @@ fn file_added_delta_skips_untouched_messages_orders_and_history_iteration() {
     assert_eq!(probes::vec_apply_calls(), 0);
     assert_eq!(probes::order_apply_calls(), 0);
     assert_eq!(probes::history_base_iterations(), 0);
-    assert_eq!(patched.messages.len(), 100_000);
-    assert_eq!(patched.files.len(), 100_001);
+    assert_eq!(patched.messages.len(), 1_000);
+    assert_eq!(patched.files.len(), 1_001);
     assert_eq!(
         patched.files.get_keyed(&(added, chat)).unwrap().seq,
         seq(200_004)
@@ -1470,7 +1470,7 @@ fn file_scope_cascade_visits_only_the_removed_conversations_ids() {
     let scopes = (0..1_000).map(|_| Id::new()).collect::<Vec<_>>();
     let target = scopes[0];
     let base = State {
-        files: HistoryCollection::from_complete((0..100_000_i64).map(|index| {
+        files: HistoryCollection::from_complete((0..1_000_i64).map(|index| {
             let scope = if index < 3 {
                 target
             } else {

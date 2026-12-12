@@ -28,8 +28,8 @@ use crate::runtime::control::Owner;
 use crate::{DeploymentRuntime, HostingError};
 use neha_space::channel::offline::{OfflineBackend, OfflineSpace};
 use neha_space::channel::{
-    ChannelInbound, InboundFile, POLLER_LEASE_US, RECONCILE_INTERVAL, STATUS_ACTIVE, STATUS_PAUSED,
-    STATUS_REAUTH_REQUIRED, enabled_from_env, now_micros, secret_name,
+    ChannelInbound, InboundFile, POLLER_LEASE_US, STATUS_ACTIVE, STATUS_PAUSED,
+    STATUS_REAUTH_REQUIRED, enabled_from_env, now_micros, reconcile_interval, secret_name,
 };
 use neha_space::home::Home;
 
@@ -92,7 +92,7 @@ pub(crate) fn spawn(hosting: Weak<DeploymentRuntime>) -> JoinHandle<()> {
                 );
             }
             drop(hosting);
-            tokio::time::sleep(RECONCILE_INTERVAL).await;
+            tokio::time::sleep(reconcile_interval()).await;
         }
     })
 }

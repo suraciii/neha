@@ -47,6 +47,34 @@ pub const PROACTIVE_WINDOW_US: i64 = 24 * 60 * 60 * 1_000_000;
 pub const LONG_RUN_US: i64 = 120 * 1_000_000;
 /// How often the manager reconciles the connection set with the database.
 pub const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The manager's reconcile interval for this process.
+///
+/// Production always uses [`RECONCILE_INTERVAL`]. A test process may shorten
+/// it so a takeover does not have to wait out the production poll cadence.
+#[must_use]
+pub fn reconcile_interval() -> std::time::Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let micros = TEST_RECONCILE_INTERVAL_MICROS.load(std::sync::atomic::Ordering::Relaxed);
+        if micros > 0 {
+            return std::time::Duration::from_micros(micros);
+        }
+    }
+    RECONCILE_INTERVAL
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static TEST_RECONCILE_INTERVAL_MICROS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Shortens the manager's reconcile interval for the tests in this process.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn set_reconcile_interval_for_test(interval: std::time::Duration) {
+    let micros = u64::try_from(interval.as_micros()).unwrap_or(u64::MAX);
+    TEST_RECONCILE_INTERVAL_MICROS.store(micros, std::sync::atomic::Ordering::Relaxed);
+}
 /// How long one Pod's poller lease lasts; renewed three times per lease.
 pub const POLLER_LEASE_US: i64 = 20 * 1_000_000;
 /// How often an active run reports WeChat's typing indicator.

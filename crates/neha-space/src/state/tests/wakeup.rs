@@ -1000,6 +1000,11 @@ fn paused_and_done_work_bound_manual_occurrences_and_resume_equivalently() {
     let mut wakeup = WakeupState::from_state(&state).unwrap();
     assert!(state.standing_work[&one_time].done);
 
+    // The full equivalence check walks every handled occurrence of a schedule,
+    // so running it after all 3,000 firings is quadratic. Sample it at the
+    // start, periodically, and once at the end; the cheap bound check still
+    // runs after every firing.
+    let mut last_at = Timestamp::UNIX_EPOCH;
     let mut seq = 12_i64;
     for index in 0..1_000_i64 {
         let clock = 300_000_000 + index * 300_000_000;
@@ -1023,10 +1028,14 @@ fn paused_and_done_work_bound_manual_occurrences_and_resume_equivalently() {
             state.apply(&event).unwrap();
             wakeup.apply_event(&event, &state).unwrap();
             assert!(wakeup.occurrence_count(work) <= 1);
-            assert_wakeup_matches(&state, &wakeup, event.at);
+            if index < 5 || index % 20 == 0 {
+                assert_wakeup_matches(&state, &wakeup, event.at);
+            }
+            last_at = event.at;
             seq += 1;
         }
     }
+    assert_wakeup_matches(&state, &wakeup, last_at);
     assert_eq!(wakeup.occurrence_count(active), 1);
     assert_eq!(wakeup.occurrence_count(recurring), 0);
     assert_eq!(wakeup.occurrence_count(one_time), 0);

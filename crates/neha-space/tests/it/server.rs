@@ -4181,12 +4181,17 @@ async fn worker_running() -> (
     let running = start_with_worker_config(
         test_home(directory.path()),
         0,
-        Some(neha_space::workers::WorkerConfig::for_test(
-            supervisor,
-            "supervisor-secret",
-            false,
-            std::time::Duration::from_secs(3600),
-        )),
+        Some(
+            neha_space::workers::WorkerConfig::for_test(
+                supervisor,
+                "supervisor-secret",
+                false,
+                std::time::Duration::from_secs(3600),
+            )
+            // The screen fixtures observe the manager's first decision; the
+            // production one-second floor only adds latency to each of them.
+            .with_reconcile_interval(std::time::Duration::from_millis(20)),
+        ),
     )
     .await
     .unwrap();
@@ -4209,12 +4214,17 @@ async fn worker_running_with_supervisor(
     let running = start_with_worker_config(
         test_home(directory.path()),
         0,
-        Some(neha_space::workers::WorkerConfig::for_test(
-            supervisor,
-            "supervisor-secret",
-            false,
-            std::time::Duration::from_secs(3600),
-        )),
+        Some(
+            neha_space::workers::WorkerConfig::for_test(
+                supervisor,
+                "supervisor-secret",
+                false,
+                std::time::Duration::from_secs(3600),
+            )
+            // The screen fixtures observe the manager's first decision; the
+            // production one-second floor only adds latency to each of them.
+            .with_reconcile_interval(std::time::Duration::from_millis(20)),
+        ),
     )
     .await
     .unwrap();
