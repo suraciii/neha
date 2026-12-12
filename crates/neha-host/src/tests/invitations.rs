@@ -2456,6 +2456,45 @@ async fn a_desktop_handoff_code_is_redeemed_once() {
 }
 
 #[tokio::test]
+async fn a_desktop_handoff_code_stores_the_invitation_id_not_its_token() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Shared Work").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let invitation_id = invitation["invitation"]["id"]
+        .as_str()
+        .expect("an invitation id");
+    let token = space_invitation_token(&invitation);
+    let (_member, member_cookie) = fixture.account_cookie("member@example.com", 1).await;
+    let _code = handoff_code(&fixture, &member_cookie, &token).await;
+
+    // Identity Law 5: transient state holds only the invitation's identifier,
+    // never the bearer token that admits the Account.
+    let state = fixture
+        ._running
+        .hosting
+        .cp
+        .auth_state
+        .entries(HANDOFF_KIND)
+        .await
+        .expect("the handoff state");
+    let [(_, stored)] = state.as_slice() else {
+        panic!("exactly one handoff code, found {}", state.len());
+    };
+    let serialized = std::str::from_utf8(&stored.value).expect("the handoff state is UTF-8");
+    assert!(
+        !serialized.contains(&token),
+        "the transient state must not carry the invitation token: {serialized}"
+    );
+    let serialized = serde_json::from_str::<Value>(serialized).expect("the handoff state");
+    assert_eq!(serialized["invitation_id"], json!(invitation_id));
+    assert!(serialized.get("invitation").is_none(), "{serialized}");
+}
+
+#[tokio::test]
 async fn forged_and_expired_desktop_handoff_codes_are_refused() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;

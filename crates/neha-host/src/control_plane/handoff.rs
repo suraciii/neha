@@ -4,7 +4,7 @@
 //! redeems it from the `neha://join?code=…` link it was handed. The code is a
 //! bearer credential: only its SHA-256 digest reaches the deployment's
 //! transient authentication state, redeeming consumes it once, and the
-//! invitation and Account it is bound to never appear in a log line.
+//! invitation token and Account it is bound to never appear in a log line.
 
 use std::sync::Arc;
 
@@ -29,22 +29,13 @@ const DESKTOP_SESSION_KIND: &str = "desktop";
 const REDACTED: &str = "<redacted>";
 
 /// What one handoff code is bound to.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct HandoffState {
-    /// The Space invitation the Desktop will accept.
-    invitation: String,
+    /// The identifier of the Space invitation the Desktop will accept. The
+    /// invitation token never reaches transient state (identity Law 5).
+    invitation_id: String,
     /// The Account the code belongs to.
     account: String,
-}
-
-impl std::fmt::Debug for HandoffState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HandoffState")
-            // The invitation is a way in and never belongs in a log line.
-            .field("invitation", &format_args!("{REDACTED}"))
-            .field("account", &self.account)
-            .finish()
-    }
 }
 
 /// One issued handoff code and its remaining lifetime.
@@ -108,8 +99,8 @@ fn state_unavailable() -> HostingError {
 impl ControlPlane {
     /// Issues one one-time code for a Space invitation this Account may use.
     ///
-    /// A lookup that succeeds binds the code to both the invitation token and
-    /// the Account. An invitation this Account already spent still looks up
+    /// A lookup that succeeds binds the code to both the invitation and the
+    /// Account. An invitation this Account already spent still looks up
     /// (the idempotent retry the acceptance itself promises), so a Desktop
     /// retry never has to reopen the browser.
     pub(crate) async fn create_desktop_handoff(
@@ -119,9 +110,19 @@ impl ControlPlane {
     ) -> Result<DesktopHandoff, HostingError> {
         self.lookup_space_invitation(invitation, Some(account.id))
             .await?;
+        // The state carries only the invitation's identifier: the token is a
+        // way in and never reaches transient state (identity Law 5).
+        let invitation_id = self
+            .store
+            .space_invitation(invitation)
+            .await?
+            .ok_or(HostingError::NotFound(
+                "the invitation is not valid or has expired",
+            ))?
+            .id;
         let code = store::random_token();
         let state = HandoffState {
-            invitation: invitation.to_owned(),
+            invitation_id: invitation_id.to_string(),
             account: account.id.to_string(),
         };
         let value = serde_json::to_vec(&state).map_err(|_| state_unavailable())?;
@@ -159,28 +160,29 @@ impl ControlPlane {
         };
         let state = serde_json::from_slice::<HandoffState>(&stored).map_err(|_| not_found())?;
         let account_id: Id = state.account.parse().map_err(|_| not_found())?;
+        let invitation_id: Id = state.invitation_id.parse().map_err(|_| not_found())?;
         let Some(account) = self.store.account(account_id).await? else {
             return Err(not_found());
         };
         if account.status != "active" {
             return Err(HostingError::Forbidden("the Account cannot sign in"));
         }
-        // The Desktop saves the Space's canonical address, not the one-time
-        // `/__auth` handoff the acceptance mints: it already receives the root
-        // Session, and opening the Space then goes through the ordinary
-        // signed-in path. Reading the address before acceptance keeps a
-        // refused invitation from minting a Session.
-        let space_id = self
+        // Reading the invitation and the Space's canonical address before
+        // acceptance keeps a refused invitation from minting a Session. The
+        // Desktop saves that address, not the one-time `/__auth` handoff the
+        // acceptance mints: it already receives the root Session, and opening
+        // the Space then goes through the ordinary signed-in path.
+        let invitation = self
             .store
-            .space_invitation_info(&state.invitation)
+            .space_invitation_by_id(invitation_id)
             .await?
-            .map(|(space_id, ..)| space_id)
+            .filter(|invitation| invitation.revoked_at.is_none())
             .ok_or(HostingError::NotFound(
                 "the invitation is not valid or has expired",
             ))?;
         let address = self
             .store
-            .space(space_id)
+            .space(invitation.space_id)
             .await?
             .ok_or(HostingError::NotFound("no such Space"))?
             .address;
@@ -199,7 +201,7 @@ impl ControlPlane {
             ));
         };
         if let Err(error) = self
-            .accept_space_invitation(&account, &session, &state.invitation, None)
+            .accept_space_invitation_by_id(&account, &session, invitation_id)
             .await
         {
             // A handoff that never completed must not leave a Session behind.
