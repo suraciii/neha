@@ -523,6 +523,15 @@ impl<'a> RunLog<'a> {
         if !crate::state::task_chain::may_derive(&run, task.as_ref(), chain.as_ref()) {
             return Ok(false);
         }
+        // The claim was resolved from the record, so a walk that did not reach
+        // its start is a missing row rather than a lane this Run may open.
+        if task
+            .as_ref()
+            .is_some_and(|task| crate::state::task_chain::is_bound(task.state))
+            && chain.as_ref().is_none_or(|chain| !chain.is_complete())
+        {
+            return Ok(false);
+        }
         // A follow-up names a lane: the lane's latest Run is read again under
         // the gate and checked against the claim the record holds, not the
         // one Hot state still shows.
@@ -561,6 +570,11 @@ impl<'a> RunLog<'a> {
         };
         let chain = self.claim_of_thread(self.run).await?;
         if !crate::state::task_chain::may_derive(&caller, Some(&task), chain.as_ref()) {
+            return Ok(false);
+        }
+        // A stop the claim cannot be walked to its start for may reach a lane
+        // the Task still owns, so it is refused rather than guessed.
+        if chain.as_ref().is_none_or(|chain| !chain.is_complete()) {
             return Ok(false);
         }
         for target in targets {
@@ -1798,12 +1812,26 @@ impl Recorder for RunRecorder<'_> {
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let permitted = match (&task, &chain) {
+                (Some(task), Some(chain)) => {
+                    let run = state
+                        .runs
+                        .get(&self.log.run)
+                        .ok_or_else(|| LoopError::Record("the parent run is gone".to_owned()))?;
+                    crate::state::may_consume_with_chain(run, task, chain)
+                }
+                // A Chat or Group Thread lets any main Run of the scope read.
+                (None, _) => true,
+                // A claim the record cannot walk proves no right to read.
+                (Some(_), None) => false,
+            };
             let children = deliveries_in_thread(
                 &state,
                 self.log.run,
                 candidates,
                 chain.as_ref(),
                 allowed.as_ref(),
+                permitted,
             );
             // A Subagent's answer is text this Run did not write. Only a child
             // whose durable flag is `Some(false)` is known clean: a missing
@@ -3060,11 +3088,12 @@ pub(crate) fn deliveries_in_thread(
     candidates: Vec<RunView>,
     chain: Option<&crate::state::TaskChain>,
     allowed: Option<&std::collections::HashSet<Id>>,
+    permitted: bool,
 ) -> Vec<RunView> {
     let Some(parent) = state.runs.get(&parent) else {
         return Vec::new();
     };
-    if parent.subagent.is_some() || !state.may_consume_deliveries(parent) {
+    if parent.subagent.is_some() || !permitted {
         // A Board Task Thread's answers belong to its binding Run or to the
         // delivery Run that settles it; any other Run leaves them alone.
         return Vec::new();
