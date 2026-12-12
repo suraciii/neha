@@ -118,9 +118,10 @@ opt-level = 0
 [profile.test.package."*"]
 opt-level = 1
 
-# Subprocess integration tests invoke `CARGO_BIN_EXE_neha`, which Cargo builds
-# under the dev profile. Optimizing only Argon2id and its Blake2 core keeps dev
-# builds fast while cutting subprocess password hashing from ~225ms to ~10ms.
+# A dev-profile `neha` binary (`cargo build`, `cargo run`) hashes a joining
+# user's password with Argon2id. Optimizing only Argon2id and its Blake2 core
+# keeps the rest of the dev graph cheap while cutting that hash from ~225ms to
+# ~10ms.
 [profile.dev.package.argon2]
 opt-level = 1
 

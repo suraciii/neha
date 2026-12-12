@@ -60,6 +60,7 @@ p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 
 [dev-dependencies]
 hkdf = "0.13"
+socket2 = "0.6"
 neha-mcp = { path = "../neha-mcp", features = ["test-support"] }
 neha-space-api = { path = "../neha-space-api", features = ["test-support"] }
 tar.workspace = true
