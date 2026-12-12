@@ -217,9 +217,7 @@ impl State {
             claim_seqs.push(run.seq);
             match (run.origin, run.subagent_parent) {
                 (RunOrigin::SubagentDelivery, Some(parent)) => current = Some(parent),
-                // A delivery the queue started without continuing a Run opens a
-                // fresh turn of the claim, and a Board Task Run opens it.
-                (RunOrigin::SubagentDelivery, None) | (RunOrigin::BoardTask, _) => break,
+                (RunOrigin::BoardTask, _) => break,
                 _ => {
                     // A chain that ends anywhere else is a link the record does
                     // not explain, not a claim.
@@ -343,13 +341,11 @@ pub(crate) async fn resolve(
                 chain.claim_seqs.push(run.seq);
                 chain.unresolved = Some(parent);
             }
-            // A delivery the queue started without continuing a Run opens a
-            // fresh turn of the claim: the walk ends here rather than treating
-            // the absent predecessor as a row the record lost.
-            (RunOrigin::SubagentDelivery, None) => chain.claim_seqs.push(run.seq),
             // Same rule as the Hot walk: only a Board Task Run opens a claim.
             (RunOrigin::BoardTask, _) => chain.claim_seqs.push(run.seq),
             _ => {
+                // A link that ends anywhere else is one the record does not
+                // explain, so the walk cannot vouch for anything behind it.
                 chain.complete = false;
                 chain.claim_seqs.push(run.seq);
             }
