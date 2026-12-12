@@ -521,6 +521,7 @@ async fn browser_connect_denies_expires_and_keeps_unpaired_requests_out_of_the_d
     let preview = expect_ok(preview).await;
     let preview: Value = preview.json().await.expect("the preview");
     assert_eq!(preview["client"], json!("Browser"));
+    assert_eq!(preview["invitation"], json!(false));
     let denied = fixture
         .local(
             reqwest::Method::POST,

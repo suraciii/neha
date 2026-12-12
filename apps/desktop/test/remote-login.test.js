@@ -10,9 +10,10 @@ function answer(body, status = 200) {
   };
 }
 
-function shell(handler, bootstrap = null) {
+function shell(handler, bootstrap = null, options = {}) {
   const opened = [];
   const saved = [];
+  const bootstraps = [];
   const requests = [];
   const electron = {
     shell: {
@@ -31,7 +32,8 @@ function shell(handler, bootstrap = null) {
   };
   const ctx = {
     fetchSpaceBootstrap: async () => bootstrap,
-    addRemoteSpace: async (url) => {
+    addRemoteSpace: async (url, bootstrap) => {
+      bootstraps.push(bootstrap);
       saved.push(url);
     },
     log: () => {},
@@ -39,10 +41,22 @@ function shell(handler, bootstrap = null) {
   const remote = createRemoteLogin({
     ctx,
     electron,
-    lib: { URL },
+    lib: {
+      URL,
+      selection: {
+        normalizeRemoteUrl: (value) => {
+          const parsed = new URL(value);
+          if (parsed.protocol === "http:" && parsed.hostname !== "127.0.0.1") {
+            throw new Error("enter a remote address such as https://example.com");
+          }
+          return value;
+        },
+      },
+    },
     pollFloorMs: 1,
+    ...options,
   });
-  return { remote, opened, saved, requests };
+  return { remote, opened, saved, bootstraps, requests };
 }
 
 const signedIn = (url) => url.endsWith("/api/host/config");
@@ -65,7 +79,7 @@ test("a signed-in deployment keeps the in-app path", async () => {
 
 test("an anonymous Space signs in through the browser and then opens", async () => {
   let polls = 0;
-  const { remote, opened, saved, requests } = shell((url, init) => {
+  const { remote, opened, saved, bootstraps, requests } = shell((url, init) => {
     if (signedIn(url)) {
       return answer({ initialized: true, account: null, address_mode: "single_origin" });
     }
@@ -128,7 +142,7 @@ test("cancelling stops the wait and the request is not stored", async () => {
 
 test("an invitation joins the Space its token names and opens it", async () => {
   let joined = false;
-  const { remote, opened, saved, requests } = shell((url, init) => {
+  const { remote, opened, saved, bootstraps, requests } = shell((url, init) => {
     if (signedIn(url) && url.startsWith("https://acme.example/")) {
       return answer({ initialized: true, account: null, address_mode: "subdomain" });
     }
@@ -154,15 +168,96 @@ test("an invitation joins the Space its token names and opens it", async () => {
 
   const began = await remote.beginRemoteConnect("https://acme.example/space-invite#secret");
   assert.deepEqual(began, { status: "waiting", host: "acme.example" });
-  assert.equal(opened[0], "https://acme.example/device?code=PQRS1234");
+  // The invitation rides in the fragment: the browser keeps it out of every
+  // request while the approval page can still admit a new Account.
+  assert.equal(opened[0], "https://acme.example/device?code=PQRS1234#secret");
   assert.equal((await remote.waitRemoteLogin()).status, "approved");
   assert.equal(joined, true);
   assert.deepEqual(saved, ["https://design.acme.example/"]);
+  assert.equal(
+    bootstraps[0],
+    undefined,
+    "the root's bootstrap is never reused for the Space it opens",
+  );
+  assert.equal(
+    requests.filter(({ url }) => url.endsWith("/api/space/bootstrap")).length,
+    0,
+    "the root's bootstrap is never reused for the Space it opens",
+  );
   assert.equal(
     requests.some(({ url }) => url.includes("secret")),
     false,
     "the token rides in a request body, never in a URL",
   );
+});
+
+test("an insecure non-loopback address is refused before any request", async () => {
+  const { remote, opened, requests } = shell((url) => {
+    throw new Error(`unexpected request ${url}`);
+  });
+  const began = await remote.beginRemoteConnect("http://remote.example");
+  assert.equal(began.status, "ready");
+  assert.deepEqual(requests, []);
+  assert.deepEqual(opened, []);
+});
+
+test("an approval that lands after cancel never opens the Space", async () => {
+  let finishPoll;
+  const polled = new Promise((resolve) => {
+    finishPoll = resolve;
+  });
+  const { remote, saved } = shell((url) => {
+    if (signedIn(url)) {
+      return answer({ initialized: true, account: null, address_mode: "single_origin" });
+    }
+    if (url.endsWith("/api/host/connect/start")) {
+      return answer({ device: "device-5", code: "TVWX1234", expires_in: 60, interval: 0.001 });
+    }
+    if (url.endsWith("/api/host/connect/device-5/poll")) {
+      return polled.then(() => answer({ status: "approved" }));
+    }
+    throw new Error(`unexpected request ${url}`);
+  });
+  await remote.beginRemoteConnect("https://space.example.com");
+  const waiting = remote.waitRemoteLogin();
+  assert.equal(remote.cancelRemoteLogin().status, "cancelled");
+  finishPoll();
+  await waiting;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(saved, []);
+});
+
+test("a hung poll times out and the next poll still decides", async () => {
+  let polls = 0;
+  const { remote, saved } = shell(
+    (url, init) => {
+      if (signedIn(url)) {
+        return answer({ initialized: true, account: null, address_mode: "single_origin" });
+      }
+      if (url.endsWith("/api/host/connect/start")) {
+        return answer({ device: "device-6", code: "YZAB1234", expires_in: 60, interval: 0.001 });
+      }
+      if (url.endsWith("/api/host/connect/device-6/poll")) {
+        polls += 1;
+        if (polls === 1) {
+          // A request that never answers on its own; the poll timeout aborts it.
+          return new Promise((_, reject) => {
+            init.signal.addEventListener("abort", () =>
+              reject(new DOMException("aborted", "AbortError")),
+            );
+          });
+        }
+        return answer({ status: "approved" });
+      }
+      throw new Error(`unexpected request ${url}`);
+    },
+    null,
+    { pollTimeoutMs: 5 },
+  );
+  await remote.beginRemoteConnect("https://space.example.com");
+  assert.equal((await remote.waitRemoteLogin()).status, "approved");
+  assert.ok(polls >= 2, `polled ${polls} times`);
+  assert.deepEqual(saved, ["https://space.example.com"]);
 });
 
 test("a deployment that cannot start the ceremony keeps the in-app path", async () => {

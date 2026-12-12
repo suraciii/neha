@@ -1743,7 +1743,11 @@ async fn preview_device_login(
     let preview = hosting
         .preview_device_login(authed.account.id, &request.code)
         .await?;
-    let mut body = json!({"client": preview.client, "expires_in": preview.expires_in});
+    let mut body = json!({
+        "client": preview.client,
+        "expires_in": preview.expires_in,
+        "invitation": preview.invitation,
+    });
     if let Some(kind) = preview.client_kind {
         body["client_kind"] = json!(kind);
     }
@@ -1874,14 +1878,15 @@ async fn start_browser_connect(
         .as_deref()
         .map(str::trim)
         .filter(|token| !token.is_empty());
+    // A browser page always sends `Origin`; only a main process asking without
+    // one may name the Desktop client.
+    let client_kind = if headers.contains_key(ORIGIN) {
+        None
+    } else {
+        request.client_kind.as_deref()
+    };
     let started = hosting
-        .start_browser_connect_with(
-            source,
-            &client,
-            pair,
-            space_invite,
-            request.client_kind.as_deref(),
-        )
+        .start_browser_connect_with(source, &client, pair, space_invite, client_kind)
         .await?;
     let secure = hosting
         .request_origin(&headers)

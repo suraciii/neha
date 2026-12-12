@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { ApiError, api, type DeploymentConfig } from "@/shared/api";
+import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import LoginView from "./LoginView";
@@ -552,5 +552,63 @@ describe("LoginView external sign-in", () => {
       expect(start).toHaveBeenCalledWith({ providerId: "google", invite: "account-secret" }),
     );
     await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(providerUrl));
+  });
+});
+
+describe("LoginView Space invitation", () => {
+  const account: HostAccount = {
+    id: "a1",
+    email: "ada@example.test",
+    username: null,
+    email_verified: true,
+    display_name: "Ada",
+    is_operator: false,
+    space_quota: 1,
+    status: "active",
+    created_at: 0,
+  };
+  const handoff = "https://space.neha.test/__auth#handoff";
+
+  function signIn(view: ReturnType<typeof render>) {
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+  }
+
+  it("returns to the pending approval after accepting the invitation", async () => {
+    history.replaceState(null, "", "/login?join=1&device=ABCD-EFGH#space-secret");
+    vi.spyOn(api, "login").mockResolvedValue(account);
+    const accept = vi.spyOn(api, "acceptSpaceInvitation").mockResolvedValue({ url: handoff });
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = render(() => (
+      <LoginView config={baseConfig} invitationToken="space-secret" onAuthed={() => {}} />
+    ));
+
+    signIn(view);
+
+    await waitFor(() => expect(accept).toHaveBeenCalledWith("space-secret"));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/device?code=ABCD-EFGH"));
+    expect(assign).not.toHaveBeenCalledWith(handoff);
+  });
+
+  it("opens the Space handoff when no approval is pending", async () => {
+    history.replaceState(null, "", "/login?join=1#space-secret");
+    vi.spyOn(api, "login").mockResolvedValue(account);
+    vi.spyOn(api, "acceptSpaceInvitation").mockResolvedValue({ url: handoff });
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = render(() => (
+      <LoginView config={baseConfig} invitationToken="space-secret" onAuthed={() => {}} />
+    ));
+
+    signIn(view);
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoff));
+    expect(assign).not.toHaveBeenCalledWith(expect.stringContaining("/device?code="));
   });
 });

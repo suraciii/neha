@@ -15,12 +15,14 @@ Owned by client. The Electron host wraps [Client](../design.md) and interacts wi
 
 ## Trusted pages and IPC allowlist
 
-A private `neha://ui` protocol serves `desktop.html` and `spaces.html` from the built client directory with no remote content; only those two views are trusted. The launcher's `nehaDesktop` bridge exposes only these eight members (root views receive none; Space views receive only `setLocale` alongside their own bridge):
+A private `neha://ui` protocol serves `desktop.html` and `spaces.html` from the built client directory with no remote content; only those two views are trusted. The launcher's `nehaDesktop` bridge exposes only these ten members (root views receive none; Space views receive only `setLocale` alongside their own bridge):
 
 | Member | Contract |
 | --- | --- |
 | `chooseLocal(useLocalComputer)` | Starts Local Space; enables fenced Local Computer by default unless `false` is passed |
-| `connectRemote(url)` | Adds the Space at `url` to the saved list and opens it |
+| `connectRemote(url)` | Adds the Space at `url` to the saved list and opens it; when the Control Plane has no Session for this computer, returns `waiting` after opening the browser |
+| `waitRemoteLogin()` | Resolves when the browser sign-in `connectRemote` opened ends |
+| `cancelRemoteLogin()` | Stops waiting for that sign-in and returns its status |
 | `platform` | Exposes `process.platform` |
 | `remoteAccess()` | Returns saved Remote Access config plus Local Space origin and running state |
 | `setLocale(locale, options)` | Persists allowlisted interface language (`en-US` or `zh-CN`) and refreshes native menus and tray; Space views also receive this method |

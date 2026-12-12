@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "@/shared/api";
+import { api, type DevicePreview } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import TerminalApprovalPage from "./TerminalApprovalPage";
 
@@ -12,15 +12,24 @@ const invitation = {
   client: "Mac Chrome",
   expires_in: 900,
   client_kind: "desktop",
+  invitation: true,
   space: { space_name: "产品设计", inviter: "陈澄", role: "member" },
 };
 
-function renderPage(code: string | null = "ABCD-EFGH") {
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((accept) => {
+    resolve = accept;
+  });
+  return { promise, resolve };
+}
+
+function renderPage(code: string | null = "ABCD-EFGH", onLeave: () => void = () => undefined) {
   return render(() => (
     <TerminalApprovalPage
       account={account}
       code={code}
-      onLeave={() => undefined}
+      onLeave={onLeave}
       onOpenSessions={() => undefined}
     />
   ));
@@ -68,6 +77,9 @@ describe("TerminalApprovalPage", () => {
     await waitFor(() =>
       expect(view.getByText("Allowed. You can return to Neha Desktop.")).toBeTruthy(),
     );
+    expect(view.container.querySelector(".terminal-approval__title")?.textContent).toBe(
+      "Neha Desktop signed in",
+    );
     expect(approve).toHaveBeenCalledWith("ABCD-EFGH");
   });
 
@@ -75,6 +87,7 @@ describe("TerminalApprovalPage", () => {
     vi.spyOn(api, "devicePreview").mockResolvedValue({
       client: "iPhone Safari",
       expires_in: 900,
+      invitation: true,
       space: { space_name: "产品设计", inviter: "陈澄", role: "member" },
     });
     vi.spyOn(api, "deviceApprove").mockResolvedValue(approval);
@@ -93,5 +106,97 @@ describe("TerminalApprovalPage", () => {
     expect(view.container.textContent ?? "").not.toContain(
       "Allowed. You can return to Neha Desktop.",
     );
+  });
+
+  it("waits for the preview before it allows approval", async () => {
+    const preview = deferred<DevicePreview>();
+    vi.spyOn(api, "devicePreview").mockReturnValue(preview.promise);
+    const view = renderPage();
+
+    const allow = view.getByRole<HTMLButtonElement>("button", { name: "Allow" });
+    expect(allow.disabled).toBe(true);
+    expect(view.container.textContent).toContain("Checking this request…");
+
+    preview.resolve({ client: "pluto", expires_in: 900, invitation: false });
+    await waitFor(() => expect(allow.disabled).toBe(false));
+    expect(view.container.textContent).not.toContain("Checking this request…");
+  });
+
+  it("retries a preview that could not be read", async () => {
+    const preview = vi
+      .spyOn(api, "devicePreview")
+      .mockRejectedValueOnce(new TypeError("the network failed"))
+      .mockResolvedValueOnce({ client: "pluto", expires_in: 900, invitation: false });
+    const view = renderPage();
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("This request could not be checked."),
+    );
+    const allow = view.getByRole<HTMLButtonElement>("button", { name: "Allow" });
+    expect(allow.disabled).toBe(true);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+    await waitFor(() => expect(allow.disabled).toBe(false));
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(preview).toHaveBeenLastCalledWith("ABCD-EFGH");
+  });
+
+  it("refuses a request whose invitation no longer opens its Space", async () => {
+    vi.spyOn(api, "devicePreview").mockResolvedValue({
+      client: "Mac Chrome",
+      expires_in: 900,
+      client_kind: "desktop",
+      invitation: true,
+    });
+    const onLeave = vi.fn();
+    const view = renderPage("ABCD-EFGH", onLeave);
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("This invitation is no longer available."),
+    );
+    expect(view.queryByRole("button", { name: "Join and sign in to desktop" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Allow" })).toBeNull();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Back" })));
+    expect(onLeave).toHaveBeenCalled();
+  });
+
+  it("keeps the ordinary device approval when no invitation is carried", async () => {
+    vi.spyOn(api, "devicePreview").mockResolvedValue({
+      client: "pluto",
+      expires_in: 900,
+      invitation: false,
+    });
+    const approve = vi.spyOn(api, "deviceApprove").mockResolvedValue(approval);
+    const view = renderPage();
+
+    const allow = view.getByRole<HTMLButtonElement>("button", { name: "Allow" });
+    await waitFor(() => expect(allow.disabled).toBe(false));
+    expect(view.container.textContent).toContain("Match the code shown on your terminal.");
+
+    flush(() => fireEvent.click(allow));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith("ABCD-EFGH"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".terminal-approval__title")?.textContent).toBe(
+        "Terminal signed in",
+      ),
+    );
+  });
+
+  it("describes a desktop approval without terminal wording", async () => {
+    vi.spyOn(api, "devicePreview").mockResolvedValue(invitation);
+    const approve = vi.spyOn(api, "deviceApprove").mockResolvedValue(approval);
+    const view = renderPage();
+
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Join and sign in to desktop" })).toBeTruthy(),
+    );
+    const copy = view.container.textContent ?? "";
+    expect(copy).toContain("Match the code shown in Neha Desktop.");
+    expect(copy).toContain("Once allowed, this computer acts as you");
+    expect(copy).not.toContain("terminal");
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Join and sign in to desktop" })));
+    await waitFor(() => expect(approve).toHaveBeenCalledWith("ABCD-EFGH"));
   });
 });

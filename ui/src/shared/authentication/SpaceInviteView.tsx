@@ -6,6 +6,7 @@ import {
   type SpaceInvitationLookup,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { browserLocation } from "@/shared/lib/navigation";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
 import AuthShell from "./AuthShell";
 import { createResendCooldown } from "./cooldown";
@@ -45,6 +46,13 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   const [provisionAccount, setProvisionAccount] = createSignal<HostAccount | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const cooldown = createResendCooldown(60);
+  // A desktop connect that carried this invitation names its pending code in
+  // the query. Once the invitation is spent by a registration or acceptance,
+  // the browser returns there so the approval can finish; otherwise the join
+  // opens the Space and the desktop would wait out its request.
+  const deviceCode = new URLSearchParams(window.location.search).get("device")?.trim() ?? "";
+  const deviceReturnTo = () =>
+    deviceCode === "" ? undefined : `/device?code=${encodeURIComponent(deviceCode)}`;
   // A Deployment that turned password sign-in off creates this invitation's
   // Account through an identity provider instead of the password forms.
   const passwordLogin = () => props.config?.password_login !== false;
@@ -92,9 +100,19 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
   );
 
   const tokenParam = () => (props.token === "" ? "" : `#${encodeURIComponent(props.token)}`);
+  const deviceParam = () => (deviceCode === "" ? "" : `&device=${encodeURIComponent(deviceCode)}`);
   const registerHref = () =>
-    `/register?invitation=${encodeURIComponent(lookup()?.space_address ?? "")}${tokenParam()}`;
-  const loginHref = () => `/login?join=1${tokenParam()}`;
+    `/register?invitation=${encodeURIComponent(lookup()?.space_address ?? "")}${deviceParam()}${tokenParam()}`;
+  const loginHref = () => `/login?join=1${deviceParam()}${tokenParam()}`;
+  // A join stays on the browser page the desktop opened when that page asked
+  // for it; without a pending approval, the Space's own handoff is the target.
+  function finishJoin(url: string): void {
+    if (deviceCode === "") {
+      openAnswer(url);
+      return;
+    }
+    browserLocation.assign(`/device?code=${encodeURIComponent(deviceCode)}`);
+  }
   // Append the wait to the button's own words rather than adding a pluralized
   // key, so each language keeps the wording it already uses.
   const sendCodeLabel = () => {
@@ -135,7 +153,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
     setError(null);
     clearFragment();
     try {
-      openAnswer((await api.acceptSpaceInvitation(props.token)).url);
+      finishJoin((await api.acceptSpaceInvitation(props.token)).url);
     } catch (reason) {
       if (memberProvisionPending(reason)) {
         setProvisionPending(true);
@@ -179,7 +197,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
         password: password(),
       });
       setPassword("");
-      openAnswer(answer.url);
+      finishJoin(answer.url);
     } catch (reason) {
       if (recoverName(reason)) return;
       if (memberProvisionPending(reason)) {
@@ -214,7 +232,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
         ...(verificationRequired() ? { code: code() } : {}),
       });
       setPassword("");
-      openAnswer(answer.url);
+      finishJoin(answer.url);
     } catch (reason) {
       if (recoverName(reason)) return;
       if (memberProvisionPending(reason)) {
@@ -330,6 +348,7 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
               <ExternalProviders
                 providers={props.config?.external_providers ?? []}
                 spaceInvite={props.token === "" ? undefined : props.token}
+                returnTo={deviceReturnTo()}
                 disabled={pending()}
               />
               <Show

@@ -78,10 +78,19 @@ export function inviteTokenFromLocation(): string {
   return isJoinLocation() ? hashTokenFromLocation() : "";
 }
 
+/**
+ * The Space invitation this page was opened with, when it names one.
+ *
+ * A desktop connect may open `/device` with the invitation in the fragment:
+ * the browser never sends a fragment to a server, so the secret stays out of
+ * its logs while the page can still send a new Account to the invitation's own
+ * registration route. The token is only read, never applied here: the pending
+ * approval carries the invitation itself.
+ */
 export function spaceInviteTokenFromLocation(): string {
   const loginJoin =
     isLoginLocation() && new URLSearchParams(window.location.search).get("join") === "1";
-  return isSpaceInviteLocation() || isRegisterLocation() || loginJoin
+  return isSpaceInviteLocation() || isRegisterLocation() || loginJoin || isDeviceLocation()
     ? hashTokenFromLocation()
     : "";
 }

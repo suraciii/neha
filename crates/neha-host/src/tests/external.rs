@@ -1852,6 +1852,33 @@ async fn an_existing_account_from_a_space_invitation_lands_on_its_invitation_pag
         "the callback leaves acceptance to the page"
     );
     assert!(invitation.used_at.is_none());
+
+    // A sign-in the Desktop started returns to the invitation page carrying
+    // its approval code, so accepting or recovering a display name returns
+    // there and the approval can finish.
+    let sign_in = begin_with_body(
+        &fixture,
+        &idp,
+        json!({
+            "space_invite": token,
+            "return_to": "/device?code=ABCD-EFGH",
+        }),
+    )
+    .await;
+    idp.issue_identity(&sign_in.nonce, Some(MEMBER_EMAIL), Some(true));
+    let response = callback(
+        &fixture,
+        &sign_in,
+        Some(TEST_CODE),
+        None,
+        Some(&sign_in.binding),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(
+        location(&response),
+        format!("/space-invite?device=ABCD-EFGH#{token}")
+    );
 }
 
 /// Starts linking one provider to the signed-in Account.

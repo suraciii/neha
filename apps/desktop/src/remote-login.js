@@ -14,9 +14,15 @@ const POLL_FLOOR_MS = 500;
 const CONFIG_TIMEOUT_MS = 5_000;
 const CONNECT_TIMEOUT_MS = 8_000;
 
-module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = POLL_FLOOR_MS }) {
+module.exports = function createRemoteLogin({
+  ctx,
+  electron,
+  lib,
+  pollFloorMs = POLL_FLOOR_MS,
+  pollTimeoutMs = CONNECT_TIMEOUT_MS,
+}) {
   const { shell, session } = electron;
-  const { URL } = lib;
+  const { URL, selection } = lib;
 
   // The one browser sign-in this shell is waiting on, if any.
   let pending = null;
@@ -107,12 +113,16 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
    * finished where the person can see it.
    */
   async function prepare(url) {
-    let location;
+    // The address policy runs before any request: a non-loopback `http`
+    // address must never be fetched in the clear, even when this module is
+    // reached from a bare address rather than Add a Space.
+    let normalized;
     try {
-      location = new URL(url);
+      normalized = selection.normalizeRemoteUrl(url);
     } catch {
       return { kind: "fallback" };
     }
+    const location = new URL(normalized);
     const token = invitationToken(location);
     const bootstrap = await ctx
       .fetchSpaceBootstrap(location.origin)
@@ -123,14 +133,17 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
         : location.origin;
     const config = await readConfig(root);
     if (config === null || config.initialized === false || config.account) {
-      return { kind: "fallback", bootstrap };
+      return { kind: "fallback", bootstrap, location };
     }
     if (token === null) {
       return { kind: "sign-in", root, target: url, invitation: false, bootstrap };
     }
     const target = await invitationTarget(root, token, config.address_mode);
     if (target === null) return { kind: "fallback", bootstrap };
-    return { kind: "sign-in", root, target, token, invitation: true, bootstrap };
+    // A Space on another origin must be probed there: the root's bootstrap
+    // says nothing about the subdomain the invitation opens.
+    const reusable = new URL(target).origin === location.origin ? bootstrap : undefined;
+    return { kind: "sign-in", root, target, token, invitation: true, bootstrap: reusable };
   }
 
   /** Opens one request on the deployment, carrying the invitation when it has one. */
@@ -164,6 +177,9 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
 
   /** Saves and opens the Space once its browser approval has landed. */
   async function finishApproved(state) {
+    // A decision that landed while the person was cancelling must not open
+    // anything.
+    if (state.status !== "waiting") return;
     try {
       await ctx.addRemoteSpace(state.target, state.bootstrap);
       settle(state, { status: "approved" });
@@ -186,12 +202,21 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
           state.root,
           `/api/host/connect/${encodeURIComponent(state.device)}/poll`,
           { method: "POST" },
-          AbortSignal.timeout(CONNECT_TIMEOUT_MS),
+          AbortSignal.any([state.abort.signal, AbortSignal.timeout(pollTimeoutMs)]),
         );
+        if (state.status !== "waiting") return;
         if (!answer.ok) {
           // The request is gone; no later poll can find it.
           if (answer.status === 404) {
             settle(state, { status: "expired" });
+            return;
+          }
+          // Any other refusal is permanent for this request; retrying the
+          // same poll cannot answer differently.
+          // A timeout or a rate limit can answer differently on the next
+          // poll; any other refusal cannot.
+          if (answer.status >= 400 && answer.status < 500 && ![408, 429].includes(answer.status)) {
+            settle(state, { status: "failed" });
             return;
           }
           continue;
@@ -204,9 +229,10 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
           settle(state, { status: "denied" });
           return;
         }
-      } catch (error) {
-        if (error?.name === "AbortError") return;
-        // A transient poll failure leaves the same request open.
+      } catch {
+        // A cancelled wait has already settled; a timeout or a network
+        // failure leaves the same request open for the next poll.
+        if (state.status !== "waiting") return;
       }
     }
     settle(state, { status: "expired" });
@@ -232,18 +258,23 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
       status: "waiting",
       root: prepared.root,
       target: prepared.target,
-      bootstrap: prepared.bootstrap ?? null,
+      bootstrap: prepared.bootstrap,
       device: String(started.device ?? ""),
       expiresIn: Number(started.expires_in) || 900,
       interval: Number(started.interval) || 2,
       waiters: [],
+      abort: new AbortController(),
     };
     if (state.device === "") {
       ctx.log("the deployment answered a connect request without a device");
       return { status: "ready", bootstrap: prepared.bootstrap ?? null };
     }
     pending = state;
-    const browser = `${prepared.root}/device?code=${encodeURIComponent(String(started.code ?? ""))}`;
+    // A new invited Account registers on the approval page before approving.
+    // The invitation rides in the fragment, which the browser never sends to
+    // a server, so the sign-in form can admit it without a URL query.
+    const fragment = prepared.token ? `#${prepared.token}` : "";
+    const browser = `${prepared.root}/device?code=${encodeURIComponent(String(started.code ?? ""))}${fragment}`;
     try {
       await shell.openExternal(browser);
     } catch (error) {
@@ -269,6 +300,7 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
     if (pending === null) return { status: "idle" };
     const state = pending;
     settle(state, { status: "cancelled" });
+    state.abort.abort();
     return { status: "cancelled" };
   }
 

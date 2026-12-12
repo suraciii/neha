@@ -7,6 +7,7 @@ import {
   isLocalDeployment,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { browserLocation } from "@/shared/lib/navigation";
 import { getPasskey, passkeySupported } from "@/shared/lib/webauthn";
 import AlternateSpaceNameForm from "./AlternateSpaceNameForm";
 import AuthShell from "./AuthShell";
@@ -35,6 +36,12 @@ export interface LoginViewProps {
    */
   accountInvitationToken?: string;
   clearFragmentOnSubmit?: boolean;
+  /**
+   * Where a reader without an Account starts an invited registration. An
+   * invite-only Deployment has no sign-up of its own, so without this path the
+   * page leaves a new invited Account with no way in.
+   */
+  inviteRegisterHref?: string;
   onAuthed?: (account: HostAccount) => void | Promise<void>;
 }
 
@@ -125,11 +132,18 @@ export default function LoginView(props: LoginViewProps) {
     setPassword("");
     setTotp("");
     setEmailCode("");
+    // A desktop connect started this sign-in: its code rides in the query, and
+    // the invitation's acceptance returns there so the approval can finish.
+    const deviceCode = new URLSearchParams(window.location.search).get("device")?.trim() ?? "";
     restoreReturn();
     if (props.invitationToken) {
       clearFragment();
       try {
         const answer = await api.acceptSpaceInvitation(props.invitationToken);
+        if (deviceCode !== "") {
+          browserLocation.assign(`/device?code=${encodeURIComponent(deviceCode)}`);
+          return;
+        }
         openAnswer(answer.url);
         return;
       } catch (reason) {
@@ -637,6 +651,13 @@ export default function LoginView(props: LoginViewProps) {
               <a class="auth__link" href="/reset">
                 {t("host.login.forgot")}
               </a>
+            </Show>
+            <Show when={props.inviteRegisterHref}>
+              {(href) => (
+                <a class="auth__link auth__link--invite" href={href()}>
+                  {t("auth.login.inviteRegister")}
+                </a>
+              )}
             </Show>
           </>
         }

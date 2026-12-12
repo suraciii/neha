@@ -2110,11 +2110,12 @@ async fn a_desktop_connect_carries_a_space_invitation_into_one_approval() {
         .await;
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
 
+    // The Desktop's main process starts the request itself, so it carries no
+    // `Origin` and may name its client kind.
     let started = fixture
-        .post(
+        .post_without_origin(
             "/api/host/connect/start",
             DOMAIN,
-            None,
             json!({"space_invite": token, "client_kind": "desktop"}),
         )
         .await;
@@ -2142,6 +2143,7 @@ async fn a_desktop_connect_carries_a_space_invitation_into_one_approval() {
         .await;
     assert_eq!(preview.status(), StatusCode::OK);
     let preview: Value = preview.json().await.expect("the preview");
+    assert_eq!(preview["invitation"], json!(true));
     assert_eq!(preview["client_kind"], json!("desktop"));
     assert_eq!(
         preview["space"],
@@ -2193,4 +2195,102 @@ async fn a_desktop_connect_carries_a_space_invitation_into_one_approval() {
             .any(|space| space["id"].as_str() == Some(space_id.as_str())),
         "the approving Account is now a Member: {spaces}"
     );
+
+    // A browser page always sends `Origin`, so it cannot claim the Desktop
+    // client. The Account that used the invitation still sees the Space it
+    // joined, so it can approve the same request again idempotently.
+    let spent = fixture
+        .post(
+            "/api/host/connect/start",
+            DOMAIN,
+            None,
+            json!({"space_invite": token, "client_kind": "desktop"}),
+        )
+        .await;
+    assert_eq!(spent.status(), StatusCode::OK);
+    let spent: Value = spent.json().await.expect("the spent invitation request");
+    let spent_code = spent["code"].as_str().expect("a code").to_owned();
+    let spent = fixture
+        .post(
+            "/api/host/devices/preview",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"code": spent_code}),
+        )
+        .await;
+    assert_eq!(spent.status(), StatusCode::OK);
+    let spent: Value = spent.json().await.expect("the spent invitation preview");
+    assert_eq!(spent["invitation"], json!(true));
+    assert_eq!(
+        spent["space"]["space_name"],
+        json!("Shared Work"),
+        "the Account that used the invitation still sees the Space it joined: {spent}"
+    );
+    assert!(
+        spent.get("client_kind").is_none(),
+        "a browser page cannot claim the Desktop client: {spent}"
+    );
+}
+#[tokio::test]
+async fn a_consumed_invitation_still_names_its_space_to_the_account_that_used_it() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Shared Work").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let invitation = fixture
+        .create_space_invitation(&root_cookie, space_id)
+        .await;
+    let token = space_invitation_token(&invitation);
+
+    // One Account joins first; the invitation is spent by the time the
+    // Desktop's approval page asks what the request is about.
+    let (_member, member_cookie) = fixture.account_cookie("joined@example.com", 0).await;
+    let accepted = fixture
+        .accept_space_invitation(&member_cookie, &token)
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert_eq!(
+        fixture.lookup_space_invitation(&token).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let started = fixture
+        .post_without_origin(
+            "/api/host/connect/start",
+            DOMAIN,
+            json!({"space_invite": token, "client_kind": "desktop"}),
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let started: Value = started.json().await.expect("the started request");
+    let code = started["code"].as_str().expect("a code");
+
+    // The Account that used the invitation still sees the Space it joined.
+    let own = fixture
+        .post(
+            "/api/host/devices/preview",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"code": code}),
+        )
+        .await;
+    assert_eq!(own.status(), StatusCode::OK);
+    let own: Value = own.json().await.expect("the preview");
+    assert_eq!(own["invitation"], json!(true));
+    assert_eq!(own["space"]["space_name"], json!("Shared Work"));
+
+    // Another Account learns only that the request carries an invitation.
+    let (_other, other_cookie) = fixture.account_cookie("other@example.com", 0).await;
+    let other = fixture
+        .post(
+            "/api/host/devices/preview",
+            DOMAIN,
+            Some(&other_cookie),
+            json!({"code": code}),
+        )
+        .await;
+    assert_eq!(other.status(), StatusCode::OK);
+    let other: Value = other.json().await.expect("the preview");
+    assert_eq!(other["invitation"], json!(true));
+    assert!(other.get("space").is_none(), "{other}");
 }
