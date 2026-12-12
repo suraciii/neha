@@ -726,10 +726,16 @@ fn lasting_consequences(
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
+            let ssh = state
+                .computers
+                .get(&view.computer)
+                .is_some_and(|computer| computer.kind == "ssh");
             view.rule
                 .and_then(|rule| state.rules.iter().find(|view| view.rule == rule))
                 .filter(|ask| ask.effect == RuleEffect::Ask)
-                .filter(|ask| rule_covers_for(&derived, ask, path_style))
+                .filter(|ask| {
+                    crate::bot::approval::rule_covers_for_target(&derived, ask, path_style, ssh)
+                })
                 .map(|ask| ask.rule)
         } else {
             None

@@ -12,7 +12,7 @@ use neha_loop::{Decision, Dispatched, RecordedCall as LoopCall};
 use crate::bot::approval::{
     ReadDecision, ReadTarget, ScriptCall, ambiguous_rule_at, ambiguous_ssh_shell, decisive_rule,
     display_scope, grant_folder_for, lasting_scope_at, persistable_grant_for, read_grant_for,
-    rule_matches_at_for, rule_specificity, script_call,
+    rule_matches_at_for_target, rule_specificity, script_call,
 };
 use crate::state::{RuleView, State};
 
@@ -327,7 +327,9 @@ fn plan_approval_bound_with_taint(
         .collect();
     let matching: Vec<RuleView> = covering
         .iter()
-        .filter(|rule| rule_matches_at_for(rule, judged, judged_cwd, script.as_ref(), style))
+        .filter(|rule| {
+            rule_matches_at_for_target(rule, judged, judged_cwd, script.as_ref(), style, ssh)
+        })
         // A path the Space cannot name matches no Allow rule, not even one that
         // names no prefix: a whole-tool answer would approve a target the User
         // never saw. An Ask rule keeps its ordinary card, and a lasting scope is
@@ -603,10 +605,11 @@ fn plan_approval_bound_with_taint(
     }
     let lasting_scope = match reason {
         ApprovalReason::Rule => {
-            if ssh && ambiguous_form && call.tool == neha_loop::tools::SHELL {
-                // The first word of a compound command names a prefix wider
-                // than the action the User is answering: `ls; rm -rf /` must
-                // not leave an "Always allow ls" rule behind. One answer only.
+            if ssh && call.tool == neha_loop::tools::SHELL {
+                // An SSH shell card is either a compound form wider than its
+                // first word, or a persistent Ask. A boundary-scoped Allow
+                // cannot delete that text Ask, so an "Always allow" here would
+                // not take effect. Keep the answer one-time.
                 None
             } else {
                 lasting_scope_at(judged, judged_cwd, style)

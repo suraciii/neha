@@ -64,7 +64,17 @@ pub(crate) fn screen_answer_rules(
 /// The rule's tool must match, and its prefix must cover the ask's prefix of
 /// the same kind. A tool-only ask rule is covered only by a tool-only allow
 /// rule, and an allow rule with a prefix never covers it.
-pub(crate) fn rule_covers_for(derived: &DerivedRule, ask: &RuleView, style: PathStyle) -> bool {
+/// Returns whether an Allow rule covers an Ask on one target.
+///
+/// Local and Hosted actions keep the original textual-prefix contract. An SSH
+/// Allow matches at a command-word boundary, so a same-prefix Ask still covers
+/// longer command words and must not be deleted by the narrower Allow.
+pub(crate) fn rule_covers_for_target(
+    derived: &DerivedRule,
+    ask: &RuleView,
+    style: PathStyle,
+    ssh: bool,
+) -> bool {
     if ask.tool != derived.tool {
         return false;
     }
@@ -95,10 +105,13 @@ pub(crate) fn rule_covers_for(derived: &DerivedRule, ask: &RuleView, style: Path
         // it (`git` also asks for `github`). A strictly longer Ask that starts
         // at a word boundary is covered (`git status` only names commands the
         // boundary-scoped Allow `git` already matches).
-        (Some(prefix), _) => ask
-            .command_prefix
-            .as_deref()
-            .is_some_and(|ask| ask != prefix && command_prefix_matches(ask, prefix)),
+        (Some(prefix), _) => ask.command_prefix.as_deref().is_some_and(|ask| {
+            if ssh {
+                ask != prefix && command_prefix_matches(ask, prefix)
+            } else {
+                ask.starts_with(prefix)
+            }
+        }),
         (None, Some(prefix)) => ask
             .path_prefix
             .as_deref()
@@ -109,7 +122,7 @@ pub(crate) fn rule_covers_for(derived: &DerivedRule, ask: &RuleView, style: Path
 
 #[cfg(test)]
 pub(crate) fn rule_covers(derived: &DerivedRule, ask: &RuleView) -> bool {
-    rule_covers_for(derived, ask, PathStyle::Posix)
+    rule_covers_for_target(derived, ask, PathStyle::Posix, false)
 }
 
 /// The lasting rule an "Always allow" makes from the action it answered.
@@ -823,6 +836,18 @@ pub(crate) fn rule_matches_at_for(
     script: Option<&ScriptCall>,
     style: PathStyle,
 ) -> bool {
+    rule_matches_at_for_target(rule, call, cwd, script, style, false)
+}
+
+/// Matches one rule on a target whose Allow semantics differ from Local/Hosted.
+pub(crate) fn rule_matches_at_for_target(
+    rule: &RuleView,
+    call: &LoopCall,
+    cwd: Option<&str>,
+    script: Option<&ScriptCall>,
+    style: PathStyle,
+    ssh: bool,
+) -> bool {
     if rule.tool != call.tool || rule.server.is_some() {
         return false;
     }
@@ -843,10 +868,12 @@ pub(crate) fn rule_matches_at_for(
         // more, and existing records may contain partial command words. Only
         // an Allow rule can silently widen permission, so only it needs the
         // command-word boundary.
-        return if rule.effect == RuleEffect::Ask {
-            command.trim_start().starts_with(prefix.as_str())
-        } else {
+        return if rule.effect == RuleEffect::Allow && ssh {
             command_prefix_matches(command, prefix)
+        } else {
+            // Ask rules and every Local/Hosted rule keep the recorded textual
+            // prefix, including a partial command word.
+            command.trim_start().starts_with(prefix.as_str())
         };
     }
     if let Some(prefix) = &rule.path_prefix {
@@ -1504,6 +1531,7 @@ pub(crate) fn sanitize_text(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use neha::folder::PathStyle;
     use neha::id::Id;
     use neha::record::RuleEffect;
     use neha::seq::Seq;
@@ -1514,7 +1542,7 @@ mod tests {
 
     use super::{
         DerivedRule, ambiguous_rule_at, ambiguous_ssh_shell, mcp_tool_is_read_only, rule_covers,
-        rule_matches,
+        rule_covers_for_target, rule_matches, rule_matches_at_for_target,
     };
 
     fn call(tool: &str, arguments: serde_json::Value) -> LoopCall {
@@ -1591,18 +1619,23 @@ mod tests {
                       command_prefix: Option<&str>,
                       path_prefix: Option<&str>,
                       ask: &RuleView| {
-            rule_covers(&derived(tool, command_prefix, path_prefix), ask)
+            rule_covers_for_target(
+                &derived(tool, command_prefix, path_prefix),
+                ask,
+                PathStyle::Posix,
+                false,
+            )
         };
 
-        // A longer Ask at a word boundary is covered; an equal prefix is not,
-        // because the textual Ask also matches a longer command word.
+        // Local/Hosted keep the textual-prefix contract: a prefix covers its
+        // longer commands and its own exact command word.
         assert!(covers(
             "shell",
             Some("git"),
             None,
             &ask("shell", Some("git status"), None)
         ));
-        assert!(!covers(
+        assert!(covers(
             "shell",
             Some("git"),
             None,
@@ -1614,10 +1647,8 @@ mod tests {
             None,
             &ask("shell", Some("git"), None)
         ));
-        // Command prefixes match at a word boundary, so `git` does not cover
-        // the asks of `github`: a command starting with `github` would never
-        // match an allow rule for `git`.
-        assert!(!covers(
+        // Local/Hosted prefixes are textual, so `git` does cover `github`.
+        assert!(covers(
             "shell",
             Some("git"),
             None,
@@ -1730,9 +1761,13 @@ mod tests {
             ..ask(neha_loop::tools::SHELL, None, None)
         };
         let matches = |prefix: &str, command: &str| {
-            rule_matches(
+            rule_matches_at_for_target(
                 &allow(prefix),
                 &call(neha_loop::tools::SHELL, json!({"command": command})),
+                None,
+                None,
+                neha::folder::PathStyle::Posix,
+                true,
             )
         };
 
@@ -1764,13 +1799,17 @@ mod tests {
             command_prefix: Some("git status".to_owned()),
             ..ask(neha_loop::tools::SHELL, None, None)
         };
-        assert!(rule_covers(
+        assert!(rule_covers_for_target(
             &derived("shell", Some("git"), None),
-            &status_ask
+            &status_ask,
+            neha::folder::PathStyle::Posix,
+            true
         ));
-        assert!(!rule_covers(
+        assert!(!rule_covers_for_target(
             &derived("shell", Some("git status"), None),
-            &status_ask
+            &status_ask,
+            neha::folder::PathStyle::Posix,
+            true
         ));
         // A prefix that itself contains whitespace keeps its own meaning.
         assert!(matches("git status", "git status --short"));
@@ -1826,14 +1865,29 @@ mod tests {
         };
         let mut own = ask("search", None, None);
         own.server = Some(server);
-        assert!(rule_covers(&derived, &own));
+        assert!(rule_covers_for_target(
+            &derived,
+            &own,
+            PathStyle::Posix,
+            false
+        ));
         // An Ask rule that names no server is wider, so an Allow for one
         // server does not remove it.
-        assert!(!rule_covers(&derived, &ask("search", None, None)));
+        assert!(!rule_covers_for_target(
+            &derived,
+            &ask("search", None, None),
+            PathStyle::Posix,
+            false
+        ));
         // Another server's Ask is another rule.
         let mut other = ask("search", None, None);
         other.server = Some(Id::new());
-        assert!(!rule_covers(&derived, &other));
+        assert!(!rule_covers_for_target(
+            &derived,
+            &other,
+            PathStyle::Posix,
+            false
+        ));
     }
 
     #[test]
