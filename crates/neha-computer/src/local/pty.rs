@@ -17,8 +17,12 @@
 //! is a public API: one managed session is the only caller.
 
 use std::ffi::CStr;
+#[cfg(target_os = "macos")]
+use std::ffi::OsStr;
 use std::io;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
+#[cfg(target_os = "macos")]
+use std::os::unix::ffi::OsStrExt as _;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -132,7 +136,10 @@ impl Pty {
         // command, whose standard streams are its copies.
         set_nonblocking(&master).map_err(|error| error.to_string())?;
         #[cfg(target_os = "macos")]
-        let slave_path = slave_name.to_str().map(PathBuf::from);
+        // The device path is a path, not text: it is rebuilt from the bytes
+        // the platform named instead of being decoded, so an unusual name
+        // cannot silently drop the path the fence has to grant.
+        let slave_path = Some(PathBuf::from(OsStr::from_bytes(slave_name.as_bytes())));
         // A slave numbered below three would make the controlling-terminal
         // claim abandon a standard stream. The daemon keeps its own standard
         // streams, so this only guards a process started with them closed.
@@ -213,15 +220,27 @@ fn slave_name(master: &OwnedFd) -> io::Result<std::ffi::CString> {
 /// slave. The sequence is explicit instead of `login_tty`: `setsid` starts
 /// this child as a session leader, `TIOCSCTTY` makes the slave its controlling
 /// terminal, `dup2` puts it on descriptors zero through two, and `close`
-/// releases the extra descriptor. Each call is on POSIX's async-signal-safe
-/// list, allocates nothing, and touches only this forked child.
+/// releases the extra descriptor. Every call is one syscall on this forked
+/// child's own descriptors and session: none allocates, takes a lock, or
+/// touches stdio.
+///
+/// `setsid`, `dup2`, and `close` are on the async-signal-safe list POSIX
+/// guarantees (XSH 2.4.3). `ioctl` is not on that list, and POSIX does not
+/// promise it is safe here. Its safety rests on the implementations the Unix
+/// targets of this crate build against, each of which copies the third
+/// argument and makes one `ioctl` system call, with no lock, allocation, or
+/// cancellation handler: Darwin's libsystem_kernel and glibc
+/// (`sysdeps/unix/sysv/linux/ioctl.c`). Another libc, such as musl or
+/// bionic, needs the same reading of its `ioctl` before this runs on it.
 pub(super) fn claim_controlling_terminal(descriptor: RawFd) -> io::Result<()> {
     // SAFETY: `setsid` changes only this forked child's session.
     if unsafe { libc::setsid() } < 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the descriptor is the live slave this child inherited, and
-    // `TIOCSCTTY` reads no pointer from this process.
+    // `TIOCSCTTY` reads no pointer from this process. Between fork and exec
+    // this is safe only because the libcs named above implement `ioctl` as
+    // one system call.
     if unsafe { libc::ioctl(descriptor, TIOCSCTTY, 0) } < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -298,8 +317,10 @@ mod tests {
         // The slave is a terminal and the master is the other end of it.
         // SAFETY: both descriptors are live for this test's whole body.
         assert_eq!(unsafe { libc::isatty(pty.slave_fd()) }, 1);
-        // The close-on-exec flag is set on both descriptors as opened, not in
-        // a later pass: a concurrent exec must inherit neither.
+        // Both descriptors are close-on-exec in the end. This only proves the
+        // final flags: it cannot tell a flag the opening call requested from
+        // one set afterwards, which is why the opening calls request it (see
+        // `Pty::open`) and a concurrent spawn inherits neither descriptor.
         for descriptor in [pty.master.as_raw_fd(), pty.slave_fd()] {
             // SAFETY: the descriptor is live for this test's whole body.
             let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
