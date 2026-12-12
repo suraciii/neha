@@ -1058,6 +1058,12 @@ pub mod test_support {
         crate::commands::member_leave::pause_member_leave_for_test(account)
     }
 
+    /// Pauses a departure or a freeze after it read the Task claims it may
+    /// release and before it takes the Bots' locks; returns (reached, release).
+    pub fn pause_claim_release(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        crate::commands::member_leave::pause_claim_release_for_test(account)
+    }
+
     /// The longest machine name or workspace a pairing request may carry.
     pub const MAX_PAIRING_FIELD_BYTES: usize = super::MAX_PAIRING_FIELD_BYTES;
 
