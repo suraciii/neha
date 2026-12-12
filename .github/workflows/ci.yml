@@ -163,7 +163,7 @@ jobs:
           # Only main writes the cache. Pull-request and merge-group runs
           # restore it, avoiding new pull-request-specific entries as
           # concurrency rises.
-          shared-key: rust-lint-v1
+          shared-key: rust-lint-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install just and cargo-deny
@@ -214,7 +214,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: rust-build-v1
+          shared-key: rust-build-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install just
@@ -455,6 +455,11 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
+      # mold is the largest available win on the cold path: linking the
+      # workspace's test binaries is single-threaded and dominates a
+      # dependency-changing Tests run. rust-cache includes RUSTFLAGS in its
+      # key, so the artifacts saved by main match what a pull request restores.
+      RUSTFLAGS: '-C link-arg=-fuse-ld=mold'
       # Run the fence and S3 tests against the package and store below.
       NEHA_TEST_BWRAP: '1'
       NEHA_TEST_S3: '1'
@@ -481,7 +486,7 @@ jobs:
           # Cargo.toml changes. Avoid hashing the whole root Cargo.toml so
           # version bumps and metadata edits do not invalidate all dependency
           # artifacts.
-          key: test-profile-v2
+          key: test-profile-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install just and nextest
@@ -502,23 +507,54 @@ jobs:
           eng/s3.sh up >"$s3_log" 2>&1 &
           s3_pid=$!
 
-          pkgs=(bubblewrap tigervnc-standalone-server x11-xserver-utils)
+          pkgs=(bubblewrap tigervnc-standalone-server x11-xserver-utils mold postgresql-client)
           if [ "$INCLUDE_HOSTED_DESKTOP" = "true" ]; then
             pkgs+=(openbox xterm x11-utils)
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+          # RUSTFLAGS links every test binary through mold. Prove the C driver
+          # resolves the linker before the build spends minutes on dependencies.
+          printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/mold-probe.c"
+          cc -fuse-ld=mold "$RUNNER_TEMP/mold-probe.c" -o "$RUNNER_TEMP/mold-probe"
+          "$RUNNER_TEMP/mold-probe"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc -- /bin/true
           command -v Xvnc && command -v xsetroot
           if [ "$INCLUDE_HOSTED_DESKTOP" = "true" ]; then
             command -v openbox && command -v xterm
           fi
+          # SQLite databases, sandbox roots, and X sockets live under TMPDIR.
+          # A separate exec-capable tmpfs keeps them off the runner's disk
+          # without depending on /dev/shm's noexec policy.
+          mkdir -p "$RUNNER_TEMP/ramtmp"
+          sudo mount -t tmpfs -o size=4g,mode=1777,exec tmpfs "$RUNNER_TEMP/ramtmp"
+          df -h "$RUNNER_TEMP/ramtmp"
 
           s3_status=0
           wait "$s3_pid" || s3_status=$?
           cat "$s3_log"
           exit "$s3_status"
+
+      # The service database is disposable and already on a tmpfs. These are
+      # the durability settings PostgreSQL applies on reload; fsync and
+      # max_connections only take effect on a server restart, which a managed
+      # service container cannot take without replacing it. Assert each value
+      # instead of assuming the reload landed.
+      - name: Tune the throwaway PostgreSQL service
+        run: |
+          set -euo pipefail
+          psql "$NEHA_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          ALTER SYSTEM SET synchronous_commit = off;
+          ALTER SYSTEM SET full_page_writes = off;
+          ALTER SYSTEM SET autovacuum = off;
+          ALTER SYSTEM SET checkpoint_timeout = '1h';
+          ALTER SYSTEM SET max_wal_size = '2GB';
+          SELECT pg_reload_conf();
+          SQL
+          test "$(psql "$NEHA_TEST_DATABASE_URL" -Atc 'SHOW synchronous_commit')" = "off"
+          test "$(psql "$NEHA_TEST_DATABASE_URL" -Atc 'SHOW full_page_writes')" = "off"
+          test "$(psql "$NEHA_TEST_DATABASE_URL" -Atc 'SHOW autovacuum')" = "off"
 
       - name: Run tests with evidence
         env:
@@ -527,6 +563,7 @@ jobs:
           NEXTEST_PROFILE: ci
           NEXTEST_TEST_THREADS: '8'
           RUST_TEST_THREADS: '8'
+          TMPDIR: ${{ runner.temp }}/ramtmp
         run: just verify "$RUNNER_TEMP/verification" test
 
       - name: Publish timing summary
@@ -584,6 +621,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
+      # RUSTFLAGS links the N-1 and current chaos binaries through mold.
+      RUSTFLAGS: '-C link-arg=-fuse-ld=mold'
       NEHA_TEST_DATABASE_URL: 'postgres://postgres:neha@127.0.0.1:5432/postgres'
       NEHA_TEST_REQUIRE_POSTGRES: '1'
       NEHA_TEST_S3_ENDPOINT: 'http://127.0.0.1:8333'
@@ -618,7 +657,7 @@ jobs:
           # Keep chaos on its own job-scoped key: `-p neha-app --all-features`
           # unifies a different feature set than `Tests`'s workspace build, so
           # sharing a read-only cache would miss 40 third-party dependency crates.
-          key: test-profile-v2
+          key: test-profile-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install just
@@ -626,10 +665,39 @@ jobs:
         with:
           tool: just
 
-      - name: Start the S3 test store
+      - name: Start the S3 test store and install mold
         run: |
-          eng/s3.sh up
+          set -euo pipefail
+          eng/s3.sh up > "$RUNNER_TEMP/s3-up.log" 2>&1 &
+          s3_pid=$!
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mold postgresql-client
+          printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/mold-probe.c"
+          cc -fuse-ld=mold "$RUNNER_TEMP/mold-probe.c" -o "$RUNNER_TEMP/mold-probe"
+          "$RUNNER_TEMP/mold-probe"
+          s3_status=0
+          wait "$s3_pid" || s3_status=$?
+          cat "$RUNNER_TEMP/s3-up.log"
+          test "$s3_status" -eq 0
           curl -fsS --max-time 5 -X PUT http://127.0.0.1:8333/chaos
+
+      # Same reload-safe trade as Tests: the database is disposable, and a
+      # managed service container cannot restart to apply fsync or
+      # max_connections.
+      - name: Tune the throwaway PostgreSQL service
+        run: |
+          set -euo pipefail
+          psql "$NEHA_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          ALTER SYSTEM SET synchronous_commit = off;
+          ALTER SYSTEM SET full_page_writes = off;
+          ALTER SYSTEM SET autovacuum = off;
+          ALTER SYSTEM SET checkpoint_timeout = '1h';
+          ALTER SYSTEM SET max_wal_size = '2GB';
+          SELECT pg_reload_conf();
+          SQL
+          test "$(psql "$NEHA_TEST_DATABASE_URL" -Atc 'SHOW synchronous_commit')" = "off"
+          test "$(psql "$NEHA_TEST_DATABASE_URL" -Atc 'SHOW full_page_writes')" = "off"
+          test "$(psql "$NEHA_TEST_DATABASE_URL" -Atc 'SHOW autovacuum')" = "off"
 
       - name: Run Cluster chaos with evidence
         env:

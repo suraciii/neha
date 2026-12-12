@@ -3971,9 +3971,21 @@ mod tests {
             super::ConnectRetryPolicy::production().budget >= Duration::from_secs(10),
             "production connect-retry budget must survive a Supervisor Recreate restart"
         );
-        let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = reserved.local_addr().unwrap();
-        drop(reserved);
+        // Reserve a port without listening on it. A dropped `TcpListener`
+        // would leave the port free for another test process to take between
+        // the drop and the connect, which turns the expected refusal into a
+        // successful connection. A bound socket that never listens keeps the
+        // port reserved and still answers every connect with ECONNREFUSED.
+        let reserved = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )
+        .unwrap();
+        reserved
+            .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
+            .unwrap();
+        let address = reserved.local_addr().unwrap().as_socket().unwrap();
         let budget = Duration::from_millis(80);
         let config = WorkerConfig::for_test(
             format!("http://{address}"),

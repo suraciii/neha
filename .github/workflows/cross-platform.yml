@@ -83,7 +83,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: test-profile-v2
+          key: test-profile-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install nextest
@@ -160,7 +160,7 @@ jobs:
         if: needs.preflight.outputs.platform == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: test-profile-v2
+          key: test-profile-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install nextest
@@ -226,7 +226,7 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: msrv-v2
+          shared-key: msrv-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the Rust workspace

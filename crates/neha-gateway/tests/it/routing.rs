@@ -61,6 +61,27 @@ fn misdirected(owner: &str) -> Response {
         .unwrap()
 }
 
+/// Reserves a port that no other test can take and that refuses connections.
+///
+/// Dropping a bound `TcpListener` leaves the port free: another routing test
+/// starting its own server between the drop and the gateway's connect would
+/// turn the expected connection failure into a request served by a stranger.
+/// A bound socket that never listens keeps the port reserved for this test and
+/// still answers every connect attempt with `ECONNREFUSED`.
+fn refused_addr() -> (socket2::Socket, SocketAddr) {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )
+    .unwrap();
+    socket
+        .bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
+        .unwrap();
+    let address = socket.local_addr().unwrap().as_socket().unwrap();
+    (socket, address)
+}
+
 const OWNER_HEADER: &str = "x-neha-owner-addr";
 
 #[tokio::test(flavor = "multi_thread")]
@@ -660,9 +681,7 @@ async fn a_connection_failure_refreshes_once_and_retries_only_a_changed_owner() 
         }
     }))
     .await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
+    let (_refused, dead_addr) = refused_addr();
     let id = SPACE.parse().unwrap();
     let initial = snapshot(
         vec![node(dead_addr, false), node(new.addr, false)],
@@ -723,9 +742,7 @@ async fn a_connection_failure_refreshes_to_a_cold_space_and_wakes_once() {
         }
     }))
     .await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
+    let (_refused, dead_addr) = refused_addr();
     let id = SPACE.parse().unwrap();
     let initial = snapshot(
         vec![node(dead_addr, false), node(backend.addr, false)],
@@ -780,9 +797,7 @@ async fn a_connection_retry_keeps_the_single_421_retry() {
         }
     }))
     .await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
+    let (_refused, dead_addr) = refused_addr();
     let id = SPACE.parse().unwrap();
     let nodes = vec![
         node(dead_addr, false),
@@ -824,9 +839,7 @@ async fn a_connection_retry_does_not_replay_a_forged_421_owner() {
         }
     }))
     .await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
+    let (_refused, dead_addr) = refused_addr();
     let id: Id = SPACE.parse().unwrap();
     let initial = snapshot(
         vec![node(dead_addr, false)],
@@ -895,9 +908,7 @@ async fn a_connection_retry_replays_expect_continue_without_a_second_handshake()
         }
     }))
     .await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
+    let (_refused, dead_addr) = refused_addr();
     let id = SPACE.parse().unwrap();
     let initial = snapshot(
         vec![node(dead_addr, false), node(backend.addr, false)],

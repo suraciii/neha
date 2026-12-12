@@ -4486,7 +4486,10 @@ async fn a_watch_waiting_for_a_draining_computer_is_refused_at_once() {
     let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
     // The first start stays in flight, so the channel cannot come up between
     // the watch's first frame and the drain; the wait stays in its waiting
-    // state where the drain notification can reach it.
+    // state where the drain notification can reach it. `always_on` keeps that
+    // drain while no Worker runs: without it the manager is entitled to retire
+    // a drain on an idling Computer, and the watch would legitimately go back
+    // to waiting for admission instead of observing the refusal.
     gates
         .start_blocks
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -4496,7 +4499,7 @@ async fn a_watch_waiting_for_a_draining_computer_is_refused_at_once() {
         Some(WorkerConfig::for_test(
             supervisor,
             "supervisor-secret",
-            false,
+            true,
             Duration::from_secs(3600),
         )),
     )
@@ -4578,7 +4581,10 @@ async fn a_draining_computer_stops_its_idle_worker() {
         computer,
         "the Deployment Hosted Compute credit is exhausted",
     );
-    assert!(worker.is_draining(computer));
+    // The drain mark is transient: the manager's own reconcile pass may stop
+    // this idle Worker and retire the mark before the next line runs. The
+    // observable contract is the stop, the cleared drain, the Asleep phase,
+    // and the absence of a second start asserted below.
     worker.notify_demand();
 
     wait_for_actions(&calls, computer, "stop", 1).await;
