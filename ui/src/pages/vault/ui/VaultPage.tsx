@@ -5,12 +5,12 @@
 
 import type { Accessor } from "solid-js";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { Bot, Commands, VaultEntry, VaultSet, VaultUpdate } from "@/shared/api";
+import type { Bot, Commands, VaultEntry, VaultSet, VaultTemplate, VaultUpdate } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
 import { Input, Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { vaultBotsLabel, vaultLastUsedLabel, vaultVariableHint } from "../model/display";
 import { VAULT_TEMPLATES } from "../model/templates";
@@ -41,10 +41,49 @@ export interface VaultPageProps {
 }
 
 type VaultDialog =
-  | { kind: "create" }
+  | { kind: "create"; template: VaultTemplate }
   | { kind: "edit"; entry: string }
   | { kind: "replace"; entry: string }
   | null;
+
+const templateIcons: Record<VaultTemplate, IconName> = {
+  secret: "key",
+  ssh: "terminal",
+  login: "globe",
+  database: "server",
+  custom: "grid",
+};
+
+function EmptyVault(props: { onAdd: (template: VaultTemplate) => void }) {
+  return (
+    <section class="vault-start" aria-label={t("vault.add")}>
+      <h2>{t("vault.empty.title")}</h2>
+      <p>{t("vault.empty.text")}</p>
+      <div class="vault-start__choices">
+        <For each={VAULT_TEMPLATES}>
+          {(template) => (
+            <button
+              class="btn btn--ghost vault-start__choice"
+              type="button"
+              aria-label={t("vault.addTemplate", {
+                template: vaultTemplateLabel(template) ?? template,
+              })}
+              onClick={() => props.onAdd(template)}
+            >
+              <Icon name={templateIcons[template]} />
+              {vaultTemplateLabel(template)}
+              <Icon name="chevron-right" size="sm" />
+            </button>
+          )}
+        </For>
+      </div>
+      <p class="vault__subtitle">
+        <Icon name="lock" size="sm" />
+        {t("vault.subtitle")}
+      </p>
+    </section>
+  );
+}
 
 // One template's badge label. A record written before templates shows the word
 // the record still carries instead of claiming a template it never had.
@@ -87,13 +126,8 @@ function VaultRow(props: {
         <div class="vault-row__head">
           <span class="vault-row__label">{props.entry.label}</span>
           <span class="chip vault-row__template">{templateLabel(props.entry)}</span>
-          <code class="mono vault-row__name">{props.entry.name}</code>
         </div>
         <p class="vault-row__hint">{props.entry.hint}</p>
-        <div class="vault-row__meta">
-          <span>{vaultBotsLabel(props.entry.bots, props.bots)}</span>
-          <Show when={lastUsed()}>{(text) => <span>{text()}</span>}</Show>
-        </div>
         <Show when={values().length > 0}>
           <div class="vault-row__values">
             <For each={values()}>
@@ -106,21 +140,37 @@ function VaultRow(props: {
             </For>
           </div>
         </Show>
-        <Show when={(props.entry.variables ?? []).length > 0}>
-          <div class="vault-row__variables">
-            <span class="field__label">{t("vault.row.variables")}</span>
+        <div class="vault-row__variables">
+          <span>{t("vault.field.name")}</span>
+          <code>{props.entry.name}</code>
+          <Show when={(props.entry.variables ?? []).length > 0}>
+            <span>{t("vault.row.variables")}</span>
             <For each={props.entry.variables ?? []}>
               {(variable) => (
-                <span class="chip vault-row__variable" title={vaultVariableHint(variable)}>
+                <code class="vault-row__variable" title={vaultVariableHint(variable)}>
                   <Show when={variable.file}>
                     <Icon name="file" size="sm" />
                   </Show>
-                  <span class="mono">{variable.variable}</span>
-                </span>
+                  {variable.variable}
+                </code>
               )}
             </For>
-          </div>
-        </Show>
+          </Show>
+        </div>
+        <div class="vault-row__meta">
+          <span>
+            <Icon name="users" size="sm" />
+            {vaultBotsLabel(props.entry.bots, props.bots)}
+          </span>
+          <Show when={lastUsed()}>
+            {(text) => (
+              <span>
+                <Icon name="clock" size="sm" />
+                {text()}
+              </span>
+            )}
+          </Show>
+        </div>
         {/* Only an explicit false needs repair: a Space written before the
             flag answers no field, and its entries are readable. */}
         <Show when={props.entry.readable === false}>
@@ -132,31 +182,23 @@ function VaultRow(props: {
           </span>
         </Show>
       </div>
-      <div class="vault-row__actions">
-        <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={props.onEdit}>
-          <Icon name="edit" size="sm" />
-          {t("vault.action.edit")}
-        </button>
-        <button
-          class="btn btn--quiet"
-          type="button"
-          disabled={props.busy}
-          onClick={props.onReplace}
-        >
-          <Icon name="key" size="sm" />
-          {t("vault.action.replace")}
-        </button>
-        <InlineConfirm
-          armed={props.armed}
-          label={t("common.remove")}
-          confirmLabel={t("vault.remove.confirm")}
-          hint={t("vault.remove.hint")}
-          disabled={props.busy}
-          onArm={props.onArm}
-          onCancel={props.onCancel}
-          onConfirm={props.onRemove}
-        />
-      </div>
+      <button class="btn btn--ghost" type="button" disabled={props.busy} onClick={props.onEdit}>
+        {t("vault.action.edit")}
+      </button>
+      <button class="btn btn--ghost" type="button" disabled={props.busy} onClick={props.onReplace}>
+        {t("vault.action.replace")}
+      </button>
+      <InlineConfirm
+        actionClass="btn btn--ghost"
+        armed={props.armed}
+        label={t("common.remove")}
+        confirmLabel={t("vault.remove.confirm")}
+        hint={t("vault.remove.hint", { name: props.entry.name })}
+        disabled={props.busy}
+        onArm={props.onArm}
+        onCancel={props.onCancel}
+        onConfirm={props.onRemove}
+      />
     </li>
   );
 }
@@ -173,6 +215,10 @@ export default function VaultPage(props: VaultPageProps) {
     refresh: props.onRefresh,
   });
   const [dialog, setDialog] = createSignal<VaultDialog>(null);
+  const createTemplate = () => {
+    const current = dialog();
+    return current?.kind === "create" ? current.template : null;
+  };
   // The entry the open dialog edits, captured when it opened. A record event
   // that changes the entry updates the row underneath but never resets the
   // draft the dialog holds; an entry that disappears closes the dialog.
@@ -182,6 +228,7 @@ export default function VaultPage(props: VaultPageProps) {
   // latest access.
   const [latestEntry, setLatestEntry] = createSignal<VaultEntry | null>(null);
   const [armed, setArmed] = createSignal<string | null>(null);
+  const [filtersOpen, setFiltersOpen] = createSignal(false);
 
   const entries = () => props.entries() ?? [];
   createEffect(
@@ -203,13 +250,13 @@ export default function VaultPage(props: VaultPageProps) {
   const refreshFailed = () => props.status() === "error" && entries().length > 0;
   const empty = () => props.status() === "ready" && entries().length === 0;
 
-  function openCreate() {
+  function openCreate(template: VaultTemplate) {
     workspace.clearError();
     workspace.clearNote();
     setArmed(null);
     setDialogEntry(null);
     setLatestEntry(null);
-    setDialog({ kind: "create" });
+    setDialog({ kind: "create", template });
   }
 
   function openEdit(entry: VaultEntry) {
@@ -272,7 +319,7 @@ export default function VaultPage(props: VaultPageProps) {
             <Icon name="chevron-left" size="sm" />
           </button>
           <h1 class="vault__title">{t("vault.title")}</h1>
-          <button class="btn btn--primary" type="button" onClick={openCreate}>
+          <button class="btn btn--primary" type="button" onClick={() => openCreate("secret")}>
             <Icon name="plus" size="sm" />
             {t("vault.add")}
           </button>
@@ -281,72 +328,88 @@ export default function VaultPage(props: VaultPageProps) {
 
       <div class="vault__scroll">
         <div class="vault__body">
-          <p class="vault__subtitle">{t("vault.subtitle")}</p>
-
-          <div class="vault-toolbar">
-            <div class="vault-toolbar__search">
-              <Icon name="search" size="sm" />
-              <Input
-                size="sm"
-                type="search"
-                name="vault_search"
-                value={workspace.query()}
-                placeholder={t("vault.search")}
-                ariaLabel={t("vault.search")}
-                disabled={loading()}
-                onInput={(event) => workspace.setQuery(event.currentTarget.value)}
-              />
-            </div>
-            {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
-            <div
-              class="vault-toolbar__templates"
-              role="group"
-              aria-label={t("vault.filter.template")}
-            >
-              <FilterChip
-                active={workspace.templateFilter() === "all"}
-                disabled={loading()}
-                onClick={() => workspace.setTemplateFilter("all")}
-              >
-                {t("vault.filter.template.all")}
-              </FilterChip>
-              <For each={VAULT_TEMPLATES}>
-                {(template) => (
-                  <FilterChip
-                    active={workspace.templateFilter() === template}
-                    disabled={loading()}
-                    onClick={() =>
-                      workspace.setTemplateFilter(
-                        workspace.templateFilter() === template ? "all" : template,
-                      )
-                    }
+          <Show when={entries().length > 0}>
+            <p class="vault__subtitle">
+              <Icon name="lock" size="sm" />
+              {t("vault.subtitle")}
+            </p>
+            <div class="vault-toolbar">
+              <div class="vault-toolbar__controls">
+                <div class="vault-toolbar__search">
+                  <Icon name="search" size="sm" />
+                  <Input
+                    type="search"
+                    name="vault_search"
+                    value={workspace.query()}
+                    placeholder={t("vault.search")}
+                    ariaLabel={t("vault.search")}
+                    onInput={(event) => workspace.setQuery(event.currentTarget.value)}
+                  />
+                </div>
+                <button
+                  class="btn btn--quiet vault-toolbar__toggle"
+                  type="button"
+                  aria-expanded={filtersOpen() ? "true" : "false"}
+                  aria-controls="vault-scope vault-templates"
+                  onClick={() => setFiltersOpen((open) => !open)}
+                >
+                  <Icon name="filter" size="sm" />
+                  {t("vault.filters")}
+                  <Show when={workspace.filterCount() > 0}>
+                    <span class="chip__count">{workspace.filterCount()}</span>
+                  </Show>
+                </button>
+                <div id="vault-scope" class="vault-toolbar__scope">
+                  <Select
+                    size="sm"
+                    name="vault_bot_filter"
+                    ariaLabel={t("vault.filter.bot")}
+                    value={workspace.botFilter()}
+                    onChange={(event) => workspace.setBotFilter(event.currentTarget.value)}
                   >
-                    {vaultTemplateLabel(template)}
+                    <option value="all">{t("vault.filter.bot.all")}</option>
+                    <For each={props.bots()}>
+                      {(bot) => <option value={bot.id}>{bot.name}</option>}
+                    </For>
+                  </Select>
+                  <FilterChip active={workspace.repairOnly()} onClick={toggleRepair}>
+                    {t("vault.filter.repair")}
                   </FilterChip>
-                )}
-              </For>
-            </div>
-            <div class="vault-toolbar__bots">
-              <span class="field__label">{t("vault.filter.bot")}</span>
-              <Select
-                size="sm"
-                name="vault_bot_filter"
-                ariaLabel={t("vault.filter.bot")}
-                value={workspace.botFilter()}
-                disabled={loading()}
-                onChange={(event) => workspace.setBotFilter(event.currentTarget.value)}
+                </div>
+              </div>
+              {/* biome-ignore lint/a11y/useSemanticElements: these are filter chips, not a form fieldset. */}
+              <div
+                id="vault-templates"
+                class="vault-toolbar__templates"
+                role="group"
+                aria-label={t("vault.filter.template")}
               >
-                <option value="all">{t("vault.filter.bot.all")}</option>
-                <For each={props.bots()}>{(bot) => <option value={bot.id}>{bot.name}</option>}</For>
-              </Select>
+                <FilterChip
+                  active={workspace.templateFilter() === "all"}
+                  onClick={() => workspace.setTemplateFilter("all")}
+                >
+                  {t("vault.filter.template.all")}
+                </FilterChip>
+                <For each={VAULT_TEMPLATES}>
+                  {(template) => (
+                    <FilterChip
+                      active={workspace.templateFilter() === template}
+                      onClick={() =>
+                        workspace.setTemplateFilter(
+                          workspace.templateFilter() === template ? "all" : template,
+                        )
+                      }
+                    >
+                      {vaultTemplateLabel(template)}
+                    </FilterChip>
+                  )}
+                </For>
+              </div>
+              <span class="vault-count" role="status" aria-live="polite">
+                {t("vault.count", { shown: workspace.visible().length, total: entries().length })}
+              </span>
             </div>
-            <FilterChip active={workspace.repairOnly()} disabled={loading()} onClick={toggleRepair}>
-              {t("vault.filter.repair")}
-            </FilterChip>
-            <span class="vault-count" role="status" aria-live="polite">
-              {t("vault.count", { shown: workspace.visible().length, total: entries().length })}
-            </span>
-          </div>
+          </Show>
 
           <Show when={dialog() === null ? workspace.error() : null}>
             {(message) => (
@@ -390,21 +453,10 @@ export default function VaultPage(props: VaultPageProps) {
           </Show>
 
           <Show when={empty()}>
-            <div class="vault-state">
-              <p class="vault-state__title">{t("vault.empty.title")}</p>
-              <p class="vault-state__text">{t("vault.empty.text")}</p>
-              <button class="btn btn--quiet" type="button" onClick={openCreate}>
-                <Icon name="plus" size="sm" />
-                {t("vault.add")}
-              </button>
-            </div>
+            <EmptyVault onAdd={openCreate} />
           </Show>
 
-          <Show
-            when={
-              !loading() && !failed() && entries().length > 0 && workspace.visible().length === 0
-            }
-          >
+          <Show when={entries().length > 0 && workspace.visible().length === 0}>
             <div class="vault-state">
               <p class="vault-state__title">{t("vault.noMatch.title")}</p>
               <p class="vault-state__text">{t("vault.noMatch.text")}</p>
@@ -414,7 +466,7 @@ export default function VaultPage(props: VaultPageProps) {
             </div>
           </Show>
 
-          <Show when={!failed() && workspace.visible().length > 0}>
+          <Show when={workspace.visible().length > 0}>
             <ul class="vault-list" aria-label={t("vault.title")}>
               <For each={workspace.visible()}>
                 {(entry) => (
@@ -488,15 +540,18 @@ export default function VaultPage(props: VaultPageProps) {
         </div>
       </div>
 
-      <Show when={dialog()?.kind === "create"}>
-        <CreateCredentialDialog
-          bots={props.bots()}
-          entries={entries()}
-          busy={workspace.busy()}
-          error={workspace.error()}
-          onClose={closeDialog}
-          onSubmit={(input: VaultSet) => workspace.createEntry(input)}
-        />
+      <Show when={createTemplate()} keyed>
+        {(template) => (
+          <CreateCredentialDialog
+            initialTemplate={template}
+            bots={props.bots()}
+            entries={entries()}
+            busy={workspace.busy()}
+            error={workspace.error()}
+            onClose={closeDialog}
+            onSubmit={(input: VaultSet) => workspace.createEntry(input)}
+          />
+        )}
       </Show>
 
       <Show when={dialog()?.kind === "edit" ? dialogEntry() : null} keyed>

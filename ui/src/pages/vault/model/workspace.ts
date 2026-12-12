@@ -112,9 +112,8 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     });
   });
 
-  const filtering = createMemo(
-    () =>
-      query().trim() !== "" || templateFilter() !== "all" || botFilter() !== "all" || repairOnly(),
+  const filterCount = createMemo(
+    () => [templateFilter() !== "all", botFilter() !== "all", repairOnly()].filter(Boolean).length,
   );
 
   // Refresh whenever the view opens or the roster selects it again. The first
@@ -143,6 +142,14 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     setBotFilter("all");
     setRepairOnly(false);
   }
+
+  // Once the last entry disappears, hidden filters must not hide the next one.
+  createEffect(
+    () => deps.status() === "ready" && entries().length === 0,
+    (empty) => {
+      if (empty) clearFilters();
+    },
+  );
 
   // A refused write stays in its dialog with the Space's words. A conflict —
   // another client changed the entry between the read and the write — reads
@@ -221,7 +228,7 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     setBotFilter,
     repairOnly,
     setRepairOnly,
-    filtering,
+    filterCount,
     clearFilters,
     visible,
     mcpServers: mcpWithCredential,

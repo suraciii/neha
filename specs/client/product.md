@@ -1120,7 +1120,9 @@ Technical details collapse source address, commit, digest, supported Neha versio
 
 The roster offers **Vault**, an independent workspace in the main area at the same level as Plugins, Boards, and Automations. The summary in [Settings → Personal → Vault](#vault-1) opens it and manages no entry.
 
-The workspace head names `Vault` and holds **Add credential**. The toolbar below holds one search field, template and **Needs attention** filter chips, a Bot filter, and the `Showing {shown} of {total}` count.
+The workspace head names `Vault` and holds **Add credential**. When the User has entries, the toolbar below offers search and shows `Showing {shown} of {total}`. The User can filter by template, Bot, or **Needs attention**.
+
+In a narrow column, **Filters** expands the filters in place and shows a count when any are active. Search stays visible and does not count as a filter.
 
 Search matches an entry's label, name, hint, and readable values; a secret value never matches. The filters combine.
 
@@ -1136,7 +1138,7 @@ A row names every Bot, the chosen Bots, or that no Bot MAY use it. An entry that
 | --- | --- |
 | Edit | Opens a drawer with the label, hint, readable values, and Bots; saving shows them in the row |
 | Replace value | Opens a drawer with the entry's secret fields; saving stores them, and the workspace never shows them |
-| Remove | Asks first with an inline confirmation, and a second press removes the entry |
+| Remove | Names the entry in an inline confirmation, and a second press removes it |
 
 Edit changes the label, hint, readable values, and Bots; the drawer shows the name and template read-only.
 
@@ -1152,7 +1154,9 @@ A custom field MAY offer a list of choices or a default value. The drawer checks
 
 The Bots choice is every Bot, the chosen Bots, or no Bot. A User MAY create an entry with no Bot and grant it later.
 
-With no entry, **My credentials** says that a Bot MAY ask for a credential in a Chat and offers **Add credential**. A search that matches nothing says so and offers to clear the query and filters.
+With no entry, **My credentials** says that a Bot MAY ask for a credential in a Chat. Choosing a template opens **Add credential** with that template selected.
+
+A search that matches nothing says so and offers to clear the query and filters. Removing the last entry clears the query and filters.
 
 A first read shows loading in place of the rows, and a failed read keeps the last rows and offers Retry.
 
