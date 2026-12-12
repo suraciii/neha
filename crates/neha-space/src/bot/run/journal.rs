@@ -54,6 +54,9 @@ use crate::state::{RuleView, RunView, State, VaultRequestView};
 /// The refusal one Run reads when its Board Task claim no longer owns it.
 const NO_TASK_CLAIM: &str =
     "This Run no longer owns its Board Task, so it cannot start a Subagent.";
+/// The refusal one Run reads when it acts on a Subagent lane that belongs to
+/// another claim of its Thread.
+const NOT_YOUR_LANE: &str = "This Subagent does not belong to the Run's Board Task claim.";
 use crate::store::read::{BotReplyQuery, HistorySnapshot, PendingDeliveryQuery};
 use crate::store::{
     AppendRequest, ContinuationWrite, ReasoningRow, ReasoningWrite, RunMetadataWrite,
@@ -473,6 +476,80 @@ impl<'a> RunLog<'a> {
         }
         self.record_locked(request).await?;
         Ok(true)
+    }
+
+    /// Whether this Run may stop the Subagent lanes behind `targets`.
+    ///
+    /// The caller holds the Bot's gate. A Run acts only on the lanes its own
+    /// claim owns: while a Board Task is bound, only its claim reaches the
+    /// children that claim spawned, and an ordinary Run of the Thread never
+    /// does. The claim is read from the record, so a parent that left Hot
+    /// state still decides. A Thread no Task holds keeps the ordinary rule.
+    async fn may_stop_lanes(&self, targets: &[Id]) -> Result<bool, LoopError> {
+        let locked = || LoopError::Record("the Space state is locked".to_owned());
+        let (caller, task) = {
+            let state = self.state().read().map_err(|_| locked())?;
+            let Some(caller) = state.runs.get(&self.run).cloned() else {
+                return Ok(false);
+            };
+            let task = state
+                .task_for_thread(caller.chat, state.run_thread(&caller))
+                .cloned();
+            (caller, task)
+        };
+        let Some(task) = task else {
+            return Ok(true);
+        };
+        let chain = crate::state::task_chain::resolve(&self.plane.store, self.state(), &task)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
+        if !crate::state::task_chain::may_derive(&caller, Some(&task), Some(&chain)) {
+            return Ok(false);
+        }
+        for target in targets {
+            let Some(target) = self.run_view(*target).await? else {
+                return Ok(false);
+            };
+            let parent = match target.subagent_parent {
+                Some(parent) => self.run_view(parent).await?,
+                None => None,
+            };
+            if !crate::state::task_chain::may_touch_lane(
+                &caller,
+                &target,
+                parent.as_ref(),
+                Some(&task),
+                Some(&chain),
+            ) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// One Run's view: from Hot state, or from the projection once it ended.
+    async fn run_view(&self, run: Id) -> Result<Option<RunView>, LoopError> {
+        if let Some(view) = self
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?
+            .runs
+            .get(&run)
+            .cloned()
+        {
+            return Ok(Some(view));
+        }
+        Ok(self
+            .plane
+            .store
+            .reader()
+            .runs_by_ids(&[run])
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?
+            .runs
+            .into_iter()
+            .next()
+            .map(|snapshot| snapshot.run))
     }
 
     /// Appends one run command with the Bot's gate already held.
@@ -4088,9 +4165,7 @@ impl RunRecorder<'_> {
                 .get(&parent)
                 .is_some_and(|run| state.may_continue_subagent(run, &latest));
             if !callable {
-                return Ok(ToolOutput::full(
-                    "This Subagent does not belong to the Run's Board Task claim.".to_owned(),
-                ));
+                return Ok(ToolOutput::full(NOT_YOUR_LANE.to_owned()));
             }
         }
         let (anchor, title, session_time_zone) = (
@@ -4249,6 +4324,12 @@ impl RunRecorder<'_> {
             latest
         };
         let active_ids = batch.runs.iter().map(|run| run.id).collect::<Vec<_>>();
+        // Each target is checked against the caller's own claim: a Task's
+        // child answers only to the Task's claim, and an ordinary lane never
+        // to a Task's Run.
+        if !self.log.may_stop_lanes(&active_ids).await? {
+            return Ok(ToolOutput::full(NOT_YOUR_LANE.to_owned()));
+        }
         let stopped = {
             let state = self
                 .log

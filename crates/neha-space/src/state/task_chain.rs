@@ -368,6 +368,44 @@ pub(crate) fn is_bound(state: TaskState) -> bool {
     matches!(state, TaskState::Claimed | TaskState::Blocked)
 }
 
+/// Whether one Run is part of a Board Task's claim by its own record: the Run
+/// that opened a claim, or a delivery Run that continued one.
+///
+/// An ordinary delivery Run has no predecessor, so it never is.
+#[must_use]
+pub(crate) fn is_claim_run(run: &RunView) -> bool {
+    run.origin == RunOrigin::BoardTask
+        || (run.origin == RunOrigin::SubagentDelivery && run.subagent_parent.is_some())
+}
+
+/// Whether `run`, which may derive, may act on the Subagent lane whose Run is
+/// `child`: continue it, or stop it.
+///
+/// `parent` is the Run that spawned or continued `child`, read from Hot state
+/// or the projection; a parent the record no longer holds proves nothing.
+/// While a Task is bound, only its claim acts on the children that claim
+/// spawned. Once no Task holds the Thread, ordinary Runs keep the ordinary
+/// rule over ordinary lanes, and neither side reaches the other's: a Task's
+/// Run owns no lane any more, and an ended claim's lane stays closed.
+pub(crate) fn may_touch_lane(
+    run: &RunView,
+    child: &RunView,
+    parent: Option<&RunView>,
+    task: Option<&TaskView>,
+    chain: Option<&TaskChain>,
+) -> bool {
+    let Some(task) = task else {
+        return true;
+    };
+    if is_bound(task.state) {
+        let Some(chain) = chain else {
+            return false;
+        };
+        return chain.is_claim(run.id) && chain.is_child(child.id);
+    }
+    !is_claim_run(run) && parent.is_some_and(|parent| !is_claim_run(parent))
+}
+
 /// Whether one Run may derive a Subagent from the claim it works.
 ///
 /// `task` is the Task of the Run's Thread and `chain` its claim. A request
@@ -736,6 +774,72 @@ mod tests {
             !chain.ending_runs(&state).contains(&foreign),
             "the cascade of a settlement does not end another User's child"
         );
+    }
+
+    #[test]
+    fn a_lane_answers_only_to_the_claim_that_spawned_it() {
+        let ids = ids();
+        let mut state = State::default();
+        let binding = run(&mut state, &ids, "1", RunOrigin::BoardTask, None);
+        let ordinary = run(&mut state, &ids, "2", RunOrigin::User, None);
+        let own = child(&mut state, &ids, binding);
+        let foreign = child(&mut state, &ids, ordinary);
+        let follow_up = run(&mut state, &ids, "3", RunOrigin::User, None);
+        let mut task = task(&ids, binding);
+        state.tasks.insert(ids.task, task.clone());
+        let views = state.runs.clone();
+        let (binding, ordinary, own, foreign, follow_up) = (
+            &views[&binding],
+            &views[&ordinary],
+            &views[&own],
+            &views[&foreign],
+            &views[&follow_up],
+        );
+
+        // While the Task is bound, only its claim reaches its own children.
+        let chain = state.task_chain(&task);
+        assert!(may_touch_lane(
+            binding,
+            own,
+            Some(binding),
+            Some(&task),
+            Some(&chain)
+        ));
+        assert!(
+            !may_touch_lane(binding, foreign, Some(ordinary), Some(&task), Some(&chain)),
+            "a Task's binding never reaches an ordinary lane"
+        );
+        assert!(
+            !may_touch_lane(ordinary, own, Some(binding), Some(&task), Some(&chain)),
+            "an ordinary Run never reaches a Task's child"
+        );
+        assert!(
+            !may_touch_lane(ordinary, foreign, Some(ordinary), Some(&task), Some(&chain)),
+            "no Run derives in a Thread a Task holds, so no Run touches a lane"
+        );
+
+        // Once no Task holds the Thread, ordinary Runs keep ordinary lanes.
+        task.state = TaskState::Ready;
+        assert!(may_touch_lane(
+            follow_up,
+            foreign,
+            Some(ordinary),
+            Some(&task),
+            None
+        ));
+        assert!(
+            !may_touch_lane(binding, own, Some(binding), Some(&task), None),
+            "a released claim owns no lane"
+        );
+        assert!(
+            !may_touch_lane(follow_up, own, Some(binding), Some(&task), None),
+            "an ended claim's lane stays closed"
+        );
+        assert!(
+            !may_touch_lane(follow_up, foreign, None, Some(&task), None),
+            "a parent the record lost proves nothing"
+        );
+        assert!(may_touch_lane(follow_up, foreign, None, None, None));
     }
 
     #[test]

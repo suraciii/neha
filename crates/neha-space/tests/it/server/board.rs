@@ -3600,3 +3600,347 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
     owner_socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// A Group whose Board claimant is `bot`, which `member` may post to.
+async fn shared_board(owner_socket: &mut Socket, member_id: Id, bot: Id) -> Id {
+    let group = create_group_with_bot(owner_socket, bot, vec![member_id]).await;
+    command(
+        owner_socket,
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group,
+            principal: GroupPrincipal::User { id: member_id },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    let board = id_of(
+        &command(
+            owner_socket,
+            Id::new(),
+            CommandCall::BoardCreate {
+                name: "Shared Board".to_owned(),
+                claimants: vec![bot],
+                tags: Vec::new(),
+            },
+        )
+        .await["board"],
+    );
+    command(
+        owner_socket,
+        Id::new(),
+        CommandCall::GroupBoardSet {
+            group,
+            board: Some(board),
+        },
+    )
+    .await;
+    group
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_stop_authority_ends_with_the_binding() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner_socket, _owner) = admin(&running, &invite).await;
+    let member = join(&running, &invite, "member", "pw").await;
+    let member_id = id_of(&member["account"]["id"]);
+    let member_token = member["token"].as_str().unwrap().to_owned();
+    let mut member_socket = open_socket(&running, &member_token).await;
+    let manager = join(&running, &invite, "manager", "pw").await;
+    let manager_id = id_of(&manager["account"]["id"]);
+    let manager_token = manager["token"].as_str().unwrap().to_owned();
+    let mut manager_socket = open_socket(&running, &manager_token).await;
+    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("pending"),
+        hold("the released parent keeps its turn"),
+        hold("the child keeps working"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut owner_socket, base).await;
+    let group = shared_board(&mut owner_socket, member_id, bot).await;
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group,
+            principal: GroupPrincipal::User { id: manager_id },
+            role: GroupRole::Manage,
+        },
+    )
+    .await;
+
+    // The member's Task runs on the owner's Bot and releases itself from the
+    // Bot's own tool call; the Run keeps its turn.
+    let created = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group,
+            text: "a task that is released".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    script.lock().unwrap()[1] = ScriptedReply::Tool {
+        name: neha_loop::tools::TASK_RELEASE.to_owned(),
+        arguments: json!({"task": task}),
+    };
+    let run = wait_task_claimed(&mut member_socket, task).await;
+    wait_status(&mut member_socket, run, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    wait_for_requests(&recorded, 3).await;
+    child_release.notify_one();
+    let released = wait_task_state(&mut member_socket, task, "ready").await;
+    assert_eq!(released["active_run"], json!(null));
+    assert_eq!(
+        wait_status(&mut member_socket, run, "running").await["status"],
+        "running",
+        "the released Run keeps working"
+    );
+    let before = task_state_events(&running, task).await.len();
+
+    // Board Manage may not stop a Run that is no longer a Task's binding. (The
+    // Bot's owner keeps the ordinary exception for a User their Bot does not
+    // admit, which is not Board authority.)
+    let denied = try_command(&mut manager_socket, Id::new(), CommandCall::RunStop { run })
+        .await
+        .expect_err("Board stop authority covers only a current binding");
+    assert_eq!(denied.0, ErrorCode::NotFound);
+    assert_eq!(
+        wait_status(&mut member_socket, run, "running").await["status"],
+        "running"
+    );
+
+    // The User the Run acts for stops it under the ordinary rule.
+    let stopped = command(&mut member_socket, Id::new(), CommandCall::RunStop { run }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    assert_eq!(
+        task_state_events(&running, task).await.len(),
+        before,
+        "stopping a released Run writes no Task transition"
+    );
+    assert_eq!(
+        task_show(&mut owner_socket, task).await["state"],
+        json!("ready")
+    );
+    let subagent = subagent_of(&running, wait_for_subagents(&running, group, 1).await[0]).await;
+    command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::SubagentStop { subagent },
+    )
+    .await;
+
+    manager_socket.close(None).await.unwrap();
+    member_socket.close(None).await.unwrap();
+    provider_task.abort();
+    owner_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// The recorded answer of one Run's Subagent tool calls.
+async fn subagent_tool_answers(running: &Running, run: Id) -> Vec<String> {
+    live_record(running)
+        .await
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::SubagentAnswered && event.data["run"] == json!(run)
+        })
+        .filter_map(|event| event.data["answer"].as_str().map(ToOwned::to_owned))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subagent_stop_answers_only_to_the_lanes_own_claim() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(vec![
+        // The ordinary parent spawns its child, then ends.
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Ordinary", "prompt": "Find ordinary"}),
+        ),
+        text("the ordinary parent finished"),
+        hold("the ordinary child keeps working"),
+        // The Task's Run tries to stop the ordinary child, then spawns its own.
+        hold_tool(
+            neha_loop::tools::SUBAGENT_STOP,
+            json!({"subagent": Id::new()}),
+        ),
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Claimed", "prompt": "Find claimed"}),
+        ),
+        text("the claimed parent finished"),
+        hold("the claimed child keeps working"),
+        // A later ordinary Run tries to stop the Task's child.
+        hold_tool(
+            neha_loop::tools::SUBAGENT_STOP,
+            json!({"subagent": Id::new()}),
+        ),
+        text("nothing to stop"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "an ordinary thread".to_owned(),
+            file: None,
+            reply_to: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: true,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let ordinary = run_of(&sent);
+    let root = id_of(&sent["message"]);
+    wait_status(&mut socket, ordinary, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    wait_for_requests(&recorded, 2).await;
+    child_release.notify_one();
+    wait_status(&mut socket, ordinary, "succeeded").await;
+    let children = wait_for_subagents(&running, group, 1).await;
+    let ordinary_child = children[0];
+    wait_status(&mut socket, ordinary_child, "running").await;
+    let ordinary_lane = subagent_of(&running, ordinary_child).await;
+
+    // The thread's root becomes a Task: its Run may not reach the ordinary
+    // child that was already there.
+    script.lock().unwrap()[3] = hold_tool(
+        neha_loop::tools::SUBAGENT_STOP,
+        json!({"subagent": ordinary_lane}),
+    );
+    let promoted = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskPromote {
+            message: root,
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&promoted["task"]);
+    let claim_run = wait_task_claimed(&mut socket, task).await;
+    wait_for_requests(&recorded, 4).await;
+    // Gates are numbered by held reply: the Task's Run's stop, then its spawn.
+    gates[2].open();
+    wait_for_requests(&recorded, 5).await;
+    assert!(
+        subagent_tool_answers(&running, claim_run)
+            .await
+            .iter()
+            .any(|answer| answer.contains("does not belong")),
+        "the Task's Run is refused the ordinary lane"
+    );
+    assert_eq!(
+        wait_status(&mut socket, ordinary_child, "running").await["status"],
+        "running",
+        "a Task's Run does not stop an ordinary Subagent"
+    );
+
+    // Its own child then works past the parent's end.
+    let (reached, claimed_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[3].open();
+    reach_start_pause(&reached).await;
+    wait_for_requests(&recorded, 6).await;
+    claimed_release.notify_one();
+    wait_status(&mut socket, claim_run, "succeeded").await;
+    let children = wait_for_subagents(&running, group, 2).await;
+    let claimed_child = children[1];
+    wait_status(&mut socket, claimed_child, "running").await;
+    let claimed_lane = subagent_of(&running, claimed_child).await;
+    let claimed = task_show(&mut socket, task).await;
+    assert_eq!(claimed["state"], "claimed");
+    assert_eq!(claimed["active_run"], json!(claim_run));
+
+    // An ordinary Run of the same User and Thread may not stop it either.
+    script.lock().unwrap()[7] = hold_tool(
+        neha_loop::tools::SUBAGENT_STOP,
+        json!({"subagent": claimed_lane}),
+    );
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "stop that child".to_owned(),
+            file: None,
+            reply_to: Some(root),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let later = run_of(&sent);
+    wait_for_requests(&recorded, 8).await;
+    gates[5].open();
+    wait_status(&mut socket, later, "succeeded").await;
+    assert!(
+        subagent_tool_answers(&running, later)
+            .await
+            .iter()
+            .any(|answer| answer.contains("does not belong")),
+        "an ordinary Run is refused a Task's child"
+    );
+    assert_eq!(
+        wait_status(&mut socket, claimed_child, "running").await["status"],
+        "running"
+    );
+    let still = task_show(&mut socket, task).await;
+    assert_eq!(still["state"], "claimed");
+    assert_eq!(still["active_run"], json!(claim_run));
+
+    // The User's own Stop keeps its authority over either Subagent.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SubagentStop {
+            subagent: claimed_lane,
+        },
+    )
+    .await;
+    assert_eq!(
+        wait_status(&mut socket, claimed_child, "cancelled").await["status"],
+        "cancelled"
+    );
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SubagentStop {
+            subagent: ordinary_lane,
+        },
+    )
+    .await;
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

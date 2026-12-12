@@ -1061,3 +1061,79 @@ async fn a_chat_delivers_automatically_up_to_the_budget_between_user_messages() 
 async fn a_group_thread_delivers_automatically_up_to_the_budget_between_user_messages() {
     one_wake_up_per_user_message(true).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ordinary_parent_still_stops_its_own_subagent_with_the_tool() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("spawned the research"),
+        hold("the child keeps working"),
+        hold_tool(
+            neha_loop::tools::SUBAGENT_STOP,
+            json!({"subagent": Id::new()}),
+        ),
+        text("stopped it"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+
+    // A first request leaves a child working. The child starts only once the
+    // parent's own next request is in flight, so the two never swap replies.
+    let sent = submit(&mut socket, chat, "Research X in the background.", None).await;
+    let parent = run_of(&sent);
+    wait_status(&mut socket, parent, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump reaches the child's start pause");
+    for _ in 0..500 {
+        if recorded.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    child_release.notify_one();
+    wait_status(&mut socket, parent, "succeeded").await;
+    let child = wait_for_child(&running, chat).await;
+    wait_status(&mut socket, child, "running").await;
+    let lane = subagent_of(&running, child).await;
+    script.lock().unwrap()[3] =
+        hold_tool(neha_loop::tools::SUBAGENT_STOP, json!({"subagent": lane}));
+
+    // A later Run of the same Chat stops it through the tool: a Thread no
+    // Task holds keeps the ordinary rule.
+    let sent = submit(&mut socket, chat, "Stop the research.", None).await;
+    let later = run_of(&sent);
+    wait_status(&mut socket, later, "running").await;
+    gates[2].open();
+    assert_eq!(
+        wait_status(&mut socket, later, "succeeded").await["status"],
+        "succeeded"
+    );
+    let stopped: Vec<String> = live_record(&running)
+        .await
+        .iter()
+        .filter(|event| {
+            event.kind == neha::record::EventKind::SubagentAnswered
+                && event.data["run"] == json!(later)
+        })
+        .filter_map(|event| event.data["answer"].as_str().map(ToOwned::to_owned))
+        .collect();
+    assert!(
+        stopped.iter().any(|answer| answer.contains("cancelled")),
+        "the tool stops the parent's own Subagent: {stopped:?}"
+    );
+    let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run: child }).await;
+    assert_eq!(shown["status"], json!("cancelled"));
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
