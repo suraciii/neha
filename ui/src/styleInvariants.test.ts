@@ -387,9 +387,19 @@ describe("the stylesheet invariants", () => {
   });
 
   it("keeps mobile form inputs at >= 16px and phone primary controls at >= 40px", () => {
+    // Phone viewports raise the control tokens inside their media block, so the
+    // floor is read from the phone token table rather than the desktop one.
     const tokens = customProps(":root");
+    const phoneTokens = { ...tokens };
+    for (const entry of flat) {
+      if (!entry.media.some((m) => /\(max-width:\s*(?:900|560|360)px\)/.test(m))) continue;
+      if (!entry.selectors.includes(":root")) continue;
+      for (const decl of entry.declarations) {
+        if (decl.prop.startsWith("--")) phoneTokens[decl.prop] = decl.value;
+      }
+    }
     const parsePx = (value: string): number | null => {
-      const match = resolved(value, tokens).match(/^(\d*\.?\d+)px$/);
+      const match = resolved(value, phoneTokens).match(/^(\d*\.?\d+)px$/);
       return match ? Number(match[1]) : null;
     };
     const isMobileMedia = (rule: FlatRule): boolean =>
