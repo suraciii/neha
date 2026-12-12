@@ -34,7 +34,11 @@ A custom schema is a flat JSON Schema object that declares one to twelve fields 
 
 In the browser, the roster lists **Vault** below Plugins. Choose it to open the workspace in the main area, with the roster beside it. Settings → Personal → Vault is a summary with one **Open Vault** action that opens the same workspace; it lists and changes no entry.
 
-The head holds **Add credential**. Below it, a search field, template and **Needs attention** filter chips, a Bot filter, and a count of the entries shown. Then **My credentials** lists your entries, and **MCP credentials** lists the credentials that connect MCP servers. The MCP section appears only while a server holds a credential.
+The header holds **Add credential**. To add your first credential, you can also choose a template directly on the page. A Bot can also ask for a credential in a Chat.
+
+Once you have an entry, you can search **My credentials** and filter by template, Bot, or **Needs attention**. On a phone, choose **Filters** beside the search field. The count shows how many entries match.
+
+**MCP credentials** appears separately when an MCP server holds a credential.
 
 A row shows the entry's label, template, name, the variables its secret values arrive under, its readable values, the Bots that may use it, and when a Bot last used it. The row never shows a secret value.
 
@@ -44,7 +48,7 @@ The row's actions are **Edit**, **Replace value**, and **Remove**. Remove asks f
 
 An entry whose value the Space cannot read shows a **Needs attention** warning on its row. Its other fields still show, and Replace value repairs it.
 
-With no entry, the workspace says that a Bot can ask for a credential in a Chat and offers **Add credential**. A search that matches nothing says so and offers to clear the search and filters. A failed read keeps the rows the page already showed and offers Retry.
+If nothing matches, choose **Clear filters** to see all your entries. A failed read keeps the rows the page already showed and offers Retry.
 
 ## Create an entry in the browser
 

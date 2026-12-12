@@ -232,7 +232,7 @@ First-run Provider setup remains inside the signed-in shell's 720px reading colu
 | Search | Query field, Bot, Group, or Board narrowing, File and time narrowings, quiet kind headings, hairline result rows | Loading, empty, no match, failed; full-screen sheet on a narrow viewport | [SearchDialog.tsx](../../ui/src/pages/search/ui/SearchDialog.tsx) |
 | Boards | One 960px list measure for empty, loading, Board (Tasks, Canvas, Outputs), Archived, and All Tasks states; a Board list beside its detail on wide screens and a labelled selector on a phone | Loading, empty, populated, archived, deleting, failed | [BoardsPage.tsx](../../ui/src/pages/boards/ui/BoardsPage.tsx) |
 | Automations | One full-width 56px head over a 960px list measure; a quiet section per Bot and a hairline row per Automation with its name, when to run, next run, state, and one Pause or Resume, Run now, and Open Bot action | Loading, empty with its hint, populated, running, failed | [AutomationsPage.tsx](../../ui/src/pages/chat/ui/AutomationsPage.tsx) |
-| Vault workspace | One fixed full-width 56px head over the 960px wide measure with the title `Vault` and the ink **Add credential**; one description line opens the body; a toolbar of a search field, template and **Needs attention** Filter chips, a 32px Bot select, and the `Showing {shown} of {total}` count; hairline **My credentials** rows with the entry's label, template Badge, mono name, readable values, the Bots that MAY use it in text, last use, and quiet row actions; a read-only **MCP credentials** block in the same 960px column only while a server holds a credential; one right-side form drawer for Add, Edit, and Replace | Loading, empty, no match, needs attention, working, read failed | [VaultPage.tsx](../../ui/src/pages/vault/ui/VaultPage.tsx), [VaultFieldForm.tsx](../../ui/src/shared/ui/VaultFieldForm/VaultFieldForm.tsx), [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
+| [Vault workspace](#vault-workspace) | Fixed page head with **Add credential**; centered template choices for the first entry, then a toolbar and hairline list; separate MCP rows; one form drawer | Loading, empty, no match, needs attention, working, read failed | [VaultPage.tsx](../../ui/src/pages/vault/ui/VaultPage.tsx), [VaultFieldForm.tsx](../../ui/src/shared/ui/VaultFieldForm/VaultFieldForm.tsx), [InlineConfirm.tsx](../../ui/src/shared/ui/InlineConfirm/InlineConfirm.tsx) |
 | Spaces home | Header with **Admin** for Operators, **Join a Space**, and **Make a Space** (while quota has room) folding inline cards above the list and opening automatically when empty; Open with Rename and Delete in an ellipsis menu; a non-Owner keeps Leave apart, and a disabled Space keeps its disabled state | Active, disabled, Owner, Admin, Member, busy; quota room, quota full, no quota; join ready, refused | [SpacesHome.tsx](../../ui/src/pages/hosting/ui/SpacesHome.tsx) |
 | Admin | Shared tab pills over metadata-only tables; Disable, Resume, Restore, and Reset Authenticator use inline confirmation | Invitations, Accounts, Spaces, busy, refused | [AdminView.tsx](../../ui/src/pages/hosting/ui/AdminView.tsx) |
 | Approval | Card shell, Bot picture, 14px semibold heading, tool, summary, directory, cautions, reason, scope, ink Allow once, quiet Always allow where a lasting Approval rule applies, danger-outlined Deny, place | Waiting, approved, denied, expired | [ApprovalCard.tsx](../../ui/src/pages/chat/ui/ApprovalCard.tsx) |
@@ -287,7 +287,9 @@ Surfaces MUST NOT define private badge, tag, or status-pill heights outside thes
 
 The Vault workspace is a main-area page, not an overlay. It takes the 960px wide measure in the 24px page gutter, 14px on a phone; the 56px head stays fixed at the top, and the toolbar and list scroll beneath it.
 
-The head takes the standard 56px page head and names `Vault` beside the ink **Add credential** action. One description line opens the body, and the toolbar below holds one 40px search field, template and **Needs attention** Filter chips, a 32px Bot select, and the `Showing {shown} of {total}` count.
+The head names `Vault` beside the ink **Add credential** action. Before the first entry, a centered column of template rows replaces the toolbar. Each row pairs its icon and label with a trailing chevron.
+
+The quiet access note sits below the template choices or above the populated list's toolbar. The 40px search field shares a row with the 32px Bot select and **Needs attention** Filter chip. Template Filter chips and the result count follow.
 
 **My credentials** is a hairline list in the Plugins Added pattern, not a card grid. A row aligns the entry's text to the left and its quiet row actions to the right.
 
@@ -297,7 +299,7 @@ The head takes the standard 56px page head and names `Vault` beside the ink **Ad
 | Name line | The entry's name and the variables its secret values arrive under, in Geist Mono at 13px `--ink-4` |
 | Readable line | The schema's readable values as one quiet line, and the needs-attention warning when the value cannot be read |
 | Bots and last use | The Bots that MAY use the entry as one quiet text line, or a marker that every Bot or no Bot MAY use it, then `Last used …` or `Never used` in `--ink-4` |
-| Actions | Quiet 40px text actions for Edit, Replace value, and Remove; Remove uses the standard inline confirmation |
+| Actions | Ghost 40px text actions for Edit, Replace value, and Remove; Remove uses the standard inline confirmation across the row |
 
 The **MCP credentials** block follows the same hairline list in the same 960px column without row actions, and ends each row with a quiet **Manage in Plugins** action. It draws nothing while no server holds a credential.
 
@@ -307,9 +309,9 @@ At 900 CSS pixels and narrower the drawer becomes the standard full-screen sheet
 
 A refused save keeps the drawer open and shows its error in place; a successful save closes it and confirms in a quiet status line.
 
-Loading draws one quiet loading line in place of the rows; empty draws its line with **Add credential**; no match says `No matching credentials` with **Clear filters**; a failed read pairs its error with Retry. The workspace adds no token, component shape, or stacking tier.
+Loading draws one quiet loading line in place of the rows. No match keeps the toolbar and pairs `No matching credentials` with **Clear filters**. A failed read pairs its error with Retry.
 
-At 900 CSS pixels and narrower the workspace is one pushed surface with Back, its filter chips wrap, and at 560px a row's actions fall below its text.
+At 900 CSS pixels and narrower the workspace is one pushed surface with Back. When the column is 560px or narrower, **Filters** beside search expands the Bot select and wrapping chips. Row actions move below the text.
 
 #### Default Model picker
 

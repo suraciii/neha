@@ -52,6 +52,7 @@ function typeLabel(type: CustomFieldRow["type"]): string {
 }
 
 export default function CreateCredentialDialog(props: {
+  initialTemplate: VaultTemplate;
   bots: Bot[];
   // The names the User already holds, so a taken name is said before a write.
   entries: VaultEntry[];
@@ -60,7 +61,7 @@ export default function CreateCredentialDialog(props: {
   onClose: () => void;
   onSubmit: (input: VaultSet) => Promise<boolean>;
 }) {
-  const [template, setTemplate] = createSignal<VaultTemplate>("secret");
+  const [template, setTemplate] = createSignal<VaultTemplate>(props.initialTemplate);
   const [label, setLabel] = createSignal("");
   const [name, setName] = createSignal("");
   // The name follows the label until the User types one of their own. After
@@ -69,7 +70,7 @@ export default function CreateCredentialDialog(props: {
   const [hint, setHint] = createSignal("");
   const [everyBot, setEveryBot] = createSignal(true);
   const [chosen, setChosen] = createSignal<string[]>([]);
-  const [values, setValues] = createSignal<Record<string, unknown>>(templateValues("secret"));
+  const [values, setValues] = createSignal(templateValues(props.initialTemplate));
   const [secrets, setSecrets] = createSignal<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = createSignal<Record<string, string>>({});
   const [formErrors, setFormErrors] = createSignal<{

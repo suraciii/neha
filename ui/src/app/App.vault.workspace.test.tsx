@@ -169,16 +169,16 @@ describe("App Vault workspace", () => {
     expect(vaultButton(view).textContent).toBe("凭证库");
   });
 
-  it("creates a built-in credential from the SSH template", async () => {
+  it("starts the first credential from a template and then offers filters", async () => {
     space.vaultEntries = [];
     const view = await openVault();
     await waitFor(() => expect(view.container.textContent).toContain("No credentials yet"));
+    expect(view.container.querySelector('[name="vault_search"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("Showing 0 of 0");
 
-    flush(() => fireEvent.click(buttonIn(element(view, ".vault__head"), "Add credential")));
+    flush(() => fireEvent.click(button(view, "SSH key")));
     await waitFor(() => expect(dialog()).toBeTruthy());
-    // The form is the one desktop drawer every Vault write uses.
-    expect(dialog().classList.contains("vault-drawer")).toBe(true);
-    flush(() => fireEvent.click(dialogButton("SSH key")));
+    expect(dialogButton("SSH key").getAttribute("aria-pressed")).toBe("true");
 
     typed(dialog(), "vault_create_label", "Prod bastion");
     expect(field(dialog(), "vault_create_name").value).toBe("prod-bastion");
@@ -200,6 +200,8 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
     await waitFor(() => expect(row(view, "Prod bastion")).toBeTruthy());
     expect(row(view, "Prod bastion").textContent).toContain("SSH key");
+    expect(field(view.container, "vault_search").value).toBe("");
+    expect(view.container.textContent).toContain("Showing 1 of 1");
   });
 
   it("points to a missing identifier and saves a new credential without granting any Bot", async () => {
@@ -318,6 +320,7 @@ describe("App Vault workspace", () => {
 
     typed(view.container, "vault_search", "nothing-matches");
     await waitFor(() => expect(view.container.textContent).toContain("No matching credentials"));
+    expect(field(view.container, "vault_search").value).toBe("nothing-matches");
     flush(() => fireEvent.click(button(view, "Clear filters")));
     await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion", "Site login"]));
   });
@@ -356,6 +359,26 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(rows(view)).toHaveLength(3));
     flush(() => fireEvent.click(button(view, "Needs attention")));
     await waitFor(() => expect(listedLabels(view)).toEqual(["Paused"]));
+  });
+
+  it("counts collapsed filters separately from the visible search and clears both", async () => {
+    mobile();
+    space.vaultEntries = [sshEntry, loginEntry];
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(2));
+    const toggle = button(view, "Filters");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    flush(() => fireEvent.click(toggle));
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    flush(() => fireEvent.click(button(view, "SSH key")));
+    flush(() => fireEvent.click(button(view, "Needs attention")));
+    flush(() => fireEvent.click(toggle));
+    typed(view.container, "vault_search", "site");
+    expect(toggle.textContent).toContain("2");
+    expect(listedLabels(view)).toEqual([]);
+    flush(() => fireEvent.click(button(view, "Clear filters")));
+    expect(toggle.textContent).toBe("Filters");
+    expect(listedLabels(view)).toEqual(["Prod bastion", "Site login"]);
   });
 
   it("edits metadata, Bots, and readable fields", async () => {
@@ -471,22 +494,31 @@ describe("App Vault workspace", () => {
     const view = await openVault();
     await waitFor(() => expect(rows(view)).toHaveLength(1));
 
+    typed(view.container, "vault_search", "bastion");
     flush(() => fireEvent.click(buttonIn(row(view, "Prod bastion"), "Remove")));
     expect(space.vaultRemoves).toEqual([]);
     await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
     expect(view.container.textContent).toContain(
-      "This removes the entry and its saved value. Bots can no longer use it.",
+      "This removes prod-bastion and its saved value. Bots can no longer use it.",
     );
     flush(() => fireEvent.click(button(view, "Remove entry?")));
     await waitFor(() => expect(space.vaultRemoves).toEqual(["e1"]));
     await waitFor(() => expect(rows(view)).toHaveLength(0));
     expect(view.container.textContent).toContain("No credentials yet");
     expect(view.container.querySelector(".vault__note")?.textContent).toBe("Credential removed");
+
+    // The last search must not hide the next credential once the toolbar returns.
+    space.vaultEntries = [loginEntry];
+    flush(() => fireEvent.click(vaultButton(view)));
+    await waitFor(() => expect(listedLabels(view)).toEqual(["Site login"]));
+    expect(field(view.container, "vault_search").value).toBe("");
   });
 
   it("shows the MCP servers that hold a credential and nothing else", async () => {
     const view = await openVault();
     await waitFor(() => expect(view.container.querySelector('[data-vault-mcp="s1"]')).toBeTruthy());
+    expect(view.container.textContent).toContain("No credentials yet");
+    expect(view.container.querySelector('[name="vault_bot_filter"]')).toBeNull();
     expect(view.container.querySelector('[data-vault-mcp="s3"]')).toBeTruthy();
     expect(view.container.querySelector('[data-vault-mcp="s2"]')).toBeNull();
     expect(view.container.textContent).toContain("MCP credentials");
