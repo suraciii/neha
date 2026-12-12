@@ -171,6 +171,20 @@ impl CommandPlane {
         .await
     }
 
+    /// Decides what one finished Subagent of a Board Task implies.
+    ///
+    /// The delivery queue holds the Bot's gate when it calls this, so the
+    /// decision and the write it implies see the same record. The method takes
+    /// no gate the caller holds and starts no scheduler; the caller releases the
+    /// gate before it wakes a pump.
+    pub(crate) async fn board_delivery_locked(
+        &self,
+        bot: Id,
+        child: &crate::state::RunView,
+    ) -> Result<super::board::DeliveryDecision, ApiError> {
+        super::board::delivery_decision_locked(self, bot, child).await
+    }
+
     /// Builds the context one command uses for a connection.
     pub(crate) fn context(&self, connection: Id) -> CommandContext<'_> {
         CommandContext {

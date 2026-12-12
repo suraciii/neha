@@ -1058,6 +1058,12 @@ pub mod test_support {
         crate::commands::member_leave::pause_member_leave_for_test(account)
     }
 
+    /// Pauses a departure or a freeze after it read the Task claims it may
+    /// release and before it takes the Bots' locks; returns (reached, release).
+    pub fn pause_claim_release(account: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        crate::commands::member_leave::pause_claim_release_for_test(account)
+    }
+
     /// The longest machine name or workspace a pairing request may carry.
     pub const MAX_PAIRING_FIELD_BYTES: usize = super::MAX_PAIRING_FIELD_BYTES;
 
@@ -2040,6 +2046,16 @@ pub mod test_support {
         /// Returns the child-pump iteration counter.
         pub fn child_iterations_for_test(&self) -> u64 {
             crate::bot::run::child_iterations_for_test()
+        }
+
+        /// Resets the delivery reconciliation counter of the main-lane pumps.
+        pub fn reset_reconcile_passes_for_test(&self) {
+            crate::bot::run::reset_reconcile_passes_for_test();
+        }
+
+        /// Returns the delivery reconciliations the main-lane pumps finished.
+        pub fn reconcile_passes_for_test(&self) -> (u64, u64) {
+            crate::bot::run::reconcile_passes_for_test()
         }
 
         /// Returns how many Subagent lanes the queue holds.

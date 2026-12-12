@@ -257,8 +257,16 @@ impl Expiry {
     ///
     /// Delegates to [`WaitExpiryPolicy::for_run`] so one authoritative policy
     /// owns attendance and origin rules.
-    pub(crate) fn expires_at(&self, state: &State, run: &RunView) -> Option<Timestamp> {
-        match WaitExpiryPolicy::for_run(state, run) {
+    ///
+    /// `chain` is the claim of the Board Task in the Run's Thread as the
+    /// record holds it; a Thread no Task owns leaves it absent.
+    pub(crate) fn expires_at(
+        &self,
+        state: &State,
+        run: &RunView,
+        chain: Option<&crate::state::TaskChain>,
+    ) -> Option<Timestamp> {
+        match WaitExpiryPolicy::for_run(state, run, chain) {
             WaitExpiryPolicy::NoExpiry => None,
             policy @ WaitExpiryPolicy::Unattended => {
                 policy.deadline(self.clock.now(), self.unattended_expiry)
@@ -851,7 +859,7 @@ mod tests {
         };
         assert!(!state.attended(&run));
         assert_eq!(
-            expiry.expires_at(&state, &run),
+            expiry.expires_at(&state, &run, None),
             Some(Timestamp::from_microseconds(clock.now().as_microseconds() + 60_000_000).unwrap())
         );
     }

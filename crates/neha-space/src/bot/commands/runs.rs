@@ -164,7 +164,15 @@ pub(crate) fn may_stop_run(
     run: &crate::state::RunView,
     account: Id,
 ) -> Result<(), ApiError> {
-    may_stop_run_identity(state, run.bot, run.chat, run.acting, run.origin, account)
+    may_stop_run_identity(
+        state,
+        run.bot,
+        run.chat,
+        run.acting,
+        run.origin,
+        state.run_is_board_claim(run),
+        account,
+    )
 }
 
 /// The Bot/Chat/Group authority shared by Hot and projected stop targets.
@@ -174,9 +182,10 @@ pub(crate) fn may_stop_run_identity(
     chat: Id,
     acting: Id,
     origin: neha::record::RunOrigin,
+    board: bool,
     account: Id,
 ) -> Result<(), ApiError> {
-    if state.may_stop_run(bot_id, chat, acting, origin, account) {
+    if state.may_stop_run(bot_id, chat, acting, origin, board, account) {
         return Ok(());
     }
     Err(ApiError::not_found("no such run"))
@@ -220,22 +229,40 @@ pub(crate) async fn run_stop(
                 events: Vec::new(),
             })
         }
-        // A run that answered or failed ended on its own; a stop changes
-        // nothing about it and says so.
+        // A Run that answered or failed ended on its own; a stop changes
+        // nothing about it and says so. One exception is the Board Task's
+        // binding: while the Task still holds it, stopping it means ending the
+        // Task's remaining work, which settles the Task without writing a
+        // second end for the Run.
+        RunStatus::Succeeded | RunStatus::Failed if target.board => {
+            settle_bound_task(context, account, command_id, fingerprint, run, target.bot).await
+        }
         RunStatus::Succeeded | RunStatus::Failed => Err(ApiError::invalid_argument(
             "the run already finished; there is nothing to stop",
         )),
         // A Run that waits in the queue has not started, so it has no work to
         // stop: it starts or joins the queue when its turn comes.
-        RunStatus::Queued if target.origin != neha::record::RunOrigin::BoardTask => Err(
-            ApiError::invalid_argument("the run is queued; it has not started"),
-        ),
+        RunStatus::Queued
+            if target.origin != neha::record::RunOrigin::BoardTask && !target.board =>
+        {
+            Err(ApiError::invalid_argument(
+                "the run is queued; it has not started",
+            ))
+        }
         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
             let active = target
                 .active
                 .as_ref()
                 .ok_or_else(|| ApiError::invalid_argument("the run is no longer active"))?;
+            // Ending a Task's binding settles the Task and cascades its
+            // claim in the same transaction: the record has to name the
+            // whole claim first, or the Run would end with its Task still
+            // bound to it.
+            refuse_unreadable_claim(context, run).await?;
             let (drafts, confirmation) = stop_end_events(context, active)?;
+            // The commit reactor settles the Task from this Run end and ends
+            // every other live participant of its claim in the same batch, so
+            // this writer records only the Run it was asked to stop.
             let appended = crate::commit::append(
                 context.store,
                 command_id,
@@ -258,6 +285,113 @@ pub(crate) async fn run_stop(
             })
         }
     }
+}
+
+/// Refuses to end a Task's binding while the record cannot name its claim.
+///
+/// The stop of a binding Run settles the Task and ends every participant of
+/// the claim with it. The reactor settles nothing on a partial claim, so the
+/// stop writes nothing and answers with an error the caller can retry.
+async fn refuse_unreadable_claim(context: &CommandContext<'_>, run: Id) -> Result<(), ApiError> {
+    let task = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .tasks
+            .values()
+            .find(|task| {
+                task.active_run == Some(run) && crate::state::task_chain::is_bound(task.state)
+            })
+            .cloned()
+    };
+    match task {
+        Some(task) => crate::commands::resolve_claim(context.store, context.state, &task)
+            .await
+            .map(|_| ()),
+        None => Ok(()),
+    }
+}
+
+/// Ends a Board Task whose binding Run already finished.
+///
+/// The Run keeps its recorded end: a second `RunFinished` would rewrite the
+/// work it did. The Task settles to `ready` instead, and every live child or
+/// queued delivery of its claim ends in the same transaction, because a Task
+/// that returns to the Board owns no lane any more.
+async fn settle_bound_task(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    run: Id,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    let result = json!({"run": run, "status": RunStatus::Cancelled});
+    let view = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .tasks
+            .values()
+            .find(|task| task.active_run == Some(run))
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such run"))?
+    };
+    if view.owner != account.id {
+        // `may_stop_run` already admitted the Task's people; the recorded
+        // transition names the owner as its author.
+        let _ = account;
+    }
+    // The Task is released and its claim ends here: the record has to name
+    // the whole claim before anything is written.
+    let chain = crate::commands::resolve_claim(context.store, context.state, &view).await?;
+    let mut drafts = vec![EventDraft::new(
+        EventKind::TaskStateChanged,
+        Author::User(account.id),
+        serde_json::to_value(neha::record::TaskStateChanged {
+            task: view.task,
+            state: neha::record::TaskState::Ready,
+            run: None,
+            bot: None,
+            by: view.owner,
+            reason: Some("the Task's remaining work was stopped".to_owned()),
+        })
+        .map_err(crate::commands::json_error)?,
+    )];
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        drafts.extend(crate::commands::claim_cascade_drafts(&state, &chain));
+    }
+    let appended = crate::commit::append(
+        context.store,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    for child in appended
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunFinished)
+        .filter_map(|event| serde_json::from_value::<Id>(event.data["run"].clone()).ok())
+    {
+        context.runs.release_first_use_for_run(child);
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: vec![bot],
+        events: appended.events,
+    })
 }
 
 /// Chooses the newer of one SQL snapshot and the later Hot read.
@@ -287,6 +421,8 @@ pub(crate) fn hot_is_newer(sql_seq: Seq, sql_status: RunStatus, hot: &RunView) -
 struct StopTarget {
     bot: Id,
     origin: neha::record::RunOrigin,
+    /// The Run works a live Board Task Thread, so Board stop authority applies.
+    board: bool,
     active: Option<RunView>,
 }
 
@@ -320,6 +456,7 @@ async fn stop_target(
             StopTarget {
                 bot: target.bot,
                 origin: target.origin,
+                board: state.run_is_board_claim(target),
                 active: (load_active_body && target.status.is_active()).then(|| target.clone()),
             },
             status,
@@ -329,12 +466,24 @@ async fn stop_target(
         if projected.id != run {
             return Err(ApiError::not_found("no such run"));
         }
+        // A binding Run that already ended lives only in the projection. The
+        // Task still names it, and that recorded binding is the Board
+        // authority: an ordinary terminal Run of the Thread keeps the ordinary
+        // rule.
+        let board = state.tasks.values().any(|task| {
+            task.active_run == Some(projected.id)
+                && matches!(
+                    task.state,
+                    neha::record::TaskState::Claimed | neha::record::TaskState::Blocked
+                )
+        });
         may_stop_run_identity(
             &state,
             projected.bot,
             projected.chat,
             projected.acting,
             projected.origin,
+            board,
             account.id,
         )?;
         let status = projected.status;
@@ -342,6 +491,7 @@ async fn stop_target(
             StopTarget {
                 bot: projected.bot,
                 origin: projected.origin,
+                board,
                 active: None,
             },
             status,
@@ -360,55 +510,68 @@ async fn stop_target(
 ///
 /// The caller holds the Bot's gate from this read through the append that
 /// records these drafts, so the Run's own loop cannot write between them.
-pub(crate) fn stop_end_events(
-    context: &CommandContext<'_>,
+/// Records one Run's stopped end and the Actions it left unfinished.
+///
+/// This is the one draft builder for ending a Run early, so the Run's own
+/// subtree and the Subagents its Task owns end the same way.
+pub(crate) fn stop_run_drafts(
+    state: &crate::state::State,
     run: &crate::state::RunView,
-) -> Result<(Vec<EventDraft>, Value), ApiError> {
-    let usage = known_usage(context.state, run.id);
-    let mut drafts = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .runs
-            .get(&run.id)
-            .map(|view| {
-                view.actions
-                    .iter()
-                    .filter(|action| !action.finished)
-                    .map(|action| {
-                        EventDraft::new(
-                            EventKind::ActionFinished,
-                            Author::Bot(run.bot),
-                            json!({
-                                "run": run.id,
-                                "step": action.step,
-                                "action": action.id,
-                                "tool": action.tool,
-                                "status": neha::record::ActionStatus::Unknown,
-                                "output": "",
-                                "truncated": false,
-                                "omitted_bytes": 0,
-                                "error": null,
-                            }),
-                        )
-                        .acting(run.acting)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    };
+) -> Vec<EventDraft> {
+    let mut drafts: Vec<EventDraft> = state
+        .runs
+        .get(&run.id)
+        .map(|view| {
+            view.actions
+                .iter()
+                .filter(|action| !action.finished)
+                .map(|action| {
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(run.bot),
+                        json!({
+                            "run": run.id,
+                            "step": action.step,
+                            "action": action.id,
+                            "tool": action.tool,
+                            "status": neha::record::ActionStatus::Unknown,
+                            "output": "",
+                            "truncated": false,
+                            "omitted_bytes": 0,
+                            "error": null,
+                        }),
+                    )
+                    .acting(run.acting)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,
         run.id,
         RunStatus::Cancelled,
         None,
-        usage,
+        state.run_usage(run.id),
         None,
         run.tainted,
+        false,
     ));
+    drafts
+}
+
+pub(crate) fn stop_end_events(
+    context: &CommandContext<'_>,
+    run: &crate::state::RunView,
+) -> Result<(Vec<EventDraft>, Value), ApiError> {
+    let usage = known_usage(context.state, run.id);
+    let drafts = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        stop_run_drafts(&state, run)
+    };
     // A historical command that still settles with its run settles with the
     // stopped outcome, so a client that waits for it reads how the run ended.
     let confirmation = json!({

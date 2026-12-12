@@ -7,15 +7,20 @@
 //! events from Run lifecycle events without Bot, Vault, or Screen modules
 //! depending on Board.
 
+mod continuation;
 mod reactor;
 
 use neha::id::Id;
 
 use crate::state::{BoardView, State};
 
+pub(crate) use continuation::{
+    Batch, Step, drafts as continuation_drafts, is_bound, snapshot, steps as continuation_steps,
+};
 pub(crate) use reactor::commit_reactor;
 #[cfg(test)]
 pub(crate) use reactor::derive_task_transitions;
+pub(crate) use reactor::{cascade_drafts, cascade_drafts_except};
 
 /// Returns whether `account` may read `board`.
 ///

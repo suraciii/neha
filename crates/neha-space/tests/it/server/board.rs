@@ -25,13 +25,24 @@ async fn create_group_with_bot(socket: &mut Socket, bot: Id, users: Vec<Id>) -> 
 }
 
 async fn create_assigned_task(socket: &mut Socket, group: Id, bot: Id, text: &str) -> (Id, Id, Id) {
+    create_task_claimed(socket, group, Some(bot), text).await
+}
+
+/// Creates a Task as the socket's User, with the Board claiming it for
+/// `assignee` or for a claimant, and waits for the claim.
+async fn create_task_claimed(
+    socket: &mut Socket,
+    group: Id,
+    assignee: Option<Id>,
+    text: &str,
+) -> (Id, Id, Id) {
     let created = command(
         socket,
         Id::new(),
         CommandCall::TaskCreate {
             group,
             text: text.to_owned(),
-            assignee: Some(bot),
+            assignee,
             tags: Vec::new(),
             needs: Vec::new(),
         },
@@ -39,9 +50,16 @@ async fn create_assigned_task(socket: &mut Socket, group: Id, bot: Id, text: &st
     .await;
     let task = id_of(&created["task"]);
     let root_message = id_of(&created["message"]);
-    let shown = command(socket, Id::new(), CommandCall::TaskShow { task }).await;
-    let run = id_of(&shown["active_run"]);
-    (task, root_message, run)
+    // A Task is claimed by the scheduler, which runs after the creating
+    // command; wait for the claim instead of racing it.
+    for _ in 0..500 {
+        let shown = command(socket, Id::new(), CommandCall::TaskShow { task }).await;
+        if !shown["active_run"].is_null() {
+            return (task, root_message, id_of(&shown["active_run"]));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("Task {task} was never claimed");
 }
 
 async fn task_show(socket: &mut Socket, task: Id) -> Value {
@@ -63,6 +81,58 @@ fn task_states(events: &[Event]) -> Vec<&str> {
         .iter()
         .filter_map(|event| event.data["state"].as_str())
         .collect()
+}
+
+/// Waits for every Subagent Run of one Conversation and returns them in start
+/// order.
+async fn wait_for_subagents(running: &Running, chat: Id, count: usize) -> Vec<Id> {
+    for _ in 0..500 {
+        {
+            let state = running.test_fields().state.read().unwrap();
+            let mut runs = state
+                .runs
+                .values()
+                .filter(|run| run.chat == chat && run.subagent.is_some())
+                .collect::<Vec<_>>();
+            runs.sort_by_key(|run| run.seq);
+            if runs.len() >= count {
+                return runs.into_iter().map(|run| run.id).collect();
+            }
+        }
+        let mut replayed = neha_space::State::default();
+        running
+            .test_fields()
+            .store
+            .replay(&mut replayed)
+            .await
+            .unwrap();
+        let mut runs = replayed
+            .runs
+            .values()
+            .filter(|run| run.chat == chat && run.subagent.is_some())
+            .collect::<Vec<_>>();
+        runs.sort_by_key(|run| run.seq);
+        if runs.len() >= count {
+            return runs.into_iter().map(|run| run.id).collect();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("fewer than {count} Subagent Runs appeared");
+}
+
+/// Waits for the Task to reach `state` and returns it.
+async fn wait_task_state(socket: &mut Socket, task: Id, state: &str) -> Value {
+    for _ in 0..500 {
+        let shown = task_show(socket, task).await;
+        if shown["state"] == json!(state) {
+            return shown;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!(
+        "Task {task} never became {state}: {:?}",
+        task_show(socket, task).await["state"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -495,6 +565,16 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
             }),
         ),
         text("declined and continued"),
+        tool(
+            "request_credential",
+            json!({
+                "label": "Release key",
+                "purpose": "Sign the release",
+                "kind": "secret",
+                "name": "release-key",
+            }),
+        ),
+        text("used the grant"),
     ])
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut owner_socket, base).await;
@@ -622,11 +702,93 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
         json!("The user declined to provide the credential \"signing-key\".")
     );
     let decline_state_events = task_state_events(&running, task_decline).await;
+    // The decline resumes the Run: blocked becomes claimed in the decline's
+    // own transaction, and the completion follows when the Run ends.
     assert_eq!(
         task_states(&decline_state_events),
-        vec!["claimed", "blocked", "completed"]
+        vec!["claimed", "blocked", "claimed", "completed"]
     );
-    assert_eq!(decline_state_events[2].command, finished_events[0].command);
+    assert_eq!(
+        decline_state_events[2].command, declined_events[0].command,
+        "TaskStateChanged(Claimed) commits with VaultDeclined"
+    );
+    assert_eq!(decline_state_events[3].command, finished_events[0].command);
+
+    // Task 3: VaultRequested -> Blocked; a grant of an entry the User already
+    // holds resumes the Run the same way, in the grant's own transaction.
+    let entry = save_secret(
+        &mut owner_socket,
+        "shared-release",
+        "Shared release key",
+        "Sign the release",
+        "sk-granted-by-the-owner",
+    )
+    .await;
+    // The entry is the User's, but the Bot may not read it by itself.
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::VaultUpdate(VaultUpdate {
+            entry,
+            label: None,
+            hint: None,
+            bots: Some(VaultBots::Chosen(Vec::new())),
+            values: None,
+            expected_bots: None,
+        }),
+    )
+    .await;
+    let (task_grant, _root, run_grant) =
+        create_assigned_task(&mut owner_socket, group, bot, "sign the release").await;
+    let waiting = wait_status(&mut owner_socket, run_grant, "waiting").await;
+    let grant_request = id_of(&waiting["vault_request"]);
+    assert_eq!(
+        task_show(&mut owner_socket, task_grant).await["state"],
+        "blocked"
+    );
+    let granted = command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::VaultSubmitScoped(neha::surface::VaultSubmission {
+            request: grant_request,
+            value: None,
+            secrets: None,
+            values: None,
+            grant: Some(neha::surface::VaultGrant {
+                entry,
+                persistent: false,
+            }),
+            ephemeral: false,
+        }),
+    )
+    .await;
+    assert_eq!(granted["granted"], json!(true));
+    assert_eq!(
+        wait_run(&mut owner_socket, run_grant).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        task_show(&mut owner_socket, task_grant).await["state"],
+        "completed"
+    );
+    let granted_events: Vec<Event> = live_record(&running)
+        .await
+        .into_iter()
+        .filter(|event| {
+            event.kind == EventKind::VaultRequestGranted
+                && event.data["request"] == json!(grant_request)
+        })
+        .collect();
+    assert_eq!(granted_events.len(), 1);
+    let grant_state_events = task_state_events(&running, task_grant).await;
+    assert_eq!(
+        task_states(&grant_state_events),
+        vec!["claimed", "blocked", "claimed", "completed"]
+    );
+    assert_eq!(
+        grant_state_events[2].command, granted_events[0].command,
+        "TaskStateChanged(Claimed) commits with VaultRequestGranted"
+    );
 
     member_socket.close(None).await.unwrap();
     owner_socket.close(None).await.unwrap();
@@ -1045,4 +1207,2941 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
         running,
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_task_holds_settlement_for_parallel_subagents_and_a_child_approval() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    // The parent spawns two children in one step, then holds its next turn.
+    // Each child asks before its shell runs, and every later turn is a silent
+    // success, so the delivery Runs settle the Task without extra script.
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        tools(&[
+            (
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "A", "prompt": "Find A"}),
+            ),
+            (
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "B", "prompt": "Find B"}),
+            ),
+        ]),
+        hold("the parent finished its turn"),
+        tool("shell", json!({"command": "printf child-a"})),
+        tool("shell", json!({"command": "printf child-b"})),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    // The User asks before any shell action, so a child's shell becomes a card.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) =
+        create_assigned_task(&mut socket, group, bot, "research two leads").await;
+    let dependent = id_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            CommandCall::TaskCreate {
+                group,
+                text: "use the findings".to_owned(),
+                assignee: Some(bot),
+                tags: Vec::new(),
+                needs: vec![task],
+            },
+        )
+        .await["task"],
+    );
+
+    let children = wait_for_subagents(&running, group, 2).await;
+    let mut approvals = Vec::new();
+    for _ in 0..500 {
+        let pending = approvals_in(&mut socket, None)
+            .await
+            .into_iter()
+            .filter(|view| {
+                children
+                    .contains(&serde_json::from_value::<Id>(view["run"].clone()).expect("a run id"))
+            })
+            .collect::<Vec<_>>();
+        if pending.len() == 2 {
+            approvals = pending;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        approvals.len(),
+        2,
+        "both children ask before they run shell"
+    );
+
+    // A child's card blocks the Task and never becomes its binding.
+    let blocked = wait_task_state(&mut socket, task, "blocked").await;
+    assert_eq!(blocked["active_run"], json!(run));
+    for approval in &approvals {
+        assert!(
+            approval["expires_at"].is_null(),
+            "a Board Task Subagent's Approval has no unattended expiry: {approval}"
+        );
+    }
+
+    // The parent ends while both children wait: the Task keeps its claim and
+    // the parent Run's binding.
+    gates[0].open();
+    wait_status(&mut socket, run, "succeeded").await;
+    let still = task_show(&mut socket, task).await;
+    assert_eq!(still["state"], "blocked");
+    assert_eq!(
+        still["active_run"],
+        json!(run),
+        "the ended parent Run keeps the binding while children wait"
+    );
+
+    // One answer leaves the other child's card pending: the Task stays blocked.
+    decide_approval(&mut socket, id_of(&approvals[0]["approval"]), true, false).await;
+    assert_eq!(
+        task_show(&mut socket, task).await["state"],
+        "blocked",
+        "one answered card does not reclaim the Task while a child still waits"
+    );
+
+    // The last answer reclaims it, and the deliveries settle it.
+    decide_approval(&mut socket, id_of(&approvals[1]["approval"]), true, false).await;
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    let state_events = task_state_events(&running, task).await;
+    let states = task_states(&state_events);
+    assert_eq!(states.first(), Some(&"claimed"));
+    assert!(states.contains(&"blocked"));
+    assert_eq!(states.last(), Some(&"completed"));
+    let claimed_runs: Vec<Option<Id>> = state_events
+        .iter()
+        .filter(|event| event.data["state"] == json!("claimed"))
+        .map(|event| serde_json::from_value(event.data["run"].clone()).ok())
+        .collect();
+    assert!(
+        claimed_runs.contains(&Some(run)),
+        "the parent Run keeps the binding through the child cards"
+    );
+    assert!(
+        claimed_runs.iter().flatten().any(|bound| *bound != run),
+        "a delivery Run takes the settlement over before the end"
+    );
+    let settled = state_events.last().expect("the Task settled");
+    assert_eq!(settled.data["run"], json!(null));
+
+    // The completed need unlocks the Task that waited for it.
+    let dependent = wait_task_state(&mut socket, dependent, "completed").await;
+    assert_eq!(dependent["active_run"], json!(null));
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// Waits until the scripted Provider has received `count` requests, so a test
+/// releases a paused child only after a parent's request is in flight.
+async fn wait_for_requests(recorded: &std::sync::Arc<std::sync::Mutex<Vec<Value>>>, count: usize) {
+    for _ in 0..500 {
+        if recorded.lock().unwrap().len() >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the Provider received fewer than {count} requests");
+}
+
+/// Makes the Bot ask before its shell runs, so a child's shell becomes a card.
+async fn ask_before_shell(socket: &mut Socket, bot: Id) {
+    command(
+        socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+}
+
+/// Whether a card still waits for a person.
+async fn card_waits(socket: &mut Socket, approval: Id) -> bool {
+    approvals_in(socket, None)
+        .await
+        .iter()
+        .any(|view| view["approval"] == json!(approval))
+}
+
+/// Asserts that a Task settled with its parent's end while a child's card was
+/// pending: the child and its card close in the same transaction, and no lane
+/// or delivery is left behind.
+async fn assert_settled_over_a_child_card(
+    running: &Running,
+    socket: &mut Socket,
+    task: Id,
+    run: Id,
+    child: Id,
+    card: &Value,
+    state: &str,
+) {
+    let settled = wait_task_state(socket, task, state).await;
+    assert_eq!(settled["active_run"], json!(null));
+    assert_eq!(
+        wait_status(socket, child, "cancelled").await["status"],
+        "cancelled"
+    );
+    let events = live_record(running).await;
+    let parent_end = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunFinished
+                && event.data["run"] == json!(run)
+                && event.data["status"] != json!("succeeded")
+        })
+        .expect("the parent Run ended");
+    let child_end = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(child))
+        .expect("the child Run ended");
+    let transition = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::TaskStateChanged
+                && event.data["task"] == json!(task)
+                && event.data["state"] == json!(state)
+        })
+        .expect("the Task settled");
+    assert_eq!(
+        child_end.command, parent_end.command,
+        "the child ends in the transaction that ended its parent"
+    );
+    assert_eq!(
+        transition.command, parent_end.command,
+        "the Task settles in the transaction that ended its parent"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::RunFinished)
+            .filter(|event| event.data["run"] == json!(child))
+            .count(),
+        1,
+        "the child ends once"
+    );
+    assert!(
+        !card_waits(socket, id_of(&card["approval"])).await,
+        "the card of a cancelled child closes with the Task"
+    );
+    {
+        let state = running.test_fields().state.read().unwrap();
+        assert!(
+            !state
+                .runs
+                .values()
+                .any(|run| run.subagent.is_some() && run.status.is_active()),
+            "no Subagent lane outlives the settled Task"
+        );
+    }
+    assert!(
+        !live_record(running)
+            .await
+            .iter()
+            .any(|event| event.kind == EventKind::RunQueued
+                && event.data["origin"] == json!("subagent_delivery")),
+        "a settled Task queues no delivery"
+    );
+}
+
+/// Drives a Task until its child's Approval Card is the only wait left: the
+/// parent keeps working, and the child's start waits until the parent's next
+/// request reached the Provider.
+async fn block_on_the_childs_card(
+    running: &Running,
+    socket: &mut Socket,
+    recorded: &std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    gates: &[Gate],
+    bot: Id,
+    group: Id,
+) -> (Id, Id, Id, Value) {
+    let (task, _root, run) = create_assigned_task(socket, group, bot, "research X").await;
+    wait_status(socket, run, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    // The parent's next request is in flight and held, so the child's first
+    // request can never take its place in the script.
+    wait_for_requests(recorded, 2).await;
+    child_release.notify_one();
+    gates[2].open();
+    let child = wait_for_subagents(running, group, 1).await[0];
+    let card = child_approval(socket, child).await;
+    let blocked = wait_task_state(socket, task, "blocked").await;
+    assert_eq!(blocked["active_run"], json!(run));
+    (task, run, child, card)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_the_parent_settles_a_task_blocked_on_its_childs_card() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold("the parent still works"),
+        hold_tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    ask_before_shell(&mut socket, bot).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, run, child, card) =
+        block_on_the_childs_card(&running, &mut socket, &recorded, &gates, bot, group).await;
+
+    // The Task owner stops the parent while the child's card has no answer.
+    let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    assert_settled_over_a_child_card(&running, &mut socket, task, run, child, &card, "ready").await;
+    assert_eq!(
+        task_states(&task_state_events(&running, task).await),
+        vec!["claimed", "blocked", "ready"],
+        "the Task returns to the Board without a reclaim on the way"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_parent_fails_a_task_blocked_on_its_childs_card() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold_stream_error("server_error", "the provider stopped"),
+        hold_tool("shell", json!({"command": "printf child"})),
+        // Any later request fails the same way, so a retried parent cannot
+        // succeed by reading the child's reply.
+        ScriptedReply::StreamError {
+            code: "server_error".to_owned(),
+            message: "the provider stopped".to_owned(),
+        },
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    ask_before_shell(&mut socket, bot).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, run, child, card) =
+        block_on_the_childs_card(&running, &mut socket, &recorded, &gates, bot, group).await;
+
+    // The parent's in-flight request fails on its own while the child's card
+    // has no answer.
+    gates[1].open();
+    assert_eq!(
+        wait_status(&mut socket, run, "failed").await["status"],
+        "failed"
+    );
+    assert_settled_over_a_child_card(&running, &mut socket, task, run, child, &card, "failed")
+        .await;
+    assert_eq!(
+        task_states(&task_state_events(&running, task).await),
+        vec!["claimed", "blocked", "failed"],
+        "the Task fails without a reclaim on the way"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// The subagent id behind one child Run.
+async fn subagent_of(running: &Running, child: Id) -> Id {
+    for _ in 0..500 {
+        {
+            let state = running.test_fields().state.read().unwrap();
+            if let Some(subagent) = state.runs.get(&child).and_then(|run| run.subagent) {
+                return subagent;
+            }
+        }
+        let mut replayed = neha_space::State::default();
+        running
+            .test_fields()
+            .store
+            .replay(&mut replayed)
+            .await
+            .unwrap();
+        if let Some(subagent) = replayed.runs.get(&child).and_then(|run| run.subagent) {
+            return subagent;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no Subagent appeared for run {child}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_keeps_a_board_task_claimed_until_its_subagent_delivers() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent finished its turn"),
+        hold("the child finished"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut socket, child, "running").await;
+    wait_status(&mut socket, run, "succeeded").await;
+    let claimed = task_show(&mut socket, task).await;
+    assert_eq!(claimed["state"], "claimed");
+    assert_eq!(claimed["active_run"], json!(run));
+
+    // Restart the Space while the child still runs. The Task is not done.
+    let home = running.test_fields().home.clone();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let running = crate::start(home, 0).await.unwrap();
+    let token = login_client(&running, "Ada", "cli", "restart-hold").await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut socket = open_socket(&running, &token).await;
+
+    let held = task_show(&mut socket, task).await;
+    assert_eq!(
+        held["state"], "claimed",
+        "a restart must not settle a Task whose Subagent still works"
+    );
+    assert_eq!(held["active_run"], json!(run));
+    {
+        // The repair happens in Hot state and in the projection together.
+        let state = running.test_fields().state.read().unwrap();
+        assert_eq!(state.tasks[&task].state, neha::record::TaskState::Claimed);
+        assert_eq!(state.tasks[&task].active_run, Some(run));
+    }
+
+    // The held child answer arrives after the restart: it delivers and settles.
+    gates[0].open();
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn canceling_a_board_task_stops_the_subagent_of_an_ended_parent_run() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent finished its turn"),
+        hold("the child finished"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut socket, child, "running").await;
+    // The parent Run is already terminal, so cancel must not need it in Hot.
+    wait_status(&mut socket, run, "succeeded").await;
+
+    let canceled = command(&mut socket, Id::new(), CommandCall::TaskCancel { task }).await;
+    assert_eq!(canceled["state"], "canceled");
+    assert_eq!(
+        wait_status(&mut socket, child, "cancelled").await["status"],
+        "cancelled",
+        "cancel stops the Task's active Subagent in the same transaction"
+    );
+    let canceled_task = task_show(&mut socket, task).await;
+    assert_eq!(canceled_task["state"], "canceled");
+    assert_eq!(canceled_task["active_run"], json!(null));
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_the_bound_run_stops_the_board_tasks_subagent() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold("the parent never finishes"),
+        hold("the child never finishes"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut socket, child, "running").await;
+
+    let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    assert_eq!(
+        wait_status(&mut socket, child, "cancelled").await["status"],
+        "cancelled",
+        "stopping a Board Task Run stops its child lanes"
+    );
+    assert_eq!(
+        wait_task_state(&mut socket, task, "ready").await["state"],
+        "ready"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_stopped_subagent_settles_a_board_task_instead_of_stranding_it() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent finished its turn"),
+        hold("the child never finishes"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut socket, child, "running").await;
+    wait_status(&mut socket, run, "succeeded").await;
+    let subagent = subagent_of(&running, child).await;
+    // The stop is decided against the record, not a stale projection: the
+    // parent Run already ended and left Hot while its child still worked.
+    {
+        let state = running.test_fields().state.read().unwrap();
+        assert!(
+            state
+                .runs
+                .get(&run)
+                .is_none_or(|run| run.status.is_terminal())
+        );
+    }
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SubagentStop { subagent },
+    )
+    .await;
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(
+        completed["active_run"],
+        json!(null),
+        "a stopped last child still settles its Task from the parent's success"
+    );
+    assert_eq!(
+        wait_status(&mut socket, child, "cancelled").await["status"],
+        "cancelled"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exhausted_delivery_budget_fails_the_board_task_with_a_reason() {
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_subagent_deliveries = 1\n").await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    // Two children: the first delivery spends the only wake-up, then the second
+    // child's answer has no delivery left and the Task must fail cleanly.
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        tools(&[
+            (
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "A", "prompt": "Find A"}),
+            ),
+            (
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "B", "prompt": "Find B"}),
+            ),
+        ]),
+        text("the parent finished its turn"),
+        hold("a child finished"),
+        hold("another child finished"),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    let children = wait_for_subagents(&running, group, 2).await;
+    wait_status(&mut socket, run, "succeeded").await;
+
+    // The first delivery must have spent the only wake-up before the second
+    // child can end; otherwise the two children could be delivered together.
+    gates[0].open();
+    let mut delivered = false;
+    for _ in 0..500 {
+        let reader = running.test_fields().store.reader();
+        for child in &children {
+            if reader
+                .run_by_id(*child)
+                .await
+                .unwrap()
+                .is_some_and(|child| child.delivered)
+            {
+                delivered = true;
+            }
+        }
+        if delivered {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        delivered,
+        "the first delivery consumed a child before the budget ran out"
+    );
+    gates[1].open();
+    let failed = wait_task_state(&mut socket, task, "failed").await;
+    assert_eq!(failed["active_run"], json!(null));
+    let events = task_state_events(&running, task).await;
+    let settled = events.last().expect("the Task settled");
+    assert_eq!(settled.data["state"], json!("failed"));
+    let reason = settled.data["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("wake-ups"),
+        "the failure names the exhausted delivery budget: {reason}"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// Restarts the Space on the same record and returns the new server/socket.
+async fn restart_board_space(running: Running, mut socket: Socket) -> (Running, Socket) {
+    let home = running.test_fields().home.clone();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let running = crate::start(home, 0).await.unwrap();
+    let token = login_client(&running, "Ada", "cli", "board-restart").await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let socket = open_socket(&running, &token).await;
+    (running, socket)
+}
+
+/// Waits for the card one child Run asked.
+async fn child_approval(socket: &mut Socket, child: Id) -> Value {
+    for _ in 0..500 {
+        if let Some(found) = approvals_in(socket, None)
+            .await
+            .into_iter()
+            .find(|view| view["run"] == json!(child))
+        {
+            return found;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("run {child} never asked for an approval");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_keeps_a_blocked_task_blocked_until_its_child_approval_is_answered() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent finished its turn"),
+        tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    let approval = child_approval(&mut socket, child).await;
+    wait_status(&mut socket, run, "succeeded").await;
+    wait_task_state(&mut socket, task, "blocked").await;
+
+    let (running, mut socket) = restart_board_space(running, socket).await;
+    {
+        // The restart settles nothing: Hot state still binds the Task to its
+        // ended parent, and the child's card still waits.
+        let state = running.test_fields().state.read().unwrap();
+        let task = &state.tasks[&task];
+        assert_eq!(task.state, neha::record::TaskState::Blocked);
+        assert_eq!(task.active_run, Some(run));
+    }
+    assert_eq!(task_show(&mut socket, task).await["state"], "blocked");
+
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+    assert_eq!(
+        wait_task_state(&mut socket, task, "completed").await["active_run"],
+        json!(null)
+    );
+    assert_eq!(
+        wait_status(&mut socket, child, "succeeded").await["status"],
+        "succeeded"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_the_last_waiting_subagent_completes_its_board_task() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent finished its turn"),
+        tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    let _approval = child_approval(&mut socket, child).await;
+    wait_status(&mut socket, run, "succeeded").await;
+    wait_task_state(&mut socket, task, "blocked").await;
+    let subagent = subagent_of(&running, child).await;
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SubagentStop { subagent },
+    )
+    .await;
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(
+        completed["active_run"],
+        json!(null),
+        "the stopped child is the Task's last live path, so its Task settles"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ordinary_user_message_does_not_consume_the_last_subagent_result() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent finished its turn"),
+        hold("the child finished"),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut socket, child, "running").await;
+    wait_status(&mut socket, run, "succeeded").await;
+
+    // The ordinary User Run is held before it starts, so the child reaches its
+    // terminal state first: the queued User Run is the challenger that could
+    // steal the answer if the Task's claim did not own it.
+    let (reached, user_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "any progress?".to_owned(),
+            file: None,
+            reply_to: Some(root),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let user_run = run_of(&sent);
+    reach_start_pause(&reached).await;
+    gates[0].open();
+    wait_status(&mut socket, child, "succeeded").await;
+    assert!(
+        !running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(child)
+            .await
+            .unwrap()
+            .is_some_and(|child| child.delivered),
+        "a queued ordinary Run reads nothing before it starts"
+    );
+    user_release.notify_one();
+
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    wait_status(&mut socket, user_run, "succeeded").await;
+    // The delivery Run is the consumer, never the User Run that started first.
+    let consuming: Vec<Id> = live_record(&running)
+        .await
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::RunReply
+                && event.data["consumed_deliveries"]
+                    .as_array()
+                    .is_some_and(|consumed| consumed.contains(&json!(child)))
+        })
+        .filter_map(|event| serde_json::from_value(event.data["run"].clone()).ok())
+        .collect();
+    assert_eq!(
+        consuming.len(),
+        1,
+        "one Run consumes the child: {consuming:?}"
+    );
+    assert_ne!(consuming[0], user_run);
+    let consumer = live_record(&running)
+        .await
+        .into_iter()
+        .find(|event| {
+            event.kind == EventKind::RunQueued && event.data["run"] == json!(consuming[0])
+        })
+        .expect("the consumer's queue entry exists");
+    assert_eq!(consumer.data["origin"], json!("subagent_delivery"));
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_the_bot_releases_the_task_it_claimed_and_stops_its_subagent() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent finished its turn"),
+        hold("the child finished"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut socket, child, "running").await;
+    wait_status(&mut socket, run, "succeeded").await;
+
+    // The parent ended and left a child working: the Task's claim still names
+    // the deleted Bot's Run.
+    command(&mut socket, Id::new(), CommandCall::BotDelete { bot }).await;
+    let released = wait_task_state(&mut socket, task, "ready").await;
+    assert_eq!(released["active_run"], json!(null));
+    // Deleting the Bot removes its Runs with it, so the record is where the
+    // child's cancelled end is read.
+    let stopped = live_record(&running).await.iter().any(|event| {
+        event.kind == EventKind::RunFinished
+            && event.data["run"] == json!(child)
+            && event.data["status"] == json!("cancelled")
+    });
+    assert!(
+        stopped,
+        "deleting the Bot stops the child lanes of its Task"
+    );
+    // Every Run ends once, and every unfinished Action ends once: the delete
+    // has one owner for the traversal instead of two.
+    let events = live_record(&running).await;
+    let mut ended_runs: Vec<Id> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunFinished)
+        .filter_map(|event| serde_json::from_value(event.data["run"].clone()).ok())
+        .collect();
+    ended_runs.sort_unstable();
+    let mut unique = ended_runs.clone();
+    unique.dedup();
+    assert_eq!(ended_runs, unique, "a Run ends at most once");
+    let mut ended_actions: Vec<(Id, Id)> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::ActionFinished)
+        .filter_map(|event| {
+            Some((
+                serde_json::from_value(event.data["run"].clone()).ok()?,
+                serde_json::from_value(event.data["action"].clone()).ok()?,
+            ))
+        })
+        .collect();
+    ended_actions.sort_unstable();
+    let mut unique = ended_actions.clone();
+    unique.dedup();
+    assert_eq!(ended_actions, unique, "an Action ends at most once");
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// Waits until the Bot's pump reaches one installed start pause.
+async fn reach_start_pause(reached: &tokio::sync::Notify) {
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump reaches the child's start pause");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn task_fail_and_release_cancel_the_subagent_in_the_same_transaction() {
+    for release_task in [false, true] {
+        let (_dir, running, invite) = running().await;
+        let (mut socket, _owner) = admin(&running, &invite).await;
+        let (base, provider_task, gates, _recorded, script) = gated_provider_with_script(vec![
+            hold_tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("pending"),
+            text(neha_loop::silent::NO_REPLY),
+        ])
+        .await;
+        let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+        let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+        let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+        wait_status(&mut socket, run, "running").await;
+        // The parent's second reply names the Task once it exists.
+        {
+            let tool = if release_task {
+                neha_loop::tools::TASK_RELEASE
+            } else {
+                neha_loop::tools::TASK_FAIL
+            };
+            let mut arguments = json!({"task": task});
+            if !release_task {
+                arguments["reason"] = json!("the task is not needed");
+            }
+            script.lock().unwrap()[1] = ScriptedReply::Tool {
+                name: tool.to_owned(),
+                arguments,
+            };
+        }
+        // The child stops before its first Model call, so only the parent's
+        // next request is in flight when the settle is written.
+        let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+        gates[0].open();
+        reach_start_pause(&reached).await;
+        let expected = if release_task { "ready" } else { "failed" };
+        let settled = wait_task_state(&mut socket, task, expected).await;
+        assert_eq!(settled["active_run"], json!(null));
+        child_release.notify_one();
+
+        // The settle and the child's end share one transaction: same command.
+        let events = live_record(&running).await;
+        let settled_at = events
+            .iter()
+            .rev()
+            .find(|event| {
+                event.kind == EventKind::TaskStateChanged
+                    && event.data["task"] == json!(task)
+                    && event.data["state"] == json!(expected)
+            })
+            .expect("the Task settled");
+        let child_end = events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::RunFinished
+                    && event.data["status"] == json!("cancelled")
+                    && event.data["run"] != json!(run)
+            })
+            .expect("the child Run ends in the same transaction");
+        assert_eq!(
+            child_end.command, settled_at.command,
+            "the child's cancelled end commits with the Task settlement"
+        );
+        assert_ne!(child_end.data["run"], json!(null));
+
+        provider_task.abort();
+        socket.close(None).await.unwrap();
+        running.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_released_run_cannot_spawn_another_subagent() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    // The parent's own turn holds at the spawn, and its next request holds at a
+    // tool call with fixed arguments, so the test can name the Subagent in the
+    // follow-up call without racing a reply the parent is already reading.
+    let (base, provider_task, gates, _recorded, script) = gated_provider_with_script(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold_tool(neha_loop::tools::SUBAGENT_LIST, json!({})),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    wait_status(&mut socket, run, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    // The parent asks for a follow-up of the Subagent that already exists, and
+    // another Subagent, after the release. Both must be refused.
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    let subagent = subagent_of(&running, child).await;
+    {
+        // The parent sits on the list call, so these steps are still unread.
+        let mut script = script.lock().unwrap();
+        script[2] = ScriptedReply::Tool {
+            name: neha_loop::tools::TASK_RELEASE.to_owned(),
+            arguments: json!({"task": task}),
+        };
+        script[3] = ScriptedReply::Tool {
+            name: neha_loop::tools::SUBAGENT_SPAWN.to_owned(),
+            arguments: json!({"title": "Again", "prompt": "Find Y"}),
+        };
+        script.push(ScriptedReply::Tool {
+            name: neha_loop::tools::SUBAGENT_SEND.to_owned(),
+            arguments: json!({"subagent": subagent, "message": "keep going"}),
+        });
+        script.push(text(neha_loop::silent::NO_REPLY));
+        script.push(text(neha_loop::silent::NO_REPLY));
+    }
+    gates[1].open();
+    wait_task_state(&mut socket, task, "ready").await;
+    child_release.notify_one();
+    // The parent asks for another Subagent after the release.
+    wait_status(&mut socket, run, "succeeded").await;
+
+    let events = live_record(&running).await;
+    let children: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::RunQueued && event.data["origin"] == json!("subagent")
+        })
+        .collect();
+    assert_eq!(
+        children.len(),
+        1,
+        "a released Run cannot spawn another Subagent: {children:?}"
+    );
+    // A Subagent tool call's answer is recorded as `SubagentAnswered`, one per
+    // call: the refused spawn and the refused follow-up must be two of them.
+    let refusals: Vec<(u32, String)> = events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::SubagentAnswered
+                && event.data["run"] == json!(run)
+                && event.data["answer"]
+                    .as_str()
+                    .is_some_and(|answer| answer.contains("no longer owns its Board Task"))
+        })
+        .filter_map(|event| {
+            Some((
+                event.data["step"].as_u64()? as u32,
+                event.data["call"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    assert_eq!(
+        refusals.len(),
+        2,
+        "the refused spawn and the refused follow-up are two calls: {refusals:?}"
+    );
+    assert_ne!(
+        refusals[0].0, refusals[1].0,
+        "the two refusals answer different steps: {refusals:?}"
+    );
+    let children_after: Vec<Id> = live_record(&running)
+        .await
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::RunQueued && event.data["origin"] == json!("subagent")
+        })
+        .filter_map(|event| serde_json::from_value(event.data["subagent"].clone()).ok())
+        .collect();
+    assert_eq!(
+        children_after.len(),
+        1,
+        "the stale follow-up opened no new lane: {children_after:?}"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answering_the_parent_card_first_keeps_the_blocked_task_blocked() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold_tool("shell", json!({"command": "printf parent"})),
+        hold_tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    wait_status(&mut socket, run, "running").await;
+
+    // The child stops before its first Model call while the parent takes the
+    // next scripted reply, so the two cards land deterministically.
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    gates[1].open();
+    let parent_card = child_approval(&mut socket, run).await;
+    child_release.notify_one();
+    gates[2].open();
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    let child_card = child_approval(&mut socket, child).await;
+    let blocked = wait_task_state(&mut socket, task, "blocked").await;
+    assert_eq!(blocked["active_run"], json!(run));
+
+    // Answering the parent first leaves the child's card pending.
+    decide_approval(&mut socket, id_of(&parent_card["approval"]), true, false).await;
+    let still = task_show(&mut socket, task).await;
+    assert_eq!(
+        still["state"], "blocked",
+        "the Task stays blocked while the child's card is unanswered"
+    );
+    assert_eq!(still["active_run"], json!(run));
+
+    // The child's answer is the last wait, so the Task reclaims and finishes.
+    decide_approval(&mut socket, id_of(&child_card["approval"]), true, false).await;
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    let state_events = task_state_events(&running, task).await;
+    let states = task_states(&state_events);
+    assert_eq!(states.first(), Some(&"claimed"));
+    assert!(states.contains(&"blocked"));
+    assert_eq!(states.last(), Some(&"completed"));
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_natural_provider_failure_cancels_the_subagent_in_the_same_transaction() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        ScriptedReply::StreamError {
+            code: "server_error".to_owned(),
+            message: "the provider stopped".to_owned(),
+        },
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    wait_status(&mut socket, run, "running").await;
+
+    // Only the parent's failing request is in flight: the child is held before
+    // its first Model call.
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    assert_eq!(
+        wait_status(&mut socket, run, "failed").await["status"],
+        "failed"
+    );
+    let failed = wait_task_state(&mut socket, task, "failed").await;
+    assert_eq!(failed["active_run"], json!(null));
+    child_release.notify_one();
+
+    // The failure and the child's cancelled end commit together, and no lane
+    // is left working after it.
+    let events = live_record(&running).await;
+    let parent_end = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunFinished
+                && event.data["run"] == json!(run)
+                && event.data["status"] == json!("failed")
+        })
+        .expect("the parent Run failed");
+    let child_end = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunFinished
+                && event.data["status"] == json!("cancelled")
+                && event.data["run"] != json!(run)
+        })
+        .expect("the child ends with the failure");
+    assert_eq!(child_end.command, parent_end.command);
+    for _ in 0..500 {
+        let active = {
+            let state = running.test_fields().state.read().unwrap();
+            state
+                .runs
+                .values()
+                .any(|run| run.subagent.is_some() && run.status.is_active())
+        };
+        if !active {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    {
+        let state = running.test_fields().state.read().unwrap();
+        assert!(
+            !state
+                .runs
+                .values()
+                .any(|run| run.subagent.is_some() && run.status.is_active()),
+            "a failed Run leaves no Subagent lane working"
+        );
+    }
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// Creates a Group with two Bots and one extra User.
+async fn create_group_with_bots(socket: &mut Socket, bots: Vec<Id>, users: Vec<Id>) -> Id {
+    let created = command(
+        socket,
+        Id::new(),
+        CommandCall::GroupCreate(GroupCreate {
+            name: "Board Ops".to_owned(),
+            users,
+            bots,
+            public: false,
+        }),
+    )
+    .await;
+    id_of(&created["group"])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ordinary_run_waiting_in_the_thread_does_not_block_the_task() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded, script) = gated_provider_with_script(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent finished its turn"),
+        hold("the child never finishes"),
+        hold_tool("shell", json!({"command": "printf ordinary"})),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+    let (task, root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut socket, child, "running").await;
+    wait_status(&mut socket, run, "succeeded").await;
+    assert_eq!(task_show(&mut socket, task).await["state"], "claimed");
+
+    // An ordinary User Run of the same Thread asks for an action of its own.
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "also check this".to_owned(),
+            file: None,
+            reply_to: Some(root),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let ordinary = run_of(&sent);
+    gates[1].open();
+    let card = child_approval(&mut socket, ordinary).await;
+
+    // The request belongs to the ordinary Run, not to the Task's claim: it
+    // neither blocks the Task nor keeps it from completing later.
+    let still = task_show(&mut socket, task).await;
+    assert_eq!(
+        still["state"], "claimed",
+        "an ordinary Run of the Thread cannot block a Board Task"
+    );
+    assert_eq!(still["active_run"], json!(run));
+    assert!(
+        task_states(&task_state_events(&running, task).await) == vec!["claimed"],
+        "the Task never entered blocked"
+    );
+
+    // Let the ordinary Run answer and finish: its next request reads a silent
+    // success once the approved action ran.
+    script
+        .lock()
+        .unwrap()
+        .push(text(neha_loop::silent::NO_REPLY));
+    decide_approval(&mut socket, id_of(&card["approval"]), true, false).await;
+    wait_status(&mut socket, ordinary, "succeeded").await;
+
+    // Stopping the last child settles the Task from its parent's success.
+    let subagent = subagent_of(&running, child).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SubagentStop { subagent },
+    )
+    .await;
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_manage_stop_covers_only_the_binding_claim() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner_socket, _owner) = admin(&running, &invite).await;
+    let manager = join(&running, &invite, "manager", "pw").await;
+    let manager_id = id_of(&manager["account"]["id"]);
+    let manager_token = manager["token"].as_str().unwrap().to_owned();
+    let mut manager_socket = open_socket(&running, &manager_token).await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold("the parent never finishes"),
+        hold("the child never finishes"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut owner_socket, base).await;
+    let second =
+        id_of(&command(&mut owner_socket, Id::new(), add_bot("Second", None)).await["bot"]["id"]);
+    let group =
+        create_group_with_bots(&mut owner_socket, vec![bot, second], vec![manager_id]).await;
+    // The manager holds Board Manage while owning neither Bot: Board authority
+    // over a Task's Run must not widen into the Thread.
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group,
+            principal: GroupPrincipal::User { id: manager_id },
+            role: GroupRole::Manage,
+        },
+    )
+    .await;
+    let (task, root, run) = create_assigned_task(&mut owner_socket, group, bot, "research X").await;
+    wait_status(&mut owner_socket, run, "running").await;
+    gates[0].open();
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut owner_socket, child, "running").await;
+
+    // The owner's User Run queues behind the parent, and the other Bot runs
+    // beside it in the same Thread. Neither belongs to the Task's claim.
+    let queued = run_of(
+        &command(
+            &mut owner_socket,
+            Id::new(),
+            CommandCall::MessageSend(MessageSend {
+                chat: group,
+                text: "any progress?".to_owned(),
+                file: None,
+                reply_to: Some(root),
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![bot],
+                all_bots: false,
+                in_flight_mode: Some(neha::record::InFlightMode::Queue),
+                app_context: Vec::new(),
+            }),
+        )
+        .await,
+    );
+    let other = run_of(
+        &command(
+            &mut owner_socket,
+            Id::new(),
+            CommandCall::MessageSend(MessageSend {
+                chat: group,
+                text: "second bot, take a look".to_owned(),
+                file: None,
+                reply_to: Some(root),
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![second],
+                all_bots: false,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+            }),
+        )
+        .await,
+    );
+    wait_status(&mut owner_socket, other, "running").await;
+
+    // Manage cannot stop a Run outside the Task's claim: the queued ordinary
+    // Run, the other Bot's Run, or the Task's own Subagent.
+    let subagent = subagent_of(&running, child).await;
+    for target in [queued, other] {
+        let denied = try_command(
+            &mut manager_socket,
+            Id::new(),
+            CommandCall::RunStop { run: target },
+        )
+        .await
+        .expect_err("Board Manage authority covers only the Task's binding claim");
+        assert_eq!(denied.0, ErrorCode::NotFound);
+    }
+    let denied = try_command(
+        &mut manager_socket,
+        Id::new(),
+        CommandCall::SubagentStop { subagent },
+    )
+    .await
+    .expect_err("a Subagent stops through its parent or the Task cascade, not Manage");
+    assert_eq!(denied.0, ErrorCode::NotFound);
+
+    // The binding Run is the Task's claim, so the same authority stops it.
+    let stopped = command(&mut manager_socket, Id::new(), CommandCall::RunStop { run }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    assert_eq!(
+        wait_task_state(&mut owner_socket, task, "ready").await["state"],
+        "ready"
+    );
+    assert_eq!(
+        wait_status(&mut owner_socket, child, "cancelled").await["status"],
+        "cancelled",
+        "stopping the claim ends its Subagent lanes with it"
+    );
+
+    provider_task.abort();
+    owner_socket.close(None).await.unwrap();
+    manager_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_parent_is_claimed_back_when_its_last_child_card_is_answered() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold("the parent still runs"),
+        hold_tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    wait_status(&mut socket, run, "running").await;
+
+    // The child start is paused until the parent has issued its own request, so
+    // both are in flight: the parent keeps running while the child asks.
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    child_release.notify_one();
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    gates[2].open();
+    let card = child_approval(&mut socket, child).await;
+    let blocked = wait_task_state(&mut socket, task, "blocked").await;
+    assert_eq!(blocked["active_run"], json!(run));
+
+    // The parent is still working, so the answered card alone must claim the
+    // Task back in the answering command's own transaction.
+    decide_approval(&mut socket, id_of(&card["approval"]), true, false).await;
+    let claimed = wait_task_state(&mut socket, task, "claimed").await;
+    assert_eq!(claimed["active_run"], json!(run));
+    let events = task_state_events(&running, task).await;
+    let claim = events.last().expect("the claim was recorded");
+    assert_eq!(claim.data["state"], json!("claimed"));
+    let decided = live_record(&running)
+        .await
+        .into_iter()
+        .find(|event| {
+            event.kind == EventKind::ApprovalDecided && event.data["approval"] == card["approval"]
+        })
+        .expect("the approval was answered");
+    assert_eq!(
+        claim.command, decided.command,
+        "the claim commits in the answering command's own transaction"
+    );
+
+    gates[1].open();
+    wait_status(&mut socket, run, "succeeded").await;
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_canceled_task_does_not_redeliver_after_a_restart() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent finished its turn"),
+        hold("the child finished"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut socket, child, "running").await;
+    wait_status(&mut socket, run, "succeeded").await;
+
+    // Pause the delivery Run's start: its queue entry exists but it never
+    // began, which is the one window a cancel has to close.
+    let (reached, release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    wait_status(&mut socket, child, "succeeded").await;
+    reach_start_pause(&reached).await;
+
+    let canceled = command(&mut socket, Id::new(), CommandCall::TaskCancel { task }).await;
+    assert_eq!(canceled["state"], "canceled");
+    release.notify_one();
+
+    let (running, mut socket) = restart_board_space(running, socket).await;
+    let deliveries = |events: Vec<Event>| {
+        events
+            .into_iter()
+            .filter(|event| {
+                event.kind == EventKind::RunQueued
+                    && event.data["origin"] == json!("subagent_delivery")
+            })
+            .count()
+    };
+    assert_eq!(deliveries(live_record(&running).await), 1);
+    // Give the restarted queue room to reconcile before the second count.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        deliveries(live_record(&running).await),
+        1,
+        "a canceled claim queues no second delivery after a restart"
+    );
+    assert_eq!(task_show(&mut socket, task).await["state"], "canceled");
+    assert!(
+        !running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(child)
+            .await
+            .unwrap()
+            .is_some_and(|child| child.delivered),
+        "the canceled claim's child result stays unread"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_binding_can_be_stopped_to_end_the_tasks_remaining_work() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent finished its turn"),
+        hold("the child never finishes"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut socket, child, "running").await;
+    wait_status(&mut socket, run, "succeeded").await;
+
+    let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    assert_eq!(
+        wait_task_state(&mut socket, task, "ready").await["state"],
+        "ready",
+        "stopping a finished binding returns the Task to the Board"
+    );
+    assert_eq!(
+        wait_status(&mut socket, child, "cancelled").await["status"],
+        "cancelled"
+    );
+    let cancelled_binding = live_record(&running).await.iter().any(|event| {
+        event.kind == EventKind::RunFinished
+            && event.data["run"] == json!(run)
+            && event.data["status"] == json!("cancelled")
+    });
+    assert!(
+        !cancelled_binding,
+        "the Run keeps its recorded end; the Task returns to the Board instead"
+    );
+    assert_eq!(
+        live_record(&running)
+            .await
+            .iter()
+            .filter(|event| {
+                event.kind == EventKind::RunFinished && event.data["run"] == json!(run)
+            })
+            .count(),
+        1
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_task_gets_a_fresh_delivery_budget() {
+    let (_dir, running, _invite) =
+        running_with_config("[limits]\nmax_subagent_deliveries = 1\n").await;
+    let (mut socket, _owner) = admin(&running, "").await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tools(&[(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "A", "prompt": "Find A"}),
+        )]),
+        text("first turn"),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+        tools(&[(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "B", "prompt": "Find B"}),
+        )]),
+        text("second turn"),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, _run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+
+    // The first claim spends the only wake-up and completes.
+    wait_task_state(&mut socket, task, "completed").await;
+
+    // Reopening starts a new claim, whose budget must start with it: the old
+    // claim's delivery cannot exhaust the new one.
+    command(&mut socket, Id::new(), CommandCall::TaskReopen { task }).await;
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    assert_eq!(
+        live_record(&running)
+            .await
+            .iter()
+            .filter(|event| {
+                event.kind == EventKind::RunQueued
+                    && event.data["origin"] == json!("subagent_delivery")
+            })
+            .count(),
+        2,
+        "each claim delivers its own child instead of inheriting a spent budget"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_undelivered_result_does_not_starve_the_new_claim_delivery() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    // The first claim's child ends while its parent still runs; the parent then
+    // fails the Task, so the child's result stays unread. The reopened claim
+    // must still deliver its own child.
+    let (base, provider_task, gates, _recorded, script) = gated_provider_with_script(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "First", "prompt": "Find first"}),
+        ),
+        hold_tool(
+            neha_loop::tools::TASK_FAIL,
+            json!({"task": Id::new(), "reason": "stale"}),
+        ),
+        hold("first child finished"),
+        text(neha_loop::silent::NO_REPLY),
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Second", "prompt": "Find second"}),
+        ),
+        text("second parent turn"),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    wait_status(&mut socket, run, "running").await;
+    // The parent's second request names the Task it is about to fail.
+    script.lock().unwrap()[1] = hold_tool(
+        neha_loop::tools::TASK_FAIL,
+        json!({"task": task, "reason": "stale"}),
+    );
+
+    // The child start waits until the parent's failing tool call is scripted;
+    // the child then finishes before the parent fails the Task.
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    child_release.notify_one();
+    gates[2].open();
+    let first = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut socket, first, "succeeded").await;
+    gates[1].open();
+    wait_task_state(&mut socket, task, "failed").await;
+
+    // Reopen: the Board claims the Task again with a new Run whose child must
+    // reach its own delivery despite the stale result ahead of it.
+    command(&mut socket, Id::new(), CommandCall::TaskReopen { task }).await;
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    let children: Vec<Id> = wait_for_subagents(&running, group, 2).await;
+    let store = running.test_fields().store.clone();
+    let first_run = store
+        .reader()
+        .run_by_id(children[0])
+        .await
+        .unwrap()
+        .unwrap();
+    let second_run = store
+        .reader()
+        .run_by_id(children[1])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !first_run.delivered,
+        "the ended claim's result stays unread"
+    );
+    assert!(second_run.delivered, "the new claim delivers its own child");
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ordinary_run_consumes_its_own_subagent_after_the_task_ends() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tools(&[(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Task child", "prompt": "Find X"}),
+        )]),
+        text("the task parent finished"),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+        tools(&[(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Ordinary child", "prompt": "Find Y"}),
+        )]),
+        text("the ordinary parent finished"),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, root, _run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    wait_task_state(&mut socket, task, "completed").await;
+    let before_events = task_state_events(&running, task).await;
+    let states_before = task_states(&before_events);
+
+    // The Task is over, so the Thread is ordinary again: a User Run starts a
+    // Subagent of its own and reads its result without touching the Task.
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "one more look".to_owned(),
+            file: None,
+            reply_to: Some(root),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let ordinary = run_of(&sent);
+    let children = wait_for_subagents(&running, group, 2).await;
+    let own = children[1];
+    for _ in 0..500 {
+        let delivered = running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(own)
+            .await
+            .unwrap()
+            .is_some_and(|child| child.delivered);
+        if delivered {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(own)
+            .await
+            .unwrap()
+            .is_some_and(|child| child.delivered),
+        "the ordinary Run reads its own child's result"
+    );
+    wait_status(&mut socket, ordinary, "succeeded").await;
+    let after_events = task_state_events(&running, task).await;
+    assert_eq!(
+        task_states(&after_events),
+        states_before,
+        "the ended Task records no further transition"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() {
+    let (_dir, running, _invite) =
+        running_with_config("[limits]\nmax_concurrent_subagents = 1\n").await;
+    let (mut socket, _owner) = admin(&running, "").await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Ordinary", "prompt": "Find ordinary"}),
+        ),
+        text("the ordinary parent finished"),
+        hold("the ordinary child finished"),
+        tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Claimed", "prompt": "Find claimed"}),
+        ),
+        text("the claimed parent finished"),
+        hold("the claimed child finished"),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+
+    // A plain User Run spawns a child first; only then does its root become a
+    // Task. That Run and its child stay outside the Task's claim.
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "root becomes a task".to_owned(),
+            file: None,
+            reply_to: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: true,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let ordinary = run_of(&sent);
+    let root = id_of(&sent["message"]);
+    wait_status(&mut socket, ordinary, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    // The parent has taken its own next reply while the child start waits.
+    child_release.notify_one();
+    let ordinary_child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut socket, ordinary_child, "running").await;
+
+    let promoted = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskPromote {
+            message: root,
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&promoted["task"]);
+    let claimed = wait_task_state(&mut socket, task, "claimed").await;
+    let claim_run = id_of(&claimed["active_run"]);
+    assert_ne!(claim_run, ordinary, "the Task claims a fresh Run");
+
+    // The claim's own child is queued behind the ordinary child (one Subagent
+    // lane) and ends after it. Releasing the ordinary child first wakes an
+    // ordinary delivery: it names no predecessor, so it cannot continue the
+    // Task's claim, and the Task keeps its binding.
+    gates[1].open();
+    wait_status(&mut socket, ordinary_child, "succeeded").await;
+    let ordinary_delivery = wait_for_delivery(&running, group, None).await;
+    assert_ne!(
+        ordinary_delivery, claim_run,
+        "the ordinary result wakes an ordinary delivery, not the Task"
+    );
+    assert_eq!(
+        wait_for_consumer(&running, ordinary_child).await,
+        ordinary_delivery,
+        "the ordinary delivery reads the ordinary child"
+    );
+    let still = task_show(&mut socket, task).await;
+    assert_eq!(still["state"], "claimed");
+    assert_eq!(still["active_run"], json!(claim_run));
+
+    // The claim's child then finishes, and a delivery whose predecessor is the
+    // binding continues it and settles the Task.
+    let claimed_child = wait_for_subagents(&running, group, 2).await[1];
+    wait_status(&mut socket, claimed_child, "running").await;
+    gates[2].open();
+    let claim_delivery = wait_for_delivery(&running, group, Some(claim_run)).await;
+    assert_eq!(
+        wait_for_consumer(&running, claimed_child).await,
+        claim_delivery,
+        "the claim's delivery reads the claim's child"
+    );
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    assert_ne!(
+        claim_delivery, ordinary_delivery,
+        "the claim's result has its own delivery"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// Waits for the Run whose reply names `child` in `consumed_deliveries`.
+async fn wait_for_consumer(running: &Running, child: Id) -> Id {
+    for _ in 0..500 {
+        let found = live_record(running).await.iter().find_map(|event| {
+            let consumed = event.kind == EventKind::RunReply
+                && event.data["consumed_deliveries"]
+                    .as_array()
+                    .is_some_and(|consumed| consumed.contains(&json!(child)));
+            consumed
+                .then(|| serde_json::from_value(event.data["run"].clone()).ok())
+                .flatten()
+        });
+        if let Some(found) = found {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no Run consumed {child}");
+}
+
+/// Waits for one delivery Run whose recorded predecessor is `parent`.
+async fn wait_for_delivery(running: &Running, group: Id, parent: Option<Id>) -> Id {
+    for _ in 0..500 {
+        let found = live_record(running).await.iter().find_map(|event| {
+            let matches = event.kind == EventKind::RunQueued
+                && event.data["origin"] == json!("subagent_delivery")
+                && event.data["chat"] == json!(group)
+                && match parent {
+                    Some(parent) => event.data["subagent_parent"] == json!(parent),
+                    None => event.data["subagent_parent"].is_null(),
+                };
+            matches
+                .then(|| serde_json::from_value(event.data["run"].clone()).ok())
+                .flatten()
+        });
+        if let Some(found) = found {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no delivery for {parent:?} appeared");
+}
+
+/// The delivery Runs the record holds, in queue order.
+async fn delivery_runs(running: &Running) -> Vec<Id> {
+    live_record(running)
+        .await
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::RunQueued && event.data["origin"] == json!("subagent_delivery")
+        })
+        .filter_map(|event| serde_json::from_value(event.data["run"].clone()).ok())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_message_resets_a_board_tasks_delivery_budget() {
+    let (_dir, running, _invite) =
+        running_with_config("[limits]\nmax_subagent_deliveries = 1\n").await;
+    let (mut socket, _owner) = admin(&running, "").await;
+    // The Task's parent spawns the first child and ends; the one delivery
+    // spawns the second child; a second delivery reads that child's result.
+    // Every later turn is a silent success.
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "First", "prompt": "Find first"}),
+        ),
+        text("the parent finished its turn"),
+        text("the first child finished"),
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Second", "prompt": "Find second"}),
+        ),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    // The parent's first reply is held, so the Task is still bound to the
+    // parent when the claim is read.
+    let (task, root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    gates[0].open();
+
+    // The first delivery spent the only wake-up and holds its next request.
+    wait_for_requests(&recorded, 4).await;
+    wait_status(&mut socket, run, "succeeded").await;
+    let first_delivery = delivery_runs(&running).await[0];
+    let claimed = task_show(&mut socket, task).await;
+    assert_eq!(claimed["state"], "claimed");
+    assert_eq!(claimed["active_run"], json!(first_delivery));
+
+    // A User Message in the Task's Thread starts the count over, before the
+    // second child exists.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "any progress?".to_owned(),
+            file: None,
+            reply_to: Some(root),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    gates[1].open();
+    let children = wait_for_subagents(&running, group, 2).await;
+    wait_status(&mut socket, children[1], "succeeded").await;
+
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    assert_eq!(
+        delivery_runs(&running).await.len(),
+        2,
+        "the Task delivered once before and once after the User Message"
+    );
+    assert!(
+        running
+            .test_fields()
+            .store
+            .reader()
+            .run_by_id(children[1])
+            .await
+            .unwrap()
+            .is_some_and(|child| child.delivered),
+        "the second child's result reached the Task"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// The Account behind one joined Member's token.
+async fn account_of(running: &Running, token: &str) -> neha_space::identity::Account {
+    neha_space::test_support::server::authenticated(running, token)
+        .await
+        .account
+}
+
+/// Reads a Task until the Board bound a Run to it.
+async fn wait_task_claimed(socket: &mut Socket, task: Id) -> Id {
+    for _ in 0..500 {
+        let shown = task_show(socket, task).await;
+        if !shown["active_run"].is_null() {
+            return id_of(&shown["active_run"]);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("Task {task} was never claimed");
+}
+
+/// The TaskStateChanged events of one Task, in record order.
+fn task_transitions(events: &[Event], task: Id) -> Vec<&Event> {
+    events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::TaskStateChanged && event.data["task"] == json!(task)
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_departing_member_releases_the_task_they_own_on_another_users_bot() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner_socket, _owner) = admin(&running, &invite).await;
+    let member = join(&running, &invite, "member", "pw").await;
+    let member_id = id_of(&member["account"]["id"]);
+    let member_token = member["token"].as_str().unwrap().to_owned();
+    let mut member_socket = open_socket(&running, &member_token).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the member's Task is done"),
+        hold("the member's child keeps working"),
+        hold("the owner's Task keeps working"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut owner_socket, base).await;
+    let group = create_group_with_bot(&mut owner_socket, bot, vec![member_id]).await;
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group,
+            principal: GroupPrincipal::User { id: member_id },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    // The owner's Bot is a Board claimant, so a Task the member owns is
+    // claimed by a Bot the member does not own.
+    let board = id_of(
+        &command(
+            &mut owner_socket,
+            Id::new(),
+            CommandCall::BoardCreate {
+                name: "Shared Board".to_owned(),
+                claimants: vec![bot],
+                tags: Vec::new(),
+            },
+        )
+        .await["board"],
+    );
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::GroupBoardSet {
+            group,
+            board: Some(board),
+        },
+    )
+    .await;
+
+    let created = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group,
+            text: "the member's task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let member_task = id_of(&created["task"]);
+    let member_run = wait_task_claimed(&mut member_socket, member_task).await;
+    wait_status(&mut member_socket, member_run, "running").await;
+
+    // The member's Task ends its parent and keeps only a working child: its
+    // claim now waits on that child alone.
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    wait_for_requests(&recorded, 2).await;
+    child_release.notify_one();
+    wait_status(&mut member_socket, member_run, "succeeded").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    wait_status(&mut member_socket, child, "running").await;
+    let claimed = task_show(&mut member_socket, member_task).await;
+    assert_eq!(claimed["state"], "claimed");
+    assert_eq!(claimed["active_run"], json!(member_run));
+
+    // The owner's own Task works on the same Bot beside it.
+    let (owner_task, _root, owner_run) =
+        create_assigned_task(&mut owner_socket, group, bot, "the owner's task").await;
+    wait_status(&mut owner_socket, owner_run, "running").await;
+
+    // The member leaves: their Task returns to the Board, with its child
+    // stopped, while the owner's Task is untouched.
+    let leaving = account_of(&running, &member_token).await;
+    neha_space::test_support::server::remove_account(&running, &leaving, 1)
+        .await
+        .unwrap();
+    let released = wait_task_state(&mut owner_socket, member_task, "ready").await;
+    assert_eq!(released["active_run"], json!(null));
+    // The member's Runs are read from the record: the member no longer signs
+    // in, and nobody else acts for them.
+    let events = live_record(&running).await;
+    let transitions = task_transitions(&events, member_task);
+    let release = transitions.last().expect("the Task was released");
+    assert_eq!(release.data["state"], json!("ready"));
+    let child_end = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(child))
+        .expect("the child ended");
+    assert_eq!(child_end.data["status"], json!("cancelled"));
+    assert_eq!(
+        child_end.command, release.command,
+        "the child stops in the transaction that releases the Task"
+    );
+    let untouched = task_show(&mut owner_socket, owner_task).await;
+    assert_eq!(
+        untouched["state"], "claimed",
+        "another member's Task keeps its claim"
+    );
+    assert_eq!(untouched["active_run"], json!(owner_run));
+    assert_eq!(
+        wait_status(&mut owner_socket, owner_run, "running").await["status"],
+        "running",
+        "another member's Run keeps working"
+    );
+
+    member_socket.close(None).await.unwrap();
+    provider_task.abort();
+    owner_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner_socket, _owner) = admin(&running, &invite).await;
+    let member = join(&running, &invite, "owner-of-a-bot", "pw").await;
+    let member_id = id_of(&member["account"]["id"]);
+    let member_token = member["token"].as_str().unwrap().to_owned();
+    let mut member_socket = open_socket(&running, &member_token).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent is done"),
+        hold_tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    command(&mut owner_socket, Id::new(), provider_add(base)).await;
+    // The member owns the Bot as well as the Task it works on.
+    let bot = id_of(
+        &command(
+            &mut member_socket,
+            Id::new(),
+            CommandCall::BotCreate(BotCreate {
+                name: "Member Bot".to_owned(),
+                computer: None,
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+            }),
+        )
+        .await["bot"]["id"],
+    );
+    command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+    // The member owns the Group too; the owner stays as its manager.
+    let owner = account_of(&running, &_owner).await;
+    let group = create_group_with_bot(&mut member_socket, bot, vec![owner.id]).await;
+    command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group,
+            principal: GroupPrincipal::User { id: owner.id },
+            role: GroupRole::Manage,
+        },
+    )
+    .await;
+    let created = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group,
+            text: "the member's own task".to_owned(),
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    let parent = wait_task_claimed(&mut member_socket, task).await;
+    wait_status(&mut member_socket, parent, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    wait_for_requests(&recorded, 2).await;
+    child_release.notify_one();
+    wait_status(&mut member_socket, parent, "succeeded").await;
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    gates[1].open();
+    // The member is the child's Acting User, so their own socket reads and
+    // answers the card while the departure waits.
+    let card = child_approval(&mut member_socket, child).await;
+    wait_task_state(&mut member_socket, task, "blocked").await;
+
+    // The departure reads the blocked claim, then waits: the claim settles in
+    // that window, so the release has to re-verify what it read.
+    let (pause_reached, pause_release) =
+        neha_space::test_support::server::pause_claim_release(member_id);
+    let running = std::sync::Arc::new(running);
+    let leaving = account_of(&running, &member_token).await;
+    let departing = std::sync::Arc::clone(&running);
+    let departure = tokio::spawn(async move {
+        neha_space::test_support::server::remove_account(&departing, &leaving, 1).await
+    });
+    tokio::time::timeout(Duration::from_secs(5), pause_reached.notified())
+        .await
+        .expect("the departure read the claim and paused");
+    decide_approval(&mut member_socket, id_of(&card["approval"]), true, false).await;
+    let completed = wait_task_state(&mut member_socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    pause_release.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), departure)
+        .await
+        .expect("the departure finished")
+        .unwrap()
+        .unwrap();
+    let running = std::sync::Arc::try_unwrap(running).ok().unwrap();
+
+    let settled = task_show(&mut owner_socket, task).await;
+    assert_eq!(
+        settled["state"], "completed",
+        "a claim that settled before the release keeps its settlement"
+    );
+    assert_eq!(settled["active_run"], json!(null));
+    let states: Vec<Value> = task_transitions(&live_record(&running).await, task)
+        .iter()
+        .map(|event| event.data["state"].clone())
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            json!("claimed"),
+            json!("blocked"),
+            json!("claimed"),
+            // The delivery Run takes the binding before the completion.
+            json!("claimed"),
+            json!("completed")
+        ],
+        "the completed Task records no release: {states:?}"
+    );
+
+    member_socket.close(None).await.unwrap();
+    provider_task.abort();
+    owner_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// A Group whose Board claimant is `bot`, which `member` may post to.
+async fn shared_board(owner_socket: &mut Socket, member_id: Id, bot: Id) -> Id {
+    let group = create_group_with_bot(owner_socket, bot, vec![member_id]).await;
+    command(
+        owner_socket,
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group,
+            principal: GroupPrincipal::User { id: member_id },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    let board = id_of(
+        &command(
+            owner_socket,
+            Id::new(),
+            CommandCall::BoardCreate {
+                name: "Shared Board".to_owned(),
+                claimants: vec![bot],
+                tags: Vec::new(),
+            },
+        )
+        .await["board"],
+    );
+    command(
+        owner_socket,
+        Id::new(),
+        CommandCall::GroupBoardSet {
+            group,
+            board: Some(board),
+        },
+    )
+    .await;
+    group
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_stop_authority_ends_with_the_binding() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner_socket, _owner) = admin(&running, &invite).await;
+    let member = join(&running, &invite, "member", "pw").await;
+    let member_id = id_of(&member["account"]["id"]);
+    let member_token = member["token"].as_str().unwrap().to_owned();
+    let mut member_socket = open_socket(&running, &member_token).await;
+    let manager = join(&running, &invite, "manager", "pw").await;
+    let manager_id = id_of(&manager["account"]["id"]);
+    let manager_token = manager["token"].as_str().unwrap().to_owned();
+    let mut manager_socket = open_socket(&running, &manager_token).await;
+    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("pending"),
+        hold("the released parent keeps its turn"),
+        hold("the child keeps working"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut owner_socket, base).await;
+    let group = shared_board(&mut owner_socket, member_id, bot).await;
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group,
+            principal: GroupPrincipal::User { id: manager_id },
+            role: GroupRole::Manage,
+        },
+    )
+    .await;
+
+    // The member's Task runs on the owner's Bot and releases itself from the
+    // Bot's own tool call; the Run keeps its turn.
+    let created = command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group,
+            text: "a task that is released".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    script.lock().unwrap()[1] = ScriptedReply::Tool {
+        name: neha_loop::tools::TASK_RELEASE.to_owned(),
+        arguments: json!({"task": task}),
+    };
+    let run = wait_task_claimed(&mut member_socket, task).await;
+    wait_status(&mut member_socket, run, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    wait_for_requests(&recorded, 3).await;
+    child_release.notify_one();
+    let released = wait_task_state(&mut member_socket, task, "ready").await;
+    assert_eq!(released["active_run"], json!(null));
+    assert_eq!(
+        wait_status(&mut member_socket, run, "running").await["status"],
+        "running",
+        "the released Run keeps working"
+    );
+    let before = task_state_events(&running, task).await.len();
+
+    // Board Manage may not stop a Run that is no longer a Task's binding. (The
+    // Bot's owner keeps the ordinary exception for a User their Bot does not
+    // admit, which is not Board authority.)
+    let denied = try_command(&mut manager_socket, Id::new(), CommandCall::RunStop { run })
+        .await
+        .expect_err("Board stop authority covers only a current binding");
+    assert_eq!(denied.0, ErrorCode::NotFound);
+    assert_eq!(
+        wait_status(&mut member_socket, run, "running").await["status"],
+        "running"
+    );
+
+    // The User the Run acts for stops it under the ordinary rule.
+    let stopped = command(&mut member_socket, Id::new(), CommandCall::RunStop { run }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    assert_eq!(
+        task_state_events(&running, task).await.len(),
+        before,
+        "stopping a released Run writes no Task transition"
+    );
+    assert_eq!(
+        task_show(&mut owner_socket, task).await["state"],
+        json!("ready")
+    );
+    let subagent = subagent_of(&running, wait_for_subagents(&running, group, 1).await[0]).await;
+    command(
+        &mut member_socket,
+        Id::new(),
+        CommandCall::SubagentStop { subagent },
+    )
+    .await;
+
+    manager_socket.close(None).await.unwrap();
+    member_socket.close(None).await.unwrap();
+    provider_task.abort();
+    owner_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// The recorded answer of one Run's Subagent tool calls.
+async fn subagent_tool_answers(running: &Running, run: Id) -> Vec<String> {
+    live_record(running)
+        .await
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::SubagentAnswered && event.data["run"] == json!(run)
+        })
+        .filter_map(|event| event.data["answer"].as_str().map(ToOwned::to_owned))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subagent_stop_answers_only_to_the_lanes_own_claim() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(vec![
+        // The ordinary parent spawns its child, then ends.
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Ordinary", "prompt": "Find ordinary"}),
+        ),
+        text("the ordinary parent finished"),
+        hold("the ordinary child keeps working"),
+        // The Task's Run tries to stop the ordinary child, then spawns its own.
+        hold_tool(
+            neha_loop::tools::SUBAGENT_STOP,
+            json!({"subagent": Id::new()}),
+        ),
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Claimed", "prompt": "Find claimed"}),
+        ),
+        text("the claimed parent finished"),
+        hold("the claimed child keeps working"),
+        // A later ordinary Run tries to stop the Task's child.
+        hold_tool(
+            neha_loop::tools::SUBAGENT_STOP,
+            json!({"subagent": Id::new()}),
+        ),
+        text("nothing to stop"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "an ordinary thread".to_owned(),
+            file: None,
+            reply_to: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: true,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let ordinary = run_of(&sent);
+    let root = id_of(&sent["message"]);
+    wait_status(&mut socket, ordinary, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    wait_for_requests(&recorded, 2).await;
+    child_release.notify_one();
+    wait_status(&mut socket, ordinary, "succeeded").await;
+    let children = wait_for_subagents(&running, group, 1).await;
+    let ordinary_child = children[0];
+    wait_status(&mut socket, ordinary_child, "running").await;
+    let ordinary_lane = subagent_of(&running, ordinary_child).await;
+
+    // The thread's root becomes a Task: its Run may not reach the ordinary
+    // child that was already there.
+    script.lock().unwrap()[3] = hold_tool(
+        neha_loop::tools::SUBAGENT_STOP,
+        json!({"subagent": ordinary_lane}),
+    );
+    let promoted = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskPromote {
+            message: root,
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&promoted["task"]);
+    let claim_run = wait_task_claimed(&mut socket, task).await;
+    wait_for_requests(&recorded, 4).await;
+    // Gates are numbered by held reply: the Task's Run's stop, then its spawn.
+    gates[2].open();
+    wait_for_requests(&recorded, 5).await;
+    assert!(
+        subagent_tool_answers(&running, claim_run)
+            .await
+            .iter()
+            .any(|answer| answer.contains("does not belong")),
+        "the Task's Run is refused the ordinary lane"
+    );
+    assert_eq!(
+        wait_status(&mut socket, ordinary_child, "running").await["status"],
+        "running",
+        "a Task's Run does not stop an ordinary Subagent"
+    );
+
+    // Its own child then works past the parent's end.
+    let (reached, claimed_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[3].open();
+    reach_start_pause(&reached).await;
+    wait_for_requests(&recorded, 6).await;
+    claimed_release.notify_one();
+    wait_status(&mut socket, claim_run, "succeeded").await;
+    let children = wait_for_subagents(&running, group, 2).await;
+    let claimed_child = children[1];
+    wait_status(&mut socket, claimed_child, "running").await;
+    let claimed_lane = subagent_of(&running, claimed_child).await;
+    let claimed = task_show(&mut socket, task).await;
+    assert_eq!(claimed["state"], "claimed");
+    assert_eq!(claimed["active_run"], json!(claim_run));
+
+    // An ordinary Run of the same User and Thread may not stop it either.
+    script.lock().unwrap()[7] = hold_tool(
+        neha_loop::tools::SUBAGENT_STOP,
+        json!({"subagent": claimed_lane}),
+    );
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "stop that child".to_owned(),
+            file: None,
+            reply_to: Some(root),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let later = run_of(&sent);
+    wait_for_requests(&recorded, 8).await;
+    gates[5].open();
+    wait_status(&mut socket, later, "succeeded").await;
+    assert!(
+        subagent_tool_answers(&running, later)
+            .await
+            .iter()
+            .any(|answer| answer.contains("does not belong")),
+        "an ordinary Run is refused a Task's child"
+    );
+    assert_eq!(
+        wait_status(&mut socket, claimed_child, "running").await["status"],
+        "running"
+    );
+    let still = task_show(&mut socket, task).await;
+    assert_eq!(still["state"], "claimed");
+    assert_eq!(still["active_run"], json!(claim_run));
+
+    // The User's own Stop keeps its authority over either Subagent.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SubagentStop {
+            subagent: claimed_lane,
+        },
+    )
+    .await;
+    assert_eq!(
+        wait_status(&mut socket, claimed_child, "cancelled").await["status"],
+        "cancelled"
+    );
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SubagentStop {
+            subagent: ordinary_lane,
+        },
+    )
+    .await;
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_of_an_ended_parent_asks_without_an_expiry() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent finished its turn"),
+        hold_tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    ask_before_shell(&mut socket, bot).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (_task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+
+    // The parent ends and leaves Hot state before its child asks anything.
+    wait_status(&mut socket, run, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    wait_for_requests(&recorded, 2).await;
+    child_release.notify_one();
+    wait_status(&mut socket, run, "succeeded").await;
+    let children = wait_for_subagents(&running, group, 1).await;
+    let child = children[0];
+    {
+        let state = running.test_fields().state.read().unwrap();
+        assert!(
+            !state.runs.contains_key(&run),
+            "the ended parent left Hot state"
+        );
+    }
+
+    // Only now does the child ask: its parent is no longer resident, and the
+    // claim is read from the record.
+    gates[1].open();
+    let card = child_approval(&mut socket, child).await;
+    assert!(
+        card["expires_at"].is_null(),
+        "a Board Task Subagent's Approval has no unattended expiry: {card}"
+    );
+    let requested = live_record(&running)
+        .await
+        .into_iter()
+        .find(|event| {
+            event.kind == EventKind::ApprovalRequested && event.data["run"] == json!(child)
+        })
+        .expect("the child asked");
+    assert!(
+        requested.data["expires_at"].is_null(),
+        "the record carries no deadline: {}",
+        requested.data["expires_at"]
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
 }

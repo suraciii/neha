@@ -1,0 +1,892 @@
+//! Board Task claim chains driven through the record, for the questions Hot
+//! state, the SQL projection, and a replay have to agree on.
+
+use super::super::*;
+use super::test_support::*;
+use crate::state::{RunStatus, TaskView};
+use crate::store::Projection as _;
+
+/// One Group Thread that holds a Board Task and the Bot that works it.
+struct ClaimSpace {
+    space: TestSpace,
+    owner: Id,
+    bot: Id,
+    group: Id,
+    root: Id,
+    task: Id,
+    /// The Run that opened the claim.
+    parent: Id,
+    /// How many batches the fixture recorded.
+    steps: usize,
+}
+
+impl ClaimSpace {
+    /// Opens a Space whose Task is claimed by a running `parent`.
+    async fn open() -> Self {
+        let space = TestSpace::open().await;
+        let (owner, bot, group, root, task, parent, computer, chat) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        let mut scope = Self {
+            space,
+            owner,
+            bot,
+            group,
+            root,
+            task,
+            parent,
+            steps: 0,
+        };
+        scope
+            .record(
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Claims"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(owner),
+                        json!({
+                            "group": group,
+                            "principal": {"kind": "bot", "id": bot},
+                            "role": "post",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root, "chat": group, "text": "thread root"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "group": group,
+                            "root_message": root,
+                            "owner": owner,
+                            "state": "ready",
+                            "tags": [],
+                            "needs": [],
+                        }),
+                    ),
+                    scope.queued(parent, "board_task", None, None),
+                    scope.started(parent, None),
+                    scope.claimed(parent),
+                ],
+                "claim",
+            )
+            .await;
+        scope
+    }
+
+    /// Records one batch through the commit reactor.
+    async fn record(&mut self, drafts: Vec<EventDraft>, step: &str) {
+        self.steps += 1;
+        self.space
+            .record(
+                Id::new(),
+                &format!("claim:{step}:{}", self.steps),
+                drafts,
+                json!({}),
+            )
+            .await;
+    }
+
+    /// `neha.run.queued` for one Run of the Task's Thread.
+    fn queued(
+        &self,
+        run: Id,
+        origin: &str,
+        parent: Option<Id>,
+        subagent: Option<(Id, &str)>,
+    ) -> EventDraft {
+        let mut data = json!({
+            "run": run,
+            "chat": self.group,
+            "bot": self.bot,
+            "command": run,
+            "message": self.root,
+            "settles_command": false,
+            "origin": origin,
+        });
+        if let Some(parent) = parent {
+            data["subagent_parent"] = json!(parent);
+        }
+        if let Some((subagent, title)) = subagent {
+            data["subagent"] = json!(subagent);
+            data["subagent_title"] = json!(title);
+        }
+        EventDraft::new(EventKind::RunQueued, Author::Bot(self.bot), data).acting(self.owner)
+    }
+
+    /// `neha.run.started` for one Run of the Task's Thread.
+    fn started(&self, run: Id, subagent: Option<Id>) -> EventDraft {
+        let mut data = json!({
+            "run": run,
+            "chat": self.group,
+            "bot": self.bot,
+            "command": run,
+            "message": self.root,
+        });
+        if let Some(subagent) = subagent {
+            data["subagent"] = json!(subagent);
+        }
+        EventDraft::new(EventKind::RunStarted, Author::Bot(self.bot), data).acting(self.owner)
+    }
+
+    /// `neha.run.finished` for one Run, as this version writes it: the raw
+    /// `subagents_pending` field is present, so the reducer's historical
+    /// fallback leaves the Task to the reactor's decision.
+    fn finished(&self, run: Id, status: RunStatus) -> EventDraft {
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(self.bot),
+            json!({"run": run, "status": status, "subagents_pending": false}),
+        )
+        .acting(self.owner)
+    }
+
+    /// `neha.run.reply` through which a main Run reads `child`'s result.
+    fn consumed(&self, run: Id, child: Id) -> EventDraft {
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(self.bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [],
+                "usage": null,
+                "consumed_deliveries": [child],
+            }),
+        )
+        .acting(self.owner)
+    }
+
+    /// `neha.action.started` for one Action of `run` that never finished.
+    fn action_started(&self, run: Id, action: Id) -> EventDraft {
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(self.bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": "shell",
+                "arguments": {"command": "printf x"},
+            }),
+        )
+        .acting(self.owner)
+    }
+
+    /// `neha.task.state_changed` binding the Task to `run`.
+    fn claimed(&self, run: Id) -> EventDraft {
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::Bot(self.bot),
+            json!({
+                "task": self.task,
+                "state": "claimed",
+                "run": run,
+                "bot": self.bot,
+                "by": self.owner,
+            }),
+        )
+        .acting(self.owner)
+    }
+
+    /// A Bot's takeover request: a human wait on `run`.
+    fn asks_the_person(&self, run: Id, request: Id) -> EventDraft {
+        EventDraft::new(
+            EventKind::RunWaiting,
+            Author::Bot(self.bot),
+            json!({
+                "run": run,
+                "reason": "takeover",
+                "text": "Sign in, then tell me.",
+                "request": request,
+            }),
+        )
+        .acting(self.owner)
+    }
+
+    /// The acting User's Not now, which releases the wait `request` opened.
+    fn releases(&self, run: Id, request: Id) -> EventDraft {
+        EventDraft::new(
+            EventKind::RunWaiting,
+            Author::User(self.owner),
+            json!({
+                "run": run,
+                "reason": "takeover",
+                "text": "Sign in, then tell me.",
+                "request": request,
+                "answer": "not_now",
+            }),
+        )
+        .acting(self.owner)
+    }
+
+    /// The Task as Hot state, the SQL projection, and a replay of the record
+    /// hold it.
+    async fn task_everywhere(&self) -> (TaskView, TaskView, TaskView) {
+        let hot = self.space.plane.state.read().unwrap().tasks[&self.task].clone();
+        let sql = self
+            .space
+            .plane
+            .store
+            .reader()
+            .task_by_id(self.task)
+            .await
+            .unwrap()
+            .expect("the projection holds the Task");
+        let mut replayed = State::default();
+        for event in self
+            .space
+            .plane
+            .store
+            .events_from(Seq::ZERO, 10_000)
+            .await
+            .unwrap()
+            .events
+        {
+            replayed.apply(&event).unwrap();
+        }
+        let replayed = replayed.tasks[&self.task].clone();
+        (hot, sql, replayed)
+    }
+
+    /// The `neha.task.state_changed` events of the Task, in record order.
+    async fn transitions(&self) -> Vec<Event> {
+        self.space
+            .plane
+            .store
+            .events_from(Seq::ZERO, 10_000)
+            .await
+            .unwrap()
+            .events
+            .into_iter()
+            .filter(|event| {
+                event.kind == EventKind::TaskStateChanged && event.data["task"] == json!(self.task)
+            })
+            .collect()
+    }
+
+    /// Whether one Run left Hot state.
+    fn evicted(&self, run: Id) -> bool {
+        !self
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .runs
+            .contains_key(&run)
+    }
+}
+
+/// Drives a claim to its second delivery Run: the parent ends with children
+/// still working, the first delivery continues it and ends, and the second
+/// delivery takes the binding. Returns the fixture, the two delivery Runs, the
+/// child that keeps working, and the child whose result is still undelivered.
+async fn second_delivery() -> (ClaimSpace, Id, Id, Id, Id) {
+    let mut scope = ClaimSpace::open().await;
+    let (first_child, working_child, first, second) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let (first_subagent, working_subagent) = (Id::new(), Id::new());
+    scope
+        .record(
+            vec![
+                scope.queued(
+                    first_child,
+                    "subagent",
+                    Some(scope.parent),
+                    Some((first_subagent, "First")),
+                ),
+                scope.started(first_child, Some(first_subagent)),
+                scope.queued(
+                    working_child,
+                    "subagent",
+                    Some(scope.parent),
+                    Some((working_subagent, "Working")),
+                ),
+                scope.started(working_child, Some(working_subagent)),
+                scope.finished(first_child, RunStatus::Succeeded),
+            ],
+            "children",
+        )
+        .await;
+    // The parent ends while one child still works and the other's result is
+    // undelivered: the Task keeps its claim, and the record evicts both.
+    scope
+        .record(
+            vec![scope.finished(scope.parent, RunStatus::Succeeded)],
+            "parent-end",
+        )
+        .await;
+    assert!(scope.evicted(scope.parent) && scope.evicted(first_child));
+    // The first delivery continues the parent, then ends with a result still
+    // undelivered; the second continues the first.
+    scope
+        .record(
+            vec![
+                scope.queued(first, "subagent_delivery", Some(scope.parent), None),
+                scope.started(first, None),
+            ],
+            "first-delivery",
+        )
+        .await;
+    scope
+        .record(
+            vec![scope.finished(first, RunStatus::Succeeded)],
+            "first-delivery-end",
+        )
+        .await;
+    assert!(scope.evicted(first));
+    scope
+        .record(
+            vec![
+                scope.queued(second, "subagent_delivery", Some(first), None),
+                scope.started(second, None),
+            ],
+            "second-delivery",
+        )
+        .await;
+    let (hot, sql, replayed) = scope.task_everywhere().await;
+    for (where_, task) in [("hot", &hot), ("sql", &sql), ("replay", &replayed)] {
+        assert_eq!(task.state, neha::record::TaskState::Claimed, "{where_}");
+        assert_eq!(task.active_run, Some(second), "{where_}");
+    }
+    (scope, first, second, working_child, first_child)
+}
+
+#[tokio::test]
+async fn a_release_that_leaves_a_child_waiting_keeps_the_task_blocked_everywhere() {
+    let (mut scope, _first, second, working_child, _delivered) = second_delivery().await;
+    // The child of the evicted parent asks, then the binding asks.
+    let (child_request, binding_request) = (Id::new(), Id::new());
+    scope
+        .record(
+            vec![scope.asks_the_person(working_child, child_request)],
+            "child-asks",
+        )
+        .await;
+    scope
+        .record(
+            vec![scope.asks_the_person(second, binding_request)],
+            "binding-asks",
+        )
+        .await;
+    let (hot, _, replayed) = scope.task_everywhere().await;
+    assert_eq!(hot.state, neha::record::TaskState::Blocked);
+    assert_eq!(replayed.state, neha::record::TaskState::Blocked);
+
+    // The binding's own wait is released while the child of the evicted
+    // parent still waits: the Task stays blocked.
+    scope
+        .record(
+            vec![scope.releases(second, binding_request)],
+            "binding-released",
+        )
+        .await;
+    assert!(
+        scope.evicted(scope.parent),
+        "the child's parent left Hot state"
+    );
+    let (hot, sql, replayed) = scope.task_everywhere().await;
+    for (where_, task) in [("Hot", &hot), ("SQL", &sql), ("replay", &replayed)] {
+        assert_eq!(
+            task.state,
+            neha::record::TaskState::Blocked,
+            "{where_} keeps the Task blocked while the child still waits"
+        );
+        assert_eq!(task.active_run, Some(second), "{where_} keeps the binding");
+    }
+    assert_eq!(hot.changed_seq, replayed.changed_seq);
+    assert_eq!(sql.changed_seq, replayed.changed_seq);
+
+    // The reactor's answer is in the record, after the release it answers.
+    let events = scope
+        .space
+        .plane
+        .store
+        .events_from(Seq::ZERO, 10_000)
+        .await
+        .unwrap()
+        .events;
+    let release = events
+        .iter()
+        .position(|event| {
+            event.kind == EventKind::RunWaiting && event.data["answer"] == json!("not_now")
+        })
+        .expect("the release");
+    let hold = &events[release + 1];
+    assert_eq!(hold.kind, EventKind::TaskStateChanged);
+    assert_eq!(hold.data["state"], json!("blocked"));
+    assert_eq!(hold.data["run"], json!(second));
+    assert_eq!(
+        hold.command, events[release].command,
+        "the hold commits with the release it answers"
+    );
+}
+
+#[tokio::test]
+async fn the_last_released_wait_reclaims_the_task_without_a_hold() {
+    let (mut scope, _first, second, working_child, _delivered) = second_delivery().await;
+    let (child_request, binding_request) = (Id::new(), Id::new());
+    scope
+        .record(
+            vec![scope.asks_the_person(working_child, child_request)],
+            "child-asks",
+        )
+        .await;
+    scope
+        .record(
+            vec![scope.asks_the_person(second, binding_request)],
+            "binding-asks",
+        )
+        .await;
+    scope
+        .record(
+            vec![scope.releases(second, binding_request)],
+            "binding-released",
+        )
+        .await;
+    // No participant waits any more: the Task is claimed back, once.
+    scope
+        .record(
+            vec![scope.releases(working_child, child_request)],
+            "child-released",
+        )
+        .await;
+    let (hot, sql, replayed) = scope.task_everywhere().await;
+    for task in [&hot, &sql, &replayed] {
+        assert_eq!(task.state, neha::record::TaskState::Claimed);
+        assert_eq!(task.active_run, Some(second));
+    }
+    let states: Vec<Value> = scope
+        .transitions()
+        .await
+        .iter()
+        .map(|event| event.data["state"].clone())
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            json!("claimed"),
+            json!("claimed"),
+            json!("claimed"),
+            json!("blocked"),
+            json!("blocked"),
+            json!("claimed")
+        ],
+        "one block, one hold, one reclaim: {states:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles_the_task() {
+    let mut scope = ClaimSpace::open().await;
+    let (child, subagent) = (Id::new(), Id::new());
+    scope
+        .record(
+            vec![
+                scope.queued(
+                    child,
+                    "subagent",
+                    Some(scope.parent),
+                    Some((subagent, "Only")),
+                ),
+                scope.started(child, Some(subagent)),
+                scope.finished(child, RunStatus::Succeeded),
+            ],
+            "child",
+        )
+        .await;
+    scope
+        .record(
+            vec![scope.finished(scope.parent, RunStatus::Succeeded)],
+            "parent-end",
+        )
+        .await;
+
+    // The delivery budget allows 64 wake-ups: 64 delivery Runs continue the
+    // claim one after another, and the record evicts each that ended.
+    const DELIVERIES: usize = 64;
+    let (mut previous, mut binding) = (scope.parent, scope.parent);
+    for index in 1..=DELIVERIES {
+        let delivery = Id::new();
+        scope
+            .record(
+                vec![
+                    scope.queued(delivery, "subagent_delivery", Some(previous), None),
+                    scope.started(delivery, None),
+                ],
+                &format!("delivery-{index}"),
+            )
+            .await;
+        if index < DELIVERIES {
+            scope
+                .record(
+                    vec![scope.finished(delivery, RunStatus::Succeeded)],
+                    &format!("delivery-end-{index}"),
+                )
+                .await;
+        }
+        previous = delivery;
+        binding = delivery;
+    }
+    assert!(
+        scope.evicted(scope.parent),
+        "only the binding stays resident"
+    );
+
+    // The claim is one Run longer than the budget: the binding and the 64
+    // Runs it continues are all read, so the last one still owns the Task.
+    let task = scope.space.plane.state.read().unwrap().tasks[&scope.task].clone();
+    let chain = crate::state::task_chain::resolve(
+        &scope.space.plane.store,
+        &scope.space.plane.state,
+        &task,
+    )
+    .await
+    .unwrap();
+    assert!(
+        chain.is_complete(),
+        "a chain the delivery budget allows is a complete claim"
+    );
+    assert_eq!(chain.claim.len(), DELIVERIES + 1);
+    assert_eq!(chain.claim.last(), Some(&scope.parent));
+    assert_eq!(chain.bound(), Some(binding));
+
+    // The binding reads the result its claim still owes.
+    let candidates = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .pending_deliveries(crate::store::read::PendingDeliveryQuery {
+            bot: scope.bot,
+            chat: Some(scope.group),
+            acting: Some(scope.owner),
+            cancelled: true,
+        })
+        .await
+        .unwrap();
+    let allowed = std::collections::HashSet::from([child]);
+    let readable = {
+        let state = scope.space.plane.state.read().unwrap();
+        crate::bot::run::deliveries_in_thread(
+            &state,
+            binding,
+            candidates,
+            Some(&chain),
+            Some(&allowed),
+        )
+    };
+    assert_eq!(
+        readable.iter().map(|run| run.id).collect::<Vec<_>>(),
+        [child],
+        "the last delivery consumes the result through the whole chain"
+    );
+
+    // It consumes that result and ends: the Task settles through the chain.
+    scope
+        .record(
+            vec![
+                scope.consumed(binding, child),
+                scope.finished(binding, RunStatus::Succeeded),
+            ],
+            "last-end",
+        )
+        .await;
+    let (hot, sql, replayed) = scope.task_everywhere().await;
+    for task in [&hot, &sql, &replayed] {
+        assert_eq!(task.state, neha::record::TaskState::Completed);
+        assert_eq!(task.active_run, None);
+    }
+}
+
+/// Removes one Run's projection row, as a record that lost it would read.
+async fn lose_projection_row(space: &TestSpace, run: Id) {
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(space.home.db_path());
+    let pool = sqlx::sqlite::SqlitePool::connect_with(options)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM proj_runs WHERE run_id = ?")
+        .bind(run.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
+    let (mut scope, first, second, _working, _delivered) = second_delivery().await;
+    let (result, subagent) = (Id::new(), Id::new());
+    scope
+        .record(
+            vec![
+                scope.queued(result, "subagent", Some(second), Some((subagent, "Result"))),
+                scope.started(result, Some(subagent)),
+                scope.finished(result, RunStatus::Succeeded),
+            ],
+            "result",
+        )
+        .await;
+    // The record loses the first delivery: the chain cannot be walked to
+    // the Run that opened the claim.
+    lose_projection_row(&scope.space, first).await;
+    let recorded = scope
+        .space
+        .plane
+        .store
+        .events_from(Seq::ZERO, 10_000)
+        .await
+        .unwrap()
+        .events
+        .len();
+    {
+        let space = &scope.space;
+        let task = space.plane.state.read().unwrap().tasks[&scope.task].clone();
+        let chain =
+            crate::state::task_chain::resolve(&space.plane.store, &space.plane.state, &task)
+                .await
+                .unwrap();
+        assert!(!chain.is_complete());
+
+        let account = crate::identity::Account {
+            id: scope.owner,
+            ..account(false)
+        };
+        let refused = |error: Option<crate::error::ApiError>, what: &str| {
+            let error = error.unwrap_or_else(|| panic!("{what} needs the whole claim"));
+            assert_eq!(
+                error.code(),
+                neha::error::ErrorCode::Unavailable,
+                "the refusal is one the caller can retry: {}",
+                error.test_message()
+            );
+        };
+        // Stop, release, and cancel all end the claim: none is written.
+        refused(
+            crate::commands::run_stop(
+                &space.context(),
+                &account,
+                Id::new(),
+                "stop".to_owned(),
+                second,
+            )
+            .await
+            .err(),
+            "a stop",
+        );
+        refused(
+            crate::commands::settle_from_bot(
+                BoardWrite {
+                    store: &space.plane.store,
+                    state: &space.plane.state,
+                    groups: space.plane.locks.groups(),
+                    runs: &space.plane.runs,
+                    plane: &space.plane,
+                },
+                BoardRun {
+                    bot: scope.bot,
+                    run: second,
+                    acting: scope.owner,
+                },
+                scope.task,
+                neha::record::TaskState::Failed,
+                Some("stale".to_owned()),
+            )
+            .await
+            .err(),
+            "a release",
+        );
+        refused(
+            crate::commands::board::task_cancel(
+                &space.context(),
+                &account,
+                Id::new(),
+                "cancel".to_owned(),
+                scope.task,
+            )
+            .await
+            .err(),
+            "a cancel",
+        );
+        {
+            let state = space.plane.state.read().unwrap();
+            assert_eq!(
+                state.tasks[&scope.task].state,
+                neha::record::TaskState::Claimed
+            );
+            assert_eq!(state.tasks[&scope.task].active_run, Some(second));
+            assert_eq!(state.runs[&second].status, RunStatus::Running);
+        }
+        assert_eq!(
+            space
+                .plane
+                .store
+                .events_from(Seq::ZERO, 10_000)
+                .await
+                .unwrap()
+                .events
+                .len(),
+            recorded,
+            "a refused write records nothing"
+        );
+    }
+
+    // The binding then ends on its own: the reactor settles nothing it cannot
+    // read, and no delivery is queued for a claim it would refuse to bind.
+    scope
+        .record(
+            vec![scope.finished(second, RunStatus::Succeeded)],
+            "second-end",
+        )
+        .await;
+    let (hot, sql, replayed) = scope.task_everywhere().await;
+    for task in [&hot, &sql, &replayed] {
+        assert_eq!(task.state, neha::record::TaskState::Claimed);
+        assert_eq!(task.active_run, Some(second));
+    }
+    let space = &scope.space;
+    let child = space
+        .plane
+        .store
+        .reader()
+        .runs_by_ids(&[result])
+        .await
+        .unwrap()
+        .runs
+        .remove(0)
+        .run;
+    let decision =
+        crate::commands::board::delivery_decision_locked(&space.plane, scope.bot, &child)
+            .await
+            .unwrap();
+    assert_eq!(
+        decision,
+        crate::commands::DeliveryDecision::Wait,
+        "no delivery continues a claim the record cannot walk to its start"
+    );
+}
+
+#[tokio::test]
+async fn canceling_a_task_ends_each_run_and_action_exactly_once() {
+    let mut scope = ClaimSpace::open().await;
+    let (child, subagent, binding_action, child_action) =
+        (Id::new(), Id::new(), Id::new(), Id::new());
+    // The binding and its child each left an Action unfinished.
+    scope
+        .record(
+            vec![
+                scope.queued(
+                    child,
+                    "subagent",
+                    Some(scope.parent),
+                    Some((subagent, "Worker")),
+                ),
+                scope.started(child, Some(subagent)),
+                scope.action_started(scope.parent, binding_action),
+                scope.action_started(child, child_action),
+            ],
+            "unfinished",
+        )
+        .await;
+    {
+        let space = &scope.space;
+        let account = crate::identity::Account {
+            id: scope.owner,
+            ..account(false)
+        };
+        let canceled = crate::commands::board::task_cancel(
+            &space.context(),
+            &account,
+            Id::new(),
+            "cancel".to_owned(),
+            scope.task,
+        )
+        .await;
+        assert!(canceled.is_ok(), "the Task is canceled");
+    }
+
+    let events = scope
+        .space
+        .plane
+        .store
+        .events_from(Seq::ZERO, 10_000)
+        .await
+        .unwrap()
+        .events;
+    let mut ended: Vec<Id> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunFinished)
+        .filter_map(|event| serde_json::from_value(event.data["run"].clone()).ok())
+        .collect();
+    ended.sort_unstable();
+    let mut unique = ended.clone();
+    unique.dedup();
+    assert_eq!(ended, unique, "a Run ends at most once: {ended:?}");
+    for run in [scope.parent, child] {
+        assert!(ended.contains(&run), "the cancel ends {run}");
+    }
+    let mut actions: Vec<(Id, Id)> = events
+        .iter()
+        .filter(|event| event.kind == EventKind::ActionFinished)
+        .filter_map(|event| {
+            Some((
+                serde_json::from_value(event.data["run"].clone()).ok()?,
+                serde_json::from_value(event.data["action"].clone()).ok()?,
+            ))
+        })
+        .collect();
+    actions.sort_unstable();
+    let mut unique = actions.clone();
+    unique.dedup();
+    assert_eq!(actions, unique, "an Action ends at most once: {actions:?}");
+    for unfinished in [(scope.parent, binding_action), (child, child_action)] {
+        assert!(
+            actions.contains(&unfinished),
+            "the cancel ends {unfinished:?}"
+        );
+    }
+    let (hot, _, _) = scope.task_everywhere().await;
+    assert_eq!(hot.state, neha::record::TaskState::Canceled);
+}

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind};
+use neha::record::EventDraft;
 use serde_json::json;
 
 use crate::error::ApiError;
@@ -57,6 +57,10 @@ pub(crate) async fn list(
                 latest.chat,
                 latest.acting,
                 latest.origin,
+                state
+                    .runs
+                    .get(&latest.id)
+                    .is_some_and(|run| state.run_is_board_claim(run)),
                 account.id,
             )
             .is_ok(),
@@ -103,6 +107,10 @@ pub(crate) async fn show(
                 run.chat,
                 run.acting,
                 run.origin,
+                state
+                    .runs
+                    .get(&run.id)
+                    .is_some_and(|run| state.run_is_board_claim(run)),
                 account.id,
             )
             .is_ok(),
@@ -154,6 +162,10 @@ pub(crate) async fn stop(
             latest.chat,
             latest.acting,
             latest.origin,
+            state
+                .runs
+                .get(&latest.id)
+                .is_some_and(|run| state.run_is_board_claim(run)),
             account.id,
         )?;
     }
@@ -289,36 +301,7 @@ pub(crate) fn stop_drafts(
     }
     let mut drafts = Vec::new();
     for run in &runs {
-        for action in run.actions.iter().filter(|action| !action.finished) {
-            drafts.push(
-                EventDraft::new(
-                    EventKind::ActionFinished,
-                    Author::Bot(run.bot),
-                    json!({
-                        "run": run.id,
-                        "step": action.step,
-                        "action": action.id,
-                        "tool": action.tool,
-                        "status": neha::record::ActionStatus::Unknown,
-                        "output": "",
-                        "truncated": false,
-                        "omitted_bytes": 0,
-                        "error": null,
-                    }),
-                )
-                .acting(run.acting),
-            );
-        }
-        drafts.push(crate::bot::run::finish_run(
-            run.bot,
-            run.acting,
-            run.id,
-            RunStatus::Cancelled,
-            None,
-            state.run_usage(run.id),
-            None,
-            run.tainted,
-        ));
+        drafts.extend(super::runs::stop_run_drafts(state, run));
     }
     let ids: Vec<Id> = runs.iter().map(|run| run.id).collect();
     let answer = json!({

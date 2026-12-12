@@ -3784,7 +3784,9 @@ mod runtime_read_tests {
                     chat,
                     acting,
                     thread,
+                    since: None,
                     include_budget,
+                    claim_deliveries_only: false,
                 }),
             )
         };
@@ -3831,7 +3833,9 @@ mod runtime_read_tests {
                 chat,
                 acting: other_acting,
                 thread: Some(thread),
+                since: None,
                 include_budget: true,
+                claim_deliveries_only: false,
             }),
         )
         .await
@@ -3840,6 +3844,44 @@ mod runtime_read_tests {
         .unwrap();
         assert_eq!(other.active_runs, [working_other_acting]);
         assert_eq!(other.deliveries_since_user, 0);
+
+        // A Task's claim cursor bounds the count too, and never hides the
+        // User Message that resets it: the later cursor is where it starts.
+        // A later human cursor at 30 and one more delivery at 32 decide it.
+        insert_cursor(&pool, chat, Id::new(), 30, Some(thread), None).await;
+        insert_anchored_run(
+            &pool,
+            Some(thread),
+            Id::new(),
+            RunSeed {
+                origin: "subagent_delivery",
+                status: "succeeded",
+                ..RunSeed::main(chat, Some(thread), bot, acting, 32)
+            },
+        )
+        .await;
+        for (since, expected) in [(Some(14), 1), (Some(31), 1), (Some(33), 0), (None, 1)] {
+            let claimed = read_projection(
+                &pool,
+                ReadRequest::DeliveryContext(DeliveryContextQuery {
+                    bot,
+                    chat,
+                    acting,
+                    thread: Some(thread),
+                    since: since.and_then(Seq::from_i64),
+                    include_budget: true,
+                    claim_deliveries_only: false,
+                }),
+            )
+            .await
+            .unwrap()
+            .delivery_context()
+            .unwrap();
+            assert_eq!(
+                claimed.deliveries_since_user, expected,
+                "a claim opened at {since:?} counts the deliveries after the later cursor"
+            );
+        }
         pool.close().await;
     }
 
@@ -4159,7 +4201,9 @@ mod runtime_read_tests {
                 chat,
                 acting,
                 thread: None,
+                since: None,
                 include_budget: true,
+                claim_deliveries_only: false,
             }),
         )
         .await

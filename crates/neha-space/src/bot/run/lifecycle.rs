@@ -585,6 +585,7 @@ pub async fn fail_queued_run(
         usage,
         Some(reason.to_owned()),
         run.tainted,
+        false,
     )
     .acting(run.acting);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
@@ -596,6 +597,7 @@ pub async fn fail_queued_run(
                 .into_draft(),
         );
     }
+    // The Run that cannot start is still the Task's binding, so its failure
     drafts.push(finished);
     let result = json!({
         "run": run.id,
@@ -645,6 +647,7 @@ pub async fn fail_denied_run(
             neha::usage::Usage::default(),
             Some(error.to_owned()),
             run.tainted,
+            false,
         )];
         let appended = append(
             store,
@@ -750,6 +753,8 @@ pub(crate) async fn fail_run_locked(
             .into_draft(),
         );
     }
+    // A failed Board Task Run leaves no child lane running: the Task fails in
+    // the same transaction, and a Subagent that kept working would be an
     drafts.push(crate::bot::run::finish_run(
         run.bot,
         run.acting,
@@ -759,6 +764,7 @@ pub(crate) async fn fail_run_locked(
         usage,
         Some(error.to_owned()),
         run.tainted,
+        false,
     ));
     let appended = append(
         store,

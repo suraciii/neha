@@ -332,7 +332,14 @@ where
     }
     state.remove_resume_note(&data.run);
     standing::apply_run_finished(state, data.run, data.status, error.as_deref())?;
-    super::board::apply_run_finished(state, data.run, data.status);
+    // The raw field records whether this version wrote the end. A record from
+    // before it existed settles its Task here instead of leaving it claimed
+    // forever; anything newer was settled by the reactor in the same batch.
+    let subagents_pending = event
+        .data
+        .get("subagents_pending")
+        .and_then(|value| value.as_bool());
+    super::board::apply_run_finished(state, data.run, data.status, subagents_pending);
     state.remove_handoff_run(&data.run);
     state.remove_handoff_since(&data.run);
     state.remove_handoff_observed(&data.run);

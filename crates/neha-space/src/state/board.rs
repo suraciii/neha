@@ -185,6 +185,17 @@ where
         .task_mut(&data.task)
         .ok_or("a changed Task must exist")?;
     if task.state == data.state {
+        // A Task keeps one binding at a time, and a new binding is a state
+        // change even when the state stays `claimed`: a Subagent delivery
+        // takes the Task over from the parent Run that ended. Dropping the
+        // Run here would leave the Task claimed with no Run that can settle
+        // it.
+        if data.state == TaskState::Claimed
+            && let (Some(run), Some(bot)) = (data.run, data.bot)
+        {
+            task.active_run = Some(run);
+            task.claimed_by = Some(bot);
+        }
         task.changed_seq = event.seq;
         return Ok(());
     }
@@ -326,6 +337,14 @@ where
 }
 
 /// Projects a Run standing aside on a person or resuming from one.
+///
+/// This is the fallback for records written before the commit reactor existed;
+/// it reads the binding alone, which is the same in Hot state and in a replay.
+/// Whether another Run of the claim still waits is not something a reducer can
+/// answer from resident Runs, so it never decides that: the reactor reads the
+/// whole claim for every record this version commits and writes the explicit
+/// `TaskStateChanged`, including the explicit `blocked` record that follows a
+/// release which leaves another participant waiting.
 pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting: bool) {
     let expected = if waiting {
         TaskState::Claimed
@@ -350,8 +369,33 @@ pub(super) fn apply_run_waiting<S: StateAccess>(state: &mut S, run: Id, waiting:
     };
 }
 
-/// Settles the Task one finished Run was working.
+/// Settles the Task one finished Run was working, for a historical record.
+///
+/// `subagents_pending` is the raw field of the `RunFinished` event: `None`
+/// when the record was written before the field existed, and the recorded
+/// answer otherwise. The commit reactor now decides every live settlement and
+/// writes the explicit `TaskStateChanged` in the same batch, so the fallback
+/// only serves records from before that rule: settling a Task the reactor
+/// already settled would overwrite its decision, and reading a missing field as
+/// `false` would settle a Task that still owns Subagents.
 pub(super) fn apply_run_finished<S: StateAccess>(
+    state: &mut S,
+    run: neha::id::Id,
+    status: neha::record::RunStatus,
+    subagents_pending: Option<bool>,
+) {
+    let Some(subagents_pending) = subagents_pending else {
+        settle_historical_run_finished(state, run, status);
+        return;
+    };
+    // The field is present: this version wrote the record, and the reactor
+    // wrote its Task transition with the same commit. A `true` value means the
+    // claim continued, so either way this fallback settles nothing.
+    let _ = (run, status, subagents_pending);
+}
+
+/// Settles the Task one pre-reactor `RunFinished` was working.
+fn settle_historical_run_finished<S: StateAccess>(
     state: &mut S,
     run: neha::id::Id,
     status: neha::record::RunStatus,
@@ -367,6 +411,8 @@ pub(super) fn apply_run_finished<S: StateAccess>(
         return;
     };
     match status {
+        // The field did not exist when this record was written, so the Run
+        // could not have been holding child deliveries.
         neha::record::RunStatus::Succeeded => task.state = TaskState::Completed,
         neha::record::RunStatus::Failed => task.state = TaskState::Failed,
         neha::record::RunStatus::Cancelled => task.state = TaskState::Ready,
@@ -375,4 +421,68 @@ pub(super) fn apply_run_finished<S: StateAccess>(
     task.active_run = None;
     task.claimed_by = None;
     unlock(state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::record::RunStatus;
+
+    fn claimed_task(state: &mut State, run: Id) {
+        let task = Id::new();
+        state.tasks.insert(
+            task,
+            TaskView {
+                task,
+                group: Id::new(),
+                root_message: Id::new(),
+                thread: Id::new(),
+                owner: Id::new(),
+                assignee: Some(Id::new()),
+                tags: Vec::new(),
+                needs: Vec::new(),
+                state: TaskState::Claimed,
+                active_run: Some(run),
+                claimed_by: Some(Id::new()),
+                created: neha::time::Timestamp::UNIX_EPOCH,
+                changed_seq: neha::seq::Seq::ZERO,
+            },
+        );
+    }
+
+    #[test]
+    fn the_fallback_only_settles_a_record_without_the_field() {
+        // The reactor decides every settlement of a record this version writes,
+        // and records it in the same batch. The end event carries the field, so
+        // the fallback must leave the Task to that decision: a `true` value
+        // means the claim continued, and any other value means the reactor
+        // already settled it (or will, in this batch).
+        let run = Id::new();
+        let mut state = State::default();
+        claimed_task(&mut state, run);
+        apply_run_finished(&mut state, run, RunStatus::Succeeded, Some(true));
+        let task = state.tasks.values().next().expect("the Task");
+        assert_eq!(task.state, TaskState::Claimed);
+        assert_eq!(task.active_run, Some(run));
+
+        let run = Id::new();
+        let mut state = State::default();
+        claimed_task(&mut state, run);
+        apply_run_finished(&mut state, run, RunStatus::Succeeded, Some(false));
+        let task = state.tasks.values().next().expect("the Task");
+        assert_eq!(
+            task.state,
+            TaskState::Claimed,
+            "a present field never falls back to a second settlement"
+        );
+
+        // A record written before the field existed still settles here.
+        let run = Id::new();
+        let mut state = State::default();
+        claimed_task(&mut state, run);
+        apply_run_finished(&mut state, run, RunStatus::Succeeded, None);
+        let task = state.tasks.values().next().expect("the Task");
+        assert_eq!(task.state, TaskState::Completed);
+        assert_eq!(task.active_run, None);
+    }
 }

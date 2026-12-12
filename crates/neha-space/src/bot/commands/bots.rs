@@ -1047,7 +1047,7 @@ pub(crate) async fn bot_delete_inner(
             .collect::<Vec<_>>();
         (member_groups, affected, archived_pages)
     };
-    let runs = {
+    let (runs, bound_tasks) = {
         let state = context
             .state
             .read()
@@ -1059,7 +1059,22 @@ pub(crate) async fn bot_delete_inner(
             .cloned()
             .collect::<Vec<_>>();
         runs.sort_by_key(|run| run.seq);
-        runs
+        // A Task this Bot claimed loses the Run that could settle it when the
+        // Bot is deleted. Release it to the Board and end the child lanes of
+        // its Thread in the same transaction, so no claim outlives its Bot.
+        let bound_tasks = state
+            .tasks
+            .values()
+            .filter(|task| {
+                task.claimed_by == Some(bot)
+                    && matches!(
+                        task.state,
+                        neha::record::TaskState::Claimed | neha::record::TaskState::Blocked
+                    )
+            })
+            .map(|task| (task.task, task.group, task.thread, task.owner))
+            .collect::<Vec<_>>();
+        (runs, bound_tasks)
     };
     let notice_drafts = match notice_reason {
         Some(reason) => {
@@ -1077,6 +1092,21 @@ pub(crate) async fn bot_delete_inner(
     };
     let mut drafts = Vec::new();
     let mut confirmations = Vec::new();
+    for (task, _, _, owner) in bound_tasks {
+        drafts.push(EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(account.id),
+            serde_json::to_value(neha::record::TaskStateChanged {
+                task,
+                state: neha::record::TaskState::Ready,
+                run: None,
+                bot: None,
+                by: owner,
+                reason: Some("the Bot that claimed the Task was deleted".to_owned()),
+            })
+            .map_err(crate::commands::json_error)?,
+        ));
+    }
     for run in runs {
         let (mut ended, confirmation) = stop_end_events(context, &run)?;
         confirmations.extend(crate::commands::maybe_settle_legacy_command(

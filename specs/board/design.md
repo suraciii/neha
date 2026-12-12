@@ -83,4 +83,3 @@ The Board keeps no wall-clock lease or renewal heartbeat. Run state—together w
 ## Gaps
 
 - Standalone Board Events (Grants, Canvas, Outputs, and Archive) are not yet implemented; current storage persists `neha.board.created`, `neha.board.updated`, `neha.board.deleted`, and `neha.group.board_set` with Group-owned Tasks.
-- Board Task Subagent lifecycle binding (holding settlement until Subagents deliver and cascading Task stop/cancel to child lanes) is not yet implemented.

@@ -2664,7 +2664,17 @@ error: string | null,
  * before the field existed. A reader treats a missing value as tainted,
  * so an old end can never launder a Run.
  */
-tainted: boolean | null, };
+tainted: boolean | null, 
+/**
+ * Whether Subagents this Run spawned were still active or awaiting
+ * delivery when it ended.
+ *
+ * A Board Task Run that ends normally with this set leaves its Task
+ * `claimed` and bound: the child deliveries settle the Task instead of the
+ * parent's end. A record written before the field existed defaults to
+ * `false`, so a historical Run keeps the settlement behavior it had.
+ */
+subagents_pending: boolean, };
 
 /**
  * Where a run came from.
@@ -2777,7 +2787,12 @@ subagent?: string | null,
  */
 subagent_title?: string | null, 
 /**
- * The parent Run that spawned the Subagent.
+ * The Run this Run continues.
+ *
+ * A Subagent Run names the Run that spawned it. A `SubagentDelivery` Run
+ * that a Board Task's finished child wakes names the binding Run it
+ * continues, which is how a Task's claim chain is read back from the
+ * record. Every other Run, including a Chat or Group delivery, has none.
  */
 subagent_parent?: string | null, 
 /**

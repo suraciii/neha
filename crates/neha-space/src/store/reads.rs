@@ -2148,6 +2148,10 @@ async fn read_delivery_context(
         .collect::<Result<Vec<_>, _>>()?;
 
     let deliveries_since_user = if query.include_budget {
+        // A User Message always resets the count. A Board Task's budget also
+        // starts at its own claim: the later of the two cursors is where its
+        // deliveries count, so a reopened Task inherits none of the claim
+        // before it and a Task Thread still resets on what the User wrote.
         let mut user_q = exec.sql();
         user_q
             .push("SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors WHERE ")
@@ -2164,6 +2168,10 @@ async fn read_delivery_context(
         }
         user_q.push(" AND bot_id IS NULL");
         let last_user = exec.fetch_i64(user_q).await?;
+        let last_user = match query.since {
+            Some(since) => last_user.max(since.as_i64()),
+            None => last_user,
+        };
 
         let mut count_q = exec.sql();
         count_q
@@ -2179,10 +2187,18 @@ async fn read_delivery_context(
             .bind(query.bot)
             .push(" AND r.acting_id = ")
             .bind(query.acting)
-            .push(
-                " AND r.origin = 'subagent_delivery' \
-                 AND (SELECT c.thread_id FROM proj_message_cursors AS c WHERE ",
-            )
+            .push(" AND r.origin = 'subagent_delivery'");
+        // The two budgets never share a delivery: a Board Task counts the
+        // deliveries its claim continued, and a Chat or Group Thread counts the
+        // ordinary ones. Counting both on one side would let the other starve
+        // at a limit of one.
+        count_q.push(if query.claim_deliveries_only {
+            " AND r.subagent_parent IS NOT NULL"
+        } else {
+            " AND r.subagent_parent IS NULL"
+        });
+        count_q
+            .push(" AND (SELECT c.thread_id FROM proj_message_cursors AS c WHERE ")
             .join_space("c", "r")
             .push(
                 "c.chat_id = r.chat_id AND c.message_id = r.message_id \
