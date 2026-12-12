@@ -1,4 +1,3 @@
-import type { AddressMode, DeploymentMode, UxMode } from "@/generated/deployment";
 import type {
   AdmissionSettings,
   BrowserConnectPolled,
@@ -110,7 +109,7 @@ export interface ExternalSignInRequest {
 export function deploymentFromSpaceBootstrap(
   bootstrap: SpaceBootstrap,
   currentOrigin: string,
-): DeploymentConfig {
+): DeploymentConfig & { allow_private_endpoints?: boolean } {
   const rootOrigin = bootstrap.root_origin || currentOrigin;
   let domain: string;
   try {
@@ -136,6 +135,9 @@ export function deploymentFromSpaceBootstrap(
     password_login: true,
     external_providers: [],
     account: null,
+    ...(bootstrap.allow_private_endpoints === undefined
+      ? {}
+      : { allow_private_endpoints: bootstrap.allow_private_endpoints }),
   };
 }
 

@@ -41,6 +41,7 @@ enum Fixture {
     #[cfg(feature = "postgres")]
     Postgres {
         _directory: tempfile::TempDir,
+        home: Home,
         running: Running,
         _pool: Arc<sqlx::PgPool>,
         space: Id,
@@ -103,6 +104,7 @@ impl Fixture {
         .unwrap();
         Some(Self::Postgres {
             _directory: directory,
+            home,
             running,
             _pool: pool,
             space,
@@ -168,6 +170,60 @@ impl Fixture {
             Self::Sqlite { running, .. } => running.shutdown().await,
             #[cfg(feature = "postgres")]
             Self::Postgres { running, .. } => running.shutdown().await,
+        }
+    }
+
+    /// Stops and reopens one PostgreSQL Space on the same Home and Space id.
+    #[cfg(feature = "postgres")]
+    async fn restart_postgres(self) -> Self {
+        let Self::Postgres {
+            _directory,
+            home,
+            running,
+            _pool,
+            space,
+            schema,
+            url,
+        } = self
+        else {
+            panic!("restart_postgres needs the PostgreSQL fixture");
+        };
+        running.shutdown().await;
+        let control = crate::postgres::control_pool_from(&_pool).await.unwrap();
+        let server = Arc::new(
+            crate::test_support::server::open_postgres_with_clock(
+                home.clone(),
+                (*_pool).clone(),
+                control,
+                space,
+                Arc::new(crate::clock::ManualClock::default()),
+            )
+            .await
+            .unwrap(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = server.router();
+        let running = Running::spawn(
+            server,
+            listener,
+            addr,
+            router,
+            Seq::ZERO,
+            None,
+            Storage::Local,
+            home.root().to_path_buf(),
+        )
+        .await
+        .unwrap();
+        Self::Postgres {
+            _directory,
+            home,
+            running,
+            _pool,
+            space,
+            schema,
+            url,
         }
     }
 
@@ -4393,5 +4449,58 @@ async fn a_group_canvas_save_replays_without_a_second_event() {
         .expect("a reused command id is refused");
     assert_eq!(reused.code(), ErrorCode::IdempotencyConflict, "{reused:?}");
 
+    fixture.shutdown().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_ssh_computer_keeps_its_sealed_credential_across_a_restart() {
+    use neha::record::ComputerSharing;
+    use neha::surface::{ComputerSshCreate, ComputerSshProbe, SshAuthInput};
+
+    use crate::test_support::ssh::MockSshServer;
+
+    let Some(fixture) = Fixture::postgres().await else {
+        return;
+    };
+    let owner = owner(&fixture).await;
+    let server = MockSshServer::start().await;
+    let created = fixture
+        .command_ok(
+            &owner,
+            CommandCall::ComputerSshCreate(ComputerSshCreate {
+                name: "Build Box".to_owned(),
+                host: "127.0.0.1".to_owned(),
+                port: server.port(),
+                username: "tester".to_owned(),
+                auth: SshAuthInput::Password {
+                    password: server.password().to_owned(),
+                },
+                host_key_fingerprint: server.fingerprint().to_owned(),
+                workspace: Some("/srv".to_owned()),
+                sharing: ComputerSharing::Exclusive,
+                read_only: false,
+            }),
+        )
+        .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let probe = |computer: Id| {
+        CommandCall::ComputerSshProbe(ComputerSshProbe {
+            computer: Some(computer),
+            host: "127.0.0.1".to_owned(),
+            port: server.port(),
+            username: "tester".to_owned(),
+            auth: None,
+            host_key_fingerprint: None,
+        })
+    };
+    let before = fixture.command_ok(&owner, probe(computer)).await;
+    assert_eq!(before["auth_ok"], true, "{before}");
+    assert_eq!(before["sftp_ok"], true, "{before}");
+
+    let fixture = fixture.restart_postgres().await;
+    let after = fixture.command_ok(&owner, probe(computer)).await;
+    assert_eq!(after["auth_ok"], true, "{after}");
+    assert_eq!(after["sftp_ok"], true, "{after}");
     fixture.shutdown().await;
 }

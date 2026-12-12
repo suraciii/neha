@@ -396,6 +396,7 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "address_mode": "subdomain",
             "deployment_mode": "standalone",
             "root_origin": ORIGIN,
+            "allow_private_endpoints": false,
         })
     );
     let login = fixture

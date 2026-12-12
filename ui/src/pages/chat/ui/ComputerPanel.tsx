@@ -22,6 +22,8 @@ import {
   computerSharing,
   localComputerCanWatch,
   localComputerIsHere,
+  sshEndpoint,
+  sshReadOnly,
   sshState,
   sshStateWithReason,
 } from "../model/computer";
@@ -537,9 +539,25 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                   <dt>{t("bot.computer.sharing")}</dt>
                   <dd>{computerSharing(target().computer.sharing)}</dd>
                 </div>
+                <Show when={sshEndpoint(target().computer) !== null}>
+                  <div class="computer__fact">
+                    <dt>{t("bot.computer.sshAddress")}</dt>
+                    <dd class="mono">{sshEndpoint(target().computer)}</dd>
+                  </div>
+                  <div class="computer__fact">
+                    <dt>{t("bot.computer.access")}</dt>
+                    <dd>{sshReadOnly(target().computer)}</dd>
+                  </div>
+                </Show>
                 <Show when={target().computer.workspace !== ""}>
                   <div class="computer__fact computer__fact--workspace">
-                    <dt>{t("bot.computer.workspace")}</dt>
+                    <dt>
+                      {t(
+                        target().computer.kind === "ssh"
+                          ? "bot.computer.remoteDir"
+                          : "bot.computer.workspace",
+                      )}
+                    </dt>
                     <dd class="computer__workspace">
                       <span
                         class="mono computer__workspace-path"
@@ -803,12 +821,28 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                   <dt>{t("bot.computer.sharing")}</dt>
                   <dd>{computerSharing(computer().sharing)}</dd>
                 </div>
+                <Show when={sshEndpoint(computer()) !== null}>
+                  <div class="computer__fact">
+                    <dt>{t("bot.computer.sshAddress")}</dt>
+                    <dd class="mono">{sshEndpoint(computer())}</dd>
+                  </div>
+                  <div class="computer__fact">
+                    <dt>{t("bot.computer.access")}</dt>
+                    <dd>{sshReadOnly(computer())}</dd>
+                  </div>
+                </Show>
                 {/* A Local Computer's record names no Workspace: the machine keeps
                   it, and the Space holds no copy. Say nothing rather than invent
                   one. Long paths truncate onto one line with a quiet copy action. */}
                 <Show when={computer().workspace !== ""}>
                   <div class="computer__fact computer__fact--workspace">
-                    <dt>{t("bot.computer.workspace")}</dt>
+                    <dt>
+                      {t(
+                        computer().kind === "ssh"
+                          ? "bot.computer.remoteDir"
+                          : "bot.computer.workspace",
+                      )}
+                    </dt>
                     <dd class="computer__workspace">
                       <span class="mono computer__workspace-path" title={computer().workspace}>
                         {computer().workspace}

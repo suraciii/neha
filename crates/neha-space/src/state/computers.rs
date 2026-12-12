@@ -73,14 +73,23 @@ where
     if computer.space && data.sharing == ComputerSharing::Exclusive {
         return Err("the Space Computer stays shared".to_owned());
     }
-    if data.sharing == ComputerSharing::Exclusive
-        && state
+    if data.sharing == ComputerSharing::Exclusive {
+        // Home Bots and Granted Bots both hold the machine; the same Bot
+        // counted twice is still one holder.
+        let mut holders: std::collections::BTreeSet<Id> = state
             .bots()
             .filter(|bot| bot.computer == data.computer)
-            .count()
-            > 1
-    {
-        return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
+            .map(|bot| bot.id)
+            .collect();
+        holders.extend(
+            state
+                .computer_grants_iter()
+                .filter(|(granted, _)| *granted == data.computer)
+                .map(|(_, bot)| *bot),
+        );
+        if holders.len() > 1 {
+            return Err("an exclusive Computer cannot hold more than one Bot".to_owned());
+        }
     }
     let computer = state
         .computer_mut(&data.computer)

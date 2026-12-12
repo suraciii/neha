@@ -975,6 +975,89 @@ async fn an_ssh_computer_with_a_home_bot_or_grant_cannot_be_deleted() {
 }
 
 #[tokio::test]
+async fn an_active_home_run_blocks_delete_after_its_bot_moves_away() {
+    let fixture = Fixture::open().await;
+    let view = fixture.create("Build Box").await;
+    let local = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let command = Id::new();
+    let run = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "ssh-active-home-run",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "computer": local,
+                        "owner": fixture.owner.id,
+                        "kind": "local",
+                        "workspace": "/tmp/local",
+                        "name": "Laptop",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": fixture.owner.id,
+                        "name": "Builder",
+                        "computer": view.id,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(fixture.owner.id),
+                    json!({"chat": chat, "owner": fixture.owner.id, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(fixture.owner.id),
+                    json!({"message": message, "chat": chat, "text": "build", "run": run}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": chat, "bot": bot, "command": command, "message": message}),
+                )
+                .acting(fixture.owner.id),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": chat, "bot": bot, "command": command, "message": message}),
+                )
+                .acting(fixture.owner.id),
+            ],
+            json!({"owner": fixture.owner.id}),
+        )
+        .await;
+    fixture
+        .command(CommandCall::BotMove {
+            bot,
+            computer: local,
+        })
+        .await
+        .expect("the Bot moves off the SSH Computer");
+    let error = refused(
+        fixture
+            .command(CommandCall::ComputerDelete { computer: view.id })
+            .await,
+    );
+    assert!(
+        error.message().contains("a Run is acting on this Computer"),
+        "{}",
+        error.message()
+    );
+}
+
+#[tokio::test]
 async fn a_departing_members_ssh_computer_and_credential_are_removed() {
     let fixture = Fixture::open().await;
     let member = account(false);
@@ -1420,6 +1503,42 @@ async fn a_relative_workspace_is_refused_and_an_absolute_one_is_recorded() {
         fixture.list().await.is_empty(),
         "the invalid Computer is not recorded"
     );
+
+    for (workspace, expected) in [
+        (
+            "/srv/../etc",
+            "the default remote directory cannot contain `..`",
+        ),
+        (
+            "/srv/line\nbreak",
+            "the default remote directory cannot contain control characters",
+        ),
+        (
+            "/srv\u{1b}[31m",
+            "the default remote directory cannot contain control characters",
+        ),
+        (
+            &format!("/{}", "a".repeat(4096)),
+            "the default remote directory must be at most 4096 bytes",
+        ),
+    ] {
+        let mut invalid = fixture.create_arguments(
+            "Build Box",
+            "127.0.0.1",
+            fixture.server.port(),
+            fixture.server.fingerprint(),
+        );
+        invalid.workspace = Some(workspace.to_owned());
+        let error = refused(
+            fixture
+                .command(CommandCall::ComputerSshCreate(invalid))
+                .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert_eq!(error.message(), expected);
+        assert_eq!(fixture.server.connections(), connections);
+        assert!(fixture.list().await.is_empty());
+    }
 
     let absolute = fixture.create("Build Box").await;
     assert_eq!(absolute.workspace, "/srv");

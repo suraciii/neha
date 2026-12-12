@@ -337,6 +337,7 @@ fn taint_follows_a_transfers_recorded_source_not_its_name() {
         requires_cross_boundary_card(
             "shell",
             true,
+            false,
             true,
             tainted_outside_computer(&state, &run, build),
         ),
@@ -382,34 +383,179 @@ fn a_grant_reaches_an_ssh_computer() {
 }
 
 #[test]
-fn the_cross_boundary_card_covers_only_writes_on_a_granted_machine() {
-    // A tainted Run writing or executing on a granted Local or SSH Computer
-    // asks.
+fn the_cross_boundary_card_covers_writes_on_a_granted_or_home_ssh_machine() {
+    // A tainted Run writing or executing on a granted Local or SSH Computer,
+    // or on its own Home SSH Computer, asks.
     for tool in ["shell", "write_file", "run_skill_script", "app_click"] {
         assert!(
-            requires_cross_boundary_card(tool, true, true, true),
-            "{tool} must ask"
+            requires_cross_boundary_card(tool, true, false, true, true),
+            "{tool} must ask on a granted machine"
+        );
+        assert!(
+            requires_cross_boundary_card(tool, false, true, true, true),
+            "{tool} must ask on a Home SSH machine"
         );
     }
     // A read does not.
     for tool in ["read_file", "list_files", "screenshot"] {
         assert!(
-            !requires_cross_boundary_card(tool, true, true, true),
-            "{tool} must not ask"
+            !requires_cross_boundary_card(tool, true, false, true, true),
+            "{tool} must not ask on a granted machine"
+        );
+        assert!(
+            !requires_cross_boundary_card(tool, false, true, true, true),
+            "{tool} must not ask on a Home SSH machine"
         );
     }
-    // The same call on the Home Computer, on a Hosted Computer (which no fence
-    // reaches), or from an untainted Run asks nothing.
-    assert!(!requires_cross_boundary_card("shell", false, true, true));
-    assert!(!requires_cross_boundary_card("shell", true, false, true));
-    assert!(!requires_cross_boundary_card("shell", true, true, false));
+    // The same call on a Home Local Computer, on a Hosted Computer (which no
+    // fence reaches), or from an untainted Run asks nothing.
+    assert!(!requires_cross_boundary_card(
+        "shell", false, false, true, true
+    ));
+    assert!(!requires_cross_boundary_card(
+        "shell", true, false, false, true
+    ));
+    assert!(!requires_cross_boundary_card(
+        "shell", true, false, true, false
+    ));
+    assert!(!requires_cross_boundary_card(
+        "shell", false, true, true, false
+    ));
     // A cross-filesystem copy always asks.
     assert!(requires_cross_boundary_card(
         "transfer_file",
         false,
         false,
+        false,
         false
     ));
+}
+
+#[test]
+fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let laptop = computer(&mut state, owner, "Laptop");
+    let bot = bot(&mut state, owner, home);
+    let run = run(&mut state, &bot, RunOrigin::User);
+    state.computer_grants.insert((laptop, bot.id));
+
+    // A delivery from a child known clean taints nothing.
+    let mut child = run_view(None);
+    child.id = Id::new();
+    child.bot = bot.id;
+    child.chat = bot.chat;
+    child.acting = bot.owner;
+    child.subagent = Some(Id::new());
+    child.status = neha::record::RunStatus::Succeeded;
+    child.tainted = Some(false);
+    let clean = child.id;
+    state.runs.insert(clean, child.clone());
+    state.replies.insert(
+        run.id,
+        vec![neha::record::RunReply {
+            run: run.id,
+            step: 1,
+            consumed_steers: Vec::new(),
+            content: None,
+            calls: Vec::new(),
+            usage: None,
+            decision: None,
+            consumed_deliveries: vec![clean],
+        }],
+    );
+    assert!(
+        !tainted_outside_computer(&state, &run, laptop),
+        "a clean delivery is content the target may trust"
+    );
+
+    // A tainted child's delivered answer reaches the Run from outside the
+    // target Computer.
+    child.id = Id::new();
+    child.tainted = Some(true);
+    let tainted_child = child.id;
+    state.runs.insert(tainted_child, child);
+    state.replies.get_mut(&run.id).unwrap()[0].consumed_deliveries = vec![tainted_child];
+    assert!(tainted_outside_computer(&state, &run, laptop));
+    assert!(
+        requires_cross_boundary_card("shell", true, false, true, true),
+        "the granted target takes the pivot"
+    );
+    assert!(
+        requires_cross_boundary_card("write_file", false, true, true, true),
+        "the Home SSH target takes a one-time card too"
+    );
+
+    // A `subagent_list` detail read carries the child's durable taint.
+    state.replies.get_mut(&run.id).unwrap()[0]
+        .consumed_deliveries
+        .clear();
+    let detail = neha::record::RecordedCall {
+        call: "detail-call".to_owned(),
+        tool: neha_loop::tools::SUBAGENT_LIST.to_owned(),
+        server: None,
+        model_name: None,
+        arguments: json!({"subagent": "00000000-0000-0000-0000-000000000000"}),
+        refused: None,
+    };
+    let detail_call = detail.call.clone();
+    state.replies.get_mut(&run.id).unwrap()[0]
+        .calls
+        .push(detail);
+    state.subagent_answers.insert(
+        (run.id, 1, detail_call),
+        json!({
+            "subagent": "00000000-0000-0000-0000-000000000000",
+            "output": "the child found 42",
+            "tainted": true,
+        })
+        .to_string(),
+    );
+    assert!(
+        tainted_outside_computer(&state, &run, laptop),
+        "a tainted detail read is outside the target"
+    );
+
+    // A Watcher trigger's quiet check output reaches the Run outside any
+    // Action, so it is outside the target too.
+    let work = Id::new();
+    let at = neha::time::Timestamp::UNIX_EPOCH;
+    let mut watcher = run.clone();
+    watcher.id = Id::new();
+    watcher.origin = RunOrigin::StandingWork;
+    watcher.standing_work = Some(work);
+    watcher.standing_scheduled_at = Some(at);
+    watcher.command = crate::bot::automation::watcher_trigger_command(work, at);
+    state.runs.insert(watcher.id, watcher.clone());
+    assert!(
+        tainted_outside_computer(&state, &watcher, laptop),
+        "a Watcher trigger is content from outside the target"
+    );
+}
+
+#[test]
+fn a_subagent_continuation_reads_the_taint_of_its_earlier_turn() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let laptop = computer(&mut state, owner, "Laptop");
+    let bot = bot(&mut state, owner, home);
+    let mut continuation = run(&mut state, &bot, RunOrigin::User);
+    let subagent = Id::new();
+    continuation.subagent = Some(subagent);
+    let mut prior = continuation.clone();
+    prior.id = Id::new();
+    prior.seq = neha::seq::Seq::from_i64(continuation.seq.as_i64().saturating_sub(1)).unwrap();
+    prior.tainted = Some(true);
+    state.runs.insert(prior.id, prior);
+    state.runs.insert(continuation.id, continuation.clone());
+    state.computer_grants.insert((laptop, bot.id));
+
+    assert!(
+        tainted_outside_computer(&state, &continuation, laptop),
+        "a continuation whose earlier turn read outside is external history"
+    );
 }
 
 fn action(computer: Option<Id>, server: Option<Id>) -> crate::state::ActionView {

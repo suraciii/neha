@@ -118,7 +118,7 @@ pub(crate) fn serve(home: &Path) -> (SpaceProcess, String, Option<String>) {
 /// command with a bare "Connection refused", so its health endpoint is probed
 /// before the fixture is handed back. A start that fails is retried; when
 /// every attempt fails, the panic carries the Space's own stderr.
-fn serve_on(home: &Path, port: u16) -> (SpaceProcess, String, Option<String>) {
+pub(crate) fn serve_on(home: &Path, port: u16) -> (SpaceProcess, String, Option<String>) {
     serve_on_with(home, port, None)
 }
 

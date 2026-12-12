@@ -2028,6 +2028,11 @@ async fn space_bootstrap(
         address_mode,
         deployment_mode,
         root_origin,
+        // The default policy permits private endpoints; only its explicit
+        // prohibition changes the client's SSH form. Omitting the default
+        // keeps older bootstrap readers byte-compatible.
+        allow_private_endpoints: (!server.plane.config.policy.security.allow_private_endpoints)
+            .then_some(server.plane.config.policy.security.allow_private_endpoints),
     }))
 }
 

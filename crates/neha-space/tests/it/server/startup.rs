@@ -1860,6 +1860,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             "address_mode": "subdomain",
             "deployment_mode": "standalone",
             "root_origin": "https://neha.example.com",
+            "allow_private_endpoints": false,
         })
     );
     drop(sub_space);

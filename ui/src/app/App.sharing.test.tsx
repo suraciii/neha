@@ -206,6 +206,40 @@ describe("a shared Bot", () => {
 describe("who may use a Bot", () => {
   useView();
 
+  it("states the same machine risk for an SSH Home Computer", async () => {
+    const previous = {
+      kind: space.computer.kind,
+      ssh: space.computer.ssh,
+      ssh_status: space.computer.ssh_status,
+    };
+    space.computer.kind = "ssh";
+    space.computer.ssh = {
+      host: "build.example.com",
+      port: 2222,
+      username: "deploy",
+      host_key_fingerprint: "SHA256:abc",
+      auth_kind: "private_key",
+      read_only: false,
+    };
+    space.computer.ssh_status = "ready";
+    try {
+      const view = await openChat();
+      await openBotPanel(view);
+      await openBotTab(view, "info");
+      const accessRadio = (value: string) =>
+        element<HTMLInputElement>(view, `input[name="bot_access"][value="${value}"]`);
+      flush(() => fireEvent.click(accessRadio("everyone")));
+      await waitFor(() =>
+        expect(panelText(view, "Access")).toContain("This Bot runs on Ada's computer."),
+      );
+      expect(panelText(view, "Access")).toContain("approved by them");
+    } finally {
+      space.computer.kind = previous.kind;
+      space.computer.ssh = previous.ssh;
+      space.computer.ssh_status = previous.ssh_status;
+    }
+  });
+
   it("lets the owner name Users, and states the machine risk of a Local Computer", async () => {
     const view = await openChat();
     await openBotPanel(view);

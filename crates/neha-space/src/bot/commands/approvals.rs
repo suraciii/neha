@@ -8,9 +8,7 @@ use neha::id::Id;
 use neha::record::{ApprovalReason, Author, EventDraft, EventKind, RuleEffect};
 use serde_json::{Value, json};
 
-use crate::bot::approval::{
-    persistable_grant_for, recorded_derived_rule, rule_covers_for, screen_answer_rules,
-};
+use crate::bot::approval::{persistable_grant_for, recorded_derived_rule, screen_answer_rules};
 use crate::computer_link::AccessCapabilities;
 use crate::error::ApiError;
 use crate::identity::Account;

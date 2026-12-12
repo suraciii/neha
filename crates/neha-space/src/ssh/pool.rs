@@ -1121,9 +1121,18 @@ async fn dial(
     dial_timeout: Duration,
     handler: impl Fn() -> PinnedHostKeyHandler,
 ) -> Result<Handle<PinnedHostKeyHandler>, DialError> {
+    let deadline = tokio::time::Instant::now() + dial_timeout;
     let mut last_error = None;
-    for address in addresses {
-        let stream = match tokio::time::timeout(dial_timeout, TcpStream::connect(address)).await {
+    for address in addresses.into_iter().take(8) {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            last_error = Some(format!(
+                "{host} did not answer within {}s",
+                dial_timeout.as_secs()
+            ));
+            break;
+        }
+        let stream = match tokio::time::timeout(remaining, TcpStream::connect(address)).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
                 // A local connect error carries only this machine's text.
@@ -1138,8 +1147,16 @@ async fn dial(
                 continue;
             }
         };
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            last_error = Some(format!(
+                "{host} did not finish the SSH handshake within {}s",
+                dial_timeout.as_secs()
+            ));
+            break;
+        }
         let connected = tokio::time::timeout(
-            dial_timeout,
+            remaining,
             russh::client::connect_stream(Arc::clone(&config), stream, handler()),
         )
         .await;

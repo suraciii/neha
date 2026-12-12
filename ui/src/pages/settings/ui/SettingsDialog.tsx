@@ -410,6 +410,15 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   const localDeployment = () => {
     return props.state.deployment?.deployment_mode === "local";
   };
+  // The SSH form warns only when the Space's effective egress policy refuses
+  // private endpoints; a Local Space, or a Hosted one with the override on,
+  // keeps the neutral wording.
+  const publicSshOnly = () => {
+    const deployment = props.state.deployment as
+      | (typeof props.state.deployment & { allow_private_endpoints?: boolean })
+      | null;
+    return deployment?.allow_private_endpoints === false;
+  };
   // The switch shows the value the Admin just chose while the write is on its
   // way: a switch that snapped back would say the press did nothing. When the
   // answer lands, the Space's value is the one it shows again.
@@ -838,6 +847,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                   bots={props.state.bots}
                   computersCapability={props.state.computersCapability}
                   isLocalDeployment={localDeployment()}
+                  publicHostsOnly={publicSshOnly()}
                   status={props.state.computersStatus}
                   onRefresh={props.actions.onRefreshComputers}
                   busy={props.state.busy}

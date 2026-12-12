@@ -609,10 +609,10 @@ describe("App with approvals", () => {
       run: "r2",
       file: null,
     });
-    space.statuses["h1"] = "waiting";
-    space.activeRuns["h1"] = "r1";
+    space.statuses.h1 = "waiting";
+    space.activeRuns.h1 = "r1";
     space.runs.r1 = { status: "waiting", approval: "a1" };
-    space.runs["r2"] = { status: "waiting", approval: "a2" };
+    space.runs.r2 = { status: "waiting", approval: "a2" };
     space.approvals.push(firstUse, {
       ...firstUse,
       approval: "a2",
@@ -727,7 +727,7 @@ describe("App with approvals", () => {
     expect(header(view)).toContain("Waiting for your approval");
 
     // An answer read before the approval still says the Run is running.
-    space.runs["r1"] = { status: "running" };
+    space.runs.r1 = { status: "running" };
     const shows = space.runShows.length;
     record("neha.message.added", {
       chat: "h1",

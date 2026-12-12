@@ -19,4 +19,11 @@ pub struct SpaceBootstrap {
     pub deployment_mode: DeploymentMode,
     /// The Control Plane's authentication origin for this request.
     pub root_origin: String,
+    /// Whether this Deployment permits endpoints on private networks.
+    ///
+    /// Absent from a Space built before the field existed; a Hosted form then
+    /// keeps its neutral wording rather than guessing the policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allow_private_endpoints: Option<bool>,
 }

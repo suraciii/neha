@@ -38,9 +38,9 @@ function waitingFor(request = "v1", label = "Site API key", overrides: Partial<V
     run: "r1",
     file: null,
   });
-  space.statuses["h1"] = "waiting";
-  space.activeRuns["h1"] = "r1";
-  space.runs["r1"] = { status: "waiting" };
+  space.statuses.h1 = "waiting";
+  space.activeRuns.h1 = "r1";
+  space.runs.r1 = { status: "waiting" };
   space.vaultRequests.push({
     request,
     run: "r1",
@@ -110,7 +110,7 @@ describe("App with credential requests", () => {
     // active Run for the Chat any more, and the page settles to idle.
     space.statuses.h1 = "idle";
     space.activeRuns.h1 = null;
-    space.runs["r1"] = { status: "succeeded" };
+    space.runs.r1 = { status: "succeeded" };
     record("neha.run.finished", { run: "r1", status: "succeeded", reply: null, usage: null });
     await waitFor(() => expect(view.container.querySelector(".chat__state")).toBeNull());
     expect(view.container.querySelector(".activity")).toBeNull();
@@ -199,7 +199,7 @@ describe("App with credential requests", () => {
     // A decline releases the Run: the Space resumes it rather than failing it,
     // so the fixture moves the Chat back to running the way the record does.
     space.statuses.h1 = "working";
-    space.runs["r1"] = { status: "running" };
+    space.runs.r1 = { status: "running" };
 
     fireEvent.click(button(view, "Not now"));
     await waitFor(() => expect(space.vaultDeclines).toEqual(["v1"]));

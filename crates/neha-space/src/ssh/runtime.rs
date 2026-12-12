@@ -144,7 +144,7 @@ impl SshRuntime {
             return command.to_owned();
         }
 
-        format!("cd -- {} && {command}", quote(base))
+        format!("cd -- {} || exit $?\n{command}", quote(base))
     }
 
     fn keep_picture(&self, picture: Picture) {

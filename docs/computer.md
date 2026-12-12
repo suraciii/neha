@@ -63,6 +63,79 @@ The Computer belongs to the User the ticket names: the Space Owner for a startup
 
 Run `neha computer pair` again if the ticket expired or was used, and restart the Space first if it wrote the old one. Pass `--yes` to skip the confirmation, `--space <url>` to name the Space address, and `--ticket-file <path>` to name another ticket file. A local ticket names this machine's Space, and the fallback calls only the Space that saved the CLI session. Pairing the same Space again updates that one entry: the new Computer replaces the old one in the same Workspace, and the other Spaces' entries stay as they were.
 
+### Run a Linux server as a Local Computer service
+
+A headless Linux server joins a Space as a Local Computer when the Space can
+reach it outbound but the server has no desktop session. The same machine may
+also be a Local Computer for a Space elsewhere; the daemon dials the Space, so
+no inbound port or public SSH listener is required.
+
+Install the CLI and the sandbox once, as the account that will serve the
+Computer. Use the prebuilt Linux archive from the release, or build a checkout:
+
+```bash
+# Prebuilt archive: extract it and install the binary it contains.
+sudo install -m 0755 neha /usr/local/bin/neha
+
+# Or from a checkout (installs the binary and the browser client):
+python3 scripts/install.py --prefix /usr/local
+
+# Debian/Ubuntu; use the distribution's bubblewrap package elsewhere.
+sudo apt-get install -y bubblewrap
+```
+
+There is no separate `--service` switch: `neha computer run` is a foreground
+process, and the systemd unit below is the service wrapper.
+
+Pair once, as that same account and with the same `NEHA_COMPUTER_HOME` the
+service will use. Pairing needs the Space owner's approval or a startup ticket:
+
+```bash
+sudo -u neha env NEHA_COMPUTER_HOME=/var/lib/neha-computer \
+  /usr/local/bin/neha computer pair --space https://neha.example.com
+```
+
+Keep `/var/lib/neha-computer` writable by `neha` and private to it; it holds the
+pairing table and the machine's ticket, not the Bot files. The daemon is the
+long-running half. Under systemd, put those same values in a unit so the
+service receives exactly the pairing it was given:
+
+```ini
+[Unit]
+Description=Neha Local Computer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=neha
+Environment=NEHA_COMPUTER_HOME=/var/lib/neha-computer
+ExecStart=/usr/local/bin/neha computer run --space https://neha.example.com
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now neha-computer.service
+journalctl -u neha-computer.service -f
+```
+
+The daemon is a foreground process, not a self-daemonizing one: the service
+manager is what keeps it alive, restarts it after a crash, and stops it on
+shutdown. Use a user unit with `loginctl enable-linger neha` when a system unit
+does not fit the host's policy. A unit that runs `neha computer run` must not
+run `neha computer pair` as well; pairing is a one-time interactive step.
+
+Linux without a desktop still has no screen, application, or browser tools.
+File and shell tools work; the Bot's shell runs in the bubblewrap sandbox for a
+granted-mode Local Computer. A server that already runs an SSH daemon may use
+an [SSH Computer](#add-an-ssh-computer) instead; that path installs nothing on
+the host and does not need the daemon.
+
 ## Pair another machine
 
 A Space with a public `https://` origin pairs a machine on another network through a code. On that machine, name the Space:
@@ -603,7 +676,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - A Local Computer can be revoked but not deleted; re-pairing creates a new Computer and leaves the old record offline.
 - An SSH Computer can be deleted, and its sealed credential goes with it. The Space refuses Delete while a Bot, a Grant, or a Run still uses it, and a User may own at most 20.
 - One machine may serve several Spaces. Each has its own pairing entry, Local Computer, and Workspace root; `neha computer unpair --space <url>` forgets one entry, and one Space's revocation leaves the others serving.
-- Moving a Bot does not carry its files: the old Computer keeps its Workspace, and the new one gives the Bot a directory of its own. Saving and restoring a Workspace are not available.
+- Moving a Bot does not carry its files: a Local or Hosted Computer keeps a Workspace, and the new one gives the Bot a directory of its own; an SSH Computer creates nothing and uses its login or default remote directory. Saving and restoring a Workspace are not available.
 - A Hosted Computer in a Local Space still runs only in the Space process. The containerized Hosted Space runs it in a worker container; a Local Computer never does.
 - An SSH Computer has no Screen and no folder fence. A Bot there runs with the remote account's own rights, and a read-only one refuses every action that runs or writes.
 - There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes on its first Computer tool and stops from its idle setting; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.

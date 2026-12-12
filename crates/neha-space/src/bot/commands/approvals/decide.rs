@@ -623,7 +623,7 @@ fn check_lasting_grant(
         // one, so neither can turn an answer into a lasting folder grant.
         if computer.kind != "local" {
             return Err(ApiError::invalid_argument(
-                "a Hosted Computer serves no granted folders, so the approval cannot become a lasting grant",
+                "only a Local Computer serves granted folders, so the approval cannot become a lasting grant",
             ));
         }
         let access = context
@@ -726,10 +726,16 @@ fn lasting_consequences(
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
+            let ssh = state
+                .computers
+                .get(&view.computer)
+                .is_some_and(|computer| computer.kind == "ssh");
             view.rule
                 .and_then(|rule| state.rules.iter().find(|view| view.rule == rule))
                 .filter(|ask| ask.effect == RuleEffect::Ask)
-                .filter(|ask| rule_covers_for(&derived, ask, path_style))
+                .filter(|ask| {
+                    crate::bot::approval::rule_covers_for_target(&derived, ask, path_style, ssh)
+                })
                 .map(|ask| ask.rule)
         } else {
             None

@@ -64,7 +64,17 @@ pub(crate) fn screen_answer_rules(
 /// The rule's tool must match, and its prefix must cover the ask's prefix of
 /// the same kind. A tool-only ask rule is covered only by a tool-only allow
 /// rule, and an allow rule with a prefix never covers it.
-pub(crate) fn rule_covers_for(derived: &DerivedRule, ask: &RuleView, style: PathStyle) -> bool {
+/// Returns whether an Allow rule covers an Ask on one target.
+///
+/// Local and Hosted actions keep the original textual-prefix contract. An SSH
+/// Allow matches at a command-word boundary, so a same-prefix Ask still covers
+/// longer command words and must not be deleted by the narrower Allow.
+pub(crate) fn rule_covers_for_target(
+    derived: &DerivedRule,
+    ask: &RuleView,
+    style: PathStyle,
+    ssh: bool,
+) -> bool {
     if ask.tool != derived.tool {
         return false;
     }
@@ -91,10 +101,17 @@ pub(crate) fn rule_covers_for(derived: &DerivedRule, ask: &RuleView, style: Path
         derived.command_prefix.as_deref(),
         derived.path_prefix.as_deref(),
     ) {
-        (Some(prefix), _) => ask
-            .command_prefix
-            .as_deref()
-            .is_some_and(|ask| ask.starts_with(prefix)),
+        // An Ask is a textual prefix, so an equal Allow prefix does not cover
+        // it (`git` also asks for `github`). A strictly longer Ask that starts
+        // at a word boundary is covered (`git status` only names commands the
+        // boundary-scoped Allow `git` already matches).
+        (Some(prefix), _) => ask.command_prefix.as_deref().is_some_and(|ask| {
+            if ssh {
+                ask != prefix && command_prefix_matches(ask, prefix)
+            } else {
+                ask.starts_with(prefix)
+            }
+        }),
         (None, Some(prefix)) => ask
             .path_prefix
             .as_deref()
@@ -105,7 +122,7 @@ pub(crate) fn rule_covers_for(derived: &DerivedRule, ask: &RuleView, style: Path
 
 #[cfg(test)]
 pub(crate) fn rule_covers(derived: &DerivedRule, ask: &RuleView) -> bool {
-    rule_covers_for(derived, ask, PathStyle::Posix)
+    rule_covers_for_target(derived, ask, PathStyle::Posix, false)
 }
 
 /// The lasting rule an "Always allow" makes from the action it answered.
@@ -218,6 +235,21 @@ pub(crate) fn recorded_derived_rule(
             skill: None,
             script: None,
         });
+    }
+    if view.tool == neha_loop::tools::SHELL {
+        return match view.lasting_scope.as_ref() {
+            Some(ApprovalScope::Shell { prefix }) => Ok(DerivedRule {
+                tool: view.tool.clone(),
+                command_prefix: Some(prefix.clone()),
+                path_prefix: None,
+                server: None,
+                skill: None,
+                script: None,
+            }),
+            _ => Err(ApiError::invalid_argument(
+                "this approval cannot make a lasting rule",
+            )),
+        };
     }
     if matches!(
         view.tool.as_str(),
@@ -338,6 +370,31 @@ fn ambiguous_shell(command: &str) -> bool {
             ';' | '|' | '&' | '\n' | '\r' | '`' | '$' | '>' | '<' | '(' | ')'
         )
     })
+}
+
+/// Returns whether an SSH-guarded shell call uses a form no prefix can judge.
+///
+/// The SSH guard makes every execution and write ask by itself, so no Ask rule
+/// is needed for the form to matter: a lasting Allow rule for one command
+/// (`ls`) must never cover a compound command (`ls; rm -rf /`) on a host with
+/// no sandbox. Matching still reads the command's first word; this answer is
+/// the guard authority that decides whether the form itself is judgeable.
+#[must_use]
+pub(crate) fn ambiguous_ssh_shell(call: &LoopCall) -> bool {
+    call.tool == neha_loop::tools::SHELL
+        && call
+            .arguments
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| {
+                // POSIX separates command words with space and tab only. A
+                // non-ASCII whitespace (including leading NBSP) is part of the
+                // command word to the shell, so a prefix cannot judge it.
+                let unusual_whitespace = command
+                    .chars()
+                    .any(|ch| ch.is_whitespace() && ch != ' ' && ch != '\t');
+                unusual_whitespace || ambiguous_shell(command)
+            })
 }
 
 /// Returns whether a path is ambiguous for the rules that exist.
@@ -779,6 +836,18 @@ pub(crate) fn rule_matches_at_for(
     script: Option<&ScriptCall>,
     style: PathStyle,
 ) -> bool {
+    rule_matches_at_for_target(rule, call, cwd, script, style, false)
+}
+
+/// Matches one rule on a target whose Allow semantics differ from Local/Hosted.
+pub(crate) fn rule_matches_at_for_target(
+    rule: &RuleView,
+    call: &LoopCall,
+    cwd: Option<&str>,
+    script: Option<&ScriptCall>,
+    style: PathStyle,
+    ssh: bool,
+) -> bool {
     if rule.tool != call.tool || rule.server.is_some() {
         return false;
     }
@@ -795,9 +864,17 @@ pub(crate) fn rule_matches_at_for(
             return false;
         };
 
-        // A half-typed command line often starts with whitespace; the rule is
-        // about the first word's prefix either way.
-        return command.trim_start().starts_with(prefix.as_str());
+        // An Ask rule is a textual prefix: broadening its reach only asks
+        // more, and existing records may contain partial command words. Only
+        // an Allow rule can silently widen permission, so only it needs the
+        // command-word boundary.
+        return if rule.effect == RuleEffect::Allow && ssh {
+            command_prefix_matches(command, prefix)
+        } else {
+            // Ask rules and every Local/Hosted rule keep the recorded textual
+            // prefix, including a partial command word.
+            command.trim_start().starts_with(prefix.as_str())
+        };
     }
     if let Some(prefix) = &rule.path_prefix {
         let Some(path) = call.arguments.get("path").and_then(Value::as_str) else {
@@ -808,6 +885,32 @@ pub(crate) fn rule_matches_at_for(
     }
 
     true
+}
+
+/// Returns whether a shell command starts with a rule's prefix at a word
+/// boundary.
+///
+/// A lasting prefix names a command word (`ls`, `git status`), not a string
+/// fragment: `ls` must not cover `lsof` or `lsblk`. A half-typed command line
+/// often starts with whitespace, so leading whitespace is ignored. A prefix
+/// that itself contains whitespace keeps its meaning, and one that ends in
+/// whitespace already carries the boundary. A record written before rule
+/// validation could name an empty shell prefix, which always meant every
+/// command on its Computer; it keeps that meaning, and no current command can
+/// write one. This is the one command-prefix rule both matching and ask-rule
+/// coverage read.
+fn command_prefix_matches(command: &str, prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    let command = command.trim_start_matches([' ', '\t']);
+    let Some(rest) = command.strip_prefix(prefix) else {
+        return false;
+    };
+    rest.is_empty()
+        || rest.starts_with([' ', '\t'])
+        || prefix.ends_with(' ')
+        || prefix.ends_with('\t')
 }
 
 #[cfg(test)]
@@ -1428,6 +1531,7 @@ pub(crate) fn sanitize_text(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use neha::folder::PathStyle;
     use neha::id::Id;
     use neha::record::RuleEffect;
     use neha::seq::Seq;
@@ -1436,7 +1540,10 @@ mod tests {
 
     use crate::state::RuleView;
 
-    use super::{DerivedRule, ambiguous_rule_at, mcp_tool_is_read_only, rule_covers};
+    use super::{
+        DerivedRule, ambiguous_rule_at, ambiguous_ssh_shell, mcp_tool_is_read_only, rule_covers,
+        rule_covers_for_target, rule_matches, rule_matches_at_for_target,
+    };
 
     fn call(tool: &str, arguments: serde_json::Value) -> LoopCall {
         LoopCall {
@@ -1512,10 +1619,16 @@ mod tests {
                       command_prefix: Option<&str>,
                       path_prefix: Option<&str>,
                       ask: &RuleView| {
-            rule_covers(&derived(tool, command_prefix, path_prefix), ask)
+            rule_covers_for_target(
+                &derived(tool, command_prefix, path_prefix),
+                ask,
+                PathStyle::Posix,
+                false,
+            )
         };
 
-        // A command prefix covers its longer commands, not the other way.
+        // Local/Hosted keep the textual-prefix contract: a prefix covers its
+        // longer commands and its own exact command word.
         assert!(covers(
             "shell",
             Some("git"),
@@ -1534,7 +1647,7 @@ mod tests {
             None,
             &ask("shell", Some("git"), None)
         ));
-        // Command prefixes are raw `starts_with`, so `git` covers `github`.
+        // Local/Hosted prefixes are textual, so `git` does cover `github`.
         assert!(covers(
             "shell",
             Some("git"),
@@ -1640,6 +1753,106 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_prefix_matches_at_a_command_word_boundary() {
+        let allow = |prefix: &str| RuleView {
+            effect: RuleEffect::Allow,
+            tool: neha_loop::tools::SHELL.to_owned(),
+            command_prefix: Some(prefix.to_owned()),
+            ..ask(neha_loop::tools::SHELL, None, None)
+        };
+        let matches = |prefix: &str, command: &str| {
+            rule_matches_at_for_target(
+                &allow(prefix),
+                &call(neha_loop::tools::SHELL, json!({"command": command})),
+                None,
+                None,
+                neha::folder::PathStyle::Posix,
+                true,
+            )
+        };
+
+        assert!(matches("ls", "ls"));
+        assert!(matches("ls", "ls /var/log"));
+        assert!(
+            matches("ls", "  ls /var/log"),
+            "leading whitespace stays ignored"
+        );
+        assert!(!matches("ls", "lsof"));
+        assert!(!matches("ls", "lsblk"));
+        // An Ask rule keeps the recorded textual-prefix meaning; broadening an
+        // ask is safe and older records may contain a partial command word.
+        let ask_rule = RuleView {
+            effect: RuleEffect::Ask,
+            tool: neha_loop::tools::SHELL.to_owned(),
+            command_prefix: Some("git".to_owned()),
+            ..ask(neha_loop::tools::SHELL, None, None)
+        };
+        assert!(rule_matches(
+            &ask_rule,
+            &call(neha_loop::tools::SHELL, json!({"command": "github"})),
+        ));
+        // An Allow "git" covers an Ask "git status" at a word boundary; an
+        // equal prefix does not, because the textual Ask matches `github`.
+        let status_ask = RuleView {
+            effect: RuleEffect::Ask,
+            tool: neha_loop::tools::SHELL.to_owned(),
+            command_prefix: Some("git status".to_owned()),
+            ..ask(neha_loop::tools::SHELL, None, None)
+        };
+        assert!(rule_covers_for_target(
+            &derived("shell", Some("git"), None),
+            &status_ask,
+            neha::folder::PathStyle::Posix,
+            true
+        ));
+        assert!(!rule_covers_for_target(
+            &derived("shell", Some("git status"), None),
+            &status_ask,
+            neha::folder::PathStyle::Posix,
+            true
+        ));
+        // A prefix that itself contains whitespace keeps its own meaning.
+        assert!(matches("git status", "git status --short"));
+        assert!(matches("ls ", "ls /var/log"));
+        // The prefix still judges the first word of a compound command; the
+        // SSH guard, not the match, is what turns that command into a card.
+        assert!(matches("ls", "ls /var/log && id"));
+    }
+
+    #[test]
+    fn every_compound_shell_form_is_ambiguous_for_the_ssh_guard() {
+        for command in [
+            "ls /var/log && id",
+            "ls; id",
+            "ls\nid",
+            "ls $(id)",
+            "ls /var/log > /tmp/out",
+            "`id`",
+            "\u{00A0}ls",
+            "ls\u{00A0}/var/log",
+            "ls\u{2003}/var/log",
+        ] {
+            assert!(
+                ambiguous_ssh_shell(&call(neha_loop::tools::SHELL, json!({"command": command}))),
+                "{command:?} must ask on an SSH host"
+            );
+        }
+        for command in ["ls /var/log", "git status --short"] {
+            assert!(
+                !ambiguous_ssh_shell(&call(neha_loop::tools::SHELL, json!({"command": command}))),
+                "{command:?} is a form a prefix can judge"
+            );
+        }
+        assert!(
+            !ambiguous_ssh_shell(&call(
+                neha_loop::tools::WRITE_FILE,
+                json!({"command": "ls; id"})
+            )),
+            "only a shell call has a command form"
+        );
+    }
+
+    #[test]
     fn a_server_rule_covers_only_its_own_server_and_tool() {
         let server = Id::new();
         let derived = DerivedRule {
@@ -1652,14 +1865,29 @@ mod tests {
         };
         let mut own = ask("search", None, None);
         own.server = Some(server);
-        assert!(rule_covers(&derived, &own));
+        assert!(rule_covers_for_target(
+            &derived,
+            &own,
+            PathStyle::Posix,
+            false
+        ));
         // An Ask rule that names no server is wider, so an Allow for one
         // server does not remove it.
-        assert!(!rule_covers(&derived, &ask("search", None, None)));
+        assert!(!rule_covers_for_target(
+            &derived,
+            &ask("search", None, None),
+            PathStyle::Posix,
+            false
+        ));
         // Another server's Ask is another rule.
         let mut other = ask("search", None, None);
         other.server = Some(Id::new());
-        assert!(!rule_covers(&derived, &other));
+        assert!(!rule_covers_for_target(
+            &derived,
+            &other,
+            PathStyle::Posix,
+            false
+        ));
     }
 
     #[test]

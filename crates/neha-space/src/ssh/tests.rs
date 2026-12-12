@@ -457,6 +457,57 @@ async fn a_run_uses_the_configured_directory_with_shell_quoting() {
 }
 
 #[tokio::test]
+async fn a_failed_cd_does_not_run_the_rest_of_a_compound_command_in_home() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let missing = server.root().join("missing directory");
+    let target = fixture
+        .target(&server, false, missing.to_string_lossy().as_ref())
+        .await;
+    let runtime = fixture.runtime(target);
+    let result = runtime
+        .execute(Action::Shell {
+            command: "pwd; printf ran-after-failed-cd".to_owned(),
+        })
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert!(
+        !result.output.text.contains("ran-after-failed-cd"),
+        "the rest of a compound command ran after cd failed: {}",
+        result.output.text
+    );
+}
+
+#[tokio::test]
+async fn a_multiline_command_starts_with_a_comment_in_the_base_directory() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let directory = server.root().join("multiline");
+    std::fs::create_dir(&directory).unwrap();
+    let target = fixture
+        .target(&server, false, directory.to_string_lossy().as_ref())
+        .await;
+    let runtime = fixture.runtime(target);
+    let result = runtime
+        .execute(Action::Shell {
+            command: "# a leading comment\npwd".to_owned(),
+        })
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    let expected = std::fs::canonicalize(&directory).unwrap();
+    assert!(
+        result
+            .output
+            .text
+            .contains(expected.to_string_lossy().as_ref()),
+        "{}",
+        result.output.text
+    );
+}
+
+#[tokio::test]
 async fn a_run_directory_overrides_the_configured_workspace() {
     let fixture = Fixture::new(true).await;
     let server = MockSshServer::start().await;
@@ -486,6 +537,95 @@ async fn a_run_directory_overrides_the_configured_workspace() {
         "{}",
         result.output.text
     );
+}
+
+#[tokio::test]
+async fn a_timed_out_command_gets_term_then_kill() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        generation,
+        Duration::from_millis(100),
+    );
+    let result = runtime
+        .execute(Action::Shell {
+            command: "sleep 30".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::TimedOut);
+    let times = wait_for_signal_times(&server, "KILL").await;
+    let term = times
+        .iter()
+        .find(|(name, _)| name.contains("TERM"))
+        .map(|(_, at)| *at)
+        .expect("the timeout sent TERM");
+    let kill = times
+        .iter()
+        .find(|(name, _)| name.contains("KILL"))
+        .map(|(_, at)| *at)
+        .expect("the timeout sent KILL");
+    assert!(
+        kill.duration_since(term) >= Duration::from_secs(2),
+        "KILL came before the two-second grace: {:?}",
+        kill.duration_since(term)
+    );
+}
+
+async fn wait_for_signal_times(
+    server: &MockSshServer,
+    wanted: &str,
+) -> Vec<(String, std::time::Instant)> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let times = server.signal_times().await;
+        if times.iter().any(|(name, _)| name.contains(wanted)) {
+            return times;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server never received {wanted}: {times:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_command_still_gets_term_then_kill() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        generation,
+        Duration::from_secs(30),
+    );
+    let task = tokio::spawn(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "sleep 30".to_owned(),
+            })
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    task.abort();
+    let times = wait_for_signal_times(&server, "KILL").await;
+    let term = times
+        .iter()
+        .find(|(name, _)| name.contains("TERM"))
+        .map(|(_, at)| *at)
+        .expect("a cancelled command sends TERM");
+    let kill = times
+        .iter()
+        .find(|(name, _)| name.contains("KILL"))
+        .map(|(_, at)| *at)
+        .expect("a cancelled command sends KILL");
+    assert!(kill.duration_since(term) >= Duration::from_secs(2));
 }
 
 #[tokio::test]
