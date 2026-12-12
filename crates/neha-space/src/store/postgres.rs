@@ -5691,6 +5691,7 @@ mod runtime_read_tests {
                 thread: Some(thread),
                 since: None,
                 include_budget: true,
+                claim_deliveries_only: false,
             }),
         )
         .await
@@ -5736,6 +5737,7 @@ mod runtime_read_tests {
                     thread: Some(thread),
                     since: since.and_then(Seq::from_i64),
                     include_budget: true,
+                    claim_deliveries_only: false,
                 }),
             )
             .await
@@ -5757,6 +5759,7 @@ mod runtime_read_tests {
                 thread: Some(other_thread),
                 since: None,
                 include_budget: true,
+                claim_deliveries_only: false,
             }),
         )
         .await
@@ -5789,6 +5792,7 @@ mod runtime_read_tests {
                 thread: None,
                 since: None,
                 include_budget: true,
+                claim_deliveries_only: false,
             }),
         )
         .await

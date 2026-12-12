@@ -2859,6 +2859,9 @@ async fn delivery_context(
             thread,
             since: None,
             include_budget,
+            // A Chat or Group delivery spends the Thread's budget; the claim
+            // filter belongs to the Board Task caller.
+            claim_deliveries_only: false,
         })
         .await
         .map_err(crate::commit::store_error)

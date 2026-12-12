@@ -3260,6 +3260,11 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
         ordinary_delivery, claim_run,
         "the ordinary result wakes an ordinary delivery, not the Task"
     );
+    assert_eq!(
+        wait_for_consumer(&running, ordinary_child).await,
+        ordinary_delivery,
+        "the ordinary delivery reads the ordinary child"
+    );
     let still = task_show(&mut socket, task).await;
     assert_eq!(still["state"], "claimed");
     assert_eq!(still["active_run"], json!(claim_run));
@@ -3270,6 +3275,11 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
     wait_status(&mut socket, claimed_child, "running").await;
     gates[2].open();
     let claim_delivery = wait_for_delivery(&running, group, Some(claim_run)).await;
+    assert_eq!(
+        wait_for_consumer(&running, claimed_child).await,
+        claim_delivery,
+        "the claim's delivery reads the claim's child"
+    );
     let completed = wait_task_state(&mut socket, task, "completed").await;
     assert_eq!(completed["active_run"], json!(null));
     assert_ne!(
@@ -3280,6 +3290,26 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
     provider_task.abort();
     socket.close(None).await.unwrap();
     running.shutdown().await;
+}
+
+/// Waits for the Run whose reply names `child` in `consumed_deliveries`.
+async fn wait_for_consumer(running: &Running, child: Id) -> Id {
+    for _ in 0..500 {
+        let found = live_record(running).await.iter().find_map(|event| {
+            let consumed = event.kind == EventKind::RunReply
+                && event.data["consumed_deliveries"]
+                    .as_array()
+                    .is_some_and(|consumed| consumed.contains(&json!(child)));
+            consumed
+                .then(|| serde_json::from_value(event.data["run"].clone()).ok())
+                .flatten()
+        });
+        if let Some(found) = found {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no Run consumed {child}");
 }
 
 /// Waits for one delivery Run whose recorded predecessor is `parent`.

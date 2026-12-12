@@ -3057,30 +3057,6 @@ impl Recorder for RunRecorder<'_> {
     }
 }
 
-/// Returns where the Run that spawned one finished Child came from.
-///
-/// The parent usually ended long ago and only the projection holds it.
-pub(crate) async fn child_parent_origin(
-    store: &crate::store::ProjectedStore,
-    state: crate::state::StateRef<'_>,
-    parent: Id,
-) -> Result<Option<neha::record::RunOrigin>, crate::store::StoreError> {
-    let hot = state
-        .read()
-        .map_err(|_| crate::store::StoreError::Corrupt("the Space state is locked".to_owned()))?
-        .runs
-        .get(&parent)
-        .map(|run| run.origin);
-    if hot.is_some() {
-        return Ok(hot);
-    }
-    Ok(store
-        .reader()
-        .run_by_id(parent)
-        .await?
-        .map(|run| run.origin))
-}
-
 /// Returns the projected deliveries whose current anchor Message still puts
 /// them in the parent Run's Thread, as Hot holds them.
 ///

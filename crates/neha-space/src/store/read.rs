@@ -928,6 +928,12 @@ pub(crate) struct DeliveryContextQuery {
     /// Whether to count automatic deliveries since the Thread's budget cursor.
     /// A caller that only needs the active Runs skips the count.
     pub(crate) include_budget: bool,
+    /// Whether only deliveries that continue a claim count.
+    ///
+    /// A Board Task spends its own budget: an ordinary delivery beside it
+    /// records no predecessor and is not the Task's wake-up. A Chat or Group
+    /// Thread counts every delivery.
+    pub(crate) claim_deliveries_only: bool,
 }
 
 /// The Runs and cursors a finished Subagent's delivery decides with.

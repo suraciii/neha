@@ -5753,6 +5753,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
             thread: Some(root),
             since: None,
             include_budget: true,
+            claim_deliveries_only: false,
         })
         .await
         .unwrap();

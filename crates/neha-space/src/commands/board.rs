@@ -1871,6 +1871,7 @@ pub(crate) async fn delivery_decision_locked(
                 thread,
                 since: chain.claim_start(),
                 include_budget: true,
+                claim_deliveries_only: true,
             })
             .await
             .map_err(store_error)?;
