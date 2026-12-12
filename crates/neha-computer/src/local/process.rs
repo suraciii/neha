@@ -351,6 +351,22 @@ fn kill_group(_pid: Option<u32>) {}
 /// A process whose start time cannot be read is skipped, as it always was:
 /// this path signals only what it can vouch for.
 pub(super) fn kill_tree(pid: Option<u32>) {
+    kill_tree_inner(pid, true);
+}
+
+/// Kills one shell's recorded descendants without signalling its process group.
+///
+/// A managed session's group is signalled only by the task that owns its
+/// `Child`: that task can hold the leader unreaped, so a group signal it sends
+/// cannot name a process id the kernel has already reused. Every other caller
+/// of this module's signals can race a reap, so it stays off the group.
+#[cfg(unix)]
+pub(super) fn kill_descendants(pid: Option<u32>) {
+    kill_tree_inner(pid, false);
+}
+
+#[cfg(unix)]
+fn kill_tree_inner(pid: Option<u32>, group: bool) {
     let Some(pid) = pid else {
         return;
     };
@@ -358,7 +374,16 @@ pub(super) fn kill_tree(pid: Option<u32>) {
     let descendants = process_descendants(pid);
     #[cfg(target_os = "macos")]
     let mut descendants = super::darwin_process::Tree::new(pid);
-    kill_group(Some(pid));
+    if group {
+        kill_group(Some(pid));
+    } else {
+        // No group signal here, so the leader itself is named.
+        // SAFETY: the caller checked this pid's identity and cannot have reaped
+        // it in between, so the number still names the session's leader.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
+    }
     #[cfg(target_os = "macos")]
     descendants.finish();
     #[cfg(target_os = "linux")]
