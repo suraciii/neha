@@ -101,8 +101,11 @@ async fn a_chat_uses_the_codex_skill_to_build_verify_and_deliver_a_small_app() {
         Id::new(),
         CommandCall::BoardCreate {
             name: "Tiny app".to_owned(),
+            users: Vec::new(),
+            bots: Vec::new(),
             claimants: Vec::new(),
             tags: Vec::new(),
+            public: false,
         },
     )
     .await;
