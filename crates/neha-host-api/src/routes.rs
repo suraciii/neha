@@ -84,6 +84,40 @@ pub struct ExternalProviderView {
     pub display_name: String,
 }
 
+/// One external identity the signed-in Account has linked.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct LinkedIdentityView {
+    /// The link's identifier.
+    pub id: Id,
+    /// The configured provider this identity belongs to.
+    pub provider_id: String,
+    /// `google`, `github`, `microsoft`, or `oidc`.
+    pub kind: String,
+    /// The name the Account security page shows for the provider.
+    pub display_name: String,
+    /// The address the provider reported when the link was last used.
+    pub email: Option<String>,
+    /// When the link was made.
+    pub created_at: i64,
+}
+
+/// The identity one link just added.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct LinkedIdentityResponse {
+    /// The provider the new link signs in through.
+    pub provider_id: String,
+}
+
+/// The external identities linked to the signed-in Account.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct IdentitiesResponse {
+    /// Every link, oldest first.
+    pub identities: Vec<LinkedIdentityView>,
+}
+
 /// The answer to an Operator's mail-delivery test.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]

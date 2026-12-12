@@ -2,7 +2,7 @@
 // no content, a refusal keeps its status, code and (when it has one) body.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, apiRequest, apiRequestVoid } from "./client";
+import { ApiError, api, apiRequest, apiRequestVoid } from "./client";
 
 function refusal(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -52,5 +52,22 @@ describe("the API transport", () => {
     expect(init?.method).toBe("POST");
     expect(init?.credentials).toBe("include");
     expect(new Headers(init?.headers).get("Origin")).toBe(window.location.origin);
+  });
+
+  it("sends a link's one-time value in the finish request body", async () => {
+    const token = "a".repeat(43);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ provider_id: "google" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    await expect(api.completeIdentityLink(token)).resolves.toEqual({ provider_id: "google" });
+
+    const [url, init] = fetchSpy.mock.calls[0] ?? [];
+    expect(url).toBe("/api/host/identities/link/complete");
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBe(JSON.stringify({ token }));
   });
 });

@@ -14,7 +14,7 @@ use neha_space::state::UserView;
 
 use crate::client::{self, Credential};
 use crate::computer as computer_runtime;
-use crate::host::{self, HostCredential};
+use crate::host::{self, HostCredential, LinkedIdentity};
 
 #[derive(Subcommand)]
 pub(super) enum UserCommand {
@@ -147,6 +147,33 @@ pub(super) enum EmailCommand {
         /// Read the six-digit code from this argument instead of the terminal.
         #[arg(long, hide = true)]
         code: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum AccountCommand {
+    /// Manage the external identities linked to this Account.
+    Identities {
+        #[command(subcommand)]
+        command: IdentitiesCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum IdentitiesCommand {
+    /// List the external identities linked to this Account.
+    List {
+        /// Print the deployment's JSON answer instead of lines.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Unlink an external identity from this Account.
+    Unlink {
+        /// The identity identifier from `neha account identities list`.
+        identity: String,
+        /// Unlink without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -1057,6 +1084,117 @@ pub(super) async fn email(command: EmailCommand) -> Result<()> {
             .await
         }
     }
+}
+
+pub(super) async fn account(command: AccountCommand) -> Result<()> {
+    match command {
+        AccountCommand::Identities { command } => identities(command).await,
+    }
+}
+
+async fn identities(command: IdentitiesCommand) -> Result<()> {
+    let credential = HostCredential::load()?;
+    match command {
+        IdentitiesCommand::List { json } => {
+            let answer = host::identities(&credential).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&answer)?);
+            } else {
+                print_identities(&answer.identities);
+            }
+        }
+        IdentitiesCommand::Unlink { identity, yes } => {
+            let identity = identity
+                .trim()
+                .parse::<Id>()
+                .context("an identity identifier looks like an Id")?;
+            let interactive = std::io::stdin().is_terminal();
+            {
+                let mut input = std::io::stdin().lock();
+                let mut output = std::io::stdout().lock();
+                confirm_identity_unlink(&identity, yes, interactive, &mut input, &mut output)?;
+            }
+            match host::unlink_identity(&credential, &identity).await {
+                Ok(()) => println!("Unlinked the external identity {identity}."),
+                Err(error) if last_sign_in_method(&error) => bail!(
+                    "this is the only way this Account can sign in; set a password with \
+                     `neha password` or add a passkey in the browser before unlinking it"
+                ),
+                Err(error) if identity_missing(&error) => bail!(
+                    "the external identity {identity} is not linked to this Account; it may \
+                     belong to another Account or have been unlinked already"
+                ),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Prints the external identities linked to the signed-in Account.
+fn print_identities(identities: &[LinkedIdentity]) {
+    if identities.is_empty() {
+        println!("This Account has no linked external identities.");
+        return;
+    }
+    for identity in identities {
+        let email = identity
+            .email
+            .as_deref()
+            .map(|email| format!("  {}", crate::cli::escape_text(email)))
+            .unwrap_or_default();
+        println!(
+            "{}  {}{}  linked {}",
+            identity.id,
+            crate::cli::escape_text(&identity.display_name),
+            email,
+            instant(Some(identity.created_at))
+        );
+    }
+}
+
+/// Prints what unlinking stops and accepts only an explicit confirmation.
+fn confirm_identity_unlink(
+    identity: &Id,
+    yes: bool,
+    interactive: bool,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<()> {
+    if yes {
+        return Ok(());
+    }
+    if !interactive {
+        bail!(
+            "unlinking an external identity is not confirmed: stdin is not a terminal; pass \
+             --yes to unlink without a prompt"
+        );
+    }
+    writeln!(
+        output,
+        "Unlink external identity {identity}? It can no longer sign in to this Account."
+    )?;
+    write!(output, "Type yes to confirm: ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    if input.read_line(&mut answer)? == 0 || answer.trim() != "yes" {
+        bail!("unlinking the external identity is not confirmed: answer yes to unlink it");
+    }
+    Ok(())
+}
+
+/// Whether the deployment refused because the Account would keep no way in.
+fn last_sign_in_method(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<host::HostRefusal>()
+        .is_some_and(host::HostRefusal::is_last_sign_in_method)
+}
+
+/// Whether the deployment knows no such identity for this Account.
+fn identity_missing(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<host::HostRefusal>()
+        .is_some_and(host::HostRefusal::is_identity_missing)
 }
 
 /// Changes the Account's email, proving the code the deployment sends.

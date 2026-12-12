@@ -128,7 +128,7 @@ A User MAY link and unlink an external identity from the Account security page. 
 - another external identity
 - a verified address on a Deployment that delivers email
 
-An unlink that would leave none MUST be answered with `400 last_sign_in_method`.
+An unlink that would leave none MUST be answered with `400 last_sign_in_method`. A way in counts only when the Deployment would offer it. A stored password with password sign-in off, a link to a provider removed from `[auth]`, and an Email code for an unverified address MUST all be counted as gone.
 
 ## Registration and admission
 

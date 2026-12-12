@@ -87,4 +87,30 @@ pub(crate) struct PendingSignIn {
     pub(crate) invite: Option<String>,
     /// A Space invitation token to redeem with the new Account.
     pub(crate) space_invite: Option<String>,
+    /// The signed-in Account adding this identity, when the ceremony links one
+    /// rather than signing in.
+    pub(crate) link_account_id: Option<String>,
+    /// The Session that Account held when it started, so a later Session on the
+    /// same Account cannot finish the ceremony.
+    pub(crate) link_session_id: Option<String>,
+}
+
+/// One provider answer waiting to be confirmed by the signed-in browser.
+///
+/// The provider's redirect is a cross-site navigation, and the Host Session
+/// cookie is `SameSite=Strict`, so the callback cannot read it. The proved
+/// identity therefore waits here for one same-origin request from the browser
+/// that started the link, which is the only place the Session is verified.
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+pub(crate) struct PendingLink {
+    /// The Account that started the link.
+    pub(crate) account_id: String,
+    /// The Session that started it.
+    pub(crate) session_id: String,
+    /// The provider the identity came from.
+    pub(crate) provider_id: String,
+    /// The provider's stable subject.
+    pub(crate) subject: String,
+    /// The address the provider proved, when it proved one.
+    pub(crate) email: Option<String>,
 }

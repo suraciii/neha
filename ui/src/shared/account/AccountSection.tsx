@@ -16,6 +16,7 @@ import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import AccountAuthenticator from "./AccountAuthenticator";
 import AccountPasskeys from "./AccountPasskeys";
+import ExternalIdentities from "./ExternalIdentities";
 import { roleLabel } from "./labels";
 import PhoneConnectSection from "./PhoneConnectSection";
 import type { createAccountSectionState, SessionsStatus } from "./state";
@@ -937,6 +938,16 @@ export default function AccountSection(props: {
               </button>
             </div>
           </form>
+        </Show>
+
+        {/* The providers this Deployment configured, each linked or offered.
+            A Deployment with none shows nothing about external sign-in. */}
+        <Show when={(props.deployment?.external_providers?.length ?? 0) > 0}>
+          <ExternalIdentities
+            providers={props.deployment?.external_providers ?? []}
+            passwordLogin={props.deployment?.password_login !== false}
+            passkeyEnabled={props.deployment?.passkey_enabled === true}
+          />
         </Show>
       </section>
     </Show>

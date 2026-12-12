@@ -318,6 +318,10 @@ export default function App() {
   // dialog; a signed-out page ignores the request.
   const [phoneConnectRequested, setPhoneConnectRequested] = createSignal(false);
   const [phoneConnectAutoOpen, setPhoneConnectAutoOpen] = createSignal(false);
+  // A Provider link finishes on the Account page. A SingleOrigin Space keeps
+  // Account security in Settings, so the entry holds the callback's values
+  // until the workspace knows who is signed in, then opens that pane.
+  const [accountCallbackRequested, setAccountCallbackRequested] = createSignal(false);
   const [pendingDeleteBot, setPendingDeleteBot] = createSignal<Bot | null>(null);
   // The Hosted Space this browser serves: the directory's name and the
   // deployment root it belongs to. The roster names it and the window title
@@ -347,6 +351,17 @@ export default function App() {
   // The connect entry is one page the server owns: the phone opens it before it
   // has a session, so the client renders it without booting the workspace.
   const atConnectRoute = () => location.pathname.replace(/\/+$/, "") === "/connect";
+
+  // The callback values a Provider link can return with. A `/account` path that
+  // carries one of them asks for the Account pane, not for the workspace.
+  function accountCallbackQuery(): string {
+    if (location.pathname.replace(/\/+$/, "") !== "/account") return "";
+    const params = new URLSearchParams(location.search);
+    const answered = ["oauth_pending", "oauth_error", "oauth_linked"].some((name) =>
+      params.has(name),
+    );
+    return answered ? location.search : "";
+  }
 
   // The pair nonce is read once per visit; a missing nonce still starts a code
   // the phone can have approved by typing it on the computer.
@@ -780,7 +795,12 @@ export default function App() {
           location.pathname === "/admin" ||
           location.pathname === "/account")
       ) {
-        history.replaceState(null, "", "/");
+        // A link's callback returns to the Account page with the value that
+        // finishes it. The SingleOrigin entry renders Account security in
+        // Settings, so the values come along and the pane reads them.
+        const callback = accountCallbackQuery();
+        if (callback !== "") setAccountCallbackRequested(true);
+        history.replaceState(null, "", `/${callback}`);
       }
       if (!config.initialized) {
         if (location.pathname !== "/setup") history.replaceState(null, "", "/setup");
@@ -963,6 +983,23 @@ export default function App() {
     () => [settingsOpen(), settingsSection()] as const,
     ([open, section]) => {
       if (!open || section !== "account") setPhoneConnectAutoOpen(false);
+    },
+  );
+
+  // A Provider link that finished at the IdP returns to the Account page. The
+  // callback's one-time value waits there for a same-origin request, so the
+  // entry opens Settings at Account, where the pane finishes the link and
+  // clears the address bar.
+  createEffect(
+    () => [accountCallbackRequested(), ready(), offline(), shellState.account?.id ?? null] as const,
+    ([requested, isReady, isOffline, account]) => {
+      if (!requested || !isReady || isOffline) return;
+      setAccountCallbackRequested(false);
+      if (account === null) return;
+      untrack(() => {
+        openSettings();
+        chooseSettingsSection("account");
+      });
     },
   );
 

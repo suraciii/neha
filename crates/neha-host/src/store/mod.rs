@@ -324,6 +324,12 @@ pub enum HostError {
     /// The external identity already signs in another Account.
     #[error("that external account is already linked to another Account")]
     IdentityTaken,
+    /// The Account owns no such external identity.
+    #[error("no such linked account")]
+    IdentityMissing,
+    /// Removing this identity would leave the Account no way to sign in.
+    #[error("that is the only way this Account can sign in")]
+    LastSignInMethod,
 }
 
 pub use neha_host_api::store::{

@@ -55,7 +55,7 @@ Every sign-in saves a `HostCredential`. The same Host Session token authenticate
 | Command group | Commands | Authority |
 | --- | --- | --- |
 | Account | `neha login [--url ROOT] [--name IDENTIFIER] [--password] [--device-code] [--code CODE]`, `neha join <link> [--email EMAIL] [--name DISPLAY_NAME]`, `neha logout [--all]`, `neha whoami` | Control Plane |
-| Account security | `neha session list\|revoke`, `neha authenticator setup\|confirm\|remove`, `neha password [reset]`, `neha email verify`, `neha email change <new-email>`, `neha device approve` | Control Plane |
+| Account security | `neha session list\|revoke`, `neha authenticator setup\|confirm\|remove`, `neha password [reset]`, `neha email verify`, `neha email change <new-email>`, `neha account identities list\|unlink`, `neha device approve` | Control Plane |
 | Browser connect | `neha connect-qr [--watch]` | Selected Deployment |
 | Space Members and invitations | `neha user list\|role\|transfer\|remove`, `neha invitation create [--for LABEL]\|list\|revoke` | Selected Space, or `--target` |
 | Space lifecycle | `neha space list\|create\|use\|rename\|leave\|delete` | Selected Space or deployment directory |
@@ -105,6 +105,20 @@ The terminal saves its session credential only after the approved token works fo
 `neha email change <new-email>` changes a Hosted Account's sign-in address. It MUST confirm the current password when the Account has a password, and a current Authenticator code when the Account has an Authenticator.
 
 A Deployment that delivers email sends a six-digit code to the new address. Every change ends the Account's other Host Sessions, and a Deployment that cannot deliver email refuses a verified address while moving an unverified one directly. A Local Deployment has no email to change.
+
+`neha account identities list` prints one line per external identity linked to the signed-in Account: its identifier, the provider's display name, the address the provider reported, and when the Account linked it. A provider that reported no address contributes no address column. An Account with none prints that this Account has no linked external identities.
+
+`neha account identities list --json` prints the Control Plane's answer instead, as an object whose `identities` each carry `id`, `provider_id`, `kind`, `display_name`, `email`, and `created_at`.
+
+`neha account identities unlink <id>` removes one linked external identity after confirmation. `--yes` is the explicit answer for a script, and a terminal MUST type `yes`. A command whose standard input is not a terminal without `--yes` refuses and changes nothing.
+
+Both commands use the saved deployment sign-in and need no selected Space.
+
+| The Control Plane's answer | Meaning | The command |
+| --- | --- | --- |
+| `204` | The identity is gone | Prints one confirmation sentence and exits zero |
+| `400 last_sign_in_method` | The Account would keep no usable sign-in method | Refuses and exits non-zero; says to set a password with `neha password` or add a passkey in the browser first |
+| `404 not_found` | No such identity belongs to the signed-in Account | Refuses and exits non-zero; says the identity does not exist or does not belong to this Account |
 
 ## Multiple Spaces
 

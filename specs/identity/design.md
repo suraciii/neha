@@ -163,6 +163,18 @@ The Deployment's `[auth]` table in `host/config.toml` or the Cluster root `confi
 | --- | --- |
 | `GET /api/host/oauth/{provider}/start` | Redirects to the provider with a one-time `state`, PKCE `S256`, an OIDC `nonce`, and a browser-binding cookie |
 | `GET /api/host/oauth/{provider}/callback` | Consumes the `state` once, checks the binding cookie, exchanges the code, reads the identity, and admits or links one Account |
+| `GET /api/host/identities` | Lists the calling Account's links with the configured provider's identifier, kind, display name, recorded email, and creation time, oldest first |
+| `POST /api/host/oauth/{provider}/link` | Starts the same ceremony bound to the calling Account and Session and answers the provider address to follow |
+| `POST /api/host/identities/link/complete` | Finishes a proved link for the Account and Session that started it, and answers the provider it linked |
+| `DELETE /api/host/identities/{id}` | Removes one of the calling Account's links, or answers `400 last_sign_in_method` and `404` for a link of another Account |
+
+The Host Session cookie is `SameSite=Strict`, and the provider's redirect is a cross-site navigation, so a link callback MUST NOT depend on reading it. The callback consumes the binding and the one-time state as a sign-in does, then holds the proved pair behind one short-lived token.
+
+Only the browser that started the link can redeem that token, on the same origin and naming the starting Session. A link callback therefore proves the browser, and the confirmation proves the Account.
+
+The confirmation links the pair and answers `409 identity_taken` rather than moving one another Account holds.
+
+A way in counts only when the Deployment would actually offer it. Removing a link therefore judges a stored password by whether password sign-in is on, and keeps only links whose provider is still configured. Every count that decides the guard is read in the same transaction as the delete, so two removals cannot both count a third way in.
 
 An external access token and an `id_token` are read only in the callback. They MUST NOT be stored or logged, and MUST NOT enter the Vault; a Bot reaches an external tool through [MCP OAuth](../plugin/design.md#oauth) instead.
 
