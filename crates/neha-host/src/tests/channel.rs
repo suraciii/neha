@@ -584,6 +584,14 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
         .await
         .expect("the Owner Account")
         .expect("the Owner Account");
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .set_account_status(account.id, "disabled")
+        .await
+        .expect("the Account is frozen");
     let delivery = fixture
         ._running
         .hosting
@@ -622,6 +630,17 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
     );
     drop(offline);
 
+    // The freeze removed the connection; unfreeze the Account before binding a
+    // second one for the Space-freeze case.
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .set_account_status(account.id, "active")
+        .await
+        .expect("the Account is restored");
+
     // A second connection proves the Freeze control removes a whole Space's
     // rows while it stays cold.
     let server = fixture
@@ -633,6 +652,14 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
     let second = bind_confirmed_connection(&fixture, &cookie, &server.server).await;
     drop(server);
     fixture._running.hosting.stop_space_runtime(space_id).await;
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .set_space_status(space_id, "disabled")
+        .await
+        .expect("the Space is frozen");
     let delivery = fixture
         ._running
         .hosting
@@ -669,6 +696,14 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
 
     // Reopening loads no connection, so the revoked connection cannot come
     // back as `connected: true` after a restart.
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .set_space_status(space_id, "active")
+        .await
+        .expect("the Space is restored for the reopen");
     let reopened = fixture
         ._running
         .hosting

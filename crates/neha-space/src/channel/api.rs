@@ -40,6 +40,19 @@ pub(crate) async fn list(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
 ) -> Result<Json<ChannelsResponse>, ApiError> {
+    // A poller on another Pod may have written a new status. Refresh the one
+    // cached row before answering so a revoked token is never reported active.
+    if let Some(connection) = server.channels.connection_for(account.id)
+        && server
+            .channels
+            .refresh_connection(connection.id)
+            .await
+            .is_err()
+    {
+        return Err(ApiError::internal(
+            "the channel connection could not be read",
+        ));
+    }
     let registered = server.channels.connection_for(account.id);
     Ok(Json(ChannelsResponse {
         enabled: server.channels.enabled(),

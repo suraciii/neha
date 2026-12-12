@@ -245,6 +245,10 @@ pub struct Channels {
     state: RwLock<ChannelState>,
     /// The typing ticket of each connection, fetched once and reused.
     typing_tickets: RwLock<HashMap<Id, String>>,
+    /// Serializes a QR confirmation against a disconnect or lifecycle end.
+    /// Without it, two concurrent confirmations can both read the same old
+    /// generation and leave the cache and the row naming different tokens.
+    lifecycle: tokio::sync::Mutex<()>,
 }
 
 impl Channels {
@@ -312,6 +316,7 @@ impl Channels {
             enabled,
             state: RwLock::new(state),
             typing_tickets: RwLock::new(HashMap::new()),
+            lifecycle: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -328,6 +333,32 @@ impl Channels {
             .values()
             .find(|connection| connection.user_id == user)
             .cloned()
+    }
+
+    /// Re-reads one connection's durable status into the live cache.
+    ///
+    /// A Cluster poller writes `reauth_required` or `paused` in PostgreSQL;
+    /// the Owner Pod may be another process with a warm cache. Reading the row
+    /// before a delivery or an API answer keeps the cache from claiming active
+    /// after the poller retired the token.
+    pub(crate) async fn refresh_connection(&self, id: Id) -> Result<(), crate::store::StoreError> {
+        let row = self.store.channel_connection(id).await?;
+        if let Ok(mut state) = self.state.write() {
+            match row {
+                Some(row) if ChannelStatus::parse(&row.status) != ChannelStatus::Disabled => {
+                    if let Some(updated) = state.connections.get_mut(&id) {
+                        updated.status = ChannelStatus::parse(&row.status);
+                        updated.last_error = row.last_error;
+                        updated.paused_until = row.paused_until;
+                        updated.token_generation = row.token_generation;
+                    }
+                }
+                _ => {
+                    state.connections.remove(&id);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn connection(&self, id: Id) -> Option<ChannelConnection> {
@@ -543,6 +574,7 @@ impl Channels {
         })
         .map_err(channel_error)?;
 
+        let _lifecycle = self.lifecycle.lock().await;
         // A reconnect reuses the row its unique key already holds. The cached
         // copy is authoritative while this process is open; when a lifecycle
         // end removed the cache but left a historical row (an older build's
@@ -670,6 +702,7 @@ impl Channels {
 
     /// Ends one User's connection and removes every credential it holds.
     pub(crate) async fn disconnect(&self, user: Id) -> Result<(), ApiError> {
+        let _lifecycle = self.lifecycle.lock().await;
         let Some(connection) = self.connection_for(user) else {
             return Ok(());
         };
@@ -686,22 +719,36 @@ impl Channels {
 
     /// Ends every connection of one Account after a freeze or departure.
     pub async fn disable_user(&self, user: Id) -> Result<Vec<Id>, ApiError> {
+        let _lifecycle = self.lifecycle.lock().await;
         // A lifecycle end removes the connection row, its sealed token, and
         // its auxiliary rows in one transaction. A `disabled` row would keep
         // the unique key and make the next scan fail, and would reload as
         // `connected: true` after a restart.
-        let removed = self
+        let mut removed = self
             .store
             .delete_channel_connections_for_user(user)
             .await
             .map_err(|_| ApiError::internal("a channel connection could not be removed"))?;
+        // A confirmation that raced this call is serialized by the lifecycle
+        // lock, but a row cached before the lock may still name the user.
+        let cached = self
+            .connections()
+            .into_iter()
+            .filter(|connection| connection.user_id == user)
+            .map(|connection| connection.id)
+            .collect::<Vec<_>>();
         if let Ok(mut state) = self.state.write() {
-            for id in &removed {
+            for id in cached.iter().chain(removed.iter()) {
                 state.connections.remove(id);
             }
         }
-        for id in &removed {
+        for id in cached.iter().chain(removed.iter()) {
             self.forget_typing_ticket(*id);
+        }
+        for id in cached {
+            if !removed.contains(&id) {
+                removed.push(id);
+            }
         }
         Ok(removed)
     }

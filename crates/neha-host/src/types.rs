@@ -471,6 +471,9 @@ pub enum HostingError {
     /// A channel request reached the Owner but its commit outcome is unknown.
     #[error("the channel delivery outcome is unknown")]
     ChannelUnknown,
+    /// The Owner refused a channel message permanently; retrying cannot help.
+    #[error("the channel delivery was refused: {0}")]
+    ChannelRejected(String),
     /// A cold Space directory could not be verified before a privileged act.
     #[error("the Space directory is unavailable")]
     DirectoryUnavailable,

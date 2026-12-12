@@ -57,7 +57,7 @@ Schema 42 adds `channel_connections`, `channel_inbound_messages`, `channel_appro
 
 The bot token is a `space_secrets` row named from the connection id. Its associated data binds `space_scope` and the secret name, as [Space](../space/design.md#secrets) states.
 
-Deleting a connection deletes its row, origin rows, and routed-message receipts in one transaction, then removes the sealed token. An orphan token is safer than an active row without one.
+Deleting a connection deletes its row, origin rows, routed-message receipts, Approval tags, and sealed token in one transaction. An orphan token is safer than an active row without one.
 
 A Run origin row survives a process restart, so a long task that WeChat started still answers to WeChat. The origin row holds no Message text and no token.
 
@@ -97,7 +97,7 @@ A lease lasts 20 seconds and renews every 6 seconds. PostgreSQL decides expiry w
 
 A Cluster deployment elects one Pod per connection with HRW over the active Pods. The elected Pod writes `poller_pod_id` and `poller_lease_until`, and only that Pod polls the connection.
 
-A connection whose lease lapsed is claimed by the next elected Pod, which resumes from `sync_cursor`. A Local or Standalone process polls every active connection without a lease.
+A connection whose lease lapsed is claimed by the next elected Pod, which resumes from `sync_cursor`. A Local SQLite process polls every active connection without a lease; a PostgreSQL Standalone uses the same lease as a Cluster.
 
 ## Session Guard
 

@@ -342,6 +342,10 @@ pub(crate) enum WaitingCard {
         lasting_scope: Option<String>,
         /// How many Approvals this Chat waits on at delivery time.
         pending: usize,
+        /// Exactly one item of any kind waits in this Chat.
+        single: bool,
+        /// The reply comes from a connection whose target Bot changed.
+        cross_bot: bool,
     },
     /// A Question with its optional numbered choices and supporting detail.
     Question {
@@ -367,6 +371,8 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
             cautions,
             lasting_scope,
             pending,
+            single,
+            cross_bot,
         } => {
             let mut out = format!("[{bot_name}] 审批请求 ({tag})");
             if !tool.trim().is_empty() {
@@ -386,16 +392,28 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
                     .join("；");
                 out.push_str(&format!("\n注意：{labels}"));
             }
-            if *pending > 1 {
-                // Several cards wait at once, so a bare number could answer the
-                // wrong one; the reply names the tag.
+            if *cross_bot || !*single {
+                // A bare number or 全部允许 would be read against the current
+                // target Bot, not this card's Bot; the tag is the only safe
+                // address. A mixed waiting set is the same: do not let a bare
+                // number answer a Question while this Approval waits.
                 let lasting = lasting_scope
                     .as_deref()
                     .map(|scope| format!("、2 {tag} 总是允许（涵盖：{scope}）"))
                     .unwrap_or_default();
-                out.push_str(&format!(
-                    "\n本 Chat 有 {pending} 条待批操作。请带编号回复，如 1 {tag} 允许一次{lasting}、0 {tag} 拒绝；或回复 全部允许 一次性允许全部。"
-                ));
+                if *cross_bot {
+                    out.push_str(&format!(
+                        "\n这张卡来自另一个 Bot，请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝。不要使用 全部允许。"
+                    ));
+                } else if *pending > 1 {
+                    out.push_str(&format!(
+                        "\n本 Chat 有 {pending} 条待批操作。请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝；或回复 全部允许 一次性允许全部。"
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "\n本 Chat 还有其它待处理事项。请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝；用 /status 查看全部待处理。"
+                    ));
+                }
             } else if let Some(scope) = lasting_scope {
                 out.push_str(&format!(
                     "\n回复 1 允许一次、2 总是允许（涵盖：{scope}）、0 拒绝。"
@@ -582,18 +600,18 @@ async fn deliver_run_finished(server: &Arc<SpaceServer>, event: &Event) {
     let Ok(data) = serde_json::from_value::<RunFinished>(event.data.clone()) else {
         return;
     };
-    if !matches!(data.status, RunStatus::Succeeded | RunStatus::Failed) {
-        return;
-    }
     let origin = server
         .store
         .channel_run_origin(data.run)
         .await
         .ok()
         .flatten();
-    deliver_finished_result(server, event, &data, origin).await;
-    // A terminal Run never finishes again, so its origin row is no longer
-    // needed once the one delivery attempt is over.
+    // Every terminal status ends the Run, but only a succeeded or failed one
+    // sends a result. The origin row ends in all of them; a cancelled Run
+    // otherwise leaks it forever.
+    if matches!(data.status, RunStatus::Succeeded | RunStatus::Failed) {
+        deliver_finished_result(server, event, &data, origin).await;
+    }
     if origin.is_some()
         && let Err(error) = server.store.delete_channel_run_origin(data.run).await
     {
@@ -633,6 +651,14 @@ async fn deliver_finished_result(
         );
         return;
     };
+    if server
+        .channels
+        .refresh_connection(connection_id)
+        .await
+        .is_err()
+    {
+        return;
+    }
     let Some(connection) = server.channels.connection(connection_id) else {
         return;
     };
@@ -1039,6 +1065,14 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
         );
         return;
     };
+    if server
+        .channels
+        .refresh_connection(connection_id)
+        .await
+        .is_err()
+    {
+        return;
+    }
     let Some(connection) = server.channels.connection(connection_id) else {
         return;
     };
@@ -1087,10 +1121,23 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) {
         );
         return;
     }
-    let Some(card) = addressed_card(server, &connection, chat, card).await else {
+    let cross_bot = connection.target_bot_id != Some(bot);
+    let single = waiting_total(server, chat) == 1;
+    let Some(card) = addressed_card(server, &connection, chat, card, single, cross_bot).await
+    else {
         return;
     };
-    let mut text = waiting_text(&card);
+    let mut text = if cross_bot && !matches!(card, WaitingCard::Approval { .. }) {
+        // A Question, Credential, or takeover card cannot be answered safely
+        // against another Bot's target; send the User to the client instead of
+        // inviting a reply the channel would route elsewhere.
+        format!(
+            "{}有一条待处理请求，请在 Neha 客户端查看并回答。",
+            cross_bot_prefix(bot_display_name(server, bot).as_deref())
+        )
+    } else {
+        waiting_text(&card)
+    };
     // An Approval names its Bot in the title; the other cards do not, so a
     // reply that switched its target Bot still says which Bot is waiting.
     if !matches!(card, WaitingCard::Approval { .. }) && connection.target_bot_id != Some(bot) {
@@ -1126,6 +1173,8 @@ async fn addressed_card(
     connection: &ChannelConnection,
     chat: Id,
     card: PendingCard,
+    single: bool,
+    cross_bot: bool,
 ) -> Option<WaitingCard> {
     Some(match card {
         PendingCard::Approval {
@@ -1148,6 +1197,8 @@ async fn addressed_card(
             cautions,
             lasting_scope,
             pending: pending_approvals_in_chat(server, chat),
+            single,
+            cross_bot,
         },
         PendingCard::Question {
             text,
@@ -1160,6 +1211,37 @@ async fn addressed_card(
         },
         PendingCard::Credential { label, purpose } => WaitingCard::Credential { label, purpose },
         PendingCard::Takeover { text } => WaitingCard::Takeover { text },
+    })
+}
+
+/// Counts every item this Chat still waits on, not only Approvals.
+///
+/// A bare number answers the oldest Approval only when it is the Chat's only
+/// waiting item; a Question or Credential request makes the number ambiguous.
+fn waiting_total(server: &SpaceServer, chat: Id) -> usize {
+    server.state.read().map_or(0, |state| {
+        let approvals = state
+            .approvals
+            .iter()
+            .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
+            .count();
+        let questions = state
+            .questions
+            .values()
+            .filter(|view| {
+                view.chat == chat
+                    && view.decision.is_none()
+                    && view.answer.is_none()
+                    && !view.closed
+                    && !view.expired
+            })
+            .count();
+        let vault = state
+            .vault_requests
+            .values()
+            .filter(|view| view.chat == chat && view.pending())
+            .count();
+        approvals + questions + vault
     })
 }
 
@@ -1653,7 +1735,35 @@ mod tests {
             cautions: vec![Caution::NotUndoable],
             lasting_scope: lasting_scope.map(str::to_owned),
             pending,
+            single: pending == 1,
+            cross_bot: false,
         }
+    }
+
+    #[test]
+    fn a_cross_bot_or_mixed_approval_never_invites_a_bare_number() {
+        let mut cross = approval_card(Some("以“git”开头的 shell 命令"), 1);
+        if let WaitingCard::Approval {
+            single, cross_bot, ..
+        } = &mut cross
+        {
+            *single = false;
+            *cross_bot = true;
+        }
+        let text = waiting_text(&cross);
+        assert!(text.contains("另一个 Bot"));
+        assert!(text.contains("1 #A2"));
+        assert!(!text.contains("一次性允许全部"));
+        assert!(!text.contains("\n回复 1 允许一次、2"));
+
+        let mut mixed = approval_card(Some("以“git”开头的 shell 命令"), 1);
+        if let WaitingCard::Approval { single, .. } = &mut mixed {
+            *single = false;
+        }
+        let text = waiting_text(&mixed);
+        assert!(text.contains("其它待处理事项"));
+        assert!(text.contains("1 #A2"));
+        assert!(!text.contains("\n回复 1 允许一次、2"));
     }
 
     #[test]

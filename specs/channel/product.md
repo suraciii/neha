@@ -89,7 +89,7 @@ The Space reads a WeChat message in a fixed order:
 | --- | --- | --- |
 | 1 | The connection has no usable target Bot | The message starts no Run |
 | 2 | `/stop`, `/status`, or `/help` | The command runs |
-| 3 | A reply that names `#A<n>` | That Approval is answered |
+| 3 | A reply that names `#A<n>`, or `全部允许` | That Approval, or every waiting Approval, is answered |
 | 4 | A pending Question | Its option, `/skip`, or free text answers it |
 | 5 | The exact words below, when one item waits | That item is answered |
 | 6 | Any other text or media | A Run starts for the target Bot |
@@ -124,6 +124,7 @@ The connection has two sync modes. `smart` is the default, and `wechat_only` del
 | A WeChat Run completes or fails | Sent | Sent |
 | A WeChat Run waits on a card | Sent | Sent |
 | An Automation or Standing Work result, at any duration | Sent when the window is open and no fresh [Active lease](../messaging/notification/product.md#desktop-activity) or Mute covers it | Not sent |
+| A non-WeChat Run waits on a card | Sent when the window is open and no fresh [Active lease](../messaging/notification/product.md#desktop-activity) or Mute covers it | Not sent |
 | A non-WeChat User Run runs 120 seconds or less | Not sent | Not sent |
 | A non-WeChat User Run runs longer than 120 seconds | Sent when the window is open and no fresh [Active lease](../messaging/notification/product.md#desktop-activity) names the Chat and no Mute covers it | Not sent |
 | Progress, a tool call, or reasoning | Never sent | Never sent |

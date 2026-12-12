@@ -505,7 +505,9 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
                         disabled={busy() || connecting()}
                         onClick={() => void beginAuth(current().target_bot_id ?? null)}
                       >
-                        {t("settings.channels.rescan")}
+                        {connecting()
+                          ? t("settings.channels.scan.connecting")
+                          : t("settings.channels.rescan")}
                       </button>
                       <InlineConfirm
                         armed={armedDisconnect()}

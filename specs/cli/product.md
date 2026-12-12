@@ -836,7 +836,7 @@ The command prints the connection's state and target when it confirms. A refused
 
 `neha channel status wechat` reads `GET /api/channels`; without a kind it prints every connected channel of the selected Space. A `paused` connection prints as `暂时中断`, apart from the 24-hour window line.
 
-`neha channel list` prints `enabled: off` when the Operator turned the channel off and offers no connect hint. Every other `neha channel` command then refuses because the channel is unavailable.
+`neha channel list` prints `enabled: off` when the Operator turned the channel off and offers no connect hint; `neha channel status` MAY still read the stored connection. Connect, target, set, and disconnect refuse because the channel is unavailable.
 
 A disconnect names the connected kind and asks for confirmation; `--yes` skips the prompt for a script. `neha channel disconnect wechat` removes the connection, its token, and its record of which Runs came from WeChat.
 

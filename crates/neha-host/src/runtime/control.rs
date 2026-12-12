@@ -370,18 +370,54 @@ impl Hosting {
     /// claiming a cleanup that did not happen.
     async fn revoke_control_channels(&self, request: &ControlRequest) -> Result<(), HostingError> {
         match request {
-            ControlRequest::Freeze { space_id, .. } | ControlRequest::Delete { space_id, .. } => {
+            ControlRequest::Freeze { space_id, .. } => {
+                let Some(space) = self.cp.store.space(*space_id).await? else {
+                    return Ok(());
+                };
+                // A retry after the Space became active again must not revoke
+                // the connection the User just created.
+                if space.status != "disabled" && space.deleted_at.is_none() {
+                    return Ok(());
+                }
+                self.disable_space_channels(*space_id).await
+            }
+            ControlRequest::Delete { space_id, .. } => {
+                let Some(space) = self.cp.store.space(*space_id).await? else {
+                    return Ok(());
+                };
+                if space.deleted_at.is_none() && space.status != "deleted" {
+                    return Ok(());
+                }
                 self.disable_space_channels(*space_id).await
             }
             ControlRequest::AccountFreeze {
                 space_id,
                 account_id,
+            } => {
+                let Some(account) = self.cp.store.account(*account_id).await? else {
+                    return Ok(());
+                };
+                if account.status != "disabled" {
+                    return Ok(());
+                }
+                self.disable_user_channels(*space_id, *account_id).await
             }
-            | ControlRequest::MemberCleanup {
+            ControlRequest::MemberCleanup {
                 space_id,
                 account_id,
-                ..
-            } => self.disable_user_channels(*space_id, *account_id).await,
+                generation,
+            } => {
+                if self
+                    .cp
+                    .store
+                    .pending_member_cleanup_generation(*space_id, *account_id)
+                    .await?
+                    != Some(*generation)
+                {
+                    return Ok(());
+                }
+                self.disable_user_channels(*space_id, *account_id).await
+            }
             _ => Ok(()),
         }
     }
@@ -994,6 +1030,11 @@ impl Hosting {
         #[cfg(feature = "postgres")]
         match self.owner(space_id).await? {
             Owner::Cold { epoch } => {
+                // A cold Owner has no live runtime to revoke, but its rows
+                // still hold credentials. Do that here for the actions that
+                // end a connection, then let the fenced actions apply their
+                // durable status check below.
+                self.revoke_control_channels(&control).await?;
                 if control.fenced_epoch().is_some() {
                     Ok(self.apply_control(&control, epoch).await?.into_response())
                 } else if matches!(control, ControlRequest::MemberProvision { .. }) {

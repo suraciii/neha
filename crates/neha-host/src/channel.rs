@@ -612,15 +612,26 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                         }
                     }
                     let Some(hosting) = spec.hosting.upgrade() else {
+                        let _ = spec
+                            .offline
+                            .unmark_inbound(spec.connection, &inbound.message_id)
+                            .await;
                         return;
                     };
                     // Keep the lease fresh while a slow cold wake or media
-                    // download runs; losing it aborts before any commit.
+                    // download runs. A cancellation or lease loss stops the
+                    // page, but the route already in flight is allowed to
+                    // settle so its receipt is not left `inflight`.
                     let route = hosting.route_channel_inbound(spec.space, inbound.clone());
                     tokio::pin!(route);
                     let mut renew = tokio::time::interval(CLAIM_INTERVAL);
+                    let mut stop_after = false;
                     let routed = loop {
                         tokio::select! {
+                            _ = cancel.changed() => {
+                                stop_after = true;
+                                break None;
+                            }
                             _ = renew.tick() => {
                                 match spec
                                     .offline
@@ -628,10 +639,37 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                                     .await
                                 {
                                     Ok(true) => {}
-                                    Ok(false) | Err(_) => return,
+                                    Ok(false) | Err(_) => {
+                                        stop_after = true;
+                                        break None;
+                                    }
                                 }
                             }
-                            routed = &mut route => break routed,
+                            routed = &mut route => break Some(routed),
+                        }
+                    };
+                    let routed = match routed {
+                        Some(routed) => routed,
+                        None => {
+                            match tokio::time::timeout(Duration::from_millis(1_500), &mut route)
+                                .await
+                            {
+                                Ok(routed) => routed,
+                                Err(_) => {
+                                    // The process is stopping and the route did not
+                                    // settle inside the stop grace. Keeping the
+                                    // receipt avoids replaying an action that may
+                                    // have committed.
+                                    tracing::warn!(
+                                        target: "neha::channel",
+                                        event = "channel.manager.route_unsettled",
+                                        space = %spec.space,
+                                        connection = %spec.connection,
+                                        "an in-flight channel route did not settle; its receipt is kept"
+                                    );
+                                    return;
+                                }
+                            }
                         }
                     };
                     match routed {
@@ -656,7 +694,35 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                             // commit, so retry it. A timeout is ambiguous: the
                             // owner may have committed before the reply was
                             // lost, so keep the receipt and never re-judge it.
-                            if route_outcome_unknown(&error) {
+                            if route_outcome_permanent(&error) {
+                                // The Space is gone or refused this message;
+                                // retrying the page would loop forever. Mark
+                                // the receipt so the same message is not
+                                // replayed after a later page failure.
+                                if let Err(mark_error) = spec
+                                    .offline
+                                    .mark_inbound(spec.connection, &inbound.message_id, "dropped")
+                                    .await
+                                {
+                                    tracing::warn!(
+                                        target: "neha::channel",
+                                        event = "channel.manager.inbound_mark_failed",
+                                        space = %spec.space,
+                                        connection = %spec.connection,
+                                        error = %mark_error,
+                                        "a refused channel message could not be dropped"
+                                    );
+                                }
+                                tracing::warn!(
+                                    target: "neha::channel",
+                                    event = "channel.manager.route_dropped",
+                                    space = %spec.space,
+                                    connection = %spec.connection,
+                                    error = %error,
+                                    "a channel message was refused permanently and dropped"
+                                );
+                                continue;
+                            } else if route_outcome_unknown(&error) {
                                 tracing::warn!(
                                     target: "neha::channel",
                                     event = "channel.manager.route_unknown",
@@ -684,6 +750,9 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                             }
                             break;
                         }
+                    }
+                    if stop_after {
+                        return;
                     }
                 }
                 if !delivered {
@@ -1009,6 +1078,14 @@ fn route_outcome_unknown(error: &HostingError) -> bool {
     matches!(error, HostingError::ChannelUnknown)
 }
 
+/// Returns whether retrying the same message can never succeed.
+fn route_outcome_permanent(error: &HostingError) -> bool {
+    matches!(
+        error,
+        HostingError::ChannelRejected(_) | HostingError::NotFound(_)
+    )
+}
+
 /// Returns whether this Pod is draining: it stopped opening Spaces or the
 /// deployment is shutting down.
 fn pod_is_draining(hosting: &DeploymentRuntime) -> bool {
@@ -1145,27 +1222,37 @@ impl DeploymentRuntime {
     /// Channel rows key on the Space-local User, while freeze and leave name a
     /// Host Account. An open runtime answers from its identity store; a cold
     /// Space answers from the Record directory projection.
-    pub(crate) async fn local_space_user(&self, space: Id, host_user: Id) -> Option<Id> {
+    pub(crate) async fn local_space_user(
+        &self,
+        space: Id,
+        host_user: Id,
+    ) -> Result<Option<Id>, HostingError> {
         let subject = self.cp.subject(space, host_user);
-        if let Some(runtime) = self
-            .spaces
-            .try_lock()
-            .ok()
-            .and_then(|spaces| spaces.get(&space).cloned())
+        // Do not skip an open runtime merely because a reconcile holds the map;
+        // a skipped identity lookup falls back to a directory that may not name
+        // this Account. Drop the map guard before awaiting the identity read.
+        let runtime = {
+            let spaces = self.spaces.lock().await;
+            spaces.get(&space).cloned()
+        };
+        if let Some(runtime) = runtime
             && let Ok(Some(account)) = runtime
                 .server
                 .identity
                 .delegated_account(neha_space::server::DELEGATED_ISSUER, &subject)
                 .await
         {
-            return Some(account.id);
+            return Ok(Some(account.id));
         }
-        self.cp
-            .space_backend
-            .read_directory(space)
-            .await
-            .ok()
-            .and_then(|directory| directory.accounts.get(&subject).copied())
+        match self.cp.space_backend.read_directory(space).await {
+            Ok(directory) => Ok(directory.accounts.get(&subject).copied()),
+            // No local directory means no channel row can be addressed by a
+            // Space-local User; other failures must keep the caller retrying.
+            Err(neha_space::space_backend::SpaceBackendError::DirectoryUnavailable) => Ok(None),
+            Err(error) => Err(HostingError::Message(format!(
+                "the Space directory could not be read: {error}"
+            ))),
+        }
     }
 
     /// Ends every channel connection of one Space and removes its credentials.
@@ -1216,7 +1303,7 @@ impl DeploymentRuntime {
         space: Id,
         host_user: Id,
     ) -> Result<(), HostingError> {
-        let Some(user) = self.local_space_user(space, host_user).await else {
+        let Some(user) = self.local_space_user(space, host_user).await? else {
             return Ok(());
         };
         // Enter the map lock normally: a frozen Account's live token must be
@@ -1376,6 +1463,14 @@ impl DeploymentRuntime {
             Ok(())
         } else if response.status() == axum::http::StatusCode::MISDIRECTED_REQUEST {
             Err(HostingError::OwnerMoved)
+        } else if matches!(
+            response.status(),
+            axum::http::StatusCode::BAD_REQUEST | axum::http::StatusCode::NOT_FOUND
+        ) {
+            Err(HostingError::ChannelRejected(format!(
+                "the Owner Pod refused the message with {}",
+                response.status()
+            )))
         } else {
             Err(HostingError::Unavailable(format!(
                 "the Owner Pod channel request returned {}",

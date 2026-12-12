@@ -132,7 +132,7 @@ No [Vault](vault.md) value passes through WeChat. A Credential request sends onl
 
 The WeChat account is your security trust zone: anyone who can use it can answer an Approval for your Chat. Keep the phone and the account secure, and disconnect when you no longer use them.
 
-A disconnect removes the connection, its sealed token, and the record of which Runs came from WeChat. The connection stops polling and delivery at once.
+A disconnect removes the connection, its sealed token, and the record of which Runs came from WeChat. The deployment's channel manager stops polling it on its next reconcile, within about five seconds.
 
 ## Troubleshooting
 
