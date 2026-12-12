@@ -654,8 +654,7 @@ fn only_pending(server: &SpaceServer, chat: Id) -> Option<Pending> {
     for view in state.runs.values() {
         if view.chat == chat
             && let Some(waiting) = &view.waiting
-            && waiting.reason == neha::record::RunWaitReason::Takeover
-            && waiting.answer.is_none()
+            && outbound::takeover_wait_pending(waiting)
             && let Some(request) = waiting.request
         {
             pending.push(Pending::Takeover {
@@ -696,8 +695,8 @@ async fn allow_all(
     }
     let mut allowed = 0_usize;
     let mut failed = 0_usize;
-    for (index, approval) in approvals.iter().enumerate() {
-        let action = allow_all_action(index + 1);
+    for approval in &approvals {
+        let action = allow_all_action(*approval);
         let call = CommandCall::ApprovalDecide {
             approval: *approval,
             allow: true,
@@ -737,9 +736,11 @@ fn pending_approvals(state: &crate::state::State, chat: Id) -> Vec<Id> {
     waiting.into_iter().map(|view| view.approval).collect()
 }
 
-/// Returns the deterministic action seed of the nth `全部允许` answer.
-fn allow_all_action(index: usize) -> String {
-    format!("approval-allow-all-{index}")
+/// Returns the deterministic action seed of one `全部允许` answer, bound to
+/// its Approval id so a retry after a partial commit never collides with an
+/// earlier Approval's command id.
+fn allow_all_action(approval: Id) -> String {
+    format!("approval-allow-all-{approval}")
 }
 
 /// Maps a bare exact word to an Approval answer.
@@ -896,10 +897,10 @@ async fn status_summary(
             .values()
             .filter(|view| {
                 view.chat == chat
-                    && view.waiting.as_ref().is_some_and(|waiting| {
-                        waiting.reason == neha::record::RunWaitReason::Takeover
-                            && waiting.answer.is_none()
-                    })
+                    && view
+                        .waiting
+                        .as_ref()
+                        .is_some_and(outbound::takeover_wait_pending)
             })
             .map(|view| {
                 (
@@ -1493,14 +1494,17 @@ mod tests {
             command_id(&message, b"send"),
             command_id(&inbound("msg-2"), b"send")
         );
-        // Every Approval in one `全部允许` answer gets its own command.
+        // Every Approval in one `全部允许` answer gets its own command tied to
+        // its Approval id, not its position in the pending list.
+        let first = Id::new();
+        let second = Id::new();
         assert_ne!(
-            command_id(&message, allow_all_action(1).as_bytes()),
-            command_id(&message, allow_all_action(2).as_bytes())
+            command_id(&message, allow_all_action(first).as_bytes()),
+            command_id(&message, allow_all_action(second).as_bytes())
         );
         assert_eq!(
-            command_id(&message, allow_all_action(1).as_bytes()),
-            command_id(&message, allow_all_action(1).as_bytes())
+            command_id(&message, allow_all_action(first).as_bytes()),
+            command_id(&message, allow_all_action(first).as_bytes())
         );
     }
 

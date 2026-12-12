@@ -171,6 +171,14 @@ pub(crate) async fn send_text(
             "this deployment disabled the WeChat channel",
         ));
     }
+    if matches!(
+        connection.status,
+        ChannelStatus::ReauthRequired | ChannelStatus::Disabled
+    ) {
+        return Err(ApiError::forbidden(
+            "the WeChat login expired; scan the QR code again",
+        ));
+    }
     if connection
         .token
         .as_deref()
@@ -810,6 +818,14 @@ async fn finished_run(server: &SpaceServer, data: &RunFinished) -> Option<Finish
 /// A File larger than the channel's limit leaves the text in place and sends a
 /// short hint instead. A media failure never rolls the text back.
 async fn deliver_file(server: &Arc<SpaceServer>, connection: &ChannelConnection, file: &FileView) {
+    if !server.channels.enabled()
+        || matches!(
+            connection.status,
+            ChannelStatus::ReauthRequired | ChannelStatus::Disabled
+        )
+    {
+        return;
+    }
     if file.size > MAX_MEDIA_BYTES {
         let hint = format!("文件「{}」超过 32 MiB，请打开 Neha 客户端查看。", file.name);
         let _ = send_text(server, connection, &hint).await;
@@ -970,20 +986,35 @@ fn skip_reason(muted: bool, connection: &ChannelConnection, suppressed: bool) ->
 
 /// Refuses an origin a phone must not open.
 ///
-/// Only an HTTPS origin reaches WeChat, and a loopback `.localhost` name never
-/// does: it would name the phone itself, not the Space.
+/// Only an HTTPS origin reaches WeChat, and a loopback name or IP never does:
+/// it would name the phone itself, not the Space.
 pub(crate) fn phone_origin(origin: &str) -> Option<String> {
-    let rest = origin.strip_prefix("https://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.is_empty() || authority.contains('@') {
+    let url = reqwest::Url::parse(origin).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return None;
     }
-    let host = authority
-        .rsplit_once(':')
-        .map_or(authority, |(host, _)| host);
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") {
+    let host = url.host_str()?;
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed.to_ascii_lowercase().ends_with(".localhost")
+    {
         return None;
+    }
+    let bare = trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        let is_loopback = match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        };
+        if is_loopback {
+            return None;
+        }
     }
     Some(origin.to_owned())
 }
@@ -1219,6 +1250,14 @@ async fn addressed_card(
     })
 }
 
+/// Returns whether a Run's wait is an unanswered takeover request that counts
+/// as a pending item in the channel.
+pub(crate) fn takeover_wait_pending(waiting: &crate::state::RunWaitView) -> bool {
+    waiting.reason == RunWaitReason::Takeover
+        && waiting.answer.is_none()
+        && waiting.request.is_some()
+}
+
 /// Counts every item this Chat still waits on, not only Approvals.
 ///
 /// A bare number answers the oldest Approval only when it is the Chat's only
@@ -1250,11 +1289,7 @@ fn waiting_total(server: &SpaceServer, chat: Id) -> usize {
             .runs
             .values()
             .filter(|view| {
-                view.chat == chat
-                    && view
-                        .waiting
-                        .as_ref()
-                        .is_some_and(|waiting| waiting.reason == RunWaitReason::Takeover)
+                view.chat == chat && view.waiting.as_ref().is_some_and(takeover_wait_pending)
             })
             .count();
         approvals + questions + vault + takeover
@@ -1346,9 +1381,12 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
         }
         EventKind::RunWaiting => {
             let data = serde_json::from_value::<RunWaiting>(event.data.clone()).ok()?;
-            // Only a pending takeover request asks the User for an answer; a
-            // control wait says the User already holds the screen.
-            if data.reason != RunWaitReason::Takeover || data.answer.is_some() {
+            // Only a pending takeover request with a request id asks the User
+            // for an answer; a control wait says the User already holds the screen.
+            if data.reason != RunWaitReason::Takeover
+                || data.answer.is_some()
+                || data.request.is_none()
+            {
                 return None;
             }
             let state = server.state.read().ok()?;
@@ -1358,11 +1396,10 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             }
             // The User answered or the Run resumed before delivery: the
             // request is no longer pending.
-            let pending = run.waiting.as_ref().is_some_and(|wait| {
-                wait.reason == RunWaitReason::Takeover
-                    && wait.answer.is_none()
-                    && (data.request.is_none() || wait.request == data.request)
-            });
+            let pending = run
+                .waiting
+                .as_ref()
+                .is_some_and(|wait| takeover_wait_pending(wait) && wait.request == data.request);
             if !pending {
                 return None;
             }
@@ -1929,11 +1966,51 @@ mod tests {
         assert_eq!(phone_origin("https://localhost"), None);
         assert_eq!(phone_origin("https://localhost:8443"), None);
         assert_eq!(phone_origin("https://space.localhost"), None);
+        assert_eq!(phone_origin("https://127.0.0.1"), None);
+        assert_eq!(phone_origin("https://127.0.1.1:8443"), None);
+        assert_eq!(phone_origin("https://[::1]"), None);
+        assert_eq!(phone_origin("https://[::1]:8443"), None);
+        assert_eq!(phone_origin("https://[::ffff:127.0.0.1]:8443"), None);
         assert_eq!(phone_origin("https://user@neha.example.com"), None);
         assert_eq!(
             phone_origin("https://neha.example.com/path"),
             Some("https://neha.example.com/path".to_owned())
         );
+        assert_eq!(
+            phone_origin("https://[2001:db8::1]:8443"),
+            Some("https://[2001:db8::1]:8443".to_owned())
+        );
+    }
+
+    #[test]
+    fn takeover_wait_pending_ignores_answered_or_control_waits() {
+        use crate::state::RunWaitView;
+        use neha::record::TakeoverAnswer;
+
+        let answered = RunWaitView {
+            reason: RunWaitReason::Takeover,
+            request: Some(Id::new()),
+            text: Some("help".to_owned()),
+            answer: Some(TakeoverAnswer::NotNow),
+            computer: None,
+        };
+        let control = RunWaitView {
+            reason: RunWaitReason::Takeover,
+            request: None,
+            text: None,
+            answer: None,
+            computer: None,
+        };
+        let pending = RunWaitView {
+            reason: RunWaitReason::Takeover,
+            request: Some(Id::new()),
+            text: Some("help".to_owned()),
+            answer: None,
+            computer: None,
+        };
+        assert!(!takeover_wait_pending(&answered));
+        assert!(!takeover_wait_pending(&control));
+        assert!(takeover_wait_pending(&pending));
     }
 
     #[test]

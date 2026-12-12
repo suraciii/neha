@@ -257,14 +257,19 @@ impl Channels {
     /// A connection whose token cannot be opened stays pollable by the manager
     /// but cannot deliver from this process; the row keeps its generation so a
     /// re-scan repairs it.
-    pub(crate) async fn open(store: Arc<Store>, secrets: Arc<Secrets>) -> Arc<Self> {
-        Self::open_with_enabled(store, secrets, enabled_from_env()).await
+    pub(crate) async fn open(
+        store: Arc<Store>,
+        secrets: Arc<Secrets>,
+        security: &crate::config::SecurityPolicy,
+    ) -> Arc<Self> {
+        Self::open_with_enabled(store, secrets, security, enabled_from_env()).await
     }
 
     /// Opens the channel state with an explicit operator switch.
     pub(crate) async fn open_with_enabled(
         store: Arc<Store>,
         secrets: Arc<Secrets>,
+        security: &crate::config::SecurityPolicy,
         enabled: bool,
     ) -> Arc<Self> {
         let rows = match store.channel_connections().await {
@@ -309,10 +314,22 @@ impl Channels {
                 }
             }
         }
+        let http = match super::http::build_http_client(security) {
+            Ok(http) => Some(http),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.http_unavailable",
+                    error = %error,
+                    "the channel HTTP pool could not be built"
+                );
+                None
+            }
+        };
         Arc::new(Self {
             store,
             secrets,
-            http: super::http::build_http_client().ok(),
+            http,
             enabled,
             state: RwLock::new(state),
             typing_tickets: RwLock::new(HashMap::new()),
@@ -455,8 +472,26 @@ impl Channels {
     ) -> Result<StartedAuth, ApiError> {
         self.require_enabled()?;
         let api_base = auth_api_base();
-        let client = self.auth_client(&api_base).map_err(channel_error)?;
-        let challenge = client.request_qr().await.map_err(channel_error)?;
+        let client = self.auth_client(&api_base).map_err(|error| {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.auth_start_failed",
+                error_kind = auth_error_kind(&error),
+                error = %error,
+                "the WeChat QR login client could not be built"
+            );
+            channel_error(error)
+        })?;
+        let challenge = client.request_qr().await.map_err(|error| {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.auth_start_failed",
+                error_kind = auth_error_kind(&error),
+                error = %error,
+                "the WeChat QR login request failed"
+            );
+            channel_error(error)
+        })?;
         let auth_id = Id::new();
         let started_at = now_micros();
         {
@@ -523,11 +558,26 @@ impl Channels {
                 connection: None,
             });
         }
-        let client = self.auth_client(&pending.api_base).map_err(channel_error)?;
-        let status = client
-            .poll_qr(&pending.qrcode)
-            .await
-            .map_err(channel_error)?;
+        let client = self.auth_client(&pending.api_base).map_err(|error| {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.auth_poll_failed",
+                error_kind = auth_error_kind(&error),
+                error = %error,
+                "the WeChat QR poll client could not be built"
+            );
+            channel_error(error)
+        })?;
+        let status = client.poll_qr(&pending.qrcode).await.map_err(|error| {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.auth_poll_failed",
+                error_kind = auth_error_kind(&error),
+                error = %error,
+                "the WeChat QR poll failed"
+            );
+            channel_error(error)
+        })?;
         match status {
             neha_channel::QrStatus::Wait => Ok(PolledAuth {
                 status: "wait",
@@ -1045,6 +1095,21 @@ impl Channels {
     }
 }
 
+/// Maps one protocol failure to a bounded diagnostic label without secrets.
+fn auth_error_kind(error: &ChannelError) -> &'static str {
+    match error {
+        ChannelError::StaleToken => "stale_token",
+        ChannelError::RateLimited => "rate_limited",
+        ChannelError::Config(_) => "config",
+        ChannelError::Protocol(_) => "protocol",
+        ChannelError::Transport(_) => "transport",
+        ChannelError::Timeout => "timeout",
+        ChannelError::Http(_) => "http",
+        ChannelError::TooLarge => "too_large",
+        ChannelError::MediaDecrypt => "media_decrypt",
+    }
+}
+
 /// Maps one protocol failure to the API's vocabulary without leaking a token.
 pub(crate) fn channel_error(error: ChannelError) -> ApiError {
     match error {
@@ -1289,7 +1354,13 @@ mod tests {
     #[tokio::test]
     async fn a_disabled_deployment_refuses_the_channel_write_paths() {
         let (_directory, store, secrets) = test_store().await;
-        let channels = Channels::open_with_enabled(store, secrets, false).await;
+        let channels = Channels::open_with_enabled(
+            store,
+            secrets,
+            &crate::config::SecurityPolicy::default(),
+            false,
+        )
+        .await;
         // `PATCH` and `DELETE` call this same gate before any write.
         assert!(channels.require_enabled().is_err());
         // `auth_start` reaches the gate before it builds a client or a socket.
@@ -1303,7 +1374,13 @@ mod tests {
         let user = Id::new();
         let row = stored_row(user, "disabled", 3);
         store.save_channel_connection(row.clone()).await.unwrap();
-        let channels = Channels::open_with_enabled(store, secrets, true).await;
+        let channels = Channels::open_with_enabled(
+            store,
+            secrets,
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
         assert!(channels.connections().is_empty());
         assert!(channels.connection_for(user).is_none());
     }
@@ -1317,8 +1394,13 @@ mod tests {
             .save_channel_connection(historical.clone())
             .await
             .unwrap();
-        let channels =
-            Channels::open_with_enabled(Arc::clone(&store), Arc::clone(&secrets), true).await;
+        let channels = Channels::open_with_enabled(
+            Arc::clone(&store),
+            Arc::clone(&secrets),
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
 
         // A scan after a lifecycle end reuses the row instead of colliding on
         // the unique key, and clears the stale poller lease.
@@ -1351,7 +1433,13 @@ mod tests {
     async fn concurrent_confirmations_share_one_row_and_advance_generation() {
         let (_directory, store, secrets) = test_store().await;
         let user = Id::new();
-        let channels = Channels::open_with_enabled(store.clone(), secrets, true).await;
+        let channels = Channels::open_with_enabled(
+            store.clone(),
+            secrets,
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
         let (first, second) = tokio::join!(
             channels.store_confirmed(user, None, None, credentials()),
             channels.store_confirmed(user, None, None, credentials()),
@@ -1374,7 +1462,13 @@ mod tests {
     async fn a_cancelled_scan_cannot_store_credentials() {
         let (_directory, store, secrets) = test_store().await;
         let user = Id::new();
-        let channels = Channels::open_with_enabled(store.clone(), secrets, true).await;
+        let channels = Channels::open_with_enabled(
+            store.clone(),
+            secrets,
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
         let error = channels
             .store_confirmed(user, Some(Id::new()), None, credentials())
             .await

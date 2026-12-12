@@ -112,6 +112,7 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
     // flight, so its late answer cannot reopen the surface the User dismissed.
     authOperation += 1;
     stopPolling();
+    setConnecting(false);
     setScan(null);
     setActionError(null);
   }
@@ -248,9 +249,11 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
       if (operation !== authOperation || !mounted || !props.shown) return;
       showScan(started, targetBotId);
     } catch {
-      if (mounted) setActionError(t("settings.channels.error.connect"));
+      if (mounted && operation === authOperation) {
+        setActionError(t("settings.channels.error.connect"));
+      }
     } finally {
-      if (mounted) setConnecting(false);
+      if (mounted && operation === authOperation) setConnecting(false);
     }
   }
 
@@ -273,9 +276,11 @@ export default function ChannelsSection(props: { shown: boolean; bots: Bot[] }) 
       if (operation !== authOperation || !mounted || !props.shown) return;
       showScan(started, targetBotId);
     } catch {
-      if (mounted) setActionError(t("settings.channels.error.connect"));
+      if (mounted && operation === authOperation) {
+        setActionError(t("settings.channels.error.connect"));
+      }
     } finally {
-      if (mounted) setConnecting(false);
+      if (mounted && operation === authOperation) setConnecting(false);
     }
   }
 
