@@ -201,6 +201,15 @@ pub(super) fn plan_approval_bound(
     // has no fence to consent to, so its own guard below decides every action.
     let local = computer_view.kind == "local";
     let ssh = computer_view.kind == "ssh";
+    // A managed session runs on a Computer this Space hosts. An SSH host has
+    // no session to start or reach, and asking for approval - or recording the
+    // Vault use behind one - would promise work the machine can never do.
+    if ssh && neha_loop::tools::is_process(&call.tool) {
+        return Ok(ApprovalPlan::Refuse(
+            "an SSH Computer does not run managed process sessions; run them on a Computer this Space hosts"
+                .to_owned(),
+        ));
+    }
     // The directory a relative path on the target resolves against. The Run's
     // own directory belongs to its Home Computer; a granted Computer has none
     // and works in its Workspace, and an SSH Home with no Run directory does

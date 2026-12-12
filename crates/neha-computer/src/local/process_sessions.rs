@@ -337,6 +337,12 @@ struct Session {
     /// Wakes the task that holds the leader when a kill is pending.
     #[cfg(unix)]
     retry_kill: Notify,
+    /// A signal the owner has not delivered yet.
+    ///
+    /// Only the task that owns the `Child` signals it, so an interrupt that
+    /// arrives from another task waits here for that task.
+    #[cfg(unix)]
+    signal_pending: Mutex<Option<i32>>,
     /// Where this session's natural exit is reported, when the Computer has a
     /// channel to the Space.
     ended: Option<tokio::sync::mpsc::UnboundedSender<SessionEnded>>,
@@ -355,7 +361,13 @@ struct Session {
     #[cfg(target_os = "macos")]
     tree: Mutex<Option<super::darwin_process::Tree>>,
     _pumps: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// The task that owns this session's `Child`, once it starts.
+    supervisor: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// How many pumps the readers started, recorded once they exist.
+    ///
+    /// `usize::MAX` means the readers have not registered yet: the supervisor
+    /// starts with the session, so it must wait for this count rather than
+    /// read an initial zero and close the streams on a fast exit.
     pumps_expected: AtomicUsize,
     pumps_done: AtomicUsize,
 }
@@ -610,6 +622,30 @@ impl Session {
         }
     }
 
+    /// Delivers the requests another task left for the owner.
+    ///
+    /// The owner of the `Child` runs this whenever it wakes: it delivers a
+    /// queued interrupt and signals the tree for a pending kill. Only it may
+    /// name the leader or its process group.
+    #[cfg(unix)]
+    fn service_requests(&self) {
+        let signal = self
+            .signal_pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(signal) = signal
+            && matches!(self.leader(), Identity::Live(()))
+        {
+            // The leader is not reaped while its owner runs this, so the group
+            // is this session's on every Unix.
+            super::process::signal_group(self.pid, signal);
+        }
+        if self.kill_pending.load(Ordering::SeqCst) {
+            self.signal_owned();
+        }
+    }
+
     /// Signals the tree while the caller owns the `Child`.
     ///
     /// Only the supervising task calls this. It holds the leader unreaped, so
@@ -816,7 +852,19 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait) {
     // a pipe or the terminal open for a moment. A short grace lets the readers
     // deliver what the command wrote before the answer says it ended.
     let deadline = tokio::time::Instant::now() + DRAIN_GRACE;
-    let pumps = session.pumps_expected.load(Ordering::SeqCst);
+    // The readers register after this task starts, so the count may still be
+    // the "not yet recorded" sentinel; a fast exit must wait for it rather than
+    // read an initial zero and close the streams on output nobody has read.
+    let pumps = loop {
+        let expected = session.pumps_expected.load(Ordering::SeqCst);
+        if expected != usize::MAX {
+            break expected;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break 0;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    };
     while session.pumps_done.load(Ordering::SeqCst) < pumps {
         let notified = session.notify.notified();
         tokio::pin!(notified);
@@ -914,9 +962,9 @@ async fn end_group_before_reap(
             }
             // A stop, a Run's end, or a drop asked for the tree; the owner of
             // the `Child` is the task that signals it.
-            _ = session.retry_kill.notified() => session.signal_owned(),
+            _ = session.retry_kill.notified() => session.service_requests(),
             _ = retry => {
-                session.signal_owned();
+                session.service_requests();
                 retry_at = None;
             }
         }
@@ -957,43 +1005,19 @@ async fn end_group_before_reap(
     };
     // The kernel's pollable handle reports the exit without reaping the
     // leader, so the group sweep still sees the id reserved, and no blocking
-    // thread is held for the whole life of a session.
-    let observed = match pidfd(pid) {
-        Some(fd) => {
-            // SAFETY: the `AsyncFd` takes ownership of the descriptor and keeps
-            // it for its whole life, so it stays open and names this process.
-            let fd = unsafe { tokio::io::unix::AsyncFd::register(fd) }?;
-            let mut retry_at: Option<tokio::time::Instant> = None;
-            loop {
-                let retry = async {
-                    match retry_at {
-                        Some(at) => tokio::time::sleep_until(at).await,
-                        None => std::future::pending::<()>().await,
-                    }
-                };
-                tokio::select! {
-                    biased;
-                    ready = fd.readable() => {
-                        // The guard only reports readiness; the exit is read
-                        // through `waitid` after the sweep.
-                        let _ready = ready?;
-                        break Ok(());
-                    }
-                    // A stop, a Run's end, or a drop asked for the tree; the
-                    // owner of the `Child` is the task that signals it.
-                    _ = session.retry_kill.notified() => session.signal_owned(),
-                    _ = retry => {
-                        session.signal_owned();
-                        retry_at = None;
-                    }
-                }
-                if session.kill_pending.load(Ordering::SeqCst) && retry_at.is_none() {
-                    retry_at = Some(tokio::time::Instant::now() + KILL_RETRY);
-                }
-            }
-        }
-        // A kernel without `pidfd_open` falls back to reporting the exit
-        // without reaping, on a blocking thread the runtime sizes.
+    // thread is held for the whole life of a session. A kernel that cannot
+    // provide one, or a watch that fails, falls back to reporting the exit on
+    // a blocking thread: the session is never left without a supervisor.
+    let registered = pidfd(pid).and_then(|fd| {
+        // SAFETY: the `AsyncFd` takes ownership of the descriptor and keeps it
+        // open for its whole life, so it names this process.
+        unsafe { tokio::io::unix::AsyncFd::register(fd) }.ok()
+    });
+    let observed = match registered {
+        Some(fd) => match watch_pidfd(pid, fd, session).await {
+            Ok(()) => Ok(()),
+            Err(_) => watch_without_pidfd(pid, session).await,
+        },
         None => watch_without_pidfd(pid, session).await,
     };
     // An exit the platform could not report proves nothing about the leader, so
@@ -1006,8 +1030,68 @@ async fn end_group_before_reap(
     child.wait().await
 }
 
-/// Opens the kernel's pollable handle for one process id.
+/// Waits for one leader's exit through the kernel's pollable handle.
 #[cfg(target_os = "linux")]
+async fn watch_pidfd(
+    pid: u32,
+    fd: tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>,
+    session: &Arc<Session>,
+) -> std::io::Result<()> {
+    let mut retry_at: Option<tokio::time::Instant> = None;
+    loop {
+        let retry = async {
+            match retry_at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            ready = fd.readable() => {
+                // Readiness says the leader ended; `waitid` confirms it while
+                // leaving the zombie in place for the group sweep.
+                let _ready = ready?;
+                return waitid_nowait(pid);
+            }
+            // A stop, a Run's end, a drop, or an interrupt asked for the tree;
+            // the owner of the `Child` is the task that signals it.
+            _ = session.retry_kill.notified() => session.service_requests(),
+            _ = retry => {
+                session.service_requests();
+                retry_at = None;
+            }
+        }
+        if session.kill_pending.load(Ordering::SeqCst) && retry_at.is_none() {
+            retry_at = Some(tokio::time::Instant::now() + KILL_RETRY);
+        }
+    }
+}
+
+/// Reports one leader's exit without reaping it.
+#[cfg(target_os = "linux")]
+fn waitid_nowait(pid: u32) -> std::io::Result<()> {
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: the leader is unreaped and owned by this task, so its pid
+        // names it; the buffer is a live local and WNOWAIT leaves the zombie.
+        let outcome = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as _,
+                &raw mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if outcome == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EINTR) {
+            return Err(error);
+        }
+    }
+}
+
 fn pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd as _;
     // SAFETY: `pidfd_open` returns a new descriptor the caller owns; a negative
@@ -1057,9 +1141,9 @@ async fn watch_without_pidfd(pid: u32, session: &Arc<Session>) -> std::io::Resul
                     Err(std::io::Error::other("the exit watch ended"))
                 });
             }
-            _ = session.retry_kill.notified() => session.signal_owned(),
+            _ = session.retry_kill.notified() => session.service_requests(),
             _ = retry => {
-                session.signal_owned();
+                session.service_requests();
                 retry_at = None;
             }
         }
@@ -1341,6 +1425,8 @@ impl ProcessManager {
             kill_pending: AtomicBool::new(false),
             #[cfg(unix)]
             retry_kill: Notify::new(),
+            #[cfg(unix)]
+            signal_pending: Mutex::new(None),
             ended: self.ended.clone(),
             state: Mutex::new(SessionState::default()),
             notify: Notify::new(),
@@ -1351,8 +1437,9 @@ impl ProcessManager {
             job: Mutex::new(spawned.job),
             #[cfg(target_os = "macos")]
             tree: Mutex::new(spawned.tree),
+            supervisor: Mutex::new(None),
             _pumps: Mutex::new(Vec::new()),
-            pumps_expected: AtomicUsize::new(0),
+            pumps_expected: AtomicUsize::new(usize::MAX),
             pumps_done: AtomicUsize::new(0),
         });
         // Publish the process before any await: a cancellation that is
@@ -1364,7 +1451,11 @@ impl ProcessManager {
         // The supervising task owns the `Child` from this point: every later
         // failure (a cancelled start, a broken terminal, a refused commit) only
         // asks it to end the tree, so no path is left without a supervisor.
-        tokio::spawn(finish(Arc::clone(&session), spawned.wait));
+        *session
+            .supervisor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) =
+            Some(tokio::spawn(finish(Arc::clone(&session), spawned.wait)));
         if ticket.is_cancelled() {
             // A Cancel, a Run's end, or a channel stop that landed since the
             // spawn found nothing to take. The flag still says so: the tree
@@ -1760,6 +1851,35 @@ impl ProcessManager {
         };
         for session in sessions.into_iter().chain(started) {
             session.kill();
+        }
+    }
+
+    /// Ends every session and waits for each tree to be reaped.
+    ///
+    /// The daemon uses this at the end of its channel: a kill is a request to
+    /// the task that owns the `Child`, and the runtime stops running tasks once
+    /// this returns, so the request must be answered before then.
+    pub async fn shutdown_and_wait(&self) {
+        self.shutdown();
+        let supervisors: Vec<tokio::task::JoinHandle<()>> = {
+            let registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            registry
+                .sessions
+                .values()
+                .filter_map(|session| {
+                    session
+                        .supervisor
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .take()
+                })
+                .collect()
+        };
+        for supervisor in supervisors {
+            let _ = tokio::time::timeout(STOP_GRACE, supervisor).await;
         }
     }
 
