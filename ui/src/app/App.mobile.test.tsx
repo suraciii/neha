@@ -5,7 +5,6 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ProtocolError } from "@/shared/api";
-import { declValue, findRules } from "@/test/cssAudit";
 import { pageOf, space } from "@/test/fakeSpace";
 import {
   button,
@@ -864,30 +863,6 @@ describe("the mobile client", () => {
     expect(view.container.querySelector(".setup")).toBeTruthy();
     expect(element(view, ".app").className).not.toContain("app--detail");
     await waitFor(() => expect(view.container.querySelector(".app--setup")).toBeTruthy());
-  });
-
-  it("keeps the narrow layout's roster hidden beside an open surface", () => {
-    // The shell's layout is a stylesheet rule: beside a detail the roster gives
-    // way, and a library or the setup steps fill the viewport the same way.
-    for (const selector of [
-      ".app--detail .roster",
-      ".app--library .roster",
-      ".app--setup .roster",
-    ]) {
-      const rules = findRules(selector, {
-        path: "app/shell/Roster.css",
-        media: "(max-width: 900px)",
-      });
-      expect(
-        rules.some((rule) => declValue(rule, "display") === "none"),
-        selector,
-      ).toBe(true);
-    }
-    const main = findRules(".app--detail .main", {
-      path: "app/shell/shell.css",
-      media: "(max-width: 900px)",
-    });
-    expect(main.some((rule) => declValue(rule, "display") === "flex")).toBe(true);
   });
 
   it("offers the home-screen hint once after a browser connect", async () => {

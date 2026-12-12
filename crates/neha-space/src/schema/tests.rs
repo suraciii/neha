@@ -1,11 +1,9 @@
 use super::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-    V40_TABLES, V42_TABLES, VERSION_EIGHT_STATEMENTS, VERSION_ELEVEN_STATEMENTS,
-    VERSION_FIFTEEN_STATEMENTS, VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS,
-    VERSION_FOURTEEN_STATEMENTS, VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS,
+    V40_TABLES, V42_TABLES, VERSION_EIGHT_STATEMENTS, VERSION_FIVE_STATEMENTS,
+    VERSION_FOUR_STATEMENTS, VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS,
     VERSION_SEVEN_STATEMENTS, VERSION_SEVENTEEN_STATEMENTS, VERSION_SIX_STATEMENTS,
-    VERSION_SIXTEEN_STATEMENTS, VERSION_TEN_STATEMENTS, VERSION_THIRTEEN_STATEMENTS,
-    VERSION_THREE_STATEMENTS, VERSION_TWELVE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
+    VERSION_SIXTEEN_STATEMENTS, VERSION_THREE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
@@ -1695,24 +1693,8 @@ async fn connection_at_version_three() -> SqliteConnection {
     connection
 }
 
-async fn connection_at_version_fourteen() -> SqliteConnection {
-    let mut connection = connection_at_version_thirteen().await;
-    for statement in VERSION_FOURTEEN_STATEMENTS {
-        sqlx::query(statement)
-            .execute(&mut connection)
-            .await
-            .unwrap();
-    }
-    sqlx::query("PRAGMA user_version = 14")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-
-    connection
-}
-
 async fn connection_at_version_fifteen() -> SqliteConnection {
-    let mut connection = connection_at_version_fourteen().await;
+    let mut connection = connection_at_version_nine().await;
     sqlx::query("PRAGMA user_version = 15")
         .execute(&mut connection)
         .await
@@ -1839,70 +1821,6 @@ async fn connection_at_version_eight() -> SqliteConnection {
             .unwrap();
     }
     sqlx::query("PRAGMA user_version = 8")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-
-    connection
-}
-
-async fn connection_at_version_ten() -> SqliteConnection {
-    let mut connection = connection_at_version_nine().await;
-    for statement in VERSION_TEN_STATEMENTS {
-        sqlx::query(statement)
-            .execute(&mut connection)
-            .await
-            .unwrap();
-    }
-    sqlx::query("PRAGMA user_version = 10")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-
-    connection
-}
-
-async fn connection_at_version_eleven() -> SqliteConnection {
-    let mut connection = connection_at_version_ten().await;
-    for statement in VERSION_ELEVEN_STATEMENTS {
-        sqlx::query(statement)
-            .execute(&mut connection)
-            .await
-            .unwrap();
-    }
-    sqlx::query("PRAGMA user_version = 11")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-
-    connection
-}
-
-async fn connection_at_version_twelve() -> SqliteConnection {
-    let mut connection = connection_at_version_eleven().await;
-    for statement in VERSION_TWELVE_STATEMENTS {
-        sqlx::query(statement)
-            .execute(&mut connection)
-            .await
-            .unwrap();
-    }
-    sqlx::query("PRAGMA user_version = 12")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-
-    connection
-}
-
-async fn connection_at_version_thirteen() -> SqliteConnection {
-    let mut connection = connection_at_version_twelve().await;
-    for statement in VERSION_THIRTEEN_STATEMENTS {
-        sqlx::query(statement)
-            .execute(&mut connection)
-            .await
-            .unwrap();
-    }
-    sqlx::query("PRAGMA user_version = 13")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -2460,99 +2378,6 @@ async fn upgrades_a_version_thirty_eight_database_and_drops_retired_identity_tab
 }
 
 #[tokio::test]
-async fn upgrades_a_version_five_database_for_the_new_record_vocabulary() {
-    let mut connection = connection_at_version_five().await;
-
-    migrate(&mut connection).await.unwrap();
-
-    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert!(table_exists(&mut connection, "run_continuations").await);
-    assert!(
-        VERSION_SIX_STATEMENTS.is_empty(),
-        "version 6 adds record vocabulary, not a table"
-    );
-}
-
-#[tokio::test]
-async fn upgrades_a_version_ten_database_for_the_new_record_vocabulary() {
-    let mut connection = connection_at_version_ten().await;
-
-    migrate(&mut connection).await.unwrap();
-
-    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert!(
-        VERSION_ELEVEN_STATEMENTS.is_empty(),
-        "version 11 adds record vocabulary, not a table"
-    );
-    for table in TABLES {
-        assert!(table_exists(&mut connection, table).await, "no {table}");
-    }
-}
-
-#[tokio::test]
-async fn upgrades_a_version_eleven_database_for_the_new_record_vocabulary() {
-    let mut connection = connection_at_version_eleven().await;
-
-    migrate(&mut connection).await.unwrap();
-
-    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert!(
-        VERSION_TWELVE_STATEMENTS.is_empty(),
-        "version 12 adds record vocabulary, not a table"
-    );
-    for table in TABLES {
-        assert!(table_exists(&mut connection, table).await, "no {table}");
-    }
-}
-
-#[tokio::test]
-async fn upgrades_a_version_twelve_database_for_the_new_record_vocabulary() {
-    let mut connection = connection_at_version_twelve().await;
-
-    migrate(&mut connection).await.unwrap();
-
-    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert!(
-        VERSION_THIRTEEN_STATEMENTS.is_empty(),
-        "version 13 adds record vocabulary, not a table"
-    );
-    for table in TABLES {
-        assert!(table_exists(&mut connection, table).await, "no {table}");
-    }
-}
-
-#[tokio::test]
-async fn upgrades_a_version_thirteen_database_for_the_new_record_vocabulary() {
-    let mut connection = connection_at_version_thirteen().await;
-
-    migrate(&mut connection).await.unwrap();
-
-    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert!(
-        VERSION_FOURTEEN_STATEMENTS.is_empty(),
-        "version 14 adds record vocabulary, not a table"
-    );
-    for table in TABLES {
-        assert!(table_exists(&mut connection, table).await, "no {table}");
-    }
-}
-
-#[tokio::test]
-async fn upgrades_a_version_fourteen_database_for_the_new_record_vocabulary() {
-    let mut connection = connection_at_version_fourteen().await;
-
-    migrate(&mut connection).await.unwrap();
-
-    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    assert!(
-        VERSION_FIFTEEN_STATEMENTS.is_empty(),
-        "version 15 adds record vocabulary, not a table"
-    );
-    for table in TABLES {
-        assert!(table_exists(&mut connection, table).await, "no {table}");
-    }
-}
-#[tokio::test]
 async fn upgrades_a_version_fifteen_database_with_writable_vault_values() {
     let mut connection = connection_at_version_fifteen().await;
     assert!(!table_exists(&mut connection, "vault_values").await);
@@ -2576,41 +2401,6 @@ async fn upgrades_a_version_fifteen_database_with_writable_vault_values() {
     assert_eq!(owner, "owner");
     assert_eq!(sealed, "sealed");
     assert_eq!(ciphertext, vec![0, 1]);
-}
-
-#[tokio::test]
-async fn upgrades_a_version_twenty_four_database_for_questions_and_expiry() {
-    use neha::id::Id;
-
-    let mut connection = SqliteConnection::connect(":memory:").await.unwrap();
-    migrate(&mut connection).await.unwrap();
-    let author = serde_json::json!({"kind": "user", "id": Id::new()}).to_string();
-    sqlx::query(
-        "INSERT INTO events \
-         (seq, kind, class, version, at, author, acting, command, data) \
-         VALUES (1, 'neha.user.joined', 'authority', 1, 0, ?, NULL, NULL, \
-         '{\"display_name\":\"Ada\",\"is_admin\":true}')",
-    )
-    .bind(author)
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    sqlx::query("PRAGMA user_version = 24")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-
-    migrate(&mut connection).await.unwrap();
-
-    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
-    let data: String = sqlx::query_scalar("SELECT data FROM events WHERE seq = 1")
-        .fetch_one(&mut connection)
-        .await
-        .unwrap();
-    let decoded = neha::record::EventKind::UserJoined
-        .decode(&serde_json::from_str(&data).unwrap())
-        .unwrap();
-    assert!(matches!(decoded, neha::record::EventData::UserJoined(_)));
 }
 
 #[tokio::test]

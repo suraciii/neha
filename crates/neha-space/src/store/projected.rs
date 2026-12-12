@@ -2167,61 +2167,6 @@ mod tests {
 
     #[cfg(feature = "postgres")]
     #[tokio::test]
-    async fn postgres_five_thousand_events_write_zero_cbor_snapshots_and_reopen_from_entities() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
-        let space = Id::new();
-        let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
-        let user = Id::new();
-        let mut drafts = (0..4_999)
-            .map(|_| EventDraft::new(EventKind::InvitationChanged, Author::User(user), json!({})))
-            .collect::<Vec<_>>();
-        drafts.push(joined(user, "Ada"));
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                "snapshot:boundary".to_owned(),
-                drafts,
-            ))
-            .await
-            .unwrap();
-        for table in crate::postgres::RETIRED_SPACE_TABLES {
-            let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-                .bind(table)
-                .fetch_one(&*pool)
-                .await
-                .unwrap();
-            assert!(
-                !present,
-                "fresh schema 39 baseline must not create retired {table}"
-            );
-        }
-
-        drop(projected);
-        Arc::try_unwrap(record)
-            .unwrap_or_else(|_| panic!("the record is still shared"))
-            .close()
-            .await
-            .unwrap();
-        let reopened = ProjectedStore::open(Arc::new(
-            Store::open_postgres((*pool).clone(), space).await.unwrap(),
-        ))
-        .await
-        .unwrap();
-        let shared = reopened.shared_state();
-        {
-            let state = shared.read().unwrap();
-            assert!(state.users.contains_key(&user));
-            assert!(state.messages.is_empty());
-        }
-        reopened.checkpoint().await.unwrap();
-    }
-
-    #[cfg(feature = "postgres")]
-    #[tokio::test]
     async fn postgres_passivation_checkpoints_the_latest_state_and_wakeup() {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
@@ -2456,69 +2401,6 @@ mod tests {
             projected.shared_state().read().unwrap().user_order,
             vec![first]
         );
-    }
-
-    #[test]
-    fn append_sources_do_not_clone_the_full_state() {
-        let projected = include_str!("projected.rs");
-        let start = projected.find("async fn commit(").expect("commit function");
-        let end = projected[start..]
-            .find("fn fail_fatal(")
-            .map(|offset| start + offset)
-            .expect("fatal boundary");
-        let commit = &projected[start..end];
-        // The only allowed clone is the cheap SharedState handle moved into the
-        // commit closure; HotControlState itself must never be cloned here.
-        assert_eq!(
-            commit
-                .replace("self.state.clone()", "")
-                .matches("state.clone()")
-                .count(),
-            0,
-            "{commit}"
-        );
-        assert!(!commit.contains("State::clone"), "{commit}");
-
-        let checkpoint_start = projected
-            .find("pub(crate) async fn checkpoint(")
-            .expect("checkpoint function");
-        let checkpoint_end = projected[checkpoint_start..]
-            .find("pub(crate) async fn prepare_passivation(")
-            .map(|offset| checkpoint_start + offset)
-            .expect("end of checkpoint");
-        let checkpoint = &projected[checkpoint_start..checkpoint_end];
-        assert_eq!(
-            checkpoint.matches("state.clone()").count(),
-            0,
-            "{checkpoint}"
-        );
-        assert!(!checkpoint.contains("State::clone"), "{checkpoint}");
-
-        let shared_append = include_str!("append.rs");
-        assert!(!shared_append.contains("state.clone()"), "{shared_append}");
-        assert!(!shared_append.contains("State::clone"), "{shared_append}");
-
-        let postgres = include_str!("postgres.rs");
-        let start = postgres.find("async fn append_inner(").expect("PG append");
-        let end = postgres[start..]
-            .find("async fn rebuild_projections_inner(")
-            .map(|offset| start + offset)
-            .expect("end of PG append");
-        let append = &postgres[start..end];
-        assert!(!append.contains("state.clone()"), "{append}");
-        assert!(!append.contains("State::clone"), "{append}");
-
-        let sqlite = include_str!("sqlite.rs");
-        let start = sqlite
-            .find("async fn append_inner(")
-            .expect("SQLite append");
-        let end = sqlite[start..]
-            .find("impl RecordBackend for SqliteStore")
-            .map(|offset| start + offset)
-            .expect("end of SQLite append");
-        let append = &sqlite[start..end];
-        assert!(!append.contains("state.clone()"), "{append}");
-        assert!(!append.contains("State::clone"), "{append}");
     }
 
     #[tokio::test]

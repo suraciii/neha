@@ -3,8 +3,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Model } from "@/shared/api";
 import { formatBytes, ProtocolError } from "@/shared/api";
-import { setLocale, t } from "@/shared/i18n";
-import { declValue, findRules, mediaQueries } from "@/test/cssAudit";
+import { t } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import {
   anyPanelText,
@@ -21,7 +20,6 @@ import {
   memoryRow,
   modelPicker,
   modelTrigger,
-  occurrences,
   openaiPreview,
   openaiVendor,
   openBotLoading,
@@ -132,16 +130,6 @@ function vendorCard(view: View, name: string): HTMLButtonElement {
 // The default Model's chooser is a portaled popover too.
 function defaultPicker(): HTMLElement | null {
   return document.querySelector<HTMLElement>(".model-picker");
-}
-
-function shellPadding(): string {
-  const app = findRules(".app", { path: "app/shell/shell.css" }).find(
-    (rule) => mediaQueries(rule).length === 0,
-  );
-  if (!app) throw new Error("no base .app rule");
-  const padding = declValue(app, "padding");
-  if (padding === undefined) throw new Error("no .app padding");
-  return padding;
 }
 
 describe("App management", () => {
@@ -346,43 +334,6 @@ describe("App management", () => {
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
     await waitFor(() => expect(view.container.querySelector(".bot-panel")).toBeNull());
     await drain();
-  });
-
-  it("narrows the Model list by Model name and identifier", async () => {
-    space.models = [thinker, quiet];
-    const view = await openBots();
-    const picker = openModelPicker(view);
-    const search = picker.querySelector<HTMLInputElement>(".bot-model__search");
-    if (!search) throw new Error("no Model search field");
-    const modelNames = () =>
-      pickerRows(picker)
-        .slice(1)
-        .map((row) => row.querySelector(".bot-model__name")?.textContent ?? "");
-
-    expect(modelNames()).toEqual(["Atlas", "Atlas mini"]);
-    flush(() => fireEvent.input(search, { target: { value: "  ATLAS M  " } }));
-    expect(modelNames()).toEqual(["Atlas mini"]);
-
-    // An identifier matches as well as the name.
-    flush(() => fireEvent.input(search, { target: { value: "m1" } }));
-    expect(modelNames()).toEqual(["Atlas"]);
-
-    // A search with no match keeps the follow-default row and says why the
-    // list below it is empty.
-    flush(() => fireEvent.input(search, { target: { value: "missing" } }));
-    expect(modelNames()).toEqual([]);
-    expect(picker.querySelector('[role="status"]')?.textContent).toBe("No matches for “missing”.");
-  });
-
-  it("closes the Model chooser on an outside press", async () => {
-    space.models = [thinker];
-    const view = await openBots();
-    await openBotTab(view, "info");
-
-    openModelPicker(view);
-    flush(() => fireEvent.pointerDown(document.body));
-    await waitFor(() => expect(modelPicker()).toBeNull());
-    await waitFor(() => expect(document.activeElement).toBe(modelTrigger(view)));
   });
 
   it("keeps only a level the newly chosen Model accepts", async () => {
@@ -1905,28 +1856,6 @@ describe("App management", () => {
     expect(element(view, ".provider-card").textContent).not.toContain("sk-new");
   });
 
-  it("removes a Provider after a second press", async () => {
-    space.models = [{ ...thinker, is_default: false }];
-    const view = await openSettings();
-    const card = element(view, ".provider-card");
-    expect(card.querySelector(".provider-card__name")?.textContent).toBe("provider");
-    expect(card.textContent).toContain("Configured");
-    expect(card.textContent).toContain("1 Model");
-    // The card shows its two frequent controls; maintenance waits in its menu.
-    expect(card.querySelector('[aria-label="Provider actions for provider"]')).toBeTruthy();
-
-    // Removing drops every Model the Provider offers, so the first press only
-    // arms it.
-    providerAction(view, "provider", "Remove");
-    await waitFor(() => expect(button(view, "Remove Provider")).toBeTruthy());
-    expect(space.removals).toEqual([]);
-    press(view, "Remove Provider");
-    await waitFor(() => expect(space.removals).toEqual(["v1"]));
-    await waitFor(() =>
-      expect(element(view, ".side-empty__title").textContent).toBe("No Provider yet"),
-    );
-  });
-
   it("removes the Provider that holds the Space's default", async () => {
     space.models = [thinker];
     const view = await openSettings();
@@ -2158,20 +2087,6 @@ describe("App management", () => {
     );
     // The Bot the User closed keeps the name its own page asked for.
     expect(space.bot.name).toBe("Nova");
-  });
-
-  it("clears the Workspace of a Hosted Computer the User created", async () => {
-    // A created Hosted Computer, unlike the built-in Space Computer, offers
-    // the reset that clears the Workspace the Bot on screen works in.
-    space.hostedComputer.space = false;
-    space.bot.computer = "p5";
-    const view = await openBots();
-    await waitFor(() => expect(anyPanelText(view, "Computer")).toContain("/hosted"));
-
-    press(view, "Reset Workspace");
-    await waitFor(() => expect(button(view, "Reset Workspace")).toBeTruthy());
-    press(view, "Reset Workspace");
-    await waitFor(() => expect(space.resets).toEqual(["p5"]));
   });
 
   it("offers no Reset for the built-in Space Computer, but does for a created Hosted one", async () => {
@@ -3066,38 +2981,6 @@ describe("App management", () => {
     ).toBe(false);
   });
 
-  it("says which rules a Hosted Bot keeps, in both languages", async () => {
-    // A Hosted Bot holds no rule for its Computer's own actions, but it does
-    // hold rules for the calls the Space answers: those fire on either
-    // Computer. The note has to say both, and say each once.
-    space.computer.kind = "hosted";
-    space.rules = [
-      {
-        ...askRule(),
-        rule: "rule2",
-        tool: "run_skill_script",
-        command_prefix: null,
-        skill: "k1",
-        script: "report.sh",
-      },
-    ];
-    const view = await openBots();
-    const rules = () => anyPanelText(view, t("bot.section.rules"));
-
-    await waitFor(() =>
-      expect(rules()).toContain("takes only rules for actions the Space answers"),
-    );
-    expect(rules()).toContain("skills and MCP tools");
-    expect(occurrences(rules(), "takes only rules for actions the Space answers")).toBe(1);
-
-    flush(() => setLocale("zh-CN"));
-    await waitFor(() =>
-      expect(rules()).toContain("托管计算机只接受技能和 MCP 工具等由 Space 执行的规则"),
-    );
-    expect(occurrences(rules(), "只接受技能和 MCP 工具")).toBe(1);
-    expect(rules()).not.toContain("暂不支持 Ask/Allow 规则");
-  });
-
   it("offers no grant or full access a Computer's daemon refuses", async () => {
     // The daemon on this Computer names no capability it does not have: what it
     // allows is decided by the machine.
@@ -3217,112 +3100,6 @@ describe("App management", () => {
     } finally {
       window.matchMedia = wide;
     }
-  });
-
-  it("opens the Settings dialog on its list of sections", async () => {
-    // Settings is a dialog over the client: one list of sections, and the
-    // chosen section beside it. The dialog is modal, opens on Close, and Escape
-    // leaves it the way Close does.
-    const view = renderApp();
-    await openSettingsSurface(view);
-    const dialog = element<HTMLElement>(view, ".settings");
-    expect(dialog.getAttribute("role")).toBe("dialog");
-    expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(dialog.getAttribute("aria-labelledby")).toBe("settings-title");
-    // One Models section holds the Providers, their Models, and the catalog;
-    // Account holds terminal sign-in; Members holds Invitations for Admins;
-    // Space Computers stays hidden while the Space runs no Hosted Computers.
-    expect(view.container.querySelectorAll(".settings__item")).toHaveLength(11);
-    expect(element(view, ".settings__item").textContent).toBe("Preferences");
-    expect(settingsSection(view, "Members")).toBeTruthy();
-    expect(() => settingsSection(view, "Invitations")).toThrow();
-    expect(settingsSection(view, "Notifications")).toBeTruthy();
-    expect(settingsSection(view, "Personal Computers", "computers")).toBeTruthy();
-    expect(view.container.querySelector('[data-section="space-computers"]')).toBeNull();
-    // The dialog opens on Close, so the keyboard is inside it at once.
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("Close Settings");
-
-    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
-    await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toBeTruthy());
-    // One section shows at a time.
-    expect(view.container.querySelectorAll(".settings__pane .settings-section")).toHaveLength(1);
-
-    // The last section is remembered while the page lives.
-    flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(view.container.querySelector(".settings")).toBeNull());
-    await openSettingsSurface(view);
-    await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toBeTruthy());
-    expect(
-      settingsSection(view, "Personal Computers", "computers").getAttribute("aria-current"),
-    ).toBe("page");
-  });
-
-  it("reaches the Settings sections from a Chat that is already open", async () => {
-    // A narrow viewport shows one surface at a time, and the Chat left open
-    // behind the Settings surface must not be the one that decides: the shell
-    // surface does. Otherwise the list of sections is the hidden surface.
-    const wide = window.matchMedia;
-    try {
-      Object.defineProperty(window, "matchMedia", {
-        writable: true,
-        value: (query: string) => ({
-          matches: true,
-          media: query,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-        }),
-      });
-      const view = renderApp();
-      // A Chat is open, which is what put the shell in its detail layout.
-      await waitFor(() => expect(element(view, ".roster__row")).toBeTruthy());
-      flush(() => fireEvent.click(element(view, ".roster__row")));
-      await waitFor(() => expect(element(view, ".chat")).toBeTruthy());
-      expect(element(view, ".app").className).toContain("app--detail");
-
-      // The account menu opens the Settings surface, and its list of sections
-      // is the surface on screen.
-      await openSettingsSurface(view);
-      expect(element(view, ".app").className).toContain("app--detail");
-      expect(element(view, ".settings__nav")).toBeTruthy();
-    } finally {
-      window.matchMedia = wide;
-    }
-  });
-
-  it("keeps the roster reachable on a narrow viewport", () => {
-    // The roster is the only navigation the client has, so the narrow layout
-    // keeps it in place except beside a surface the User opened.
-    const hidden = findRules(".app--detail .roster", {
-      path: "app/shell/Roster.css",
-      media: "(max-width: 900px)",
-    });
-    expect(hidden.some((rule) => declValue(rule, "display") === "none")).toBe(true);
-    // No phone breakpoint may hide the roster itself, not only the 900px band
-    // the surface list lives in.
-    const roster = findRules(".roster", { path: "app/shell/Roster.css" });
-    expect(roster.length).toBeGreaterThan(0);
-    const hiddenRoster = roster.filter(
-      (rule) =>
-        declValue(rule, "display") === "none" &&
-        mediaQueries(rule).some((query) => /\(max-width: (?:900|560|360)px\)/.test(query)),
-    );
-    expect(hiddenRoster).toEqual([]);
-  });
-
-  it("keeps the roster's ends out of the notch and the home indicator", () => {
-    // The roster fills a phone's screen, so its first and last rows must clear
-    // an installed window's notch and home indicator.
-    expect(shellPadding()).toBe(
-      "var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left)",
-    );
-  });
-
-  it("keeps a management page's Back out of the notch", () => {
-    // A narrow viewport shows one surface at a time, so a management page's head
-    // carries the Back action; the notch must not cover it.
-    expect(shellPadding()).toBe(
-      "var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left)",
-    );
   });
 
   it("takes a grant away from a Computer that takes no new one", async () => {

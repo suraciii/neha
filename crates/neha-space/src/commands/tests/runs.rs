@@ -34,39 +34,6 @@ fn silent_recovery_uses_the_runs_recorded_permission() {
 }
 
 #[test]
-fn a_run_without_a_pinned_access_resumes_granted() {
-    // A record written before the access event existed cannot restore what
-    // it once had; the run continues with the conservative granted access.
-    assert_eq!(
-        pinned_access(&run_view(None)),
-        AccessView {
-            read_grants: Vec::new(),
-            full_access: false,
-            grants: Vec::new(),
-            cwd_writable: false,
-            computers: Vec::new(),
-        }
-    );
-    assert_eq!(
-        pinned_access(&run_view(Some(AccessView {
-            read_grants: Vec::new(),
-            full_access: true,
-            grants: vec!["/data/shared".to_owned()],
-            cwd_writable: true,
-            computers: Vec::new(),
-        }))),
-        AccessView {
-            read_grants: Vec::new(),
-            full_access: true,
-            grants: vec!["/data/shared".to_owned()],
-            cwd_writable: true,
-            computers: Vec::new(),
-        },
-        "a pinned access is never replaced by the fallback"
-    );
-}
-
-#[test]
 fn a_restored_run_needs_its_directory_marked_writable() {
     let bot = bot_view();
 

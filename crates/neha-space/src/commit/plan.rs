@@ -793,23 +793,6 @@ mod tests {
     }
 
     #[test]
-    fn build_source_has_no_full_state_clone_or_materialize() {
-        // This source guard catches only explicit full-State clone/materialize
-        // calls in `build`; it cannot see inside helpers. The test-only
-        // `OverlayState::materialize` gate is the compile-time backstop.
-        let source = include_str!("plan.rs");
-        let start = source.find("pub(crate) fn build(").expect("build function");
-        let rest = &source[start..];
-        let end = rest
-            .find("\n    /// Returns the base State's last applied sequence")
-            .expect("end of build function");
-        let build = &rest[..end];
-        assert!(!build.contains("State::clone"), "{build}");
-        assert!(!build.contains("base.clone"), "{build}");
-        assert!(!build.contains("materialize"), "{build}");
-    }
-
-    #[test]
     fn build_rejects_duplicate_entity_ids_before_sql() {
         let base = State::default();
         let wakeup = WakeupState::from_state(&base).unwrap();

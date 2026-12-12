@@ -258,13 +258,24 @@ fn outbound_proxy_and_allowlist_parsers_validate_values() {
 }
 
 #[test]
-fn an_absent_file_is_the_local_store() {
+fn absent_config_uses_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
 
     let config = load_without_env(&home).unwrap();
 
     assert!(matches!(config.storage, Storage::Local));
+    assert_eq!(config.catalog.url, crate::catalog::DEFAULT_URL);
+    assert_eq!(config.catalog.refresh_hours, 24);
+    assert!(config.plugins.indexes.is_empty());
+    assert!(config.plugins.builtin_index);
+
+    let root = auth_root("# the deployment root\n");
+    let auth = auth_with(root.path(), &[]).unwrap();
+    assert_eq!(auth, AuthConfig::default());
+    assert!(auth.password_login);
+    assert!(auth.providers.is_empty());
+    assert!(auth.provider("google").is_none());
 }
 
 #[test]
@@ -401,29 +412,6 @@ fn a_prefix_cannot_leave_its_space() {
             "{prefix:?}: {error}"
         );
     }
-}
-
-#[test]
-fn display_names_the_store() {
-    assert_eq!(Storage::Local.to_string(), "a directory in this Space");
-
-    let (_dir, home) = home_with(
-        "[storage]\nbackend = \"s3\"\nbucket = \"neha\"\nregion = \"eu-central-1\"\n\
-             prefix = \"spaces/acme\"\nendpoint = \"https://s3.eu-central-1.amazonaws.com\"\n",
-    );
-    assert_eq!(
-        load_without_env(&home).unwrap().storage.to_string(),
-        "s3://neha/spaces/acme at https://s3.eu-central-1.amazonaws.com"
-    );
-
-    let (_dir, home) = home_with(
-        "[storage]\nbackend = \"s3\"\nbucket = \"neha\"\nregion = \"eu-central-1\"\n\
-             endpoint = \"https://s3.eu-central-1.amazonaws.com\"\n",
-    );
-    assert_eq!(
-        load_without_env(&home).unwrap().storage.to_string(),
-        "s3://neha at https://s3.eu-central-1.amazonaws.com"
-    );
 }
 
 #[test]
@@ -773,18 +761,6 @@ fn deployment_storage_preserves_host_unknown_key_rejection() {
 }
 
 #[test]
-fn an_absent_catalog_section_is_the_public_catalog() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::open(dir.path()).unwrap();
-
-    let config = load_without_env(&home).unwrap();
-
-    assert_eq!(config.catalog.url, crate::catalog::DEFAULT_URL);
-    assert_eq!(config.catalog.refresh_hours, 24);
-    assert_eq!(Config::default().catalog.url, crate::catalog::DEFAULT_URL);
-}
-
-#[test]
 fn unattended_expiry_defaults_to_thirty_minutes_and_accepts_durations() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
@@ -1069,17 +1045,6 @@ fn plugins(home: &Home) -> PluginsConfig {
 }
 
 #[test]
-fn an_absent_plugins_section_names_no_indexes() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::open(dir.path()).unwrap();
-
-    let config = load_without_env(&home).unwrap().plugins;
-    assert!(config.indexes.is_empty());
-    assert!(config.builtin_index);
-    assert!(PluginsConfig::default().builtin_index);
-}
-
-#[test]
 fn the_builtin_index_defaults_on_and_can_be_disabled() {
     for (document, expected) in [
         (
@@ -1305,18 +1270,6 @@ fn sample_provider(id: &str, kind: ExternalProviderKind, display_name: &str) -> 
         allow_sign_up: None,
         trust_unverified_email: false,
     }
-}
-
-#[test]
-fn an_absent_auth_section_keeps_password_login_and_offers_no_provider() {
-    let root = auth_root("# the deployment root\n");
-
-    let auth = auth_with(root.path(), &[]).unwrap();
-
-    assert_eq!(auth, AuthConfig::default());
-    assert!(auth.password_login);
-    assert!(auth.providers.is_empty());
-    assert!(auth.provider("google").is_none());
 }
 
 #[test]

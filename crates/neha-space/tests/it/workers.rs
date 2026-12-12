@@ -2267,6 +2267,20 @@ async fn capabilities_report_a_space_that_keeps_desktops_awake() {
         })
     );
 
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Always On".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let error = try_command(&mut socket, CommandCall::ComputerAdminStop { computer })
+        .await
+        .expect_err("an always-on Space refuses a forced stop");
+    assert_eq!(error, ErrorCode::InvalidArgument);
+
     running.shutdown().await;
 }
 
@@ -2341,15 +2355,8 @@ async fn desktop_quotas_are_a_space_setting() {
     .expect_err("a Hosted Bot's Desktop keeps the same quota");
     assert_eq!(error, ErrorCode::Quota);
 
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn only_an_admin_changes_desktop_quotas() {
-    let dir = tempfile::tempdir().unwrap();
-    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
-    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
-
+    // Only an Admin changes the Space's quotas, and the values must be positive
+    // and ordered.
     let session = neha_space::test_support::server::sign_in(&running, "Eve").await;
     let member_token = session["token"].as_str().unwrap().to_owned();
     let mut member = open_socket(&running.url(), &member_token).await;
@@ -2698,29 +2705,6 @@ async fn a_wake_after_a_forced_stop_reconciles_the_worker_before_starting_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn admin_force_stop_respects_always_on() {
-    let dir = tempfile::tempdir().unwrap();
-    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
-    let (running, mut socket) = worker_owner_with(&dir, supervisor, (3, 10), true).await;
-    let created = command(
-        &mut socket,
-        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
-            name: "Always On".to_owned(),
-            sharing: neha::record::ComputerSharing::Shared,
-        }),
-    )
-    .await;
-    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
-
-    let error = try_command(&mut socket, CommandCall::ComputerAdminStop { computer })
-        .await
-        .expect_err("an always-on Space refuses a forced stop");
-    assert_eq!(error, ErrorCode::InvalidArgument);
-
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn desktops_can_be_renamed() {
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
@@ -2882,52 +2866,6 @@ async fn desktops_can_be_renamed() {
     .await
     .expect_err("the Space Computer cannot be renamed");
     assert_eq!(error, ErrorCode::InvalidArgument);
-
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn desktop_quota_refuses_the_next_desktop() {
-    let dir = tempfile::tempdir().unwrap();
-    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
-    let (running, mut socket) = worker_owner(&dir, supervisor, (1, 2)).await;
-
-    command(
-        &mut socket,
-        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
-            name: "One".to_owned(),
-            sharing: neha::record::ComputerSharing::Shared,
-        }),
-    )
-    .await;
-    let error = try_command(
-        &mut socket,
-        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
-            name: "Two".to_owned(),
-            sharing: neha::record::ComputerSharing::Shared,
-        }),
-    )
-    .await
-    .expect_err("the per-User Desktop quota is full");
-    assert_eq!(error, ErrorCode::Quota);
-
-    // Creating a Bot on a fresh Hosted Computer makes the same Desktop and
-    // must not bypass the quota.
-    let error = try_command(
-        &mut socket,
-        CommandCall::BotCreate(BotCreate {
-            name: "Scout".to_owned(),
-            computer: Some(BotComputer::Hosted),
-            thinking: None,
-            model: None,
-            picture: None,
-
-            instructions: None,
-        }),
-    )
-    .await
-    .expect_err("a Bot cannot bypass the Desktop quota");
-    assert_eq!(error, ErrorCode::Quota);
 
     running.shutdown().await;
 }

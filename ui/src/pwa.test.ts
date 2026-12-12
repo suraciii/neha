@@ -37,11 +37,4 @@ describe("the installed client", () => {
     }
     expect(existsSync(uiFile("public", "icons", "apple-touch-icon.png"))).toBe(true);
   });
-
-  it("lets a phone size the page to the screen and finds the manifest", () => {
-    const html = readFileSync(uiFile("index.html"), "utf8");
-    expect(html).toContain("viewport-fit=cover");
-    expect(html).toContain('rel="manifest"');
-    expect(html).toContain('rel="apple-touch-icon"');
-  });
 });

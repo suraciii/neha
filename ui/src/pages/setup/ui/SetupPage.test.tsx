@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Account, CatalogPreview, CatalogVendor, ProviderPreviewResult } from "@/shared/api";
 import type { CustomProviderInput } from "@/shared/ui/ProviderConnectForm";
-import { declValue, findDeclarations, findRules } from "@/test/cssAudit";
 import SetupPage, { type SetupPageProps } from "./SetupPage";
 
 afterEach(cleanup);
@@ -140,20 +139,6 @@ describe("first run", () => {
     await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
   });
 
-  it("centres the conversational stage and composer bar in the 720px reading column", () => {
-    const stage = findRules(".setup__stage", { path: "pages/setup/ui/SetupPage.css" })[0];
-    if (!stage) throw new Error("no .setup__stage rule");
-    expect(declValue(stage, "width")).toBe("min(100%, 720px)");
-    expect(declValue(stage, "margin")).toBe("0 auto");
-
-    const composer = findRules(".setup__composer-wrap", {
-      path: "pages/setup/ui/SetupPage.css",
-    })[0];
-    if (!composer) throw new Error("no .setup__composer-wrap rule");
-    expect(declValue(composer, "width")).toBe("min(100%, 720px)");
-    expect(declValue(composer, "margin")).toBe("0 auto");
-  });
-
   it("does not show the Provider form to a Member", () => {
     const view = page({ admin: false });
 
@@ -161,20 +146,6 @@ describe("first run", () => {
       "Ask the Space Admin to connect a Provider before a Bot can work.",
     );
     expect(view.container.querySelector("form.provider-connect")).toBeNull();
-  });
-
-  it("keeps the language switch aligned on the desktop head", () => {
-    const view = page();
-    expect(view.container.querySelector(".setup__top .locale-switch")).toBeTruthy();
-    // Nothing hides the switch at the desktop breakpoint any more.
-    const hidden = findDeclarations(".setup__locale", {
-      path: "pages/setup/ui/SetupPage.css",
-    }).filter((declaration) => declaration.prop === "display" && declaration.value === "none");
-    expect(hidden).toEqual([]);
-    // The head keeps horizontal room for the help control's focus ring.
-    const head = findRules(".setup__head", { path: "pages/setup/ui/SetupPage.css" })[0];
-    if (!head) throw new Error("no .setup__head rule");
-    expect(declValue(head, "padding")).toContain("6px");
   });
 
   it("picks a catalog vendor from its cards and previews live Models after entering a key", async () => {

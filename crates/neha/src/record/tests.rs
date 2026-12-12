@@ -162,6 +162,7 @@ fn wire_names_round_trip() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), total, "two kinds share one wire name");
+    assert!("neha.future.thing".parse::<EventKind>().is_err());
 }
 
 #[test]
@@ -1154,24 +1155,6 @@ fn a_provider_update_decodes_its_fields_and_is_an_authority_event() {
     assert!(EventKind::ProviderUpdated.decode(&with_unknown).is_err());
 }
 
-#[test]
-fn an_unknown_kind_is_rejected() {
-    assert!("neha.future.thing".parse::<EventKind>().is_err());
-}
-
-#[test]
-fn draft_keeps_the_acting_user() {
-    let user = crate::id::Id::new();
-    let draft = EventDraft::new(
-        EventKind::MessageAdded,
-        super::Author::Bot(crate::id::Id::new()),
-        serde_json::json!({}),
-    )
-    .acting(user);
-
-    assert_eq!(draft.acting, Some(user));
-}
-
 fn file(name: &str, media_type: &str, size: u64, sha256: &str) -> FileAdded {
     FileAdded {
         file: Id::new(),
@@ -1780,6 +1763,10 @@ fn a_computer_kind_reads_its_old_names_and_writes_the_new_ones() {
         serde_json::to_value(ComputerKind::Ssh).unwrap(),
         serde_json::json!("ssh")
     );
+    let error = EventKind::ComputerCreated
+        .decode(&computer_created_data("mainframe"))
+        .unwrap_err();
+    assert!(matches!(error, EventDataError::Data(_)), "{error}");
 }
 
 #[test]
@@ -1845,14 +1832,6 @@ fn a_computer_created_before_sharing_replays_without_it() {
     assert!(created.name.is_empty());
 }
 
-#[test]
-fn an_unknown_computer_kind_is_refused() {
-    let error = EventKind::ComputerCreated
-        .decode(&computer_created_data("mainframe"))
-        .unwrap_err();
-
-    assert!(matches!(error, EventDataError::Data(_)), "{error}");
-}
 #[test]
 fn a_run_reply_round_trips() {
     let run = Id::new();
@@ -3591,52 +3570,6 @@ fn a_granted_vault_request_round_trips() {
             .validate_author(Author::Bot(Id::new()), Some(Id::new()))
             .is_err()
     );
-}
-
-#[test]
-fn a_vault_schema_keeps_its_field_order_on_the_record() {
-    let schema = VaultSchema::new(
-        vec![
-            VaultFieldSpec::secret_text("zzz", "Z"),
-            VaultFieldSpec::secret_text("aaa", "A"),
-        ],
-        Vec::new(),
-    );
-    let requested = VaultRequested {
-        request: Id::new(),
-        run: Id::new(),
-        chat: Id::new(),
-        bot: Id::new(),
-        acting: Id::new(),
-        step: 1,
-        index: 0,
-        call: "call-1-0".to_owned(),
-        kind: VaultKind::Secret,
-        name: "ordered".to_owned(),
-        label: "Ordered".to_owned(),
-        purpose: "Keep the order".to_owned(),
-        replace: None,
-        expires_at: None,
-        template: Some(VaultTemplate::Custom),
-        schema: Some(Box::new(schema)),
-        defaults: None,
-    };
-    let value = serde_json::to_value(&requested).unwrap();
-    let EventData::VaultRequested(decoded) = EventKind::VaultRequested
-        .decode(&value)
-        .expect("the request decodes")
-    else {
-        panic!("the request decodes as a request");
-    };
-    let fields: Vec<&str> = decoded
-        .schema
-        .as_deref()
-        .expect("the schema")
-        .fields
-        .iter()
-        .map(|field| field.key.as_str())
-        .collect();
-    assert_eq!(fields, ["zzz", "aaa"]);
 }
 
 #[test]

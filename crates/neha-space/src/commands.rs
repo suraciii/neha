@@ -213,6 +213,8 @@ use crate::bot::run::RunRecorder;
 pub(crate) use crate::bot::run::allows_silent;
 pub(crate) use crate::bot::run::maybe_settle_legacy_command;
 #[cfg(test)]
+use crate::bot::run::resumed_access;
+#[cfg(test)]
 use crate::bot::run::{Compactor, PromptParts};
 #[cfg(test)]
 use crate::bot::run::{PendingRun, RecoveryPlan};
@@ -221,8 +223,6 @@ use crate::bot::run::{
     REPLAYED_MEMORY_RESULT, a_write_can_be_verified, append_replay, is_memory_call, is_plan_call,
     recorded_model_name,
 };
-#[cfg(test)]
-use crate::bot::run::{pinned_access, resumed_access};
 #[cfg(test)]
 use crate::plugins::PackageView;
 use accounts::{

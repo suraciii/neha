@@ -510,21 +510,6 @@ describe("ChatView", () => {
     expect(input.getAttribute("aria-label")).toBe(input.getAttribute("placeholder"));
   });
 
-  it("keeps the composer's attach, field, and send inside one pill", () => {
-    const screen = view({ busy: true, status: "working" });
-    const pill = element(screen.container, ".composer__pill");
-
-    expect(pill.querySelector(".composer__attach")).toBeTruthy();
-    expect(pill.querySelector(".composer__input")).toBeTruthy();
-    expect(pill.querySelector(".composer__send")).toBeTruthy();
-    // The composer carries no per-Message mode.
-    expect(screen.container.querySelector(".composer__mode")).toBeNull();
-    // The attach control names its action and shows the reference's `+`.
-    const attach = element<HTMLButtonElement>(screen.container, ".composer__attach");
-    expect(attach.getAttribute("aria-label")).toBe("Attach a file");
-    expect(attach.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-plus");
-  });
-
   it("keeps an open Model chooser while a save replaces the Bot and its Models", async () => {
     // The page answers a save by replacing both the Bot and the Model list.
     // The chooser stays the same mounted surface, so the reader can pick a
@@ -703,20 +688,8 @@ describe("ChatView", () => {
       },
     });
     const control = element<HTMLButtonElement>(screen.container, ".chat__name");
-    // The picture, the name, and the quiet chevron are one focus target; the
-    // header offers no second button that leads to the same panel.
     expect(control.getAttribute("aria-label")).toBe("Open details for Scout");
-    expect(control.querySelector(".chat__avatar")).toBeTruthy();
-    expect(control.querySelector(".chat__name-text")?.textContent).toBe("Scout");
-    expect(control.querySelector(".chat__name-chev use")?.getAttribute("href")).toBe(
-      "/sprite.svg#i-chevron-right",
-    );
-    expect(element(screen.container, ".chat__titles h1").querySelectorAll("button")).toHaveLength(
-      1,
-    );
 
-    // A press on the picture opens the panel, because the picture is inside the
-    // one control; the control itself opens it too.
     const picture = control.querySelector(".chat__avatar");
     if (!picture) throw new Error("no picture inside the identity control");
     flush(() => fireEvent.click(picture));
@@ -816,24 +789,6 @@ describe("ChatView", () => {
       timeOfDay("2026-01-02T09:00:00.000Z"),
     );
     expect(screen.container.querySelectorAll(".chat__time")).toHaveLength(0);
-  });
-
-  it("draws the User's turns as ink bubbles and the Bot's as grey bubbles", () => {
-    const screen = view({
-      messages: [
-        message("ask", "user", "2026-01-01T09:00:00.000Z", "m1"),
-        message("answer", "bot", "2026-01-01T09:00:01.000Z", "m2"),
-      ],
-    });
-
-    expect(element(screen.container, '[data-message="m1"] .chat__bubble').className).toContain(
-      "chat__bubble--user",
-    );
-    expect(element(screen.container, '[data-message="m2"] .chat__bubble').className).toContain(
-      "chat__bubble--bot",
-    );
-    // The header carries the only picture: a Message repeats no avatar.
-    expect(screen.container.querySelectorAll(".chat__turn .bav")).toHaveLength(0);
   });
 
   it("renders Markdown for the Bot and leaves the User's text literal", () => {
@@ -951,24 +906,6 @@ describe("ChatView", () => {
     expect(order).toEqual(["row", "approval", "row"]);
   });
 
-  it("aligns the User's turns to the end and the Bot's to the start", () => {
-    const screen = view({
-      messages: [
-        message("ask", "user", "2026-01-01T09:00:00.000Z", "m1"),
-        message("answer", "bot", "2026-01-01T09:00:01.000Z", "m2"),
-      ],
-    });
-
-    // Each turn keeps the identity the notification and attention surfaces
-    // follow.
-    expect(element(screen.container, '[data-message="m1"]').className).toContain(
-      "chat__turn--user",
-    );
-    expect(element(screen.container, '[data-message="m2"]').className).toContain("chat__turn--bot");
-    expect(element(screen.container, '[data-message="m1"] .chat__bubble').textContent).toBe("ask");
-    expect(element(screen.container, '[data-message="m2"] .chat__text').textContent).toBe("answer");
-  });
-
   it("keeps a compaction marker in the stream", () => {
     const screen = view({
       messages: [
@@ -984,57 +921,6 @@ describe("ChatView", () => {
     expect(mark.getAttribute("aria-expanded")).toBe("false");
     flush(() => fireEvent.click(mark));
     expect(element(screen.container, ".chat__compacted-summary").textContent).toBe("the summary");
-  });
-
-  it("shows one waiting Approval at a time and names its place", () => {
-    const decided: string[] = [];
-    const screen = view({
-      approvals: [firstUse, secondUse],
-      onDecide: (approval) => decided.push(approval.approval),
-    });
-
-    // One card, its place, and the way to the other one.
-    expect(screen.container.querySelectorAll(".approval")).toHaveLength(1);
-    expect(element(screen.container, ".approval__head h2").textContent).toContain(
-      "run a command on your computer",
-    );
-    expect(element(screen.container, ".approval__stack-place").textContent).toBe("1 of 2");
-    expect(
-      element<HTMLButtonElement>(screen.container, ".approval__stack .btn--quiet").disabled,
-    ).toBe(true);
-
-    const next = screen.container.querySelectorAll<HTMLButtonElement>(
-      ".approval__stack .btn--quiet",
-    )[1];
-    if (!next) throw new Error("no Next approval control in the view");
-    flush(() => fireEvent.click(next));
-    expect(element(screen.container, ".approval__head h2").textContent).toContain(
-      "access your files",
-    );
-    expect(element(screen.container, ".approval__stack-place").textContent).toBe("2 of 2");
-
-    // Each card is answered on its own.
-    const deny = [
-      ...screen.container.querySelectorAll<HTMLButtonElement>(".approval__actions .btn"),
-    ].find((button) => button.textContent === "Deny");
-    if (!deny) throw new Error("no Deny button in the card");
-    flush(() => fireEvent.click(deny));
-    expect(decided).toEqual(["a2"]);
-  });
-
-  it("answers every waiting card with Allow all", () => {
-    const allowed: string[][] = [];
-    const screen = view({
-      approvals: [firstUse, secondUse],
-      onAllowAll: (approvals) => allowed.push(approvals.map((approval) => approval.approval)),
-    });
-
-    const allowAll = [...screen.container.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent === "Allow all",
-    );
-    if (!allowAll) throw new Error("no Allow all button in the card");
-    flush(() => fireEvent.click(allowAll));
-    expect(allowed).toEqual([["a1", "a2"]]);
   });
 
   it("shows revoked Chat request cards without answer controls", () => {

@@ -1405,6 +1405,53 @@ async fn security_passkey_authenticator_and_device_login_contract<F: ContractFix
     ));
     assert!(host.authenticate(&[32; 32]).await.unwrap().is_none());
     assert!(host.authenticate(&[34; 32]).await.unwrap().is_none());
+
+    // Identity link/unlink guard counts only sign-in methods the deployment offers.
+    let guarded = host
+        .create_account("guard@example.com", "Guard", "a-hash", false, 1)
+        .await
+        .unwrap();
+    host.link_identity(
+        guarded.id,
+        "corp",
+        "guard-subject",
+        Some("guard@example.com"),
+    )
+    .await
+    .unwrap();
+    let link = host.identities(guarded.id).await.unwrap()[0].id;
+    assert!(matches!(
+        host.unlink_identity(guarded.id, link, false, false, &["corp"])
+            .await,
+        Err(HostError::LastSignInMethod)
+    ));
+    assert!(matches!(
+        host.unlink_identity(guarded.id, link, false, false, &[])
+            .await,
+        Err(HostError::LastSignInMethod)
+    ));
+    assert!(matches!(
+        host.unlink_identity(other.id, link, true, false, &["corp"])
+            .await,
+        Err(HostError::IdentityMissing)
+    ));
+    assert_eq!(host.identities(guarded.id).await.unwrap().len(), 1);
+    host.link_identity(guarded.id, "ghost", "guard-ghost", None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.unlink_identity(guarded.id, link, false, false, &["corp"])
+            .await,
+        Err(HostError::LastSignInMethod)
+    ));
+    host.unlink_identity(guarded.id, link, false, false, &["corp", "ghost"])
+        .await
+        .unwrap();
+    let ghost = host.identities(guarded.id).await.unwrap()[0].id;
+    host.unlink_identity(guarded.id, ghost, true, false, &[])
+        .await
+        .unwrap();
+    assert!(host.identities(guarded.id).await.unwrap().is_empty());
 }
 
 async fn compute_and_deployment_billing_contract<F: ContractFixture>() {

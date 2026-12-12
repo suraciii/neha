@@ -3794,25 +3794,6 @@ async fn stored_vault_ciphertext(running: &Running, entry: Id) -> Vec<u8> {
         .clone()
 }
 
-/// Deletes one entry's stored row, leaving its projection unreadable.
-async fn lose_named_generation(running: &Running, entry: Id) {
-    let mut connection = sqlx::SqliteConnection::connect(
-        running
-            .test_fields()
-            .home
-            .db_path()
-            .to_string_lossy()
-            .as_ref(),
-    )
-    .await
-    .unwrap();
-    sqlx::query("DELETE FROM vault_values WHERE entry = ?")
-        .bind(entry.to_string())
-        .execute(&mut connection)
-        .await
-        .unwrap();
-}
-
 /// Overwrites one entry's stored row with bytes that do not open.
 async fn corrupt_named_generation(running: &Running, entry: Id) {
     let mut connection = sqlx::SqliteConnection::connect(

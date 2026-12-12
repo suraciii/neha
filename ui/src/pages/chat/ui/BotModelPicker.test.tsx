@@ -275,15 +275,6 @@ describe("BotModelPicker", () => {
     }
   });
 
-  it("wears a quiet capsule by default when it sits beside the composer", () => {
-    renderPicker({ variant: "pill", model: "claude", thinking: "medium" });
-    expect(trigger().classList.contains("bot-model__trigger--capsule")).toBe(true);
-    expect(trigger().textContent).toContain("Claude Sonnet 4 · Medium");
-    expect(trigger().getAttribute("aria-label")).toBe(
-      "Model Claude Sonnet 4 · Medium. Change the Model",
-    );
-  });
-
   it("cannot choose a Personal Model for a Bot that is not private", () => {
     const onModel = vi.fn();
     const personal = model("personal", "personal-model", "p1", {

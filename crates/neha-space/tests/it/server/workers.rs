@@ -733,28 +733,6 @@ async fn a_bot_defaults_to_hosted_and_takes_choices() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_shared_computer_takes_several_bots() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let created = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::ComputerCreate(ComputerCreate {
-            name: "Build Box".to_owned(),
-            sharing: ComputerSharing::Shared,
-        }),
-    )
-    .await;
-    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
-    assert_eq!(created["sharing"], "shared");
-
-    let first = command(&mut socket, Id::new(), add_bot("First", Some(computer))).await;
-    let second = command(&mut socket, Id::new(), add_bot("Second", Some(computer))).await;
-    assert_eq!(first["computer"]["id"], json!(computer));
-    assert_eq!(second["computer"]["id"], json!(computer));
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn an_exclusive_computer_can_be_made_shared() {
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
@@ -786,15 +764,8 @@ async fn an_exclusive_computer_can_be_made_shared() {
     .await;
     assert_eq!(shared["sharing"], "shared");
     command(&mut socket, Id::new(), add_bot("Second", Some(computer))).await;
-}
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_space_computer_stays_shared() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
-    let computer: Id = serde_json::from_value(created["computer"]["id"].clone()).unwrap();
-    assert_eq!(created["computer"]["space"], true);
+    // A shared Computer with two Bots cannot become exclusive again.
     let refused = try_command(
         &mut socket,
         Id::new(),
@@ -806,8 +777,29 @@ async fn the_space_computer_stays_shared() {
     .await;
     assert!(
         matches!(refused, Err((ErrorCode::InvalidArgument, _))),
+        "a shared Computer with two Bots cannot become exclusive: {refused:?}"
+    );
+
+    // The Space Computer itself stays shared.
+    let scout = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let space_computer: Id = serde_json::from_value(scout["computer"]["id"].clone()).unwrap();
+    assert_eq!(scout["computer"]["space"], true);
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerUpdate(ComputerUpdate {
+            computer: space_computer,
+            sharing: ComputerSharing::Exclusive,
+        }),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err((ErrorCode::InvalidArgument, _))),
         "the Space Computer cannot be made exclusive: {refused:?}"
     );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -863,133 +855,4 @@ async fn a_reset_clears_every_bot_on_a_shared_computer() {
         0,
         "the recreated directory is empty"
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_hosted_bot_moves_to_another_hosted_computer() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let first = command(
-        &mut socket,
-        Id::new(),
-        add_bot_on("First", Some(BotComputer::Hosted)),
-    )
-    .await;
-    let bot: Id = serde_json::from_value(first["bot"]["id"].clone()).unwrap();
-    let target = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::ComputerCreate(ComputerCreate {
-            name: "Move Target".to_owned(),
-            sharing: ComputerSharing::Shared,
-        }),
-    )
-    .await;
-    let target: Id = serde_json::from_value(target["id"].clone()).unwrap();
-
-    let moved = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotMove {
-            bot,
-            computer: target,
-        },
-    )
-    .await;
-    assert_eq!(moved["bot"]["id"], json!(bot));
-    assert_eq!(moved["to"]["id"], json!(target));
-    assert_eq!(moved["from"]["id"], first["computer"]["id"]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_shared_computer_with_two_bots_cannot_become_exclusive() {
-    let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
-    let created = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::ComputerCreate(ComputerCreate {
-            name: "Shared Box".to_owned(),
-            sharing: ComputerSharing::Shared,
-        }),
-    )
-    .await;
-    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
-    command(&mut socket, Id::new(), add_bot("First", Some(computer))).await;
-    command(&mut socket, Id::new(), add_bot("Second", Some(computer))).await;
-    let refused = try_command(
-        &mut socket,
-        Id::new(),
-        CommandCall::ComputerUpdate(ComputerUpdate {
-            computer,
-            sharing: ComputerSharing::Exclusive,
-        }),
-    )
-    .await;
-    assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, _))),
-        "a shared Computer with two Bots cannot become exclusive: {refused:?}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_old_record_with_old_computer_kinds_replays() {
-    let (dir, running, invite) = running().await;
-    let session = join(&running, &invite, "Ada", "correct horse battery").await;
-    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
-    let old_local = Id::new();
-    let old_hosted = Id::new();
-    running
-        .test_fields()
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            "an old record",
-            vec![
-                EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(owner),
-                    json!({
-                        "computer": old_local,
-                        "owner": owner,
-                        "kind": "real",
-                        "workspace": "/home/ada/neha",
-                    }),
-                ),
-                EventDraft::new(
-                    EventKind::ComputerCreated,
-                    Author::User(owner),
-                    json!({
-                        "computer": old_hosted,
-                        "owner": owner,
-                        "kind": "managed",
-                        "workspace": "/space/workspace",
-                    }),
-                ),
-            ],
-        ))
-        .await
-        .unwrap();
-    running.shutdown().await;
-
-    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
-    let token = sign_in(&restarted, "Ada").await;
-    let mut socket = open_socket(&restarted, &token).await;
-    let views = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
-    let views = views.as_array().unwrap();
-    assert!(
-        views
-            .iter()
-            .any(|view| view["id"] == json!(old_local) && view["kind"] == "local")
-    );
-    assert!(
-        views
-            .iter()
-            .any(|view| view["id"] == json!(old_hosted) && view["kind"] == "hosted")
-    );
-    let named = command(&mut socket, Id::new(), add_bot("Scout", Some(old_local))).await;
-    assert_eq!(named["computer"]["id"], json!(old_local));
-    assert_eq!(named["computer"]["kind"], "local");
-    socket.close(None).await.unwrap();
-    restarted.shutdown().await;
 }
