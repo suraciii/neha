@@ -1,9 +1,9 @@
 import { For, Show } from "solid-js";
-import type { ApprovalAudienceView, Caution } from "@/shared/api";
+import type { ApprovalAudienceView, BotPicture, Caution } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { escapeControls } from "@/shared/lib/format";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
-import BotAvatar, { type BotColour, type BotShape } from "@/shared/ui/BotAvatar";
+import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { knownCautions } from "../model/approvals";
 import "./ApprovalCard.css";
@@ -17,7 +17,7 @@ const CAUTIONS: Record<Caution, MessageKey> = {
 interface GroupApprovalCardProps {
   approval: ApprovalAudienceView & { expired?: boolean };
   botName: string;
-  botPicture?: { shape: BotShape; colour: BotColour; value?: number | null };
+  botPicture?: BotPicture | null;
   waitingName: string;
   position?: number;
   total?: number;
@@ -51,13 +51,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
       tabindex={-1}
     >
       <header class="approval__head">
-        <BotAvatar
-          name={props.botName}
-          shape={props.botPicture?.shape}
-          colour={props.botPicture?.colour}
-          value={props.botPicture?.value ?? undefined}
-          size="sm"
-        />
+        <BotAvatar name={props.botName} picture={props.botPicture} size="sm" />
         <div class="approval__head-text">
           <h2>{t("group.approval.headline", { name: props.botName, tool: tool() })}</h2>
           <Show when={props.approval.subagent_title}>

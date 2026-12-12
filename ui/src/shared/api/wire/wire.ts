@@ -93,6 +93,7 @@ import type {
 import type {
   ActionDetail,
   BotPicture,
+  BotPictureColour,
   BotResponseMode,
   ClientFrame,
   CommandCall,
@@ -190,6 +191,7 @@ export type {
   Author,
   BotAccess,
   BotPicture,
+  BotPictureColour,
   BotTombstone,
   BotUsageRow,
   CatalogRefresh as CatalogRefreshResult,

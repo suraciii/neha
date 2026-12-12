@@ -154,15 +154,7 @@ export default function Composer(props: ComposerProps) {
         {(text) => (
           <div class="composer__focus">
             <Show when={focusBot()}>
-              {(bot) => (
-                <BotAvatar
-                  name={bot().name}
-                  shape={bot().picture?.shape}
-                  colour={bot().picture?.colour}
-                  value={bot().picture?.value ?? undefined}
-                  size="sm"
-                />
-              )}
+              {(bot) => <BotAvatar name={bot().name} picture={bot().picture} size="sm" />}
             </Show>
             <Show when={props.group && focusBot()}>
               <span class="composer__focus-bot">{focusBot()?.name}</span>
@@ -332,14 +324,7 @@ export default function Composer(props: ComposerProps) {
                     keyed
                     fallback={<Avatar name={member.name} small />}
                   >
-                    {(bot) => (
-                      <BotAvatar
-                        name={bot.name}
-                        shape={bot.picture?.shape}
-                        colour={bot.picture?.colour}
-                        value={bot.picture?.value ?? undefined}
-                      />
-                    )}
+                    {(bot) => <BotAvatar name={bot.name} picture={bot.picture} />}
                   </Show>
                   <span>{member.name}</span>
                 </button>

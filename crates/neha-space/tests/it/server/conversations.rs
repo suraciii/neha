@@ -141,10 +141,9 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
             computer: None,
             thinking: None,
             model: None,
-            picture: Some(neha::surface::BotPicture {
-                shape: neha::surface::BotPictureShape::Heart,
+            picture: Some(neha::surface::BotPicture::Dice {
                 colour: neha::surface::BotPictureColour::Magenta,
-                value: Some(7),
+                value: 7,
             }),
 
             instructions: None,
@@ -174,7 +173,7 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
         .expect("Scout survives restart");
     assert_eq!(
         scout["picture"],
-        serde_json::json!({"shape": "heart", "colour": "magenta", "value": 7})
+        serde_json::json!({"engine": "dice", "colour": "magenta", "value": 7})
     );
     socket.close(None).await.unwrap();
     second.shutdown().await;

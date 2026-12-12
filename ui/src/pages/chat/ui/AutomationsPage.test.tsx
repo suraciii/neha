@@ -7,7 +7,7 @@ import AutomationsPage from "./AutomationsPage";
 const bot = {
   id: "b1",
   name: "Scout",
-  picture: { shape: "hex", colour: "blue", value: 7 },
+  picture: { engine: "dice", colour: "blue", value: 7 },
 } as unknown as Bot;
 
 function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {

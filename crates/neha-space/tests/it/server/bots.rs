@@ -14,10 +14,9 @@ async fn a_created_bot_keeps_the_chosen_picture() {
             computer: None,
             thinking: None,
             model: None,
-            picture: Some(neha::surface::BotPicture {
-                shape: neha::surface::BotPictureShape::Sparkle,
+            picture: Some(neha::surface::BotPicture::Dice {
                 colour: neha::surface::BotPictureColour::Violet,
-                value: Some(20),
+                value: 20,
             }),
 
             instructions: None,
@@ -27,7 +26,7 @@ async fn a_created_bot_keeps_the_chosen_picture() {
 
     assert_eq!(
         created["bot"]["picture"],
-        serde_json::json!({"shape": "sparkle", "colour": "violet", "value": 20})
+        serde_json::json!({"engine": "dice", "colour": "violet", "value": 20})
     );
     let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
     let scout = listed
@@ -38,7 +37,7 @@ async fn a_created_bot_keeps_the_chosen_picture() {
         .expect("Scout is listed");
     assert_eq!(
         scout["picture"],
-        serde_json::json!({"shape": "sparkle", "colour": "violet", "value": 20})
+        serde_json::json!({"engine": "dice", "colour": "violet", "value": 20})
     );
     socket.close(None).await.unwrap();
     running.shutdown().await;
@@ -63,6 +62,11 @@ async fn a_bot_created_without_a_picture_gets_a_persisted_d20() {
     )
     .await;
     let picture = &created["bot"]["picture"];
+    assert_eq!(
+        picture["engine"],
+        serde_json::json!("dice"),
+        "the Space defaults to the dice engine: {picture}"
+    );
     let value = picture["value"].as_u64().expect("a stored d20 result");
     assert!((1..=20).contains(&value), "the Space rolls a face: {value}");
     assert!(
@@ -95,10 +99,9 @@ async fn a_bot_picture_result_outside_the_d20_is_refused() {
                 computer: None,
                 thinking: None,
                 model: None,
-                picture: Some(neha::surface::BotPicture {
-                    shape: neha::surface::BotPictureShape::Sparkle,
+                picture: Some(neha::surface::BotPicture::Dice {
                     colour: neha::surface::BotPictureColour::Violet,
-                    value: Some(value),
+                    value,
                 }),
 
                 instructions: None,

@@ -39,13 +39,7 @@ export default function PluginBotControls(props: PluginBotControlsProps) {
         {(bot) => {
           return (
             <label class="plugin-bot" data-plugin-bot={bot.id}>
-              <BotAvatar
-                name={bot.name}
-                shape={bot.picture?.shape}
-                colour={bot.picture?.colour}
-                value={bot.picture?.value ?? undefined}
-                size="sm"
-              />
+              <BotAvatar name={bot.name} picture={bot.picture} size="sm" />
               <span class="plugin-bot__text">
                 <span class="plugin-bot__name">{bot.name}</span>
                 <span class="plugin-bot__state">

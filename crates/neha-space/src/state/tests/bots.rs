@@ -357,7 +357,7 @@ fn a_created_bot_keeps_its_chosen_picture() {
                 "name": "Scout",
                 "computer": computer,
                 "chat": chat,
-                "picture": {"shape": "sparkle", "colour": "violet", "value": 20},
+                "picture": {"engine": "dice", "colour": "violet", "value": 20},
             }),
             2,
         ))
@@ -365,10 +365,9 @@ fn a_created_bot_keeps_its_chosen_picture() {
 
     assert_eq!(
         state.bots[&bot].picture,
-        Some(neha::surface::BotPicture {
-            shape: neha::surface::BotPictureShape::Sparkle,
+        Some(neha::surface::BotPicture::Dice {
             colour: neha::surface::BotPictureColour::Violet,
-            value: Some(20),
+            value: 20,
         })
     );
 }

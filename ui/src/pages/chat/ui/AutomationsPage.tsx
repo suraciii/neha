@@ -159,13 +159,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                 <Show when={group.bot}>
                   {(bot) => (
                     <h2 class="automations-page__bot">
-                      <BotAvatar
-                        name={bot().name}
-                        shape={bot().picture?.shape}
-                        colour={bot().picture?.colour}
-                        value={bot().picture?.value ?? undefined}
-                        size="sm"
-                      />
+                      <BotAvatar name={bot().name} picture={bot().picture} size="sm" />
                       <span>{bot().name}</span>
                     </h2>
                   )}

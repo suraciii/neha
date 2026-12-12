@@ -1,27 +1,21 @@
 @layer primitives {
-  /* The Bot's picture.
- *
- * Every Bot is a d20: a central triangular face carries the roll, a faceted surround
- * gives it the dice silhouette, and a cream numeral sits inside the
- * face. The persisted colour chooses the die, and a persisted 1–20 result
- * chooses the numeral. The wrapper supplies the fill, state, size, and
- * live/still choice. No halo, ring, or breathing outline is drawn around it.
- *
- * The colour tokens in styles.css carry the measured palette, including its
- * dark variants; they are hex because they are the artwork's own colours, not
- * a derived theme role.
- */
+  /* The Bot's picture shell and shared multi-engine editor.
+   *
+   * The shell supplies slot sizing, the shared eleven-colour coat variable,
+   * the corner state dot, and live/still boundaries. Individual avatar engines
+   * render inside `.bav__art` and never draw halos or rings around the body.
+   */
 
   .bav {
     --bav-size: 32px;
     --bav-dot: 7px;
     /* The ground the picture stands on, so the state dot reads as a badge on it
-   * rather than as part of the shape. The roster sets it per row. */
+     * rather than as part of the shape. The roster sets it per row. */
     --bav-ground: var(--raised);
     /* The surface the dot's cutout ring is drawn in. It follows the ground the
-   * picture stands on until a surface whose fill differs from that ground names
-   * its own: the selected roster row spends --accent-soft, and the Chat header
-   * spends --ground. */
+     * picture stands on until a surface whose fill differs from that ground
+     * names its own: the selected roster row spends --accent-soft, and the Chat
+     * header spends --ground. */
     --dot-cutout: var(--bav-ground);
     position: relative;
     display: inline-grid;
@@ -58,28 +52,14 @@
     height: 100%;
   }
 
-  /* The d20 SVG fills the slot. */
-
   .bav__art > svg {
     display: block;
     width: 100%;
     height: 100%;
   }
 
-  .bav__result {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-    border: 0;
-  }
-
-  /* The eleven colour names resolve to the measured coat palette in styles.css;
- * this list only gives the wrapper's fill one name. */
+  /* The eleven colour names resolve to the measured coat palette in tokens.css;
+   * this list only gives the wrapper's fill one name for colour-aware engines. */
 
   .bav-c--black {
     --bav-fill: var(--bav-c-black);
@@ -126,8 +106,8 @@
   }
 
   /* The state dot. A wait, an unread answer, or a block adds it at the picture's
- * top-right corner. A 2px cutout ring in the surface's own colour keeps a light
- * die from swallowing the dot; the body itself carries no halo. */
+   * top-right corner. A 2px cutout ring in the surface's own colour keeps a light
+   * picture from swallowing the dot; the body itself carries no halo. */
 
   .bav__dot {
     position: absolute;
@@ -149,7 +129,7 @@
   }
 
   /* The dice engine. The SVG contains the whole d20; the live layer only
- * transforms its [data-die-live] group. */
+   * transforms its [data-die-live] group. */
 
   .bav__die {
     display: block;
@@ -158,10 +138,163 @@
   }
 
   /* A 26px avatar is smaller than the numeral's design size can comfortably
- * carry. The class raises the scaled numeral so a two-digit result still has
- * a readable stroke; the central face has room for it. */
+   * carry. The class raises the scaled numeral so a two-digit result still has
+   * a readable stroke; the central face has room for it. */
 
   .bav--sm .bav__die text {
     font-size: 32px;
+  }
+
+  /* Shared multi-engine picture editor (BotPictureEditor + BotPictureDialog). */
+
+  .bpe {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .bpe__preview {
+    display: grid;
+    justify-items: center;
+    gap: var(--sp-2);
+    padding-block: var(--sp-1);
+  }
+
+  .bpe__summary {
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--ink-2);
+  }
+
+  .bpe__series {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .bpe__series-list {
+    display: flex;
+    gap: var(--sp-2);
+    overflow-x: auto;
+    padding: var(--sp-1);
+    scrollbar-width: thin;
+  }
+
+  .bpe__engine {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-2);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    flex: none;
+    cursor: pointer;
+    transition:
+      border-color 140ms var(--ease-soft),
+      background-color 140ms var(--ease-soft);
+  }
+
+  .bpe__engine.is-selected {
+    border-color: var(--ink);
+    background: var(--accent-soft);
+  }
+
+  .bpe__engine:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .bpe__engine:not(.is-selected):not(:disabled):hover {
+    border-color: var(--line-strong);
+  }
+
+  .bpe__engine-label {
+    font-weight: 500;
+  }
+
+  .bpe__controls {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .bpe__roll {
+    display: flex;
+    justify-content: center;
+  }
+
+  .bpe__colours {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0;
+    padding: 2px 1px;
+    border: 0;
+    min-width: 0;
+  }
+
+  .bpe__legend {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .bpe__colour {
+    /* The inline style names the coat colour; the default keeps the token
+     * readable before the first paint and for the stylesheet audit. */
+    --swatch: var(--accent-soft);
+    position: relative;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: var(--swatch);
+    cursor: pointer;
+  }
+
+  .bpe__colour.is-selected {
+    box-shadow:
+      0 0 0 2px var(--raised),
+      0 0 0 3.5px var(--ink);
+  }
+
+  .bpe__colour:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  @media (max-width: 900px) {
+    /* A finger needs 40px, so the swatches sit on a 40px pitch and each one's
+     * hit area reaches 6px past its 28px dot. */
+    .bpe__colours {
+      display: grid;
+      grid-template-columns: repeat(6, 28px);
+      gap: 12px;
+      justify-content: start;
+    }
+
+    .bpe__colour {
+      width: 28px;
+      height: 28px;
+    }
+
+    .bpe__colour::before {
+      content: "";
+      position: absolute;
+      inset: -6px;
+    }
   }
 }

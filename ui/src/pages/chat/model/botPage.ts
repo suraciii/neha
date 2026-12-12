@@ -182,7 +182,10 @@ export function createBotPage(deps: BotPageDeps) {
 
   // Sends one Bot change and reads the Bot again, so the page shows what the
   // Space holds. It answers whether the Space accepted the change.
-  async function updateBot(patch: Record<string, unknown>): Promise<boolean> {
+  async function updateBot(
+    patch: Record<string, unknown>,
+    options?: { surfaceError?: boolean },
+  ): Promise<boolean> {
     const id = pageBot()?.id;
     if (!id) return false;
     const gen = pageGen;
@@ -191,7 +194,10 @@ export function createBotPage(deps: BotPageDeps) {
       await commands.write("bot_update", { bot: id, ...patch });
     } catch (reason) {
       if (gen !== pageGen) return false;
-      updateSettings({ manageError: reason, managing: false });
+      updateSettings({
+        ...(options?.surfaceError === false ? {} : { manageError: reason }),
+        managing: false,
+      });
       return false;
     }
     // The acknowledged command is the save result. A later event read may

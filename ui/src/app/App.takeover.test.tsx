@@ -97,7 +97,7 @@ describe("the takeover Card", () => {
 
   it("shows why the Bot asks and answers Not now", async () => {
     onlyThisTest();
-    space.bot.picture = { shape: "star", colour: "green", value: 13 };
+    space.bot.picture = { engine: "dice", colour: "green", value: 13 };
     waitingRun("takeover", "Sign in to the bank, then tell me.");
     const view = await openChat();
     await waitFor(() => expect(card(view)).toBeTruthy());

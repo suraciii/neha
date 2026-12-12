@@ -220,7 +220,6 @@ fn main() {
         neha::surface::BotCreate,
         neha::surface::BotPicture,
         neha::surface::BotPictureColour,
-        neha::surface::BotPictureShape,
         neha::surface::BotResponseMode,
         neha::surface::BotSharing,
         neha::surface::BotUpdate,

@@ -14,6 +14,7 @@ import type {
   Account,
   AttentionEntry,
   Bot,
+  BotPicture,
   Chat,
   ChatStatus,
   Computer,
@@ -29,19 +30,20 @@ import { isGroup } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
-import { rollD20 } from "@/shared/lib/d20";
 import { compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness } from "@/shared/lib/modelPresentation";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar, {
-  type BotColour,
-  type BotShape,
+  type AvatarChangeMeta,
+  BotPictureEditor,
   botColour,
-  botShape,
+  loadPreferredEngine,
+  pictureColour,
+  randomPicture,
+  savePreferredEngine,
 } from "@/shared/ui/BotAvatar";
-import BotColourPicker from "@/shared/ui/BotColourPicker";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
@@ -134,7 +136,7 @@ interface RosterProps {
   onCreateBot: (
     name: string,
     computer?: string,
-    picture?: { shape: BotShape; colour: BotColour; value: number },
+    picture?: BotPicture,
     instructions?: string,
   ) => Promise<string | null>;
   // Opens the Chat a row's Bot names.
@@ -175,11 +177,12 @@ interface RosterProps {
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
 }
 
-// Naming a Bot and rolling its d20 picture in the standard dialog.
-// The form opens on a fresh roll and keeps that result through colour changes;
-// Roll again replaces it. The form owns what it is doing: an empty name sends
-// nothing, a refusal is the form's own to say, and a create that is on its way
-// cannot be taken back.
+// Naming a Bot and choosing its picture in the standard dialog.
+// The form opens on a fresh random picture from the user's preferred avatar
+// engine and lets name edits derive an untouched coat colour; once the User
+// picks a colour, subsequent name edits keep it. The form owns what it is
+// doing: an empty name sends nothing, a refusal is the form's own to say, and
+// a create that is on its way cannot be taken back.
 //
 // The wide viewport centres the dialog over the client. On a phone the same
 // dialog rises from the bottom as a sheet: the fields scroll on their own, and
@@ -189,7 +192,7 @@ function NewBotForm(props: {
   onCreate: (
     name: string,
     computer?: string,
-    picture?: { shape: BotShape; colour: BotColour; value: number },
+    picture?: BotPicture,
     instructions?: string,
   ) => Promise<string | null>;
   onCancel: () => void;
@@ -197,8 +200,9 @@ function NewBotForm(props: {
 }) {
   const [name, setName] = createSignal("");
   let nameInput: HTMLInputElement | undefined;
-  const [chosenColour, setChosenColour] = createSignal<BotColour | null>(null);
-  const [roll, setRoll] = createSignal(rollD20());
+  const freshPicture = () => randomPicture(loadPreferredEngine(), { colour: "violet" });
+  const [draftPicture, setDraftPicture] = createSignal<BotPicture>(freshPicture());
+  const [colourTouched, setColourTouched] = createSignal(false);
   // A new Bot works on the owner's Space Computer unless the User gives it one
   // they already paired.
   const [computer, setComputer] = createSignal("");
@@ -214,23 +218,22 @@ function NewBotForm(props: {
     queueMicrotask(() => nameInput?.focus());
   });
 
-  // The form opens on a fresh d20 roll. Once a name is typed, an untouched
-  // colour follows the trimmed name exactly as the roster and create payload
-  // do; the roll stays until the User rolls again.
+  // Once a name is typed, an untouched coat colour follows the trimmed name
+  // while keeping the current engine parameters (such as the d20 roll).
   const trimmedName = () => name().trim();
-  const previewShape = () => (trimmedName() === "" ? "sparkle" : botShape(trimmedName()));
-  const previewColour = () =>
-    chosenColour() ?? (trimmedName() === "" ? "violet" : botColour(trimmedName()));
-  const previewValue = () => roll();
+  const previewPicture = (): BotPicture => {
+    const base = draftPicture();
+    if (colourTouched() || trimmedName() === "" || pictureColour(base) === null) return base;
+    return { ...base, colour: botColour(trimmedName()) };
+  };
   const locals = () => props.computers.filter((known) => known.kind === "local");
   const blank = () => name().trim() === "";
 
-  function pickColour(colour: BotColour) {
-    setChosenColour(colour);
-  }
-
-  function reroll() {
-    setRoll(rollD20());
+  function updatePicture(next: BotPicture, meta?: AvatarChangeMeta) {
+    if (meta?.colourChanged) {
+      setColourTouched(true);
+    }
+    setDraftPicture(next);
   }
 
   function cancel() {
@@ -248,27 +251,25 @@ function NewBotForm(props: {
     }
     setNameError(null);
     const chosen = computer();
+    const submittedPicture = previewPicture();
     setSending(true);
     setRefused(null);
     const said = await props.onCreate(
       name().trim(),
       chosen === "" ? undefined : chosen,
-      {
-        shape: previewShape(),
-        colour: previewColour(),
-        value: previewValue(),
-      },
+      submittedPicture,
       instructions().trim() === "" ? undefined : instructions().trim(),
     );
     // A create the Space answered is done: the Bot is there, so the form closes
     // over a clean slate whatever the lists went on to say.
     setSending(false);
     if (said === null) {
+      savePreferredEngine(submittedPicture.engine);
       setName("");
       setComputer("");
       setInstructions("");
-      setChosenColour(null);
-      setRoll(rollD20());
+      setColourTouched(false);
+      setDraftPicture(freshPicture());
       props.onCreated();
       return;
     }
@@ -289,14 +290,7 @@ function NewBotForm(props: {
     <>
       <div class="create-bot__identity">
         <div class="create-bot__preview">
-          <BotAvatar
-            name={name()}
-            shape={previewShape()}
-            colour={previewColour()}
-            value={previewValue()}
-            size="xl"
-            pose="front"
-          />
+          <BotAvatar name={name()} picture={previewPicture()} size="xl" pose="front" />
         </div>
         <label class="field">
           <span class="field__label">{t("setup.bot.name")}</span>
@@ -332,20 +326,12 @@ function NewBotForm(props: {
           onInput={(event) => setInstructions(event.currentTarget.value)}
         />
       </div>
-      <div class="create-bot__roll">
-        <span class="create-bot__legend" role="status" aria-live="polite">
-          {t("bots.new.rolled", { value: previewValue() })}
-        </span>
-        <button
-          class="btn btn--quiet create-bot__roll-button"
-          type="button"
-          disabled={sending()}
-          onClick={reroll}
-        >
-          {t("bots.new.roll")}
-        </button>
-      </div>
-      <BotColourPicker colour={previewColour()} disabled={sending()} onPick={pickColour} />
+      <BotPictureEditor
+        name={trimmedName()}
+        picture={previewPicture()}
+        disabled={sending()}
+        onChange={updatePicture}
+      />
       <Show when={locals().length > 0}>
         <label class="field">
           <span class="field__label">{t("bots.new.computer")}</span>
@@ -1244,13 +1230,7 @@ export default function Roster(props: RosterProps) {
                         }}
                       >
                         <span class="roster__avatar">
-                          <BotAvatar
-                            name={bot.name}
-                            state={state().mark}
-                            shape={bot.picture?.shape}
-                            colour={bot.picture?.colour}
-                            value={bot.picture?.value ?? undefined}
-                          />
+                          <BotAvatar name={bot.name} state={state().mark} picture={bot.picture} />
                         </span>
                         <span class="roster__text">
                           <span class="roster__top">
@@ -1415,12 +1395,7 @@ export default function Roster(props: RosterProps) {
                       onClick={() => props.onChat(chat)}
                     >
                       <span class="roster__avatar">
-                        <BotAvatar
-                          name={name()}
-                          shape={chat.bot_picture?.shape}
-                          colour={chat.bot_picture?.colour}
-                          value={chat.bot_picture?.value ?? undefined}
-                        />
+                        <BotAvatar name={name()} picture={chat.bot_picture} />
                       </span>
                       <span class="roster__text">
                         <span class="roster__top">

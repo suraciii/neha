@@ -1,12 +1,12 @@
 use super::{
-    BotComputer, BotCreate, BotPicture, BotPictureColour, BotPictureShape, BotUpdate,
-    COMPACTION_CAPABILITY, ClientFrame, CommandCall, MCP_OAUTH_CLIENT_CAPABILITY,
-    MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MEMORY_CAPABILITY, McpAdd, McpAppCall, McpAppResource,
-    McpSignInStart, MessageSend, ModelSpec, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY,
-    PROTOCOL_VERSION, ProviderAdd, ProviderConnect, ProviderProtocol, SCREEN_CAPABILITY,
-    STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
-    ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
-    VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, event_capability,
+    BotComputer, BotCreate, BotPicture, BotPictureColour, BotUpdate, COMPACTION_CAPABILITY,
+    ClientFrame, CommandCall, MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY,
+    MEMORY_CAPABILITY, McpAdd, McpAppCall, McpAppResource, McpSignInStart, MessageSend, ModelSpec,
+    PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION, ProviderAdd, ProviderConnect,
+    ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking,
+    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY,
+    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission,
+    VaultUpdate, event_capability,
 };
 use crate::error::ErrorCode;
 use crate::id::Id;
@@ -180,45 +180,66 @@ fn bot_create_carries_a_computer_id() {
 }
 
 #[test]
-fn bot_create_carries_a_picture_and_an_old_create_still_decodes() {
+fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
     let command = CommandCall::BotCreate(BotCreate {
         name: "Scout".to_owned(),
         computer: None,
         thinking: None,
         model: None,
-        picture: Some(BotPicture {
-            shape: BotPictureShape::Sparkle,
+        picture: Some(BotPicture::Dice {
             colour: BotPictureColour::Violet,
-            value: Some(20),
+            value: 20,
         }),
 
         instructions: None,
     });
     let text = serde_json::to_string(&command).unwrap();
     assert!(
-        text.contains("\"picture\":{\"shape\":\"sparkle\",\"colour\":\"violet\",\"value\":20}"),
+        text.contains("\"picture\":{\"engine\":\"dice\",\"colour\":\"violet\",\"value\":20}"),
         "{text}"
     );
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
 
-    let old: CommandCall =
+    let without_picture: CommandCall =
         serde_json::from_str("{\"name\":\"bot_create\",\"args\":{\"name\":\"Scout\"}}").unwrap();
-    let CommandCall::BotCreate(old) = old else {
+    let CommandCall::BotCreate(without_picture) = without_picture else {
         panic!("bot_create decodes to its parameters");
     };
-    assert!(old.picture.is_none());
+    assert!(without_picture.picture.is_none());
 
-    let old_picture: BotPicture =
-        serde_json::from_str("{\"shape\":\"sparkle\",\"colour\":\"violet\"}").unwrap();
-    assert_eq!(
-        old_picture.value, None,
-        "a picture recorded before the d20 has no result"
+    let unknown_engine: Result<CommandCall, _> = serde_json::from_str(
+        "{\"name\":\"bot_create\",\"args\":{\"name\":\"Scout\",\"picture\":{\"engine\":\"dodecahedron\",\"colour\":\"violet\"}}}",
     );
+    assert!(unknown_engine.is_err(), "an unknown engine is refused");
 
-    let unknown: Result<CommandCall, _> = serde_json::from_str(
-        "{\"name\":\"bot_create\",\"args\":{\"name\":\"Scout\",\"picture\":{\"shape\":\"dodecahedron\",\"colour\":\"violet\"}}}",
+    let missing_value: Result<BotPicture, _> =
+        serde_json::from_str("{\"engine\":\"dice\",\"colour\":\"violet\"}");
+    assert!(missing_value.is_err(), "a dice picture requires a value");
+
+    assert!(
+        BotPicture::Dice {
+            colour: BotPictureColour::Violet,
+            value: 1,
+        }
+        .validate()
+        .is_ok()
     );
-    assert!(unknown.is_err(), "an unknown shape is refused");
+    assert!(
+        BotPicture::Dice {
+            colour: BotPictureColour::Violet,
+            value: 0,
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        BotPicture::Dice {
+            colour: BotPictureColour::Violet,
+            value: 21,
+        }
+        .validate()
+        .is_err()
+    );
 }
 
 #[test]

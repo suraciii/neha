@@ -900,17 +900,15 @@ The roster's waiting-Bot count derives from that same list. So do the desktop sh
 
 The roster lists the Bots the User owns or can use, and a row opens the User's Chat with that Bot. [Bot](../bot/product.md#access) owns who MAY use a Bot. The row of a Bot the User does not own names its owner.
 
-The roster offers **New Bot**: the User names the Bot, picks its colour, rolls the d20 from 1 through 20, and picks its Computer.
+The roster offers **New Bot**: the User names the Bot, customizes its picture through the shared picture editor, and picks its Computer. The editor defaults to the `dice` engine's colour and 1 through 20 roll, and shows a series selector whenever more than one engine is registered.
 
-The Space keeps the rolled picture with the Bot, so a later name change does not change it. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Default Computer.
+The Space keeps the chosen picture with the Bot, so a later name change does not change it. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Default Computer.
 
-On a wide viewport the form opens as a centred dialog over the client, while the roster stays in place below it, with focus on the name beside the large front d20 preview. It holds Roll again, eleven die colours, and the Computer choice; closing it returns focus to the plus.
+On a wide viewport the form opens as a centred dialog over the client, while the roster stays in place below it, with focus on the name beside the large front live preview. It holds the picture editor controls and the Computer choice; closing it returns focus to the plus.
 
 On a viewport 900 CSS pixels or narrower the same dialog rises from the bottom as a sheet. Its fields scroll on their own while Cancel and Create stay in reach, and closing it returns focus to the plus.
 
-A new form opens on a fresh roll, and the roll is kept when the name or colour changes.
-
-The first-run setup offers the same d20 preview, Roll again, and eleven die colours for the first Bot.
+A new form opens on a fresh random picture from the User's preferred engine (defaulting to `dice`), and keeps its roll or variant when the name or colour changes.
 
 The client opens the new Bot's Chat. [Bot](../bot/product.md#creating-a-bot) owns what a new Bot starts with, and [Computer](../computer/product.md#adding-a-local-computer) owns when a paired Computer is online.
 
@@ -952,7 +950,7 @@ The owner changes the Bot's name in Info.
 
 Info shows the Bot's instructions. The owner edits them there; another User who MAY use the Bot reads them and changes nothing.
 
-The owner also changes its picture there, which offers the eleven die colors and **Roll again** as the create dialog does.
+The owner also changes its picture there via **Change**, which opens the shared picture editor dialog with a live preview and commits the change on **Save** (showing a series selector whenever more than one avatar engine is registered).
 
 The Computer tab shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
 
