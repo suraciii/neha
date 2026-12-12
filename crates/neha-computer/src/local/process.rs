@@ -7,6 +7,8 @@
 
 use std::future::Future;
 use std::pin::Pin;
+#[cfg(all(test, target_os = "linux"))]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -319,7 +321,7 @@ async fn drain(
 }
 
 #[cfg(unix)]
-fn kill_group(pid: Option<u32>) {
+pub(super) fn kill_group(pid: Option<u32>) {
     if let Some(pid) = pid {
         // The child was spawned as its own process group leader.
         unsafe {
@@ -345,6 +347,9 @@ fn kill_group(_pid: Option<u32>) {}
 /// The descendants are recorded before the group goes, while their parent links
 /// still exist, and killed after it; the recorded start time refuses a process
 /// id the kernel reused in between.
+///
+/// A process whose start time cannot be read is skipped, as it always was:
+/// this path signals only what it can vouch for.
 pub(super) fn kill_tree(pid: Option<u32>) {
     let Some(pid) = pid else {
         return;
@@ -418,12 +423,18 @@ fn process_descendants(root: u32) -> Vec<(u32, u64)> {
 }
 
 /// A process's parent and start time from one `/proc/<pid>/stat` snapshot.
+#[cfg(target_os = "linux")]
+fn process_parent_and_start(pid: u32) -> Option<(u32, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parent_and_start(&stat)
+}
+
+/// A process's parent and start time from the contents of `/proc/<pid>/stat`.
 ///
 /// The command name is parenthesized and may itself hold spaces or `)`, so the
 /// fields are read after its last `)`.
 #[cfg(target_os = "linux")]
-fn process_parent_and_start(pid: u32) -> Option<(u32, u64)> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+fn parent_and_start(stat: &str) -> Option<(u32, u64)> {
     let rest = stat.get(stat.rfind(')')? + 1..)?;
     let mut fields = rest.split_whitespace();
     let _state = fields.next()?;
@@ -431,14 +442,79 @@ fn process_parent_and_start(pid: u32) -> Option<(u32, u64)> {
     // `starttime` is the 22nd field of /proc/<pid>/stat; `state` and `ppid` are
     // the 3rd and 4th, so it is the 18th field after `ppid`.
     let start_time = fields.nth(17)?.parse().ok()?;
-
     Some((parent, start_time))
 }
 
-/// Returns a process's start time from `/proc`, or `None` when it is gone.
+/// Returns a process's start time from `/proc`, or `None` when it cannot be
+/// read.
+///
+/// `kill_tree` uses it to refuse a process id the kernel reused. A session
+/// asks [`process_identity`] instead, which also tells a failed read from a
+/// process that is gone.
 #[cfg(target_os = "linux")]
 pub(super) fn process_start_time(pid: u32) -> Option<u64> {
     process_parent_and_start(pid).map(|(_, start_time)| start_time)
+}
+
+/// What the platform could say about one process.
+///
+/// A caller that signals must not treat `Unknown` as `Gone`: a query that
+/// failed says nothing about the process, which may well be alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Identity<T> {
+    /// The process exists and carries this identity.
+    Live(T),
+    /// No such process exists, or it is not the one the caller recorded.
+    Gone,
+    /// The platform could not answer.
+    Unknown,
+}
+
+impl<T> Identity<T> {
+    /// Returns the same answer with the identity mapped.
+    #[cfg(target_os = "macos")]
+    fn map<U>(self, change: impl FnOnce(T) -> U) -> Identity<U> {
+        match self {
+            Self::Live(value) => Identity::Live(change(value)),
+            Self::Gone => Identity::Gone,
+            Self::Unknown => Identity::Unknown,
+        }
+    }
+}
+
+/// How many identity queries answer `Unknown` next, for the tests.
+///
+/// nextest runs each test in its own process, so one test's injections never
+/// reach another test's queries.
+#[cfg(all(test, target_os = "linux"))]
+static UNREADABLE_QUERIES: AtomicUsize = AtomicUsize::new(0);
+
+/// Makes the next `count` identity queries answer `Unknown`. Tests only.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn fail_next_identity_queries(count: usize) {
+    UNREADABLE_QUERIES.store(count, Ordering::SeqCst);
+}
+
+/// Returns a process's start time, or why `/proc` could not give it.
+///
+/// A missing entry means the process is gone; any other failure means this
+/// Computer cannot say, and the caller must neither signal it nor forget it.
+#[cfg(target_os = "linux")]
+pub(super) fn process_identity(pid: u32) -> Identity<u64> {
+    #[cfg(test)]
+    if let Some(remaining) = UNREADABLE_QUERIES.load(Ordering::SeqCst).checked_sub(1) {
+        UNREADABLE_QUERIES.store(remaining, Ordering::SeqCst);
+        return Identity::Unknown;
+    }
+    let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Identity::Gone,
+        Err(_) => return Identity::Unknown,
+    };
+    match parent_and_start(&stat) {
+        Some((_, start_time)) => Identity::Live(start_time),
+        None => Identity::Unknown,
+    }
 }
 
 #[cfg(test)]

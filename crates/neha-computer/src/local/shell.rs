@@ -1563,6 +1563,26 @@ pub(super) enum SessionWait {
     Boxed(super::process::BoxedWait),
 }
 
+impl SessionWait {
+    /// Ends a leader whose start was refused, while its child handle is held.
+    ///
+    /// The handle is this process's own unreaped child, so no process id can
+    /// be mistaken for it here and its whole tree can still be ended. A child
+    /// the leader forked as it died joined the process group after the first
+    /// signal went out, so the group is signalled again once the leader is
+    /// reaped, as a shell's group is after its own exit.
+    #[cfg(unix)]
+    pub(super) async fn refuse(self) {
+        let Self::Child(mut child) = self;
+        if let Some(pid) = child.id() {
+            super::process::kill_tree(Some(pid));
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            super::process::kill_group(Some(pid));
+        }
+    }
+}
+
 /// The guards one managed session keeps for its whole life.
 pub(super) struct SessionGuards {
     _secret_files: SecretFiles,

@@ -23,7 +23,7 @@ use tokio::sync::Notify;
 use crate::channel::ProcessSignal;
 
 use super::LocalRuntime;
-use super::process::BoxedRead;
+use super::process::{BoxedRead, Identity};
 
 /// How many sessions one Bot may keep on one Computer.
 pub const MAX_SESSIONS_PER_BOT: usize = 8;
@@ -41,6 +41,13 @@ const STREAM_BUFFER_BYTES: usize = 512 * 1024;
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// How long a stop waits for the killed tree to report its exit.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long a session waits before it asks again for a kill the platform
+/// could not confirm.
+const KILL_RETRY: Duration = Duration::from_millis(100);
+/// Why a start was refused: its leader could not be identified.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const UNIDENTIFIED: &str =
+    "cannot read the session's process identity, so the session was not started";
 
 /// The Bot and Run a session belongs to.
 ///
@@ -309,6 +316,15 @@ struct Session {
     /// process group named after it, can belong to an unrelated process. Every
     /// later stop, cancel, or drop then sends no signal at all.
     kill_armed: AtomicBool,
+    /// Whether a kill is waiting for an identity the platform could not read.
+    ///
+    /// The task that holds the leader retries the kill until the platform
+    /// answers or the leader ends, so no request to end the tree is lost.
+    #[cfg(unix)]
+    kill_pending: AtomicBool,
+    /// Wakes the task that holds the leader when a kill is pending.
+    #[cfg(unix)]
+    retry_kill: Notify,
     /// Where this session's natural exit is reported, when the Computer has a
     /// channel to the Space.
     ended: Option<tokio::sync::mpsc::UnboundedSender<SessionEnded>>,
@@ -448,40 +464,59 @@ impl Session {
         }
     }
 
-    /// Whether this session's leader is still the process it started.
+    /// What this session knows about its leader right now.
     ///
     /// Every signal path asks this first. A recorded exit clears the arming
     /// flag, and the platform's identity check covers the window between the
     /// leader being reaped and the exit task running: a process id, and the
-    /// process group named after it, can already belong to someone else.
-    fn leader_live(&self) -> bool {
+    /// process group named after it, can already belong to someone else. A
+    /// platform that cannot answer says so instead of guessing: the caller
+    /// then sends no signal and keeps the session armed.
+    fn leader(&self) -> Identity<()> {
+        use super::process::Identity;
         if !self.kill_armed.load(Ordering::SeqCst) || self.exited() {
-            return false;
+            return Identity::Gone;
         }
         #[cfg(target_os = "linux")]
         {
-            self.start_time.is_some()
-                && super::process::process_start_time(self.pid) == self.start_time
+            // A start refuses an unreadable identity, so this is always the
+            // time read at the spawn; a missing one is still never a licence.
+            let Some(recorded) = self.start_time else {
+                return Identity::Unknown;
+            };
+            match super::process::process_identity(self.pid) {
+                Identity::Live(now) if now == recorded => Identity::Live(()),
+                // The id names another process now.
+                Identity::Live(_) => Identity::Gone,
+                Identity::Gone => Identity::Gone,
+                Identity::Unknown => Identity::Unknown,
+            }
         }
         #[cfg(target_os = "macos")]
         {
-            self.birth
-                .is_some_and(|birth| super::darwin_process::alive(self.pid, birth))
+            let Some(birth) = self.birth else {
+                return Identity::Unknown;
+            };
+            super::darwin_process::presence(self.pid, birth)
         }
         #[cfg(windows)]
         {
             // A Windows session signals through its Job handle, which names the
             // tree itself; the exit path closes it.
-            true
+            Identity::Live(())
         }
     }
 
-    /// Refuses a signal once the session's leader was reaped.
+    /// Refuses a signal once the session's leader is gone, or cannot be
+    /// confirmed.
     fn require_live(&self) -> Result<(), String> {
-        if self.leader_live() {
-            Ok(())
-        } else {
-            Err("this session has ended, so no signal was sent".to_owned())
+        match self.leader() {
+            Identity::Live(()) => Ok(()),
+            Identity::Gone => Err("this session has ended, so no signal was sent".to_owned()),
+            Identity::Unknown => Err(
+                "this Computer cannot read the session's process right now, so no signal was sent; try again"
+                    .to_owned(),
+            ),
         }
     }
 
@@ -530,16 +565,37 @@ impl Session {
         }
     }
 
-    /// Ends the session's whole process tree, while its identity is trusted.
+    /// Ends the session's whole process tree.
     ///
-    /// A session whose exit was recorded has released its permission to
-    /// signal: its leader was reaped, so the id may name a reused process and
-    /// a process group named after it may belong to someone else.
+    /// The tree is signalled only while the leader's identity is confirmed. A
+    /// session whose exit was recorded, or was refused, has released its
+    /// permission to signal: its leader was reaped, so the id may name a
+    /// reused process and a process group named after it may belong to someone
+    /// else. An identity the platform cannot read right now is neither
+    /// confirmed nor refused: no signal goes out, the session stays armed, and
+    /// the task that holds the leader asks again.
     fn kill(&self) {
-        if !self.leader_live() {
-            self.disarm();
-            return;
+        match self.leader() {
+            Identity::Live(()) => {
+                self.settle_kill();
+                self.signal_tree();
+            }
+            Identity::Gone => {
+                self.settle_kill();
+                self.disarm();
+            }
+            Identity::Unknown => {
+                #[cfg(unix)]
+                {
+                    self.kill_pending.store(true, Ordering::SeqCst);
+                    self.retry_kill.notify_one();
+                }
+            }
         }
+    }
+
+    /// Signals the tree of a leader whose identity was just confirmed.
+    fn signal_tree(&self) {
         #[cfg(windows)]
         if let Ok(job) = self.job.lock()
             && let Some(job) = job.as_ref()
@@ -548,6 +604,12 @@ impl Session {
         }
         #[cfg(unix)]
         super::process::kill_tree(Some(self.pid));
+    }
+
+    /// Clears a pending kill: the platform answered.
+    #[cfg(unix)]
+    fn settle_kill(&self) {
+        self.kill_pending.store(false, Ordering::SeqCst);
     }
 
     /// Releases this session's permission to signal its tree.
@@ -665,9 +727,10 @@ async fn write_terminal(
 
 /// Waits for one session's command to end, then records its exit.
 async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: usize) {
-    // Darwin has no subreaper, so the tree is sampled while the session lives
-    // and killed when it ends. On Linux the wrapper around the session's
-    // leader owns that job, and a namespace ends with its last process.
+    // Darwin has no subreaper: the tree is sampled while the session lives and
+    // its process group is ended when its leader ends. On Linux the wrapper
+    // around the session's leader owns that job, and a namespace ends with its
+    // last process.
     #[cfg(target_os = "macos")]
     let mut tree = session
         .tree
@@ -691,6 +754,18 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait, pumps: u
         #[cfg(windows)]
         super::shell::SessionWait::Boxed(wait) => wait.await,
     };
+    // A SIGKILLed leader runs no exit trap, and a child it forked at that
+    // instant joined the process group after the kill's own signal went out:
+    // for a start refused or cancelled as it spawned, that child is the
+    // command itself. The group is signalled again once the leader is reaped,
+    // as a shell's group is after its exit.
+    #[cfg(target_os = "linux")]
+    if let Ok(status) = &status {
+        use std::os::unix::process::ExitStatusExt as _;
+        if status.signal() == Some(libc::SIGKILL) {
+            super::process::kill_group(Some(session.pid));
+        }
+    }
     // A Windows session's Job owns the tree, and the wait above observes only
     // the leader: close the Job now so kill-on-close ends every descendant
     // before its output descriptors can keep the pumps (and this session)
@@ -1006,6 +1081,26 @@ impl ProcessManager {
             .spawn_session(request.command, pty, request.env, request.secret_files)
             .await
             .map_err(|result| result.error.unwrap_or(result.output.text))?;
+        // A session may only signal a leader it can name. The child handle is
+        // still held here, so a leader whose identity the platform cannot read
+        // is ended through that handle and the start is refused: a session
+        // that could never vouch for its own process must not begin.
+        #[cfg(target_os = "linux")]
+        let start_time = match super::process::process_identity(spawned.pid) {
+            super::process::Identity::Live(start_time) => Some(start_time),
+            super::process::Identity::Gone | super::process::Identity::Unknown => {
+                spawned.wait.refuse().await;
+                return Err(UNIDENTIFIED.to_owned());
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let birth = match super::darwin_process::birth(spawned.pid) {
+            Some(birth) => Some(birth),
+            None => {
+                spawned.wait.refuse().await;
+                return Err(UNIDENTIFIED.to_owned());
+            }
+        };
         let session = Arc::new(Session {
             id: ticket.id.clone(),
             bot: request.bot.to_owned(),
@@ -1015,10 +1110,14 @@ impl ProcessManager {
             #[cfg(unix)]
             pid: spawned.pid,
             #[cfg(target_os = "linux")]
-            start_time: super::process::process_start_time(spawned.pid),
+            start_time,
             #[cfg(target_os = "macos")]
-            birth: super::darwin_process::birth(spawned.pid),
+            birth,
             kill_armed: AtomicBool::new(true),
+            #[cfg(unix)]
+            kill_pending: AtomicBool::new(false),
+            #[cfg(unix)]
+            retry_kill: Notify::new(),
             ended: self.ended.clone(),
             state: Mutex::new(SessionState::default()),
             notify: Notify::new(),
@@ -1270,6 +1369,12 @@ impl ProcessManager {
     }
 
     /// Stops one session and answers the output it had not delivered yet.
+    ///
+    /// The tree is asked to end again while the stop waits, so an identity
+    /// the platform could not read a moment ago is retried. The record is
+    /// removed only once the exit is recorded: a leader that outlived the
+    /// stop's grace may still be running, and its record is what lets a later
+    /// stop, the Run's end, or the channel's end still reach it.
     pub async fn stop(
         &self,
         owner: Owner<'_>,
@@ -1277,23 +1382,29 @@ impl ProcessManager {
         cursors: Cursors,
     ) -> Result<ProcessReply, String> {
         let session = self.session(owner, session)?;
-        session.kill();
         let deadline = tokio::time::Instant::now() + STOP_GRACE;
+        let mut ask_again = tokio::time::Instant::now();
         while !session.exited() {
+            if tokio::time::Instant::now() >= ask_again {
+                session.kill();
+                ask_again = tokio::time::Instant::now() + KILL_RETRY;
+            }
             let notified = session.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             if session.exited() {
                 break;
             }
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let remaining = deadline
+                .min(ask_again)
+                .saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 break;
             }
             let _ = tokio::time::timeout(remaining, notified).await;
         }
         let reply = session.reply(cursors)?;
-        {
+        if session.exited() {
             let mut registry = self
                 .registry
                 .lock()
@@ -2478,6 +2589,161 @@ mod tests {
             stopped.is_ok(),
             "the stop finds the ended session: {stopped:?}"
         );
+    }
+
+    /// A signal path that cannot read its leader's identity neither signals
+    /// nor gives up: one unreadable answer leaves the session armed, sends
+    /// nothing, and the stop that follows still ends the process.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_unreadable_identity_keeps_the_session_armed() {
+        let (directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let pid_file = directory.path().join("pid");
+        let command = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: &command,
+                    pty: false,
+                    wait: Duration::ZERO,
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let pid = wait_for_pid(&pid_file).await;
+        let session = manager
+            .session(owner, &started.session)
+            .expect("the session is registered");
+        assert!(session.is_armed());
+        // The platform fails to answer the next identity query.
+        super::super::process::fail_next_identity_queries(1);
+        session.kill();
+        assert!(
+            session.is_armed(),
+            "a query that failed is not a process that ended"
+        );
+        assert!(
+            super::process_alive(pid),
+            "no signal went to a process the Computer could not vouch for"
+        );
+        // The next attempt reads the identity and ends the tree.
+        let stopped = manager
+            .stop(owner, &started.session, Cursors::default())
+            .await
+            .expect("the session stops");
+        assert!(stopped.exited, "the stop ends the process");
+        wait_for_exit(pid).await;
+    }
+
+    /// A session may only signal a leader it can name. When the platform
+    /// cannot read the identity at the spawn, the start is refused and the
+    /// child it made is ended through the handle, before it runs any command.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_start_whose_leader_cannot_be_identified_is_refused() {
+        let (directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let pid_file = directory.path().join("pid");
+        let command = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+        super::super::process::fail_next_identity_queries(1);
+        let refused = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: &command,
+                    pty: false,
+                    wait: Duration::ZERO,
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await;
+        let error = refused.expect_err("a leader that cannot be named is refused");
+        assert!(error.contains("identity"), "{error}");
+        assert!(manager.list(owner).await.sessions.is_empty());
+        assert_eq!(manager.starts_in_flight(), 0);
+        // The start returns only after the leader is reaped and its group is
+        // signalled again. The command may have run long enough to name
+        // itself; whatever it named is gone.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        if let Ok(named) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = named.trim().parse::<u32>()
+        {
+            wait_for_exit(pid).await;
+        }
+    }
+
+    /// A stop whose grace runs out keeps the record of a leader that may
+    /// still be running: the record is what lets a later stop, the Run's end,
+    /// or the channel's end reach it. The process here is simply one the
+    /// platform cannot be asked about for the whole grace.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_stop_that_times_out_keeps_the_record_of_a_live_leader() {
+        let (directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let pid_file = directory.path().join("pid");
+        let command = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: &command,
+                    pty: false,
+                    wait: Duration::ZERO,
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let pid = wait_for_pid(&pid_file).await;
+        // More unreadable answers than the stop and the supervisor ask for
+        // within the grace.
+        super::super::process::fail_next_identity_queries(1_000);
+        let stopped = manager
+            .stop(owner, &started.session, Cursors::default())
+            .await
+            .expect("the stop answers");
+        assert!(!stopped.exited, "no signal reached the leader");
+        assert!(super::process_alive(pid));
+        assert_eq!(
+            manager.list(owner).await.sessions.len(),
+            1,
+            "a leader that may still be running keeps its record"
+        );
+        // Once the platform answers again, the next stop ends it and the
+        // record goes.
+        super::super::process::fail_next_identity_queries(0);
+        let stopped = manager
+            .stop(owner, &started.session, Cursors::default())
+            .await
+            .expect("the session stops");
+        assert!(stopped.exited, "the stop ends the process");
+        assert!(manager.list(owner).await.sessions.is_empty());
+        wait_for_exit(pid).await;
     }
 
     /// A Worker session runs without bubblewrap, so a descendant that moves
