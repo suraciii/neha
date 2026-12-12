@@ -14,6 +14,12 @@ import BotAvatar, {
   describePicture,
   diceArt,
   dieValue,
+  GROKBOT_GAZES,
+  GROKBOT_SHAPES,
+  grokbotArt,
+  grokbotGazeForName,
+  grokbotShapeForName,
+  nextGrokbotLook,
   resolvePicture,
 } from "./index";
 
@@ -407,5 +413,130 @@ describe("BotAvatar", () => {
     expect(view.root.getAttribute("aria-hidden")).toBe("true");
     expect(view.root.hasAttribute("role")).toBe(false);
     expect(view.art.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("draws all 16 Grok Bot (shape, gaze) SVGs cleanly and shuffles without repeating", () => {
+    const shapes = new Set<string>();
+    const gazes = new Set<string>();
+    for (const name of CORPUS.slice(0, 200)) {
+      shapes.add(grokbotShapeForName(name));
+      gazes.add(grokbotGazeForName(name));
+    }
+    expect(shapes.size).toBe(8);
+    expect(gazes.size).toBe(2);
+
+    for (const shape of GROKBOT_SHAPES) {
+      for (const gaze of GROKBOT_GAZES) {
+        const host = document.createElement("div");
+        host.innerHTML = grokbotArt(shape, gaze).markup;
+        const svg = host.querySelector("svg");
+        expect(svg?.getAttribute("viewBox")).toBe("0 0 256 256");
+        expect(svg?.getAttribute("data-grokbot-shape")).toBe(shape);
+        expect(svg?.getAttribute("data-grokbot-gaze")).toBe(gaze);
+        expect(svg?.querySelector("[data-grokbot-body]")?.getAttribute("fill")).toBe(
+          "var(--bav-fill)",
+        );
+        expect(svg?.querySelector("[data-grokbot-eyes]")?.getAttribute("fill")).toBe(
+          "var(--bav-eye)",
+        );
+        expect(svg?.querySelectorAll("[data-grokbot-eyes] path")).toHaveLength(2);
+
+        const next = nextGrokbotLook({ shape, gaze });
+        expect(next.shape !== shape || next.gaze !== gaze).toBe(true);
+      }
+    }
+
+    const rendered = draw("Ada", "idle", "lg", {
+      engine: "grokbot",
+      shape: "cloud",
+      gaze: "left",
+      colour: "blue",
+    });
+    expect(rendered.engine).toBe("grokbot");
+    expect(rendered.colour).toBe("blue");
+    expect(rendered.art.querySelector("svg")?.getAttribute("data-grokbot-shape")).toBe("cloud");
+    expect(rendered.art.querySelector("svg")?.getAttribute("data-grokbot-gaze")).toBe("left");
+  });
+
+  it("animates Grok Bot changes only in live preview and settles on completion, hide, or unmount", () => {
+    const callbacks = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextFrameId++;
+      callbacks.set(id, cb);
+      return id;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      callbacks.delete(id);
+    });
+
+    const hiddenDesc = Object.getOwnPropertyDescriptor(document, "hidden");
+    let hidden = false;
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => hidden,
+    });
+
+    try {
+      const [picture, setPicture] = createSignal<BotPicture>({
+        engine: "grokbot",
+        shape: "blob",
+        gaze: "up",
+        colour: "blue",
+      });
+      const stillView = render(() => <BotAvatar name="Ada" picture={picture()} pose="still" />);
+      const liveView = render(() => (
+        <BotAvatar name="Ada" picture={picture()} size="xl" pose="front" />
+      ));
+
+      expect(callbacks.size).toBe(0);
+      flush(() => setPicture({ engine: "grokbot", shape: "blob", gaze: "up", colour: "orange" }));
+      expect(callbacks.size).toBe(0);
+
+      flush(() =>
+        setPicture({ engine: "grokbot", shape: "cloud", gaze: "left", colour: "orange" }),
+      );
+      expect(
+        stillView.container.querySelector("svg")?.getAttribute("data-grokbot-settling"),
+      ).toBeNull();
+      expect(liveView.container.querySelector("svg")?.getAttribute("data-grokbot-settling")).toBe(
+        "true",
+      );
+      expect(callbacks.size).toBeGreaterThan(0);
+
+      clock = 1400;
+      for (const cb of [...callbacks.values()]) {
+        callbacks.clear();
+        cb(clock);
+      }
+      expect(
+        liveView.container.querySelector("svg")?.getAttribute("data-grokbot-settling"),
+      ).toBeNull();
+      expect(callbacks.size).toBe(0);
+
+      // Hiding the page mid-transition settles immediately and stops ticking.
+      flush(() => setPicture({ engine: "grokbot", shape: "hex", gaze: "up", colour: "orange" }));
+      expect(callbacks.size).toBeGreaterThan(0);
+      hidden = true;
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(
+        liveView.container.querySelector("svg")?.getAttribute("data-grokbot-settling"),
+      ).toBeNull();
+      expect(callbacks.size).toBe(0);
+
+      // Unmounting mid-transition cleans up rAF cleanly.
+      hidden = false;
+      flush(() =>
+        setPicture({ engine: "grokbot", shape: "wedge", gaze: "left", colour: "orange" }),
+      );
+      expect(callbacks.size).toBeGreaterThan(0);
+      liveView.unmount();
+      expect(callbacks.size).toBe(0);
+    } finally {
+      if (hiddenDesc) Object.defineProperty(document, "hidden", hiddenDesc);
+      else delete (document as { hidden?: unknown }).hidden;
+    }
   });
 });

@@ -63,6 +63,9 @@
 
   .bav-c--black {
     --bav-fill: var(--bav-c-black);
+    /* In light mode `--ground` is white on black; in dark mode `--bav-c-black`
+     * lifts to light grey so `--ground` switches eyes to near-black for contrast. */
+    --bav-eye: var(--ground);
   }
 
   .bav-c--blue {
@@ -138,6 +141,19 @@
   }
 
   .bav--xl .bav__die {
+    overflow: visible;
+  }
+
+  /* The Grok Bot engine. Draws one of eight flat silhouettes with expressive
+   * perspective-tilted eyes inside the 256×256 viewBox. */
+
+  .bav__grokbot {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .bav--xl .bav__grokbot {
     overflow: visible;
   }
 
@@ -225,6 +241,111 @@
     justify-content: center;
   }
 
+  .bpe__shapes {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .bpe__shape-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--sp-2);
+  }
+
+  .bpe__shape {
+    display: grid;
+    place-items: center;
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-1);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    cursor: pointer;
+    transition:
+      border-color 140ms var(--ease-soft),
+      background-color 140ms var(--ease-soft);
+  }
+
+  .bpe__shape.is-selected {
+    border-color: var(--ink);
+    background: var(--accent-soft);
+  }
+
+  .bpe__shape:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .bpe__shape:not(.is-selected):not(:disabled):hover {
+    border-color: var(--line-strong);
+  }
+
+  .bpe__shape-icon {
+    display: block;
+    width: 26px;
+    height: 26px;
+  }
+
+  .bpe__shape-icon > svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .bpe__grokbot-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
+
+  .bpe__gaze {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .bpe__gaze-list {
+    display: inline-flex;
+    gap: var(--sp-1);
+  }
+
+  .bpe__gaze-option {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--h-ctl-sm);
+    padding: 0 var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      border-color 140ms var(--ease-soft),
+      background-color 140ms var(--ease-soft);
+  }
+
+  .bpe__gaze-option.is-selected {
+    border-color: var(--ink);
+    background: var(--accent-soft);
+  }
+
+  .bpe__gaze-option:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .bpe__gaze-option:not(.is-selected):not(:disabled):hover {
+    border-color: var(--line-strong);
+  }
+
   .bpe__colours {
     display: flex;
     flex-wrap: wrap;
@@ -273,6 +394,14 @@
   }
 
   @media (max-width: 900px) {
+    .bpe__shape {
+      min-height: var(--h-ctl-lg);
+    }
+
+    .bpe__gaze-option {
+      min-height: var(--h-ctl-md);
+    }
+
     /* A finger needs 40px, so the swatches sit on a 40px pitch and each one's
      * hit area reaches 6px past its 28px dot. */
     .bpe__colours {

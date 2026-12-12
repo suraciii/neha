@@ -183,4 +183,66 @@ describe("Bot pictures", () => {
       expect(picture.hasAttribute("role")).toBe(false);
     }
   });
+
+  it("lets the owner switch an existing Bot from dice to Grok Bot and saves a single update", async () => {
+    space.bot.picture = { engine: "dice", colour: "cyan", value: 9 };
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "info");
+
+    const changeButton = Array.from(
+      view.container.querySelectorAll<HTMLButtonElement>("#bot-tabpanel-info button"),
+    ).find((known) => known.textContent?.trim() === "Change");
+    if (!changeButton) throw new Error("missing Change button");
+    flush(() => fireEvent.click(changeButton));
+
+    const dialog = () => document.querySelector<HTMLElement>(".bpe-dialog");
+    await waitFor(() => expect(dialog()).toBeTruthy());
+
+    const grokbotSeries = dialog()?.querySelector<HTMLButtonElement>(
+      '[data-avatar-series="grokbot"]',
+    );
+    if (!grokbotSeries) throw new Error("missing Grok Bot series option");
+    flush(() => fireEvent.click(grokbotSeries));
+
+    // Colour is inherited from the previous dice picture.
+    expect(dialog()?.querySelector(".bpe__preview .bav")?.classList.contains("bav-c--cyan")).toBe(
+      true,
+    );
+
+    const teardrop = dialog()?.querySelector<HTMLButtonElement>(
+      '[data-grokbot-shape-option="teardrop"]',
+    );
+    const left = dialog()?.querySelector<HTMLButtonElement>('[data-grokbot-gaze-option="left"]');
+    if (!teardrop || !left) throw new Error("missing grokbot controls");
+    flush(() => fireEvent.click(teardrop));
+    flush(() => fireEvent.click(left));
+
+    const save = Array.from(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+      (known) => known.textContent?.trim() === "Save",
+    );
+    if (!save) throw new Error("missing Save button");
+    flush(() => fireEvent.click(save));
+
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "bot_update")).toEqual([
+        {
+          name: "bot_update",
+          args: {
+            bot: "b1",
+            picture: { engine: "grokbot", shape: "teardrop", gaze: "left", colour: "cyan" },
+          },
+        },
+      ]),
+    );
+    await waitFor(() => expect(dialog()).toBeNull());
+    await waitFor(() =>
+      expect(element(view, ".roster__row.is-active .bav").getAttribute("data-avatar-engine")).toBe(
+        "grokbot",
+      ),
+    );
+    expect(element(view, "#bot-tabpanel-info [role='status']").textContent).toBe(
+      "Cyan · Look left",
+    );
+  });
 });

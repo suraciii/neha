@@ -99,12 +99,77 @@ describe("BotPictureEditor", () => {
       <BotPictureEditor
         name="Scout"
         picture={{ engine: "dice", colour: "violet", value: 12 }}
-        engines={AVATAR_ENGINES}
+        engines={[eraseAvatarEngine(diceEngine)]}
         onChange={onChange}
       />
     ));
     expect(view.container.querySelector(".bpe__series")).toBeNull();
     expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
+  });
+
+  it("shows both built-in series by default and switches between dice and grokbot with colour inheritance", () => {
+    const [picture, setPicture] = createSignal<BotPicture>({
+      engine: "dice",
+      colour: "orange",
+      value: 7,
+    });
+    const view = render(() => (
+      <BotPictureEditor
+        name="Scout"
+        picture={picture()}
+        engines={AVATAR_ENGINES}
+        showPreview
+        onChange={(next) => setPicture(next)}
+      />
+    ));
+    const series = view.container.querySelectorAll<HTMLButtonElement>("[data-avatar-series]");
+    expect(Array.from(series).map((b) => b.getAttribute("data-avatar-series"))).toEqual([
+      "dice",
+      "grokbot",
+    ]);
+
+    const grokbotSeries = series[1];
+    if (!grokbotSeries) throw new Error("missing grokbot series button");
+    flush(() => fireEvent.click(grokbotSeries));
+    expect(picture().engine).toBe("grokbot");
+    expect(picture().colour).toBe("orange");
+    expect(view.container.querySelectorAll("[data-grokbot-shape-option]")).toHaveLength(8);
+    expect(view.container.querySelectorAll("[data-grokbot-gaze-option]")).toHaveLength(2);
+
+    const cloud = view.container.querySelector<HTMLButtonElement>(
+      '[data-grokbot-shape-option="cloud"]',
+    );
+    const left = view.container.querySelector<HTMLButtonElement>(
+      '[data-grokbot-gaze-option="left"]',
+    );
+    if (!cloud || !left) throw new Error("missing grokbot shape or gaze option");
+    flush(() => fireEvent.click(cloud));
+    flush(() => fireEvent.click(left));
+    expect(picture()).toEqual({
+      engine: "grokbot",
+      shape: "cloud",
+      gaze: "left",
+      colour: "orange",
+    });
+
+    const shuffle = view.container.querySelector<HTMLButtonElement>(".bpe__shuffle-button");
+    const status = view.container.querySelector('[role="status"]');
+    if (!shuffle || !status) throw new Error("missing shuffle button or status");
+    flush(() => fireEvent.click(shuffle));
+    const afterFirstShuffle = picture();
+    expect(afterFirstShuffle.engine).toBe("grokbot");
+    expect(afterFirstShuffle).not.toEqual({
+      engine: "grokbot",
+      shape: "cloud",
+      gaze: "left",
+      colour: "orange",
+    });
+    expect(status.textContent).toBe("Orange · Look updated");
+    const firstNode = status.firstChild;
+
+    flush(() => fireEvent.click(shuffle));
+    expect(status.textContent).toBe("Orange · Look updated");
+    expect(status.firstChild).not.toBe(firstNode);
   });
 
   it("switches series cleanly, inherits colour, preserves drafts, and never persists before commit", () => {
@@ -287,9 +352,11 @@ describe("BotPictureEditor", () => {
     // An external colour change (e.g. typing a Bot name in New Bot) clears the
     // stale roll announcement immediately, and subsequent colour updates keep
     // flowing into the live region.
-    flush(() => setPicture({ engine: "dice", colour: "green", value: picture().value }));
+    const current = picture();
+    const rolledValue = current.engine === "dice" ? current.value : 4;
+    flush(() => setPicture({ engine: "dice", colour: "green", value: rolledValue }));
     expect(status.textContent).toBe("Green");
-    flush(() => setPicture({ engine: "dice", colour: "red", value: picture().value }));
+    flush(() => setPicture({ engine: "dice", colour: "red", value: rolledValue }));
     expect(status.textContent).toBe("Red");
   });
 });

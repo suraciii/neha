@@ -904,7 +904,7 @@ The roster's waiting-Bot count derives from that same list. So do the desktop sh
 
 The roster lists the Bots the User owns or can use, and a row opens the User's Chat with that Bot. [Bot](../bot/product.md#access) owns who MAY use a Bot. The row of a Bot the User does not own names its owner.
 
-The roster offers **New Bot**: the User names the Bot, customizes its picture through the shared picture editor, and picks its Computer. The editor defaults to the `dice` engine's colour and 1 through 20 roll, and shows a series selector whenever more than one engine is registered.
+The roster offers **New Bot**: the User names the Bot, customizes its picture through the shared picture editor, and picks its Computer. The editor offers the `dice` (default) and `grokbot` avatar series and remembers the User's last chosen series.
 
 The Space keeps the chosen picture with the Bot, so a later name change does not change it. The choice lists the Local and SSH Computers the User owns, and one that is offline or Unreachable cannot be picked. Without a choice the Bot starts on the User's Default Computer.
 
@@ -912,7 +912,7 @@ On a wide viewport the form opens as a centred dialog over the client, while the
 
 On a viewport 900 CSS pixels or narrower the same dialog rises from the bottom as a sheet. Its fields scroll on their own while Cancel and Create stay in reach, and closing it returns focus to the plus.
 
-A new form opens on a fresh random picture from the User's preferred engine (defaulting to `dice`), and keeps its pose or variant when the name or colour changes. Clicking **Roll again** on `dice` picks uniformly from the other nineteen poses and plays a short settling roll in the preview unless reduced motion is enabled.
+A new form opens on a fresh random picture from the User's preferred engine (defaulting to `dice`), and keeps its pose or shape when the name or colour changes. **Roll again** on `dice` and **Shuffle** on `grokbot` pick a different look and play a short preview transition unless reduced motion is enabled.
 
 The client opens the new Bot's Chat. [Bot](../bot/product.md#creating-a-bot) owns what a new Bot starts with, and [Computer](../computer/product.md#adding-a-local-computer) owns when a paired Computer is online.
 
@@ -954,7 +954,7 @@ The owner changes the Bot's name in Info.
 
 Info shows the Bot's instructions. The owner edits them there; another User who MAY use the Bot reads them and changes nothing.
 
-The owner also changes its picture there via **Change**, which opens the shared picture editor dialog with a live preview and commits the change on **Save** (showing a series selector whenever more than one avatar engine is registered).
+The owner also changes its picture there via **Change**, which opens the shared picture editor dialog with a live preview, series switcher, and controls, and commits the change on **Save**.
 
 The Computer tab shows the Computer's kind and status, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
 

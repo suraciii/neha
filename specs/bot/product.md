@@ -96,11 +96,11 @@ The system prompt adds a short management guide only when the Run offers these t
 
 ## The Bot's picture
 
-A Bot's picture selects one built-in avatar engine and that engine's parameters, recorded under its `engine` tag. Neha's built-in default engine is `dice`: one of eleven named die colors and a d20 result from 1 through 20. Additional built-in avatar series MAY be added as new engine variants without changing how Bots or conversations store pictures.
+A Bot's picture selects one built-in avatar engine and that engine's parameters under its `engine` tag. Built-in engines are `dice` (the default: eleven named colours and a 1 through 20 roll) and `grokbot` (eight silhouettes, `up` or `left` gaze, and eleven colours).
 
 A create that names a picture validates it against its engine's rules and keeps it with the Bot. A create that names no picture gets a persisted default from the Space using the `dice` engine (a random colour and d20 result), so the picture stays fixed if the Bot is renamed.
 
-The owner MAY change the Bot's picture (including switching avatar series when more than one is available) from the details panel. Other Users read the picture. [Client](../client/design-system.md) owns the shared palette, shell chrome, and built-in engines.
+The owner MAY change the Bot's picture, including switching avatar series, from the details panel. Other Users read the picture. [Client](../client/design-system.md) owns the shared palette, shell chrome, and built-in engines.
 
 ## The Bot's details panel
 
