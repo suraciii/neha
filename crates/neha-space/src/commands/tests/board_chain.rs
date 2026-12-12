@@ -616,6 +616,7 @@ async fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles
             candidates,
             Some(&chain),
             Some(&allowed),
+            crate::state::may_consume_with_chain(&state.runs[&binding], &chain.task, &chain),
         )
     };
     assert_eq!(

@@ -1793,3 +1793,25 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
 
 #[cfg(test)]
 mod tests;
+
+/// The consumption rule decided from the claim a caller resolved, instead of
+/// the one Hot state shows.
+///
+/// A delivery reader resolves the claim from the record before it takes the
+/// read lock. Reading the rule from Hot state instead lets a cancellation
+/// between the two reads hand a cancelled claim's results to an ordinary Run:
+/// both answers hold, but of different moments.
+#[must_use]
+pub(crate) fn may_consume_with_chain(run: &RunView, task: &TaskView, chain: &TaskChain) -> bool {
+    match chain.relation(run) {
+        // Only a claim Run consumes; a child Run never does.
+        Relation::Member => chain.is_claim(run.id),
+        // Once the Task ends the Thread is ordinary again: an ordinary Run and
+        // the delivery Run queued for it read their results, while the claim's
+        // own Run keeps no right. An unreadable claim proves no right either.
+        Relation::Foreign => {
+            !task_chain::is_bound(task.state) && run.origin != neha::record::RunOrigin::BoardTask
+        }
+        Relation::Unknown => false,
+    }
+}

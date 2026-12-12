@@ -217,13 +217,13 @@ impl State {
             claim_seqs.push(run.seq);
             match (run.origin, run.subagent_parent) {
                 (RunOrigin::SubagentDelivery, Some(parent)) => current = Some(parent),
+                // A delivery the queue started without continuing a Run opens a
+                // fresh turn of the claim, and a Board Task Run opens it.
+                (RunOrigin::SubagentDelivery, None) | (RunOrigin::BoardTask, _) => break,
                 _ => {
-                    // The Run that opened the claim is a Board Task Run. A
-                    // chain that ends anywhere else is a link the record does
+                    // A chain that ends anywhere else is a link the record does
                     // not explain, not a claim.
-                    if run.origin != RunOrigin::BoardTask {
-                        complete = false;
-                    }
+                    complete = false;
                     break;
                 }
             }
@@ -337,17 +337,22 @@ pub(crate) async fn resolve(
         chain.unresolved = None;
         // The claim's children are Hot runs; the Run just read only extends
         // the walk.
-        if let (RunOrigin::SubagentDelivery, Some(parent)) = (run.origin, run.subagent_parent) {
-            chain.claim.push(parent);
-            chain.claim_seqs.push(run.seq);
-            chain.unresolved = Some(parent);
-        } else {
-            if run.origin != RunOrigin::BoardTask {
-                // Same rule as the Hot walk: only a Board Task Run opens a
-                // claim.
-                chain.complete = false;
+        match (run.origin, run.subagent_parent) {
+            (RunOrigin::SubagentDelivery, Some(parent)) => {
+                chain.claim.push(parent);
+                chain.claim_seqs.push(run.seq);
+                chain.unresolved = Some(parent);
             }
-            chain.claim_seqs.push(run.seq);
+            // A delivery the queue started without continuing a Run opens a
+            // fresh turn of the claim: the walk ends here rather than treating
+            // the absent predecessor as a row the record lost.
+            (RunOrigin::SubagentDelivery, None) => chain.claim_seqs.push(run.seq),
+            // Same rule as the Hot walk: only a Board Task Run opens a claim.
+            (RunOrigin::BoardTask, _) => chain.claim_seqs.push(run.seq),
+            _ => {
+                chain.complete = false;
+                chain.claim_seqs.push(run.seq);
+            }
         }
     }
     if chain.is_complete() {
