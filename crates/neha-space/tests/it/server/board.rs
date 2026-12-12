@@ -1808,3 +1808,307 @@ async fn deleting_the_bot_releases_the_task_it_claimed_and_stops_its_subagent() 
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// Waits until the Bot's pump reaches one installed start pause.
+async fn reach_start_pause(reached: &tokio::sync::Notify) {
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the pump reaches the child's start pause");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn task_fail_and_release_cancel_the_subagent_in_the_same_transaction() {
+    for release_task in [false, true] {
+        let (_dir, running, invite) = running().await;
+        let (mut socket, _owner) = admin(&running, &invite).await;
+        let (base, provider_task, gates, _recorded, script) = gated_provider_with_script(vec![
+            hold_tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("pending"),
+            text(neha_loop::silent::NO_REPLY),
+        ])
+        .await;
+        let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+        let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+        let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+        wait_status(&mut socket, run, "running").await;
+        // The parent's second reply names the Task once it exists.
+        {
+            let tool = if release_task {
+                neha_loop::tools::TASK_RELEASE
+            } else {
+                neha_loop::tools::TASK_FAIL
+            };
+            let mut arguments = json!({"task": task});
+            if !release_task {
+                arguments["reason"] = json!("the task is not needed");
+            }
+            script.lock().unwrap()[1] = ScriptedReply::Tool {
+                name: tool.to_owned(),
+                arguments,
+            };
+        }
+        // The child stops before its first Model call, so only the parent's
+        // next request is in flight when the settle is written.
+        let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+        gates[0].open();
+        reach_start_pause(&reached).await;
+        let expected = if release_task { "ready" } else { "failed" };
+        let settled = wait_task_state(&mut socket, task, expected).await;
+        assert_eq!(settled["active_run"], json!(null));
+        child_release.notify_one();
+
+        // The settle and the child's end share one transaction: same command.
+        let events = live_record(&running).await;
+        let settled_at = events
+            .iter()
+            .rev()
+            .find(|event| {
+                event.kind == EventKind::TaskStateChanged
+                    && event.data["task"] == json!(task)
+                    && event.data["state"] == json!(expected)
+            })
+            .expect("the Task settled");
+        let child_end = events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::RunFinished
+                    && event.data["status"] == json!("cancelled")
+                    && event.data["run"] != json!(run)
+            })
+            .expect("the child Run ends in the same transaction");
+        assert_eq!(
+            child_end.command, settled_at.command,
+            "the child's cancelled end commits with the Task settlement"
+        );
+        assert_ne!(child_end.data["run"], json!(null));
+
+        provider_task.abort();
+        socket.close(None).await.unwrap();
+        running.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_released_run_cannot_spawn_another_subagent() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded, script) = gated_provider_with_script(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("pending"),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    wait_status(&mut socket, run, "running").await;
+    {
+        let mut script = script.lock().unwrap();
+        script[1] = ScriptedReply::Tool {
+            name: neha_loop::tools::TASK_RELEASE.to_owned(),
+            arguments: json!({"task": task}),
+        };
+        script[2] = ScriptedReply::Tool {
+            name: neha_loop::tools::SUBAGENT_SPAWN.to_owned(),
+            arguments: json!({"title": "Again", "prompt": "Find Y"}),
+        };
+        script.push(text(neha_loop::silent::NO_REPLY));
+    }
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    wait_task_state(&mut socket, task, "ready").await;
+    child_release.notify_one();
+    // The parent asks for another Subagent after the release.
+    wait_status(&mut socket, run, "succeeded").await;
+
+    let events = live_record(&running).await;
+    let children: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == EventKind::RunQueued && event.data["origin"] == json!("subagent")
+        })
+        .collect();
+    assert_eq!(
+        children.len(),
+        1,
+        "a released Run cannot spawn another Subagent: {children:?}"
+    );
+    // A Subagent tool call's answer is recorded as `SubagentAnswered`.
+    let refused = events.iter().any(|event| {
+        event.kind == EventKind::SubagentAnswered
+            && event.data["run"] == json!(run)
+            && event.data["answer"]
+                .as_str()
+                .is_some_and(|answer| answer.contains("no longer owns its Board Task"))
+    });
+    assert!(
+        refused,
+        "the refused spawn says why it was refused: {events:?}"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answering_the_parent_card_first_keeps_the_blocked_task_blocked() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        hold_tool("shell", json!({"command": "printf parent"})),
+        hold_tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RuleAdd {
+            bot,
+            effect: neha::record::RuleEffect::Ask,
+            tool: "shell".to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: None,
+            script: None,
+            server: None,
+            computer: None,
+        },
+    )
+    .await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    wait_status(&mut socket, run, "running").await;
+
+    // The child stops before its first Model call while the parent takes the
+    // next scripted reply, so the two cards land deterministically.
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    gates[1].open();
+    let parent_card = child_approval(&mut socket, run).await;
+    child_release.notify_one();
+    gates[2].open();
+    let child = wait_for_subagents(&running, group, 1).await[0];
+    let child_card = child_approval(&mut socket, child).await;
+    let blocked = wait_task_state(&mut socket, task, "blocked").await;
+    assert_eq!(blocked["active_run"], json!(run));
+
+    // Answering the parent first leaves the child's card pending.
+    decide_approval(&mut socket, id_of(&parent_card["approval"]), true, false).await;
+    let still = task_show(&mut socket, task).await;
+    assert_eq!(
+        still["state"], "blocked",
+        "the Task stays blocked while the child's card is unanswered"
+    );
+    assert_eq!(still["active_run"], json!(run));
+
+    // The child's answer is the last wait, so the Task reclaims and finishes.
+    decide_approval(&mut socket, id_of(&child_card["approval"]), true, false).await;
+    let completed = wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(completed["active_run"], json!(null));
+    let state_events = task_state_events(&running, task).await;
+    let states = task_states(&state_events);
+    assert_eq!(states.first(), Some(&"claimed"));
+    assert!(states.contains(&"blocked"));
+    assert_eq!(states.last(), Some(&"completed"));
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_natural_provider_failure_cancels_the_subagent_in_the_same_transaction() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, _recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        ScriptedReply::StreamError {
+            code: "server_error".to_owned(),
+            message: "the provider stopped".to_owned(),
+        },
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+    wait_status(&mut socket, run, "running").await;
+
+    // Only the parent's failing request is in flight: the child is held before
+    // its first Model call.
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    assert_eq!(
+        wait_status(&mut socket, run, "failed").await["status"],
+        "failed"
+    );
+    let failed = wait_task_state(&mut socket, task, "failed").await;
+    assert_eq!(failed["active_run"], json!(null));
+    child_release.notify_one();
+
+    // The failure and the child's cancelled end commit together, and no lane
+    // is left working after it.
+    let events = live_record(&running).await;
+    let parent_end = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunFinished
+                && event.data["run"] == json!(run)
+                && event.data["status"] == json!("failed")
+        })
+        .expect("the parent Run failed");
+    let child_end = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::RunFinished
+                && event.data["status"] == json!("cancelled")
+                && event.data["run"] != json!(run)
+        })
+        .expect("the child ends with the failure");
+    assert_eq!(child_end.command, parent_end.command);
+    for _ in 0..500 {
+        let active = {
+            let state = running.test_fields().state.read().unwrap();
+            state
+                .runs
+                .values()
+                .any(|run| run.subagent.is_some() && run.status.is_active())
+        };
+        if !active {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    {
+        let state = running.test_fields().state.read().unwrap();
+        assert!(
+            !state
+                .runs
+                .values()
+                .any(|run| run.subagent.is_some() && run.status.is_active()),
+            "a failed Run leaves no Subagent lane working"
+        );
+    }
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
