@@ -2128,7 +2128,7 @@ mod tests {
     use crate::postgres::lease::{
         expire_lease_for_test, fencing_token_for_test, stop_heartbeat_for_test,
     };
-    use crate::postgres::{test_admin_pool, test_pool};
+    use crate::postgres::{test_admin_pool, test_pool, test_pool_shared_space};
 
     async fn insert_standing_seed(
         pool: &PgPool,
@@ -2241,7 +2241,7 @@ mod tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let mut fixture = crate::store::read::standing_baseline_fixture::contract_fixture();
         let mut current = fixture.seeds[0].clone();
@@ -2296,7 +2296,7 @@ mod tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let other_space = Id::new();
         let fixture = crate::store::read::standing_baseline_fixture::contract_fixture();
@@ -2327,7 +2327,7 @@ mod tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let run = Id::new();
         let row = RunRow {
@@ -2415,7 +2415,7 @@ mod tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let chats = (0..=PG_SEARCH_CHAT_CHUNK)
             .map(|_| Id::new())
@@ -2545,7 +2545,7 @@ mod tests {
         use crate::store::ProjectedStore;
         use crate::store::read::{history_fixture_events, history_update_events};
 
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let store = Arc::new(crate::store::Store::from_backend(
             Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap()),
@@ -2770,7 +2770,7 @@ mod tests {
             eprintln!("skipping PostgreSQL read fairness test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let store = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
         let semaphore = space_semaphore(space);
@@ -2805,7 +2805,7 @@ mod tests {
             eprintln!("skipping PostgreSQL routing test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let other_space = Id::new();
         let run = Id::new();
@@ -2966,7 +2966,7 @@ mod tests {
             eprintln!("skipping PostgreSQL passivation test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         for table in crate::postgres::RETIRED_SPACE_TABLES {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
@@ -3018,7 +3018,7 @@ mod tests {
             );
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let record = crate::store::Store::open_postgres((*pool).clone(), space)
             .await
@@ -3068,7 +3068,7 @@ mod tests {
             eprintln!("skipping PostgreSQL drain rollback test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let record = crate::store::Store::open_postgres((*pool).clone(), space)
             .await
@@ -3115,7 +3115,7 @@ mod tests {
             eprintln!("skipping PostgreSQL drain settle test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let record = crate::store::Store::open_postgres((*pool).clone(), space)
             .await
@@ -3174,7 +3174,7 @@ mod tests {
             );
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let record = crate::store::Store::open_postgres((*pool).clone(), space)
             .await
@@ -3225,7 +3225,7 @@ mod tests {
             );
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let first = PostgresStore::open((*pool).clone(), space).await.unwrap();
 
@@ -3281,7 +3281,7 @@ mod tests {
             eprintln!("skipping PostgreSQL draining purge test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         store.lease.node().drain().await.unwrap();
@@ -3301,7 +3301,7 @@ mod tests {
             eprintln!("skipping PostgreSQL event tamper test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let record = PostgresStore::open((*pool).clone(), space).await.unwrap();
         record
@@ -3499,7 +3499,7 @@ mod tests {
             eprintln!("skipping PostgreSQL event guard test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let record = PostgresStore::open((*pool).clone(), space).await.unwrap();
         record
@@ -3555,7 +3555,7 @@ mod tests {
             eprintln!("skipping PostgreSQL lease test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let first = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let before = fencing_token_for_test(&pool, space).await.unwrap();
@@ -3586,7 +3586,7 @@ mod tests {
             );
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         {
             let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
@@ -3628,7 +3628,7 @@ mod tests {
             eprintln!("skipping PostgreSQL wakeup test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let record = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let user = Id::new();
@@ -3862,7 +3862,7 @@ mod tests {
             eprintln!("skipping PostgreSQL isolation test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let first_space = Id::new();
         let second_space = Id::new();
         let first = PostgresStore::open((*pool).clone(), first_space)
@@ -3890,7 +3890,7 @@ mod tests {
             );
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let reader = store.reader();
@@ -3956,7 +3956,7 @@ mod tests {
             eprintln!("skipping PostgreSQL writer-order test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let store = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
         let reader = store.reader();
@@ -4033,7 +4033,7 @@ mod tests {
             );
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let store = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
         let reader = store.reader();
@@ -4083,7 +4083,7 @@ mod tests {
             eprintln!("skipping PostgreSQL reader-version test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         store.close().await.unwrap();
@@ -4136,7 +4136,7 @@ mod tests {
             eprintln!("skipping PostgreSQL owner race test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let identity = crate::identity::Identity::open_postgres_fenced(
@@ -4179,7 +4179,7 @@ mod tests {
             eprintln!("skipping PostgreSQL pairing race test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let identity = crate::identity::Identity::open_postgres_fenced(
@@ -4475,7 +4475,7 @@ mod preload_tests {
 
     use super::{PostgresReader, ReadBackend};
     use crate::db::ScopedPgTx;
-    use crate::postgres::test_pool;
+    use crate::postgres::test_pool_shared_space;
     use crate::projection::RunScope;
     use crate::state::ReadSet;
     use crate::store::preload::{PRELOAD_CHUNK, PreloadError, PreloadRequest};
@@ -4597,7 +4597,7 @@ mod preload_tests {
     #[tokio::test]
     async fn preload_names_the_runs_and_active_runs_each_cascade_scope_removes() {
         let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         insert_markers(
             &pool,
@@ -4665,7 +4665,7 @@ mod preload_tests {
     #[tokio::test]
     async fn preload_chunks_run_scopes_over_more_chats_than_one_statement() {
         let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         insert_markers(
             &pool,
@@ -4708,7 +4708,7 @@ mod preload_tests {
     #[tokio::test]
     async fn preload_reads_projected_files_in_one_read_only_snapshot() {
         let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         insert_markers(
             &pool,
@@ -4764,7 +4764,7 @@ mod preload_tests {
     #[tokio::test]
     async fn preload_reads_both_conversations_of_one_file_id() {
         let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         insert_markers(
             &pool,
@@ -4794,7 +4794,7 @@ mod preload_tests {
     #[tokio::test]
     async fn preload_refuses_a_manifest_that_predates_file_scopes() {
         let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         insert_markers(&pool, space, Some("5"), Some("2")).await;
         let reader = PostgresReader {
@@ -4814,7 +4814,7 @@ mod preload_tests {
     #[tokio::test]
     async fn preload_chunks_more_ids_than_one_statement() {
         let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         insert_markers(
             &pool,
@@ -4848,7 +4848,7 @@ mod preload_tests {
     #[tokio::test]
     async fn preload_point_reads_only_the_requested_conversation() {
         let Some(url) = skip() else { return };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         insert_markers(
             &pool,
@@ -4890,7 +4890,7 @@ mod runtime_read_tests {
 
     use super::read_projection_snapshot;
     use crate::db::ScopedPgTx;
-    use crate::postgres::test_pool;
+    use crate::postgres::test_pool_shared_space;
     use crate::store::read::{
         DeliveryContextQuery, LaneRunQuery, PendingDeliveryQuery, QueuePlaceQuery, ReadRequest,
     };
@@ -5004,7 +5004,7 @@ mod runtime_read_tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let (space, other_space) = (Id::new(), Id::new());
         let (chat, thread) = (Id::new(), Id::new());
         let (bot, acting) = (Id::new(), Id::new());
@@ -5267,7 +5267,7 @@ mod runtime_read_tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let (space, other_space) = (Id::new(), Id::new());
         let (chat, bot, acting, thread, other_thread) =
             (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
@@ -5665,7 +5665,7 @@ mod runtime_read_tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let (space, other_space) = (Id::new(), Id::new());
         let (chat, bot, acting, work) = (Id::new(), Id::new(), Id::new(), Id::new());
         let t1 = neha::time::Timestamp::from_microseconds(1_000_000).unwrap();
@@ -5943,7 +5943,7 @@ mod runtime_read_tests {
             eprintln!("skipping PostgreSQL wakeup skip test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let pg = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
         let store = Arc::new(Store::from_backend(

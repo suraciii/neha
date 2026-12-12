@@ -519,11 +519,19 @@ async fn a_cached_pull_failure_does_not_end_a_new_watch() {
     let (bot, _chat, computer) = hosted_bot(&mut socket).await;
     wait_for_worker_requests(&tokens, computer, 1).await;
 
-    // Acknowledge the failed attempt so its record is cached before the watch.
+    // Wait for the failed attempt's record to be cached before opening the
+    // watch without taking the lifecycle lock, which the fast-cadence retry
+    // may already hold on `create_held`.
     let server = neha_space::test_support::server::server_for_test(&running);
     let worker =
         neha_space::test_support::server::worker_runtime(&server).expect("the Space runs workers");
-    drop(worker.lock_lifecycle_for_test(computer).await);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !worker.has_pull_failure_for_test(computer) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the first pull failure was recorded before the watch");
 
     let mut viewer = open_viewer(&running, bot, &owner).await;
     assert_eq!(

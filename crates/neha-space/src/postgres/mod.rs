@@ -14,6 +14,8 @@ pub mod lease;
 pub mod schema;
 
 use std::collections::HashMap;
+#[cfg(any(test, feature = "test-support"))]
+use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use neha::id::Id;
@@ -474,14 +476,30 @@ fn test_database_url_from(
 }
 
 #[cfg(any(test, feature = "test-support"))]
+static TEST_RUNTIME_ROLE_READY: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+#[cfg(any(test, feature = "test-support"))]
 async fn ensure_test_runtime_role(
+    url: &str,
     connection: &mut sqlx::PgConnection,
 ) -> Result<(), PostgresError> {
+    if TEST_RUNTIME_ROLE_READY
+        .lock()
+        .expect("runtime role cache")
+        .contains(url)
+    {
+        return Ok(());
+    }
     let role_exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'neha_runtime')")
             .fetch_one(&mut *connection)
             .await?;
     if role_exists {
+        TEST_RUNTIME_ROLE_READY
+            .lock()
+            .expect("runtime role cache")
+            .insert(url.to_owned());
         return Ok(());
     }
     let mut setup = connection.begin().await?;
@@ -498,7 +516,81 @@ async fn ensure_test_runtime_role(
             .await?;
     }
     setup.commit().await?;
+    TEST_RUNTIME_ROLE_READY
+        .lock()
+        .expect("runtime role cache")
+        .insert(url.to_owned());
     Ok(())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn grant_test_runtime_privileges(
+    connection: &mut sqlx::PgConnection,
+    schema: &str,
+) -> Result<(), PostgresError> {
+    // Apply grants and the append-only events revoke atomically so concurrent
+    // shared-schema readers never observe a half-granted schema.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN;\n\
+         GRANT USAGE ON SCHEMA {schema} TO neha_runtime;\n\
+         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\
+         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {schema} TO neha_runtime;\n\
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {schema} TO neha_runtime;\n\
+         REVOKE UPDATE, DELETE ON {schema}.events FROM neha_runtime;\n\
+         COMMIT;\n"
+    )))
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn shared_space_schema_ready_on_runtime(pool: &PgPool, expected_schema: &str) -> bool {
+    let row: Result<(String, i64, Option<i64>), sqlx::Error> = sqlx::query_as(
+        "SELECT current_schema()::text, version, min_reader_version FROM neha_schema LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await;
+    matches!(
+        row,
+        Ok((schema, version, Some(min_reader)))
+            if schema == expected_schema
+                && version == crate::schema::SCHEMA_VERSION
+                && min_reader == crate::schema::SCHEMA_VERSION
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn shared_space_schema_ready_on_admin(
+    connection: &mut sqlx::PgConnection,
+    schema: &str,
+) -> Result<bool, PostgresError> {
+    let table_exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        .bind(format!("{schema}.neha_schema"))
+        .fetch_one(&mut *connection)
+        .await?;
+    if !table_exists {
+        return Ok(false);
+    }
+    let granted: bool =
+        sqlx::query_scalar("SELECT has_table_privilege('neha_runtime', $1, 'SELECT')")
+            .bind(format!("{schema}.neha_schema"))
+            .fetch_one(&mut *connection)
+            .await?;
+    if !granted {
+        return Ok(false);
+    }
+    let row: Option<(i64, Option<i64>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT version, min_reader_version FROM {schema}.neha_schema LIMIT 1"
+    )))
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(matches!(
+        row,
+        Some((version, Some(min_reader)))
+            if version == crate::schema::SCHEMA_VERSION
+                && min_reader == crate::schema::SCHEMA_VERSION
+    ))
 }
 
 /// Creates an isolated schema and pool using a caller-supplied owner initializer.
@@ -516,7 +608,7 @@ where
     let parsed = url.parse::<PgConnectOptions>()?;
     let admin_options = parsed.clone().statement_cache_capacity(0);
     let mut connection = sqlx::postgres::PgConnection::connect_with(&admin_options).await?;
-    ensure_test_runtime_role(&mut connection).await?;
+    ensure_test_runtime_role(url, &mut connection).await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE SCHEMA {schema};\nSET search_path TO {schema}, public;\n"
     )))
@@ -527,15 +619,7 @@ where
         .await?;
     assert_eq!(admin_schema, schema);
     init(&mut connection).await?;
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT USAGE ON SCHEMA {schema} TO neha_runtime;\n\
-         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\
-         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {schema} TO neha_runtime;\n\
-         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {schema} TO neha_runtime;\n\
-         REVOKE UPDATE, DELETE ON {schema}.events FROM neha_runtime;\n"
-    )))
-    .execute(&mut connection)
-    .await?;
+    grant_test_runtime_privileges(&mut connection, &schema).await?;
     let granted: bool =
         sqlx::query_scalar("SELECT has_table_privilege('neha_runtime', $1, 'SELECT')")
             .bind(format!("{schema}.neha_schema"))
@@ -548,6 +632,71 @@ where
         .password("neha_runtime")
         .options([("search_path", format!("{schema},public"))])
         .statement_cache_capacity(0);
+    let pool = Arc::new(build_pool(url, Some(runtime_options)).await?);
+    let search_path: String = sqlx::query_scalar("SHOW search_path")
+        .fetch_one(&*pool)
+        .await?;
+    assert_eq!(search_path, format!("{schema},public"));
+    Ok((pool, schema))
+}
+
+/// Opens a runtime pool pointed at a pre-initialized Space-only schema shared
+/// across read-only-schema tests in the same test database.
+///
+/// The schema name is deterministic per `SCHEMA_VERSION` so separate
+/// `cargo nextest` processes share one initialized schema without repeating
+/// 160+ DDL statements per test. Callers must isolate rows with fresh random
+/// `space_id` values (enforced by RLS) and must never mutate schema DDL,
+/// triggers, roles, or schema-global tables. Unlike `test_pool_shared_with`,
+/// this helper never runs `ALTER DATABASE`.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool_shared_space(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+    let schema = format!("neha_test_space_shared_v{}", crate::schema::SCHEMA_VERSION);
+    let parsed = url.parse::<PgConnectOptions>()?;
+    let runtime_options = parsed
+        .clone()
+        .username("neha_runtime")
+        .password("neha_runtime")
+        .options([("search_path", format!("{schema},public"))])
+        .statement_cache_capacity(0);
+
+    // Fast path: once another test process has initialized the shared schema,
+    // skip the admin connection, advisory lock, and all DDL completely.
+    if let Ok(pool) = build_pool(url, Some(runtime_options.clone())).await {
+        if shared_space_schema_ready_on_runtime(&pool, &schema).await {
+            return Ok((Arc::new(pool), schema));
+        }
+        pool.close().await;
+    }
+
+    let admin_options = parsed.statement_cache_capacity(0);
+    let mut connection = sqlx::postgres::PgConnection::connect_with(&admin_options).await?;
+    ensure_test_runtime_role(url, &mut connection).await?;
+    sqlx::query("SELECT pg_advisory_lock(734_220_006)")
+        .execute(&mut connection)
+        .await?;
+    let init_result: Result<(), PostgresError> = async {
+        if !shared_space_schema_ready_on_admin(&mut connection, &schema).await? {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "DROP SCHEMA IF EXISTS {schema} CASCADE;\n\
+                 CREATE SCHEMA {schema};\n\
+                 SET search_path TO {schema}, public;\n"
+            )))
+            .execute(&mut connection)
+            .await?;
+            schema::initialize_connection(&mut connection).await?;
+            grant_test_runtime_privileges(&mut connection, &schema).await?;
+        }
+        Ok(())
+    }
+    .await;
+    let _ = sqlx::query("SELECT pg_advisory_unlock(734_220_006)")
+        .execute(&mut connection)
+        .await;
+    let close_result = connection.close().await;
+    init_result?;
+    close_result?;
+
     let pool = Arc::new(build_pool(url, Some(runtime_options)).await?);
     let search_path: String = sqlx::query_scalar("SHOW search_path")
         .fetch_one(&*pool)
@@ -592,7 +741,7 @@ where
     let parsed = url.parse::<PgConnectOptions>()?;
     let admin_base = parsed.clone().statement_cache_capacity(0);
     let mut connection = sqlx::postgres::PgConnection::connect_with(&admin_base).await?;
-    ensure_test_runtime_role(&mut connection).await?;
+    ensure_test_runtime_role(url, &mut connection).await?;
     sqlx::query("CREATE SCHEMA IF NOT EXISTS neha_contract")
         .execute(&mut connection)
         .await?;
@@ -612,15 +761,7 @@ where
         .statement_cache_capacity(0);
     let mut scoped = sqlx::postgres::PgConnection::connect_with(&admin_scoped).await?;
     init(&mut scoped).await?;
-    sqlx::raw_sql(
-        "GRANT USAGE ON SCHEMA neha_contract TO neha_runtime;\n\
-         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA neha_contract TO neha_runtime;\n\
-         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA neha_contract TO neha_runtime;\n\
-         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA neha_contract TO neha_runtime;\n\
-         REVOKE UPDATE, DELETE ON neha_contract.events FROM neha_runtime;\n",
-    )
-    .execute(&mut scoped)
-    .await?;
+    grant_test_runtime_privileges(&mut scoped, &schema).await?;
     scoped.close().await?;
     let runtime_options = parsed
         .username("neha_runtime")
@@ -1203,5 +1344,32 @@ mod tests {
             .unwrap();
         assert_eq!(heartbeat, 1);
         drop(held);
+    }
+
+    #[tokio::test]
+    async fn shared_space_test_pool_reuses_one_schema_and_keeps_append_only_events() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL shared-space test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let ((first_pool, first_schema), (second_pool, second_schema)) = tokio::try_join!(
+            super::test_pool_shared_space(&url),
+            super::test_pool_shared_space(&url)
+        )
+        .unwrap();
+        assert_eq!(first_schema, second_schema);
+        assert_eq!(
+            first_schema,
+            format!("neha_test_space_shared_v{}", crate::schema::SCHEMA_VERSION)
+        );
+        let can_delete: bool =
+            sqlx::query_scalar("SELECT has_table_privilege('neha_runtime', $1, 'DELETE')")
+                .bind(format!("{first_schema}.events"))
+                .fetch_one(&*first_pool)
+                .await
+                .unwrap();
+        assert!(!can_delete, "shared schema keeps events append-only");
+        first_pool.close().await;
+        second_pool.close().await;
     }
 }

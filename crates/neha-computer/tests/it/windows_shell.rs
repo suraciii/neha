@@ -242,6 +242,7 @@ async fn owner_snapshot_revokes_only_one_bots_live_capability() {
         &runtimes,
         &a,
         false,
+        &[],
         false,
     )
     .unwrap();

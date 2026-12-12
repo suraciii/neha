@@ -4290,7 +4290,7 @@ async fn postgres_thread_status_uses_subagent_identity_and_keeps_delivery_runs()
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let group = Id::new();
     let thread = Id::new();
@@ -4397,7 +4397,7 @@ async fn postgres_recreated_run_id_reconciles_old_actions() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
@@ -4475,7 +4475,7 @@ async fn postgres_late_before_commit_failure_rolls_back_projections_and_wakeup()
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
@@ -5542,7 +5542,7 @@ async fn postgres_and_sqlite_write_the_same_message_cursors() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (pg_pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pg_pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let pg_record = Arc::new(
         Store::open_postgres((*pg_pool).clone(), space)

@@ -1329,121 +1329,145 @@ async fn an_expanded_v42_target_keeps_matching_minimum_reader_versions() {
     target.cleanup().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unsupported_target_matrices_are_refused_before_any_rows_migrate() {
-    if neha_space::test_support::postgres::test_database_url().is_none() {
+async fn assert_unsupported_target_matrix_refused(case: &str) {
+    let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
-    }
+    };
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
 
-    for case in [
-        "host9",
-        "v37-target",
-        "minimum-null",
-        "missing-v37",
-        "missing-v38",
-        "missing-v40",
-        "stale-minimum",
-    ] {
-        let Some(target) = PgTarget::new().await else {
-            return;
-        };
-        initialize_target(&target, &directory.path().join("credential.json"));
-        match case {
-            "host9" => {
-                sqlx::query("UPDATE host_schema SET version = 9, min_reader_version = 9")
-                    .execute(&target.admin)
-                    .await
-                    .unwrap();
-            }
-            "v37-target" => {
-                sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
-                    .execute(&target.admin)
-                    .await
-                    .unwrap();
-            }
-            "minimum-null" => {
-                sqlx::query("UPDATE neha_schema SET min_reader_version = NULL")
-                    .execute(&target.admin)
-                    .await
-                    .unwrap();
-            }
-            "missing-v37" => {
-                sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
-                    .execute(&target.admin)
-                    .await
-                    .unwrap();
-                for table in V37_TABLES {
-                    sqlx::query(sqlx::AssertSqlSafe(format!(
-                        "DROP TABLE IF EXISTS {table} CASCADE"
-                    )))
-                    .execute(&target.admin)
-                    .await
-                    .unwrap();
-                }
-            }
-            "missing-v38" => {
-                sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
-                    .execute(&target.admin)
-                    .await
-                    .unwrap();
-                for table in V38_TABLES {
-                    sqlx::query(sqlx::AssertSqlSafe(format!(
-                        "DROP TABLE IF EXISTS {table} CASCADE"
-                    )))
-                    .execute(&target.admin)
-                    .await
-                    .unwrap();
-                }
-            }
-            "missing-v40" => {
-                sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
-                    .execute(&target.admin)
-                    .await
-                    .unwrap();
-                for table in V40_TABLES {
-                    sqlx::query(sqlx::AssertSqlSafe(format!(
-                        "DROP TABLE IF EXISTS {table} CASCADE"
-                    )))
-                    .execute(&target.admin)
-                    .await
-                    .unwrap();
-                }
-            }
-            "stale-minimum" => {
-                sqlx::query("UPDATE neha_schema SET min_reader_version = 39")
-                    .execute(&target.admin)
-                    .await
-                    .unwrap();
-            }
-            other => panic!("unknown target matrix case {other}"),
+    initialize_target(&target, &directory.path().join("credential.json"));
+    match case {
+        "host9" => {
+            sqlx::query("UPDATE host_schema SET version = 9, min_reader_version = 9")
+                .execute(&target.admin)
+                .await
+                .unwrap();
         }
-
-        for dry_run in [true, false] {
-            let refused = migrate(&target, &seed.root, dry_run, false, &[]);
-            assert!(
-                !refused.status.success(),
-                "{case} accepted dry_run={dry_run}"
-            );
-            assert!(
-                stderr(&refused).contains("unsupported PostgreSQL target schema"),
-                "{case}: {}",
-                stderr(&refused)
-            );
+        "v37-target" => {
+            sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
+                .execute(&target.admin)
+                .await
+                .unwrap();
         }
-        for table in ["events", "accounts", "host_accounts"] {
-            let count: i64 =
-                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-                    .fetch_one(&target.admin)
-                    .await
-                    .unwrap();
-            assert_eq!(count, 0, "{case} migrated rows into {table}");
+        "minimum-null" => {
+            sqlx::query("UPDATE neha_schema SET min_reader_version = NULL")
+                .execute(&target.admin)
+                .await
+                .unwrap();
         }
-        target.cleanup().await;
+        "missing-v37" => {
+            sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            for table in V37_TABLES {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DROP TABLE IF EXISTS {table} CASCADE"
+                )))
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            }
+        }
+        "missing-v38" => {
+            sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            for table in V38_TABLES {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DROP TABLE IF EXISTS {table} CASCADE"
+                )))
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            }
+        }
+        "missing-v40" => {
+            sqlx::query("UPDATE neha_schema SET version = 42, min_reader_version = 42")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            for table in V40_TABLES {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DROP TABLE IF EXISTS {table} CASCADE"
+                )))
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            }
+        }
+        "stale-minimum" => {
+            sqlx::query("UPDATE neha_schema SET min_reader_version = 39")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+        }
+        other => panic!("unknown target matrix case {other}"),
     }
+
+    for dry_run in [true, false] {
+        let refused = migrate(&target, &seed.root, dry_run, false, &[]);
+        assert!(
+            !refused.status.success(),
+            "{case} accepted dry_run={dry_run}"
+        );
+        assert!(
+            stderr(&refused).contains("unsupported PostgreSQL target schema"),
+            "{case}: {}",
+            stderr(&refused)
+        );
+    }
+    for table in ["events", "accounts", "host_accounts"] {
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(count, 0, "{case} migrated rows into {table}");
+    }
+    target.cleanup().await;
 }
+
+macro_rules! unsupported_target_matrix_test {
+    ($name:ident, $case:literal) => {
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn $name() {
+            assert_unsupported_target_matrix_refused($case).await;
+        }
+    };
+}
+
+unsupported_target_matrix_test!(
+    unsupported_target_matrix_host9_is_refused_before_any_rows_migrate,
+    "host9"
+);
+unsupported_target_matrix_test!(
+    unsupported_target_matrix_v37_target_is_refused_before_any_rows_migrate,
+    "v37-target"
+);
+unsupported_target_matrix_test!(
+    unsupported_target_matrix_minimum_null_is_refused_before_any_rows_migrate,
+    "minimum-null"
+);
+unsupported_target_matrix_test!(
+    unsupported_target_matrix_missing_v37_is_refused_before_any_rows_migrate,
+    "missing-v37"
+);
+unsupported_target_matrix_test!(
+    unsupported_target_matrix_missing_v38_is_refused_before_any_rows_migrate,
+    "missing-v38"
+);
+unsupported_target_matrix_test!(
+    unsupported_target_matrix_missing_v40_is_refused_before_any_rows_migrate,
+    "missing-v40"
+);
+unsupported_target_matrix_test!(
+    unsupported_target_matrix_stale_minimum_is_refused_before_any_rows_migrate,
+    "stale-minimum"
+);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_version_thirty_eight_source_copies_reasoning_and_metadata() {
