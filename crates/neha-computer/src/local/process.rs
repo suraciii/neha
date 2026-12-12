@@ -352,6 +352,20 @@ fn kill_group(_pid: Option<u32>) {
 #[cfg(all(not(unix), not(windows)))]
 fn kill_group(_pid: Option<u32>) {}
 
+/// Kills one leader by the pid it was spawned with.
+///
+/// Only the task that owns the unreaped `Child` calls this, and only after the
+/// platform failed to name the leader for longer than the stop grace: the pid
+/// cannot have been reused while the zombie is still ours, so this reaches the
+/// session and no one else.
+#[cfg(unix)]
+pub(super) fn kill_leader(pid: u32) {
+    // SAFETY: the caller owns the unreaped leader, so this pid is still it.
+    unsafe {
+        libc::kill(pid as i32, libc::SIGKILL);
+    }
+}
+
 /// Kills one shell and every process below it.
 ///
 /// A fenced shell dies with its bubblewrap namespace and a shell's own group

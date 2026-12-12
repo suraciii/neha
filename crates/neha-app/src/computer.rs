@@ -622,6 +622,11 @@ fn space_outcome(
     match joined {
         Ok(Ok(())) => SpaceOutcome::Stopped,
         Ok(Err(error)) => {
+            // A channel this daemon asked to stop is not a failure; a tree it
+            // could not confirm ended still is.
+            if neha_computer::daemon::stopped_by_request(&error) {
+                return SpaceOutcome::Stopped;
+            }
             let outcome = if refused_credential(&error) {
                 SpaceOutcome::Revoked
             } else {

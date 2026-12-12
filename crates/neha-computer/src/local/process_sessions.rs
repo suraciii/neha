@@ -332,6 +332,16 @@ struct Session {
     /// process group named after it, can belong to an unrelated process. Every
     /// later stop, cancel, or drop then sends no signal at all.
     kill_armed: AtomicBool,
+    /// When the oldest unanswered kill first asked.
+    ///
+    /// An identity the platform cannot read for longer than the stop grace is
+    /// force-stopped by the pid the owner still holds, so a supervisor always
+    /// ends and a shutdown can wait for it.
+    #[cfg(unix)]
+    kill_asked: Mutex<Option<tokio::time::Instant>>,
+    /// Whether the group sweep was skipped because the exit was not confirmed.
+    #[cfg(unix)]
+    sweep_skipped: AtomicBool,
     /// Whether a kill is waiting for an identity the platform could not read.
     ///
     /// The task that holds the leader retries the kill until the platform
@@ -341,12 +351,12 @@ struct Session {
     /// Wakes the task that holds the leader when a kill is pending.
     #[cfg(unix)]
     retry_kill: Notify,
-    /// A signal the owner has not delivered yet.
+    /// A signal the owner has not delivered yet, with its answer.
     ///
-    /// Only the task that owns the `Child` signals it, so an interrupt that
-    /// arrives from another task waits here for that task.
+    /// Only the task that owns the `Child` signals it, so an interrupt waits
+    /// here for that task and is told whether the signal actually left.
     #[cfg(unix)]
-    signal_pending: Mutex<Option<i32>>,
+    signal_pending: Mutex<Option<SignalRequest>>,
     /// Where this session's natural exit is reported, when the Computer has a
     /// channel to the Space.
     ended: Option<tokio::sync::mpsc::UnboundedSender<SessionEnded>>,
@@ -579,18 +589,20 @@ impl Session {
         {
             // The owner of the `Child` sends every signal that names the leader
             // or its group: it holds the leader unreaped, so the group it names
-            // cannot belong to a reused process id. A leader the platform
-            // cannot name right now is refused here rather than queued: a
-            // request that is never delivered must not answer success.
-            if !matches!(self.leader(), Identity::Live(())) {
-                return Err("the session's leader cannot be identified just now".to_owned());
-            }
+            // cannot belong to a reused process id. This path waits for that
+            // answer, so success means the signal left.
+            let (answer, confirmation) = tokio::sync::oneshot::channel();
             *self
                 .signal_pending
                 .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(libc::SIGINT);
+                .unwrap_or_else(|error| error.into_inner()) = Some((libc::SIGINT, answer));
             self.retry_kill.notify_one();
-            Ok(())
+            match tokio::time::timeout(STOP_GRACE, confirmation).await {
+                Ok(Ok(result)) => result,
+                // The owner is gone or never answered: the caller must not be
+                // told a signal it cannot vouch for.
+                _ => Err("the session did not confirm the interrupt".to_owned()),
+            }
         }
         #[cfg(windows)]
         {
@@ -645,25 +657,47 @@ impl Session {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take();
-        if let Some(signal) = signal {
+        if let Some((signal, answer)) = signal {
             match self.leader() {
                 // The leader is not reaped while its owner runs this, so the
                 // group is this session's on every Unix.
-                Identity::Live(()) => super::process::signal_group(self.pid, signal),
+                Identity::Live(()) => {
+                    super::process::signal_group(self.pid, signal);
+                    let _ = answer.send(Ok(()));
+                }
                 // The platform could not name the leader just now: the request
-                // goes back and the retry timer asks again, so a caller that
-                // was told success is not silently dropped.
+                // goes back with its answer, so the caller hears the truth.
                 Identity::Unknown => {
                     *self
                         .signal_pending
                         .lock()
-                        .unwrap_or_else(|error| error.into_inner()) = Some(signal);
+                        .unwrap_or_else(|error| error.into_inner()) = Some((signal, answer));
                 }
-                Identity::Gone => {}
+                Identity::Gone => {
+                    let _ = answer.send(Err("the session's leader has already ended".to_owned()));
+                }
             }
         }
         if self.kill_pending.load(Ordering::SeqCst) {
             self.signal_owned();
+            // A platform that will not name the leader cannot be waited on
+            // forever: past the stop grace the owner still holds the unreaped
+            // child, so the pid it was spawned with is still this session's.
+            let mut asked = self
+                .kill_asked
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let first = *asked.get_or_insert_with(tokio::time::Instant::now);
+            if self.kill_pending.load(Ordering::SeqCst)
+                && tokio::time::Instant::now() >= first + STOP_GRACE
+            {
+                super::process::kill_leader(self.pid);
+                self.settle_kill();
+                self.kill_asked
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take();
+            }
         }
     }
 
@@ -823,7 +857,11 @@ async fn write_terminal(
 }
 
 /// Waits for one session's command to end, then records its exit.
-async fn finish(session: Arc<Session>, wait: super::shell::SessionWait) {
+async fn finish(
+    session: Arc<Session>,
+    wait: super::shell::SessionWait,
+    unconfirmed: Arc<std::sync::atomic::AtomicUsize>,
+) {
     // Darwin has no subreaper: the tree is sampled while the session lives and
     // its process group is ended when its leader ends. On Linux the wrapper
     // around the session's leader owns that job, and a namespace ends with its
@@ -872,6 +910,9 @@ async fn finish(session: Arc<Session>, wait: super::shell::SessionWait) {
     // The session releases its permission to signal before anything else
     // looks at an exit that a stop or a drop might race with, and the private
     // files and platform lease it held while it ran end with its command.
+    if session.sweep_skipped.load(Ordering::SeqCst) {
+        unconfirmed.fetch_add(1, Ordering::SeqCst);
+    }
     session.disarm();
     drop(
         session
@@ -1062,6 +1103,8 @@ async fn end_group_before_reap(
         super::process::kill_group(Some(pid));
         return child.wait().await;
     }
+    // The tree was never swept: the shutdown must not report it as confirmed.
+    session.sweep_skipped.store(true, Ordering::SeqCst);
     let mut reap = Box::pin(child.wait());
     loop {
         tokio::select! {
@@ -1205,7 +1248,10 @@ async fn watch_without_pidfd(pid: u32, session: &Arc<Session>) -> std::io::Resul
     }
 }
 
-/// One start that has not been answered yet.
+/// One interrupt waiting for the task that owns a session's `Child`.
+#[cfg(unix)]
+type SignalRequest = (i32, tokio::sync::oneshot::Sender<Result<(), String>>);
+
 /// One start that has not been answered yet.
 ///
 /// The record exists before the command is spawned, so the Run's end, a
@@ -1257,7 +1303,8 @@ impl Registry {
 
 /// The sessions one Computer channel started.
 pub struct ProcessManager {
-    /// How many supervisors ended without confirming their tree.
+    /// How many trees could not be confirmed ended, counted by the task that
+    /// would have confirmed them.
     unconfirmed: Arc<std::sync::atomic::AtomicUsize>,
     /// Every supervising task, whether or not its session is still registered.
     ///
@@ -1488,6 +1535,10 @@ impl ProcessManager {
             retry_kill: Notify::new(),
             #[cfg(unix)]
             signal_pending: Mutex::new(None),
+            #[cfg(unix)]
+            kill_asked: Mutex::new(None),
+            #[cfg(unix)]
+            sweep_skipped: AtomicBool::new(false),
             ended: self.ended.clone(),
             state: Mutex::new(SessionState::default()),
             notify: Notify::new(),
@@ -1511,7 +1562,11 @@ impl ProcessManager {
         // The supervising task owns the `Child` from this point: every later
         // failure (a cancelled start, a broken terminal, a refused commit) only
         // asks it to end the tree, so no path is left without a supervisor.
-        let supervisor = tokio::spawn(finish(Arc::clone(&session), spawned.wait));
+        let supervisor = tokio::spawn(finish(
+            Arc::clone(&session),
+            spawned.wait,
+            Arc::clone(&self.unconfirmed),
+        ));
         // Finished supervisors are reaped here, outside the lock, so a panic
         // that never confirmed a tree is counted instead of dropped.
         let finished: Vec<tokio::task::JoinHandle<()>> = {
@@ -1948,14 +2003,13 @@ impl ProcessManager {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()),
         );
-        // One deadline for all of them: the wait is bounded by the stop grace,
-        // not by how many sessions the Computer happened to run.
-        let deadline = tokio::time::Instant::now() + STOP_GRACE;
+        // The wait is not detached: every supervisor ends because a leader the
+        // platform cannot name is force-stopped after the stop grace, so this
+        // returns only once each tree has been reaped or its failure counted.
         let mut unconfirmed = self.unconfirmed.load(Ordering::SeqCst);
         for supervisor in supervisors {
-            match tokio::time::timeout_at(deadline, supervisor).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) | Err(_) => unconfirmed += 1,
+            if supervisor.await.is_err() {
+                unconfirmed += 1;
             }
         }
         unconfirmed

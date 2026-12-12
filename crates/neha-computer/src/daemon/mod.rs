@@ -122,6 +122,16 @@ pub async fn worker() -> Result<()> {
     }
 }
 
+/// Whether `error` says this daemon asked the channel to stop.
+///
+/// The channel answers a requested stop with its own type so a caller can tell
+/// a clean stop from a writer that really failed; this keeps that test in one
+/// place for every entry point.
+#[must_use]
+pub fn stopped_by_request(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<channel::ChannelStopped>().is_some()
+}
+
 /// Serves one Space until the daemon stops, reconnecting after every failure.
 ///
 /// Each Space gets its own runtime cache and backoff, so one Space going away,
@@ -173,9 +183,10 @@ pub async fn serve_space(
                 // The channel's own answer says whether every managed tree
                 // confirmed its exit; a daemon that stopped on request must
                 // report that as loudly as one that failed on its own.
-                return serving
-                    .await
-                    .map_err(|error| anyhow::anyhow!(error.to_string()));
+                // The error keeps its type: the Worker and the Local Computer
+                // tell an asked-for stop from a tree that did not confirm its
+                // exit by it, and stringifying it here would hide both.
+                return serving.await;
             }
             served = &mut serving => served,
         };
