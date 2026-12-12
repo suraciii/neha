@@ -1050,11 +1050,7 @@ mod tests {
             readable_runs: state
                 .runs
                 .values()
-                .filter(|run| {
-                    run.acting == account
-                        && (state.reads_chat(run.chat, account).is_some()
-                            || state.reads_group(run.chat, account).is_some())
-                })
+                .filter(|run| run.acting == account && state.reads_conversation(run.chat, account))
                 .map(|run| run.id)
                 .collect(),
             readable_groups: state
@@ -1074,6 +1070,36 @@ mod tests {
                 .map(|group| group.id)
                 .collect(),
             known_groups: state.groups.keys().copied().collect(),
+            known_boards: state
+                .boards
+                .values()
+                .filter(|board| board.standalone)
+                .map(|board| board.board)
+                .collect(),
+            posting_boards: state
+                .boards
+                .values()
+                .filter(|board| {
+                    board.standalone
+                        && !board.archived
+                        && crate::state::HasGrants::grants(*board).can_post(account)
+                })
+                .map(|board| board.board)
+                .collect(),
+            board_bots: state
+                .boards
+                .values()
+                .filter(|board| board.standalone)
+                .flat_map(|board| {
+                    board
+                        .members
+                        .iter()
+                        .filter_map(|member| match member.member {
+                            neha::record::GroupMemberRef::Bot { id } => Some((board.board, id)),
+                            neha::record::GroupMemberRef::User { .. } => None,
+                        })
+                })
+                .collect(),
             group_bots: state
                 .groups
                 .values()

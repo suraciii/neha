@@ -15,6 +15,7 @@ use serde_json::json;
 
 use crate::error::ApiError;
 use crate::identity::Account;
+use crate::state::{HasGrants, StateAccess};
 
 use super::{
     CommandContext, Outcome, append, json_error, recorded_outcome, replay_owned, store_error,
@@ -160,6 +161,11 @@ pub(super) async fn page_sharing(
                 "a Group Page is shared with its Group",
             ));
         }
+        if previous == PageAccess::Board || access == PageAccess::Board {
+            return Err(ApiError::invalid_argument(
+                "a Board Page is shared with its Board",
+            ));
+        }
         let access = checked_page_access(&state, owner, access.clone())?;
         let changed = previous != access;
         view.access = access.clone();
@@ -295,6 +301,50 @@ pub(super) async fn page_show(
     })
 }
 
+/// The Hot ACL selects Pages by Board. SQL supplies their current summaries
+/// and Files, and the final read fences revocation while those reads ran.
+pub(super) async fn board_outputs(
+    context: &CommandContext<'_>,
+    account: &Account,
+    board: Id,
+) -> Result<Outcome, ApiError> {
+    let ids = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .reads_board(board, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Board"))?;
+        state
+            .page_acls
+            .iter()
+            .filter_map(|(id, acl)| {
+                (acl.source_chat == board && state.page_readable(*id, account.id)).then_some(*id)
+            })
+            .collect::<Vec<_>>()
+    };
+    let reader = context.store.reader();
+    let mut pages = Vec::new();
+    for id in ids {
+        if let Some(page) = reader.page_by_id(id).await.map_err(store_error)? {
+            pages.push(crate::store::read::page_summary(page, account.id));
+        }
+    }
+    pages.sort_by_key(|page| std::cmp::Reverse((page.updated, page.id)));
+    let files = reader
+        .files_after(board, neha::seq::Seq::ZERO)
+        .await
+        .map_err(store_error)?;
+    super::read(context.state, |state| {
+        state
+            .reads_board(board, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Board"))?;
+        pages.retain(|page| state.page_readable(page.id, account.id));
+        Ok(json!(super::responses::BoardOutputsResult { pages, files }))
+    })
+}
+
 /// Lists a Bot's Pages and the Files the caller may read.
 pub(super) async fn page_library(
     context: &CommandContext<'_>,
@@ -312,6 +362,11 @@ pub(super) async fn page_library(
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     let usable = state.can_use_bot(bot, account.id).is_some()
+        || state.boards.values().any(|board| {
+            board.standalone
+                && board.grants().can_read(account.id)
+                && board.grants().bot_role(bot).is_some()
+        })
         || state.groups.values().any(|group| {
             state.user_in_group(group.id, account.id)
                 && group
@@ -331,10 +386,7 @@ pub(super) async fn page_library(
     let files = library
         .files
         .into_iter()
-        .filter(|file| {
-            state.owned_chat(file.chat, account.id).is_some()
-                || state.reads_group(file.chat, account.id).is_some()
-        })
+        .filter(|file| state.reads_container(file.chat, account.id))
         .collect::<Vec<_>>();
     Ok(Outcome {
         committed: None,

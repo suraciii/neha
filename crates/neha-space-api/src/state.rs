@@ -758,6 +758,17 @@ pub struct BoardCanvasView {
     pub docs: Vec<BoardCanvasDoc>,
 }
 
+impl BoardCanvasView {
+    /// Finds a document by its trimmed, case-insensitive name.
+    #[must_use]
+    pub fn document_index(&self, name: &str) -> Option<usize> {
+        let key = name.trim().to_lowercase();
+        self.docs
+            .iter()
+            .position(|doc| doc.doc.to_lowercase() == key)
+    }
+}
+
 /// The latest reply a Thread shows in its list row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -846,15 +857,18 @@ pub enum ConversationView {
     Chat(ChatView),
     /// A Group.
     Group(GroupView),
+    /// A standalone Board.
+    Board(BoardView),
 }
 
 impl ConversationView {
-    /// Returns the Chat or Group identifier.
+    /// Returns the container identifier.
     #[must_use]
     pub const fn id(&self) -> Id {
         match self {
             Self::Chat(chat) => chat.id,
             Self::Group(group) => group.id,
+            Self::Board(board) => board.board,
         }
     }
 }

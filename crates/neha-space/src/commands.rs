@@ -809,6 +809,7 @@ async fn execute_inner(
         }
         CommandCall::TaskPromote {
             message,
+            board,
             assignee,
             tags,
             needs,
@@ -821,6 +822,7 @@ async fn execute_inner(
                     fingerprint,
                 },
                 message,
+                board,
                 assignee,
                 tags,
                 needs,
@@ -861,20 +863,97 @@ async fn execute_inner(
         }
         CommandCall::BoardCreate {
             name,
+            users,
+            bots,
             claimants,
             tags,
+            public,
         } => {
             board::board_create(
-                context,
-                account,
-                command_id,
-                fingerprint,
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
                 name,
+                users,
+                bots,
                 claimants,
                 tags,
+                public,
             )
             .await
         }
+        CommandCall::BoardGrantSet {
+            board,
+            principal,
+            role,
+        } => {
+            board::board_grant(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                board,
+                principal,
+                Some(role),
+            )
+            .await
+        }
+        CommandCall::BoardGrantRevoke { board, principal } => {
+            board::board_grant(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                board,
+                principal,
+                None,
+            )
+            .await
+        }
+        CommandCall::BoardArchive { board, archived } => {
+            board::board_archive(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                board,
+                archived,
+            )
+            .await
+        }
+        CommandCall::BoardCanvasRead { board, doc } => {
+            board::board_canvas_read(context, account, board, doc)
+        }
+        CommandCall::BoardCanvasSave {
+            board,
+            doc,
+            expected_revision,
+            content,
+        } => {
+            board::board_canvas_save(
+                CommandEnvelope {
+                    context,
+                    account,
+                    command_id,
+                    fingerprint,
+                },
+                board,
+                doc,
+                expected_revision,
+                content,
+            )
+            .await
+        }
+        CommandCall::BoardOutputs { board } => page::board_outputs(context, account, board).await,
         CommandCall::BoardUpdate {
             board,
             name,
@@ -898,7 +977,7 @@ async fn execute_inner(
         CommandCall::BoardDelete { board } => {
             board::board_delete(context, account, command_id, fingerprint, board).await
         }
-        CommandCall::BoardList => board::board_list(context, account),
+        CommandCall::BoardList { archived } => board::board_list(context, account, archived),
         CommandCall::BoardShow { board } => board::board_show(context, account, board),
         CommandCall::GroupBoardSet { group, board } => {
             board::group_board_set(context, account, command_id, fingerprint, group, board).await

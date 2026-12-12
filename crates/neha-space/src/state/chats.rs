@@ -116,7 +116,7 @@ pub(super) fn apply_file_added<S>(
 where
     S: StateAccess,
 {
-    if state.chat(&data.chat).is_none() && state.group(&data.chat).is_none() {
+    if state.container_kind(data.chat).is_none() {
         return Err("a File must belong to an existing Conversation".to_owned());
     }
     state.push_file(FileView {
@@ -143,7 +143,7 @@ pub(super) fn apply_message_added<S>(
 where
     S: StateAccess,
 {
-    if state.chat(&data.chat).is_none() && state.group(&data.chat).is_none() {
+    if state.container_kind(data.chat).is_none() {
         return Err("a Message must belong to an existing Conversation".to_owned());
     }
     if data.handoff.is_some()
@@ -228,7 +228,7 @@ where
             return Err("a Page Card must name a saved Page version".to_owned());
         }
     }
-    let thread_id = if state.chat(&data.chat).is_some() {
+    let thread_id = if !state.is_threaded_container(data.chat) {
         None
     } else {
         Some(match data.reply_to {

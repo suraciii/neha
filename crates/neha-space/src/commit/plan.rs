@@ -122,8 +122,8 @@ impl ProjectionBase for PlanProjectionBase<'_> {
         self.state.group_threads.get(group)
     }
 
-    fn is_group(&self, group: &Id) -> bool {
-        self.state.groups.contains_key(group)
+    fn is_threaded_container(&self, group: &Id) -> bool {
+        crate::state::StateAccess::is_threaded_container(self.state, *group)
     }
 }
 

@@ -1027,6 +1027,9 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
             Id::new(),
             CommandCall::BoardCreate {
                 name: "Shared Board".to_owned(),
+                users: Vec::new(),
+                bots: Vec::new(),
+                public: false,
                 claimants: vec![bot],
                 tags: Vec::new(),
             },
@@ -3238,6 +3241,7 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
         Id::new(),
         CommandCall::TaskPromote {
             message: root,
+            board: None,
             assignee: Some(bot),
             tags: Vec::new(),
             needs: Vec::new(),
@@ -3501,6 +3505,9 @@ async fn a_departing_member_releases_the_task_they_own_on_another_users_bot() {
             Id::new(),
             CommandCall::BoardCreate {
                 name: "Shared Board".to_owned(),
+                users: Vec::new(),
+                bots: Vec::new(),
+                public: false,
                 claimants: vec![bot],
                 tags: Vec::new(),
             },
@@ -3758,6 +3765,9 @@ async fn shared_board(owner_socket: &mut Socket, member_id: Id, bot: Id) -> Id {
             Id::new(),
             CommandCall::BoardCreate {
                 name: "Shared Board".to_owned(),
+                users: Vec::new(),
+                bots: Vec::new(),
+                public: false,
                 claimants: vec![bot],
                 tags: Vec::new(),
             },
@@ -3973,6 +3983,7 @@ async fn subagent_stop_answers_only_to_the_lanes_own_claim() {
         Id::new(),
         CommandCall::TaskPromote {
             message: root,
+            board: None,
             assignee: Some(bot),
             tags: Vec::new(),
             needs: Vec::new(),

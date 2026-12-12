@@ -13,6 +13,16 @@ use crate::id::Id;
 use crate::record::EventKind;
 
 #[test]
+fn board_list_defaults_to_active_boards_with_empty_arguments() {
+    assert_eq!(
+        serde_json::from_str::<CommandCall>(r#"{"name":"board_list","args":{}}"#).unwrap(),
+        CommandCall::BoardList { archived: false },
+    );
+    // The former unit call has no arguments object and belongs to the old protocol.
+    assert!(serde_json::from_str::<CommandCall>(r#"{"name":"board_list"}"#).is_err());
+}
+
+#[test]
 fn a_subscription_defaults_to_history_and_can_request_the_tail() {
     let id = Id::new();
     let legacy: ClientFrame = serde_json::from_value(serde_json::json!({

@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::blobs::{BlobStream, Blobs};
 use crate::commands::{self, hot_is_newer};
-use crate::state::RunView;
+use crate::state::{RunView, StateAccess};
 
 use super::{ApiError, Authed, SpaceServer, bearer};
 
@@ -129,7 +129,7 @@ pub(super) async fn file_upload(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         (
-            state.groups.contains_key(&chat),
+            state.is_threaded_container(chat),
             state.chats.get(&chat).map(|chat| chat.bot),
         )
     };
@@ -183,9 +183,7 @@ pub(super) async fn file_download(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if state.owned_chat(file.chat, account.id).is_none()
-            && state.reads_group(file.chat, account.id).is_none()
-        {
+        if !state.reads_container(file.chat, account.id) {
             return Err(ApiError::not_found("no such File"));
         }
     };

@@ -432,15 +432,19 @@ impl State {
         self.allow_personal_providers_setting.unwrap_or(true)
     }
 
-    /// Returns whether `bot` currently belongs to any Group in this Space.
+    /// A Personal Model cannot be selected or run via a shared container.
     #[must_use]
-    pub(crate) fn bot_in_any_group(&self, bot: Id) -> bool {
-        self.groups.values().any(|group| {
-            group
-                .members
-                .iter()
-                .any(|member| member.member == neha::record::GroupMemberRef::Bot { id: bot })
-        })
+    pub(crate) fn bot_is_private(&self, bot: &BotView) -> bool {
+        bot.access == BotAccess::OwnerOnly
+            && !self
+                .groups
+                .values()
+                .any(|group| group.grants().bot_role(bot.id).is_some())
+            && !self.boards.values().any(|board| {
+                self.is_shared_container(board.board)
+                    && (board.claimants.contains(&bot.id)
+                        || board.grants().bot_role(bot.id).is_some())
+            })
     }
 
     /// Returns whether a run can still act, so a credential is issued for it.

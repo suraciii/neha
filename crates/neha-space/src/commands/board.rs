@@ -6,14 +6,17 @@
 
 use neha::id::Id;
 use neha::record::{
-    Author, BoardCreated, BoardDeleted, BoardUpdated, EventDraft, EventKind, GroupBoardSet,
-    TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
+    Author, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
+    BoardGrantSet, BoardUpdated, EventDraft, EventKind, GroupBoardSet, GroupMemberRef,
+    GroupPrincipal, GroupRole, MAX_BOARD_CANVAS_DOCS, TaskCreated, TaskState, TaskStateChanged,
+    TaskUpdated,
 };
 use serde_json::json;
+use std::collections::HashSet;
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::TaskView;
+use crate::state::{BoardCanvasDoc, BoardView, HasGrants, State, StateAccess, TaskView};
 
 use super::{
     CommandContext, CommandEnvelope, Outcome, append, json_error, read, recorded_outcome,
@@ -99,16 +102,20 @@ pub(crate) enum DeliveryDecision {
 }
 
 fn group_read(state: &crate::state::State, group: Id, account: Id) -> Result<(), ApiError> {
-    state
-        .reads_group(group, account)
-        .map(|_| ())
-        .ok_or_else(|| ApiError::not_found("no such Group"))
+    if state.is_threaded_container(group) && state.reads_container(group, account) {
+        Ok(())
+    } else {
+        Err(ApiError::not_found("no such Group or Board"))
+    }
 }
 
 fn group_post(state: &crate::state::State, group: Id, account: Id) -> Result<(), ApiError> {
     group_read(state, group, account)?;
+    if state.container_archived(group) {
+        return Err(ApiError::conflict("the Board is archived"));
+    }
     if !state
-        .group_role(group, account)
+        .container_role(group, account)
         .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
     {
         return Err(ApiError::forbidden("the User cannot post in the Group"));
@@ -123,7 +130,7 @@ fn group_assignee(
     assignee: Id,
 ) -> Result<(), ApiError> {
     state
-        .bot_role(group, assignee)
+        .bot_container_role(group, assignee)
         .filter(|role| role.includes(neha::record::GroupRole::Post))
         .ok_or_else(|| ApiError::invalid_argument("the assignee cannot post in the Group"))?;
     state
@@ -143,7 +150,7 @@ fn task(state: &crate::state::State, task: Id) -> Result<crate::state::TaskView,
 fn can_manage(state: &crate::state::State, task: &crate::state::TaskView, account: Id) -> bool {
     task.owner == account
         || state
-            .group_role(task.group, account)
+            .container_role(task.group, account)
             .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
 }
 
@@ -157,6 +164,9 @@ fn managed_task(
     account: &Account,
 ) -> Result<TaskView, ApiError> {
     let view = task(state, task_id)?;
+    if state.boards.contains_key(&view.group) || !state.groups.contains_key(&view.group) {
+        group_post(state, view.group, account.id)?;
+    }
     if !can_manage(state, &view, account.id) {
         return Err(ApiError::forbidden(
             "only the Task owner or a Group manager changes it",
@@ -180,7 +190,9 @@ async fn tasks_for_groups(
     groups.dedup();
     {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        groups.retain(|group| state.reads_group(*group, account).is_some());
+        groups.retain(|group| {
+            state.is_threaded_container(*group) && state.reads_container(*group, account)
+        });
     }
     if groups.is_empty() {
         return Ok(Vec::new());
@@ -193,7 +205,7 @@ async fn tasks_for_groups(
     tasks.sort_by_key(|task| (task.created, task.task));
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     tasks.retain(|task| {
-        state.tasks.contains_key(&task.task) && state.reads_group(task.group, account).is_some()
+        state.tasks.contains_key(&task.task) && state.reads_container(task.group, account)
     });
     Ok(tasks)
 }
@@ -238,6 +250,18 @@ pub(super) async fn task_create(
     tags: Vec<String>,
     needs: Vec<Id>,
 ) -> Result<Outcome, ApiError> {
+    create_task(command, group, text, assignee, tags, needs, None).await
+}
+
+async fn create_task(
+    command: CommandEnvelope<'_>,
+    group: Id,
+    text: String,
+    assignee: Option<Id>,
+    tags: Vec<String>,
+    needs: Vec<Id>,
+    source: Option<(Id, Id)>,
+) -> Result<Outcome, ApiError> {
     let CommandEnvelope {
         context,
         account,
@@ -247,7 +271,11 @@ pub(super) async fn task_create(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let _group_lock = context.locks.groups().lock_many(&[group]).await;
+    let mut containers = vec![group];
+    if let Some((source, _)) = source {
+        containers.push(source);
+    }
+    let _group_lock = context.locks.groups().lock_many(&containers).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -256,6 +284,14 @@ pub(super) async fn task_create(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
+        if let Some((source, _)) = source {
+            state
+                .reads_group(source, account.id)
+                .ok_or_else(|| ApiError::not_found("no such source Group"))?;
+            state
+                .reads_board(group, account.id)
+                .ok_or_else(|| ApiError::not_found("no such Board"))?;
+        }
         group_post(&state, group, account.id)?;
         if let Some(assignee) = assignee {
             group_assignee(&state, group, account.id, assignee)?;
@@ -286,19 +322,15 @@ pub(super) async fn task_create(
         };
         (message, task, state)
     };
-    let result = json!({"task": task, "message": message, "state": state});
+    let result = json!({"task": task, "message": message, "state": state, "user": account.id});
+    let mut seed = json!({
+        "message": message, "chat": group, "text": text, "mentions": [], "all_bots": false,
+    });
+    if let Some((source_group, source_message)) = source {
+        seed["card"] = json!({"kind": "promotion", "input": {"group": source_group, "message": source_message}});
+    }
     let mut drafts = vec![
-        EventDraft::new(
-            EventKind::MessageAdded,
-            Author::User(account.id),
-            json!({
-                "message": message,
-                "chat": group,
-                "text": text,
-                "mentions": [],
-                "all_bots": false,
-            }),
-        ),
+        EventDraft::new(EventKind::MessageAdded, Author::User(account.id), seed),
         EventDraft::new(
             EventKind::TaskCreated,
             Author::User(account.id),
@@ -311,8 +343,8 @@ pub(super) async fn task_create(
                 tags,
                 needs,
                 state,
-                source_group: None,
-                source_message: None,
+                source_group: source.map(|(group, _)| group),
+                source_message: source.map(|(_, message)| message),
             })
             .map_err(json_error)?,
         ),
@@ -358,6 +390,7 @@ pub(super) async fn task_create(
 pub(super) async fn task_promote(
     command: CommandEnvelope<'_>,
     message: Id,
+    board: Option<Id>,
     assignee: Option<Id>,
     tags: Vec<String>,
     needs: Vec<Id>,
@@ -384,6 +417,23 @@ pub(super) async fn task_promote(
         ));
     }
     let group = projected_message.chat;
+    if let Some(board) = board {
+        return create_task(
+            CommandEnvelope {
+                context,
+                account,
+                command_id,
+                fingerprint,
+            },
+            board,
+            projected_message.text,
+            assignee,
+            tags,
+            needs,
+            Some((group, message)),
+        )
+        .await;
+    }
     {
         let state = context
             .state
@@ -578,7 +628,7 @@ pub(super) async fn task_update(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let view = managed_task(&state, task_id, account)?;
-        if !state.groups.contains_key(&view.group) {
+        if !state.is_threaded_container(view.group) {
             return Err(ApiError::not_found("no such Group"));
         }
         if let Some(assignee) = assignee {
@@ -712,12 +762,14 @@ pub(super) async fn task_list(
             let view = state
                 .boards
                 .get(&board)
+                .filter(|view| state.board_readable(view, account.id, account.administers()))
                 .ok_or_else(|| ApiError::not_found("no such Board"))?;
             let groups = state
                 .groups
                 .values()
                 .filter(|group| group.board_id == Some(board))
                 .map(|group| group.id)
+                .chain(view.standalone.then_some(board))
                 .collect();
             Ok((groups, Some(view.clone())))
         } else {
@@ -726,6 +778,13 @@ pub(super) async fn task_list(
                 .values()
                 .filter(|group| state.reads_group(group.id, account.id).is_some())
                 .map(|group| group.id)
+                .chain(
+                    state
+                        .boards
+                        .values()
+                        .filter(|board| board.standalone && board.grants().can_read(account.id))
+                        .map(|board| board.board),
+                )
                 .collect();
             Ok((groups, None))
         }
@@ -737,14 +796,16 @@ pub(super) async fn task_list(
             let board = state
                 .boards
                 .get(&board.board)
+                .filter(|view| state.board_readable(view, account.id, account.administers()))
                 .ok_or_else(|| ApiError::not_found("no such Board"))?;
             tasks.retain(|task| {
-                state
-                    .groups
-                    .get(&task.group)
-                    .is_some_and(|group| group.board_id == Some(board.board))
-                    && (board.tags.is_empty()
-                        || task.tags.iter().any(|tag| board.tags.contains(tag)))
+                (board.standalone && task.group == board.board)
+                    || state
+                        .groups
+                        .get(&task.group)
+                        .is_some_and(|group| group.board_id == Some(board.board))
+                        && (board.tags.is_empty()
+                            || task.tags.iter().any(|tag| board.tags.contains(tag)))
             });
             Ok(json!(tasks))
         })
@@ -1024,44 +1085,94 @@ pub(super) async fn task_reopen(
     Ok(outcome)
 }
 
-pub(super) async fn board_create(
-    context: &CommandContext<'_>,
-    account: &Account,
-    command_id: Id,
-    fingerprint: String,
-    name: String,
-    claimants: Vec<Id>,
-    tags: Vec<String>,
+fn managed_board(state: &State, board: Id, user: Id) -> Result<&BoardView, ApiError> {
+    let view = state
+        .reads_board(board, user)
+        .ok_or_else(|| ApiError::not_found("no such Board"))?;
+    if !view.grants().can_manage(user) {
+        return Err(ApiError::forbidden(
+            "only a Board manager may change the Board",
+        ));
+    }
+    Ok(view)
+}
+
+fn require_writable(board: &BoardView) -> Result<(), ApiError> {
+    if board.archived {
+        return Err(ApiError::conflict("the Board is archived"));
+    }
+    Ok(())
+}
+
+fn check_board_bot(state: &State, bot: Id, user: Id, shared: bool) -> Result<(), ApiError> {
+    let bot = state
+        .can_use_bot(bot, user)
+        .ok_or_else(|| ApiError::invalid_argument("the User cannot use the Board Bot"))?;
+    if shared && crate::model::personal::uses(state, bot) {
+        return Err(ApiError::invalid_argument(
+            "a Bot using a Personal Model cannot join a shared Board",
+        ));
+    }
+    Ok(())
+}
+
+fn check_board_sharing(state: &State, board: &BoardView) -> Result<(), ApiError> {
+    let bots = board.members.iter().filter_map(|grant| match grant.member {
+        GroupMemberRef::Bot { id } => Some(id),
+        GroupMemberRef::User { .. } => None,
+    });
+    if bots.chain(board.claimants.iter().copied()).any(|id| {
+        state
+            .bots
+            .get(&id)
+            .is_some_and(|bot| crate::model::personal::uses(state, bot))
+    }) {
+        return Err(ApiError::invalid_argument(
+            "remove Bots using a Personal Model before sharing a Board",
+        ));
+    }
+    Ok(())
+}
+
+fn grant_draft(
+    board: Id,
+    actor: Id,
+    principal: GroupPrincipal,
+    role: GroupRole,
+) -> Result<EventDraft, ApiError> {
+    let data = BoardGrantSet {
+        board,
+        principal,
+        role,
+    };
+    data.validate()
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    Ok(EventDraft::new(
+        EventKind::BoardGrantSet,
+        Author::User(actor),
+        serde_json::to_value(data).map_err(json_error)?,
+    ))
+}
+
+async fn append_board_change(
+    command: CommandEnvelope<'_>,
+    drafts: Vec<EventDraft>,
+    mut result: serde_json::Value,
+    at: Option<neha::time::Timestamp>,
 ) -> Result<Outcome, ApiError> {
-    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
-        return Ok(outcome);
-    }
-    if name.trim().is_empty() {
-        return Err(ApiError::invalid_argument("a Board needs a name"));
-    }
-    let board = Id::new();
-    let result = json!({"board": board});
-    let appended = append(
-        context.store,
+    let CommandEnvelope {
+        context,
+        account,
         command_id,
         fingerprint,
-        vec![EventDraft::new(
-            EventKind::BoardCreated,
-            Author::User(account.id),
-            serde_json::to_value(BoardCreated {
-                board,
-                owner: account.id,
-                name,
-                claimants,
-                tags,
-                standalone: false,
-            })
-            .map_err(json_error)?,
-        )],
-        Some(result.clone()),
-        None,
-    )
-    .await?;
+    } = command;
+    result["user"] = json!(account.id);
+    let mut request = crate::store::AppendRequest::new(command_id, fingerprint, drafts)
+        .with_result(result.clone());
+    if let Some(at) = at {
+        request = request.with_at(at);
+    }
+    let appended = context.store.append(request).await.map_err(store_error)?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
@@ -1071,6 +1182,286 @@ pub(super) async fn board_create(
         queued: Vec::new(),
         events: appended.events,
     })
+}
+
+pub(super) async fn board_create(
+    command: CommandEnvelope<'_>,
+    name: String,
+    users: Vec<Id>,
+    bots: Vec<Id>,
+    claimants: Vec<Id>,
+    tags: Vec<String>,
+    public: bool,
+) -> Result<Outcome, ApiError> {
+    let context = command.context;
+    let owner = command.account.id;
+    let _management = context.locks.management().await;
+    let _attachments = context.locks.board_attachments().await;
+    if let Some(outcome) = replay_owned(
+        context.store,
+        command.command_id,
+        &command.fingerprint,
+        command.account,
+    )
+    .await?
+    {
+        return Ok(outcome);
+    }
+    if name.trim().is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
+        return Err(ApiError::invalid_argument("a Board needs a bounded name"));
+    }
+    let board = Id::new();
+    let shared = public || users.iter().any(|user| *user != owner);
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if users.iter().any(|user| !state.users.contains_key(user)) {
+            return Err(ApiError::invalid_argument("no such Board User"));
+        }
+        for bot in bots.iter().chain(&claimants) {
+            check_board_bot(&state, *bot, owner, shared)?;
+        }
+    }
+    let mut drafts = vec![EventDraft::new(
+        EventKind::BoardCreated,
+        Author::User(owner),
+        serde_json::to_value(BoardCreated {
+            board,
+            owner,
+            name,
+            claimants,
+            tags,
+            standalone: true,
+        })
+        .map_err(json_error)?,
+    )];
+    let mut seen = HashSet::from([owner]);
+    for id in users.into_iter().filter(|id| seen.insert(*id)) {
+        drafts.push(grant_draft(
+            board,
+            owner,
+            GroupPrincipal::User { id },
+            GroupRole::Post,
+        )?);
+    }
+    seen.clear();
+    for id in bots.into_iter().filter(|id| seen.insert(*id)) {
+        drafts.push(grant_draft(
+            board,
+            owner,
+            GroupPrincipal::Bot { id },
+            GroupRole::Post,
+        )?);
+    }
+    if public {
+        drafts.push(grant_draft(
+            board,
+            owner,
+            GroupPrincipal::Everyone,
+            GroupRole::Read,
+        )?);
+    }
+    append_board_change(command, drafts, json!({"board": board}), None).await
+}
+
+pub(super) async fn board_grant(
+    command: CommandEnvelope<'_>,
+    board: Id,
+    principal: GroupPrincipal,
+    role: Option<GroupRole>,
+) -> Result<Outcome, ApiError> {
+    let context = command.context;
+    let actor = command.account.id;
+    let _management = context.locks.management().await;
+    let _attachments = context.locks.board_attachments().await;
+    let _group = context.locks.groups().lock_many(&[board]).await;
+    if let Some(outcome) = replay_owned(
+        context.store,
+        command.command_id,
+        &command.fingerprint,
+        command.account,
+    )
+    .await?
+    {
+        return Ok(outcome);
+    }
+    let draft = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = managed_board(&state, board, actor)?;
+        require_writable(view)?;
+        if principal == (GroupPrincipal::User { id: view.owner }) {
+            return Err(ApiError::invalid_argument(
+                "the Board Owner's role is implicit",
+            ));
+        }
+        if let Some(role) = role {
+            match principal {
+                GroupPrincipal::Bot { id } => {
+                    check_board_bot(&state, id, actor, view.grants().is_shared())?
+                }
+                GroupPrincipal::User { id } if !state.users.contains_key(&id) => {
+                    return Err(ApiError::invalid_argument("no such Board User"));
+                }
+                GroupPrincipal::User { .. } | GroupPrincipal::Everyone => {
+                    check_board_sharing(&state, view)?
+                }
+            }
+            grant_draft(board, actor, principal, role)?
+        } else {
+            let held = match principal.as_member() {
+                Some(member) => view.members.iter().any(|grant| grant.member == member),
+                None => view.everyone.is_some(),
+            };
+            if !held {
+                return Err(ApiError::invalid_argument(
+                    "the principal holds no Board Grant",
+                ));
+            }
+            EventDraft::new(
+                EventKind::BoardGrantRevoked,
+                Author::User(actor),
+                serde_json::to_value(BoardGrantRevoked { board, principal }).map_err(json_error)?,
+            )
+        }
+    };
+    append_board_change(command, vec![draft], json!({"board": board}), None).await
+}
+
+pub(super) async fn board_archive(
+    command: CommandEnvelope<'_>,
+    board: Id,
+    archived: bool,
+) -> Result<Outcome, ApiError> {
+    let context = command.context;
+    let _attachments = context.locks.board_attachments().await;
+    let _group = context.locks.groups().lock_many(&[board]).await;
+    if let Some(outcome) = replay_owned(
+        context.store,
+        command.command_id,
+        &command.fingerprint,
+        command.account,
+    )
+    .await?
+    {
+        return Ok(outcome);
+    }
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        managed_board(&state, board, command.account.id)?;
+    }
+    let draft = EventDraft::new(
+        EventKind::BoardArchived,
+        Author::User(command.account.id),
+        serde_json::to_value(BoardArchived { board, archived }).map_err(json_error)?,
+    );
+    append_board_change(command, vec![draft], json!({"board": board}), None).await
+}
+
+pub(super) fn board_canvas_read(
+    context: &CommandContext<'_>,
+    account: &Account,
+    board: Id,
+    doc: Option<String>,
+) -> Result<Outcome, ApiError> {
+    read(context.state, |state| {
+        state
+            .reads_board(board, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Board"))?;
+        let canvas = state.board_canvas(board);
+        if let Some(doc) = doc {
+            let doc = canvas
+                .and_then(|view| view.document_index(&doc).map(|i| &view.docs[i]))
+                .ok_or_else(|| ApiError::not_found("no such Canvas document"))?;
+            return Ok(json!(doc));
+        }
+        let docs = canvas
+            .into_iter()
+            .flat_map(|view| &view.docs)
+            .map(|doc| super::responses::BoardCanvasSummary {
+                doc: doc.doc.clone(),
+                revision: doc.revision,
+                updated_at: doc.updated_at,
+                updated_by: doc.updated_by,
+            })
+            .collect::<Vec<_>>();
+        Ok(json!(docs))
+    })
+}
+
+pub(super) async fn board_canvas_save(
+    command: CommandEnvelope<'_>,
+    board: Id,
+    doc: String,
+    expected_revision: u64,
+    content: String,
+) -> Result<Outcome, ApiError> {
+    let context = command.context;
+    let _group = context.locks.groups().lock_many(&[board]).await;
+    if let Some(outcome) = replay_owned(
+        context.store,
+        command.command_id,
+        &command.fingerprint,
+        command.account,
+    )
+    .await?
+    {
+        return Ok(outcome);
+    }
+    let mut save = BoardCanvasSaved {
+        board,
+        doc,
+        revision: expected_revision
+            .checked_add(1)
+            .ok_or_else(|| ApiError::conflict("the Canvas revision is exhausted"))?,
+        content,
+    };
+    save.validate()
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        require_writable(managed_board(&state, board, command.account.id)?)?;
+        let canvas = state.board_canvas(board);
+        let current = canvas.and_then(|view| view.document_index(&save.doc).map(|i| &view.docs[i]));
+        let revision = current.map_or(0, |doc| doc.revision);
+        if revision != expected_revision {
+            return Err(ApiError::conflict(format!(
+                "the Canvas document is at revision {revision}, expected {expected_revision}"
+            )));
+        }
+        if current.is_none() && canvas.is_some_and(|view| view.docs.len() >= MAX_BOARD_CANVAS_DOCS)
+        {
+            return Err(ApiError::invalid_argument(
+                "the Board has reached its document limit",
+            ));
+        }
+        save.doc = current.map_or_else(|| save.doc.trim().to_owned(), |doc| doc.doc.clone());
+    }
+    let at = context.expiry.clock().now();
+    let author = Author::User(command.account.id);
+    let draft = EventDraft::new(
+        EventKind::BoardCanvasSaved,
+        author,
+        serde_json::to_value(&save).map_err(json_error)?,
+    );
+    let result = json!(BoardCanvasDoc {
+        doc: save.doc,
+        revision: save.revision,
+        content: save.content,
+        updated_at: at,
+        updated_by: author
+    });
+    append_board_change(command, vec![draft], result, Some(at)).await
 }
 
 pub(super) async fn board_update(
@@ -1086,6 +1477,9 @@ pub(super) async fn board_update(
         command_id,
         fingerprint,
     } = command;
+    let _management = context.locks.management().await;
+    let _attachments = context.locks.board_attachments().await;
+    let _group = context.locks.groups().lock_many(&[board]).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -1098,7 +1492,12 @@ pub(super) async fn board_update(
             .boards
             .get(&board)
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
-        if view.owner != account.id {
+        if view.standalone {
+            require_writable(managed_board(&state, board, account.id)?)?;
+            for bot in claimants.iter().flatten() {
+                check_board_bot(&state, *bot, account.id, view.grants().is_shared())?;
+            }
+        } else if view.owner != account.id {
             return Err(ApiError::forbidden("only the Board owner changes it"));
         }
     }
@@ -1152,13 +1551,18 @@ pub(super) async fn board_delete(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state.groups.keys().copied().collect::<Vec<_>>()
+        state
+            .groups
+            .keys()
+            .copied()
+            .chain([board])
+            .collect::<Vec<_>>()
     };
     let _group_locks = context.locks.groups().lock_many(&group_ids).await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    let (owner, groups) = {
+    let (owner, groups, members, was_public) = {
         let state = context
             .state
             .read()
@@ -1176,7 +1580,12 @@ pub(super) async fn board_delete(
             .filter(|group| group.board_id == Some(board))
             .map(|group| group.id)
             .collect::<Vec<_>>();
-        (view.owner, groups)
+        let members = if view.standalone {
+            view.grants().user_ids()
+        } else {
+            Vec::new()
+        };
+        (view.owner, groups, members, view.everyone.is_some())
     };
     let result = json!({"board": board});
     let mut drafts = Vec::new();
@@ -1198,8 +1607,8 @@ pub(super) async fn board_delete(
             board,
             owner: Some(owner),
             groups,
-            members: Vec::new(),
-            was_public: false,
+            members,
+            was_public,
         })
         .map_err(json_error)?,
     ));
@@ -1226,11 +1635,13 @@ pub(super) async fn board_delete(
 pub(super) fn board_list(
     context: &CommandContext<'_>,
     account: &Account,
+    archived: bool,
 ) -> Result<Outcome, ApiError> {
     read(context.state, |state| {
         let mut boards = state
             .boards
             .values()
+            .filter(|board| board.archived == archived)
             .filter(|board| crate::board::readable(state, board, account.id, account.administers()))
             .cloned()
             .collect::<Vec<_>>();
@@ -1282,10 +1693,13 @@ pub(super) async fn group_board_set(
             return Err(ApiError::forbidden("only a Group manager attaches a Board"));
         }
         if let Some(board) = board {
-            state
+            let view = state
                 .boards
                 .get(&board)
                 .ok_or_else(|| ApiError::not_found("no such Board"))?;
+            if view.standalone {
+                require_writable(managed_board(&state, board, account.id)?)?;
+            }
         }
     }
     let result = json!({"group": group, "board": board});
@@ -1318,6 +1732,15 @@ pub(super) async fn group_board_set(
 
 /// Claims ready Tasks for idle Bots and records each claim with its Run.
 async fn schedule_ready(context: &CommandContext<'_>, group: Id) -> Result<Vec<Id>, ApiError> {
+    if context
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .boards
+        .contains_key(&group)
+    {
+        return Ok(Vec::new());
+    }
     schedule_group(
         context.store,
         context.state,

@@ -100,6 +100,7 @@ fn search_heading(kind: SearchKind) -> &'static str {
         SearchKind::File => "Files",
         SearchKind::Bot => "Bots",
         SearchKind::Group => "Groups",
+        SearchKind::Board => "Boards",
         SearchKind::Canvas => "Canvas",
     }
 }
@@ -125,6 +126,7 @@ fn search_row(kind: SearchKind, row: &SearchResult) -> String {
         SearchKind::File => format!("  {title} (File {id})  {author} in Chat {place}  [{at}]"),
         SearchKind::Bot => format!("  {title} (Bot {id})  Chat {place}  created {at}"),
         SearchKind::Group => format!("  {title} (Group {id})  created {at}"),
+        SearchKind::Board => format!("  {title} (Board {id})  created {at}"),
         SearchKind::Canvas => format!("  {title} (Group {place})  {snippet}  [{at}]"),
     };
     if kind == SearchKind::File && !snippet.is_empty() {

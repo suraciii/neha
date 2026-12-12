@@ -3271,7 +3271,7 @@ impl MemoryAdded {
                     ));
                 }
             }
-            MemoryScope::User | MemoryScope::Group => {
+            MemoryScope::User | MemoryScope::Group | MemoryScope::Board => {
                 if self.scope_id.is_none() {
                     return Err(EventDataError::Data(
                         "a user or group entry names its Chat or Group".to_owned(),

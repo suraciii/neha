@@ -11,7 +11,7 @@ use neha::id::Id;
 use neha::record::{Author, GroupBotSubscription, GroupMemberRef};
 use neha::surface::MessageSend;
 
-use crate::state::{GroupMemberView, State};
+use crate::state::{GroupMemberView, HasGrants, State, StateAccess};
 
 use super::Error;
 
@@ -61,11 +61,13 @@ pub(crate) fn resolve_group_route(
 ) -> Result<GroupRoute, Error> {
     let view = state
         .reads_group(group, account)
+        .map(HasGrants::grants)
+        .or_else(|| state.reads_board(group, account).map(HasGrants::grants))
         .ok_or_else(|| Error::not_found("no such Group"))?;
     let addresses = resolve_group_addresses(
         state,
-        &view.members,
-        view.public(),
+        view.members,
+        view.everyone.is_some(),
         &arguments.text,
         &arguments.mentions,
         arguments.all_bots,
@@ -104,14 +106,14 @@ pub(crate) fn resolve_group_route(
                 participants.dedup();
                 if participants.len() == 1
                     && state
-                        .bot_role(group, participants[0])
+                        .bot_container_role(group, participants[0])
                         .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
                 {
                     bots.push(participants[0]);
                 }
             }
         } else if mentions.is_empty() {
-            for member in &view.members {
+            for member in view.members {
                 if let GroupMemberRef::Bot { id } = member.member
                     && state.bot_subscription(group, id) == Some(GroupBotSubscription::NewThreads)
                 {

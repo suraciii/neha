@@ -237,7 +237,7 @@ pub(crate) async fn resume_pending_with_billing(
                 .get(&chat.bot)
                 .cloned()
                 .ok_or_else(|| ApiError::internal("the Chat has no Bot"))?;
-            let bot_in_group = state.bot_in_any_group(bot.id);
+            let bot_in_group = !state.bot_is_private(&bot);
             (
                 bot,
                 crate::state::ConversationView::Chat(chat.clone()),
@@ -259,7 +259,7 @@ pub(crate) async fn resume_pending_with_billing(
                 .get(&run.chat)
                 .cloned()
                 .ok_or_else(|| ApiError::not_found("no such Group"))?;
-            let bot_in_group = state.bot_in_any_group(bot.id);
+            let bot_in_group = !state.bot_is_private(&bot);
             (
                 bot,
                 crate::state::ConversationView::Group(group),

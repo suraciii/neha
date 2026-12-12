@@ -1247,6 +1247,13 @@ impl State {
             })
     }
 
+    /// Returns the standalone Board the account may read, including its archive.
+    pub(crate) fn reads_board(&self, id: Id, account: Id) -> Option<&BoardView> {
+        self.boards
+            .get(&id)
+            .filter(|board| board.standalone && board.grants().can_read(account))
+    }
+
     fn page_audience_readable(
         &self,
         access: &PageAccess,
@@ -1256,6 +1263,7 @@ impl State {
     ) -> bool {
         access.allows(owner, account)
             || (*access == PageAccess::Group && self.user_in_group(chat, account))
+            || (*access == PageAccess::Board && self.reads_board(chat, account).is_some())
     }
 
     /// Returns whether `account` may stop a Run with this identity.

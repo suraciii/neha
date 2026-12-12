@@ -57,12 +57,22 @@ impl GrantTable<'_> {
     }
 
     /// A Bot Grant does not share a container with another User.
-    #[cfg(test)]
     pub(crate) fn is_shared(&self) -> bool {
         self.everyone.is_some()
             || self.members.iter().any(
                 |grant| matches!(grant.member, GroupMemberRef::User { id } if id != self.owner),
             )
+    }
+
+    /// The deletion snapshot always includes the Owner, even without a roster row.
+    pub(crate) fn user_ids(&self) -> Vec<Id> {
+        let mut ids = vec![self.owner];
+        ids.extend(self.members.iter().filter_map(|grant| match grant.member {
+            GroupMemberRef::User { id } if id != self.owner => Some(id),
+            _ => None,
+        }));
+        ids.sort_unstable();
+        ids
     }
 }
 

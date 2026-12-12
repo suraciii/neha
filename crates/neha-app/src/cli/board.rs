@@ -135,6 +135,7 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 &credential,
                 CommandCall::TaskPromote {
                     message,
+                    board: None,
                     assignee: None,
                     tags: Vec::new(),
                     needs: Vec::new(),
@@ -247,6 +248,9 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
                 &credential,
                 CommandCall::BoardCreate {
                     name,
+                    users: Vec::new(),
+                    bots: Vec::new(),
+                    public: false,
                     claimants,
                     tags,
                 },
@@ -256,7 +260,8 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
         }
         BoardCommand::List => {
             let result: Vec<BoardView> =
-                client::command_typed(&credential, CommandCall::BoardList).await?;
+                client::command_typed(&credential, CommandCall::BoardList { archived: false })
+                    .await?;
             for board in &result {
                 println!(
                     "{}  {}  {} claimant(s)",

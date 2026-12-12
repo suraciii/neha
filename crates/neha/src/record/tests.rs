@@ -2070,7 +2070,7 @@ fn memory_added(kind: MemoryKind, scope: MemoryScope, author_bot: bool) -> Memor
         scope,
         scope_id: match scope {
             MemoryScope::Owner => None,
-            MemoryScope::User | MemoryScope::Group => Some(Id::new()),
+            MemoryScope::User | MemoryScope::Group | MemoryScope::Board => Some(Id::new()),
         },
         author: if author_bot { bot } else { acting },
         author_bot,

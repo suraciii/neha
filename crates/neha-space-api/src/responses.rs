@@ -127,6 +127,12 @@ macro_rules! with_command_results {
             "task_cancel" => $crate::responses::TaskStateResult,
             "task_reopen" => $crate::responses::TaskStateResult,
             "board_create" => $crate::responses::BoardResult,
+            "board_grant_set" => $crate::responses::BoardResult,
+            "board_grant_revoke" => $crate::responses::BoardResult,
+            "board_archive" => $crate::responses::BoardResult,
+            "board_canvas_read" => $crate::responses::BoardCanvasReadResult,
+            "board_canvas_save" => $crate::state::BoardCanvasDoc,
+            "board_outputs" => $crate::responses::BoardOutputsResult,
             "board_update" => $crate::responses::BoardResult,
             "board_delete" => $crate::responses::BoardResult,
             "board_list" => ::std::vec::Vec<$crate::state::BoardView>,
@@ -735,6 +741,41 @@ pub struct BoardResult {
     pub board: Id,
 }
 
+/// Pages and Files produced in one Board.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BoardOutputsResult {
+    /// The Pages the reader can open.
+    pub pages: Vec<neha::surface::PageSummary>,
+    /// The Files in this Board.
+    pub files: Vec<neha::surface::FileSummary>,
+}
+
+/// The information a Canvas lists without sending document contents.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BoardCanvasSummary {
+    /// The document's original name.
+    pub doc: String,
+    /// The current revision.
+    pub revision: u64,
+    /// When it was saved.
+    pub updated_at: Timestamp,
+    /// Who saved it.
+    pub updated_by: neha::record::Author,
+}
+
+/// One selected document or all document summaries, in creation order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(untagged)]
+pub enum BoardCanvasReadResult {
+    /// The named document.
+    Document(crate::state::BoardCanvasDoc),
+    /// Metadata without document contents.
+    Summaries(Vec<BoardCanvasSummary>),
+}
+
 /// The Board a Group now shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -1064,7 +1105,7 @@ pub enum AttentionKind {
     Takeover,
 }
 
-/// Whether a waiting request sits in a Chat or a Group.
+/// Which container holds a waiting request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 #[serde(rename_all = "snake_case")]
@@ -1073,6 +1114,8 @@ pub enum AttentionConversationKind {
     Chat,
     /// A Group.
     Group,
+    /// A standalone Board.
+    Board,
 }
 
 /// One request that waits for the caller.
@@ -3560,7 +3603,13 @@ mod tests {
                     result_type("board_delete").expect("the map answers board_delete");
                     "board_delete"
                 }
-                CommandCall::BoardList => {
+                CommandCall::BoardGrantSet { .. } => "board_grant_set",
+                CommandCall::BoardGrantRevoke { .. } => "board_grant_revoke",
+                CommandCall::BoardArchive { .. } => "board_archive",
+                CommandCall::BoardCanvasRead { .. } => "board_canvas_read",
+                CommandCall::BoardCanvasSave { .. } => "board_canvas_save",
+                CommandCall::BoardOutputs { .. } => "board_outputs",
+                CommandCall::BoardList { .. } => {
                     result_type("board_list").expect("the map answers board_list");
                     "board_list"
                 }
@@ -3922,7 +3971,7 @@ mod tests {
             (&CommandCall::ChatList, "chat_list"),
             (&CommandCall::ConversationList, "conversation_list"),
             (&CommandCall::GroupList, "group_list"),
-            (&CommandCall::BoardList, "board_list"),
+            (&CommandCall::BoardList { archived: false }, "board_list"),
             (&CommandCall::AttentionList, "attention_list"),
             (&CommandCall::McpList, "mcp_list"),
             (&CommandCall::PluginList, "plugin_list"),

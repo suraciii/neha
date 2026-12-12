@@ -2903,9 +2903,9 @@ impl ProjectionBase for CountingBase<'_> {
         self.state.group_threads.get(group)
     }
 
-    fn is_group(&self, group: &Id) -> bool {
+    fn is_threaded_container(&self, group: &Id) -> bool {
         self.reads.set(self.reads.get() + 1);
-        self.state.groups.contains_key(group)
+        crate::state::StateAccess::is_threaded_container(self.state, *group)
     }
 }
 

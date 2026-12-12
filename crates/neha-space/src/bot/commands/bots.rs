@@ -1397,9 +1397,12 @@ pub(crate) async fn bot_update(
     }
     // Taking the management capability away waits for a management write that
     // already passed its check, so the two cannot interleave.
-    let _management = match update.manage_bots {
-        Some(false) if !context.management_held => Some(context.locks.management().await),
-        _ => None,
+    let _management = if !context.management_held
+        && (update.manage_bots == Some(false) || update.model.is_some())
+    {
+        Some(context.locks.management().await)
+    } else {
+        None
     };
     let checked = check_update(&update)?;
     checked.shape.refuse_empty_or_multiple_grant_changes()?;
@@ -1953,7 +1956,7 @@ fn plan_update(
         bot.model_name = None;
         data["reset_model"] = json!(true);
     }
-    let bot_is_private = bot.access == BotAccess::OwnerOnly && !state.bot_in_any_group(bot.id);
+    let bot_is_private = state.bot_is_private(&bot);
     let mut model = bot.model;
     if let Some(selected) = update.model {
         let view = resolve_selectable_model(

@@ -315,6 +315,25 @@ pub(crate) trait StateAccess: StateCollections {
             .map(|_| ContainerKind::Board)
     }
 
+    /// Groups and standalone Boards have Threads.
+    fn is_threaded_container(&self, id: Id) -> bool {
+        matches!(
+            self.container_kind(id),
+            Some(ContainerKind::Group | ContainerKind::Board)
+        )
+    }
+
+    /// A Group is always shared. A Board can remain private to its Owner.
+    fn is_shared_container(&self, id: Id) -> bool {
+        match self.container_kind(id) {
+            Some(ContainerKind::Group) => true,
+            Some(ContainerKind::Board) => self
+                .board(&id)
+                .is_some_and(|view| view.grants().is_shared()),
+            Some(ContainerKind::Chat) | None => false,
+        }
+    }
+
     /// A Chat belongs only to its owner. Groups and Boards use Grants.
     fn container_role(&self, id: Id, account: Id) -> Option<GroupRole> {
         match self.container_kind(id)? {
@@ -410,6 +429,9 @@ pub(crate) trait StateAccess: StateCollections {
             neha::memory::MemoryScope::Group => entry
                 .scope_id
                 .is_none_or(|group| self.group(&group).is_none()),
+            neha::memory::MemoryScope::Board => entry
+                .scope_id
+                .is_none_or(|id| self.container_kind(id) != Some(ContainerKind::Board)),
         }
     }
 
@@ -426,6 +448,10 @@ pub(crate) trait StateAccess: StateCollections {
             neha::memory::MemoryKind::Note => {
                 entry.author_bot
                     && (entry.acting == acting
+                        || (entry.scope == neha::memory::MemoryScope::Board
+                            && entry.scope_id.is_some_and(|board| {
+                                self.can_act_in_conversation(board, entry.bot, acting)
+                            }))
                         || (entry.scope == neha::memory::MemoryScope::Group
                             && entry.scope_id.is_some_and(|group| {
                                 self.group_role(group, acting)

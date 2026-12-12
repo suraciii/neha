@@ -21,7 +21,7 @@ use crate::commands::responses::{
     AttentionKind, AttentionListResult, VaultRequest,
 };
 use crate::state::waits::{ActiveWait, WaitSlots};
-use crate::state::{ApprovalView, State, VaultRequestView};
+use crate::state::{ApprovalView, ContainerKind, State, StateAccess, VaultRequestView};
 
 /// Returns every request that waits for `account`, oldest first.
 ///
@@ -52,11 +52,11 @@ pub(crate) fn attention_list(state: &State, account: Id) -> AttentionListResult 
 /// enters the list.
 fn approvals(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
     for view in &state.approvals {
-        let group = state.groups.contains_key(&view.chat);
-        if !group && !state.chats.contains_key(&view.chat) {
+        let Some(kind) = conversation_kind(state, view.chat) else {
             continue;
-        }
-        if group && state.reads_group(view.chat, account).is_none() {
+        };
+        let group = state.is_threaded_container(view.chat);
+        if group && !state.reads_container(view.chat, account) {
             continue;
         }
         let Some(audience) = state.approval_audience(view, account) else {
@@ -72,15 +72,7 @@ fn approvals(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
         } else {
             ApprovalCard::Audience(audience)
         };
-        items.push(approval_item(
-            view,
-            card,
-            if group {
-                AttentionConversationKind::Group
-            } else {
-                AttentionConversationKind::Chat
-            },
-        ));
+        items.push(approval_item(view, card, kind));
     }
 }
 
@@ -232,13 +224,11 @@ fn approval_item(
 
 /// The Chat-or-Group kind of one Conversation the caller can read.
 fn conversation_kind(state: &State, conversation: Id) -> Option<AttentionConversationKind> {
-    if state.chats.contains_key(&conversation) {
-        Some(AttentionConversationKind::Chat)
-    } else if state.groups.contains_key(&conversation) {
-        Some(AttentionConversationKind::Group)
-    } else {
-        None
-    }
+    Some(match state.container_kind(conversation)? {
+        ContainerKind::Chat => AttentionConversationKind::Chat,
+        ContainerKind::Group => AttentionConversationKind::Group,
+        ContainerKind::Board => AttentionConversationKind::Board,
+    })
 }
 
 /// One Approval as `approval_list` answers the caller's own card.

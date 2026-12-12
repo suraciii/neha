@@ -1610,6 +1610,7 @@ async fn board_readers_contract(fixture: &Fixture) {
                 &base.owner,
                 CommandCall::TaskPromote {
                     message: root,
+                    board: None,
                     assignee: None,
                     tags: vec!["ops".to_owned()],
                     needs: Vec::new(),
@@ -1625,6 +1626,7 @@ async fn board_readers_contract(fixture: &Fixture) {
                 &base.owner,
                 CommandCall::TaskPromote {
                     message: reply,
+                    board: None,
                     assignee: None,
                     tags: Vec::new(),
                     needs: Vec::new(),
@@ -1820,6 +1822,9 @@ async fn board_readers_contract(fixture: &Fixture) {
                 &base.owner,
                 CommandCall::BoardCreate {
                     name: "Ops".to_owned(),
+                    users: vec![base.member.account.id],
+                    bots: Vec::new(),
+                    public: false,
                     claimants: vec![base.bot],
                     tags: vec!["ops".to_owned()],
                 },
@@ -3010,6 +3015,89 @@ async fn postgres_projection_content_readers_contract() {
     };
     content_contract(&fixture).await;
     fixture.assert_wrong_space_is_invisible(Id::new()).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_outputs_and_page_access_follow_the_live_board_grants() {
+    let fixture = Fixture::sqlite().await;
+    let base = base(&fixture).await;
+    let owner = base.owner.account.id;
+    let member = base.member.account.id;
+    let create = CommandCall::BoardCreate {
+        name: "Reports".to_owned(),
+        users: vec![member],
+        bots: vec![base.bot],
+        claimants: vec![],
+        tags: vec![],
+        public: false,
+    };
+    let board =
+        serde_json::from_value(fixture.command_ok(&base.owner, create).await["board"].clone())
+            .unwrap();
+    let page = Id::new();
+    let digest = blob(&fixture, b"<h1>page</h1>").await;
+    fixture
+        .append(
+            vec![
+        draft(EventKind::PageCreated, Author::Bot(base.bot), json!({
+            "page": page, "source_chat": board, "owner": owner, "bot": base.bot, "title": "Report",
+        })).acting(owner),
+        draft(EventKind::PageSaved, Author::Bot(base.bot), json!({
+            "page": page, "version": 1, "media_type": "text/html", "size": 13, "sha256": digest,
+        })).acting(owner),
+    ],
+            None,
+        )
+        .await;
+    let file = add_file(
+        &fixture,
+        &base,
+        board,
+        Author::Bot(base.bot),
+        "report.txt",
+        b"report",
+    )
+    .await;
+    let outputs = fixture
+        .command_ok(&base.member, CommandCall::BoardOutputs { board })
+        .await;
+    assert_eq!(outputs["pages"][0]["id"], json!(page));
+    assert_eq!(outputs["files"][0]["id"], json!(file));
+    let shown = fixture
+        .command_ok(&base.member, CommandCall::PageShow { page })
+        .await;
+    assert_eq!(shown["access"], json!({"kind":"board"}));
+    let path = format!("/api/files/{file}");
+    assert_eq!(
+        http_get(&fixture, &base.member, &path).await.status(),
+        StatusCode::OK
+    );
+    fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::BoardGrantRevoke {
+                board,
+                principal: neha::record::GroupPrincipal::User { id: member },
+            },
+        )
+        .await;
+    assert!(
+        fixture
+            .command(&base.member, CommandCall::BoardOutputs { board })
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .command(&base.member, CommandCall::PageShow { page })
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        http_get(&fixture, &base.member, &path).await.status(),
+        StatusCode::NOT_FOUND
+    );
     fixture.shutdown().await;
 }
 

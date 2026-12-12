@@ -45,6 +45,8 @@ where
         PageAccess::OwnerOnly
     } else if state.group(&data.source_chat).is_some() {
         PageAccess::Group
+    } else if state.container_kind(data.source_chat) == Some(ContainerKind::Board) {
+        PageAccess::Board
     } else {
         return Err("a Page must come from an existing Chat or Group".to_owned());
     };
@@ -165,6 +167,9 @@ where
     }
     if page.view.access == PageAccess::Group || data.access == PageAccess::Group {
         return Err("a Group Page is shared with its Group".to_owned());
+    }
+    if page.view.access == PageAccess::Board || data.access == PageAccess::Board {
+        return Err("a Board Page is shared with its Board".to_owned());
     }
     data.access.validate().map_err(|error| error.to_string())?;
     if let PageAccess::People { users } = &data.access {

@@ -87,7 +87,7 @@ pub(super) fn apply_created<S>(
 where
     S: StateAccess,
 {
-    if state.group(&data.group).is_none() {
+    if !state.is_threaded_container(data.group) {
         return Err("a Task belongs to a known Group".to_owned());
     }
     if state.task(&data.task).is_some() {
@@ -443,11 +443,9 @@ pub(super) fn apply_board_canvas_saved<S: StateAccess>(
 ) -> Result<(), String> {
     board_manager(state, event, data.board)?;
     let name = data.doc.trim();
-    let key = name.to_lowercase();
-    let docs = state
-        .board_canvas_view(&data.board)
-        .map_or(&[][..], |canvas| canvas.docs.as_slice());
-    let index = docs.iter().position(|doc| doc.doc.to_lowercase() == key);
+    let canvas = state.board_canvas_view(&data.board);
+    let docs = canvas.map_or(&[][..], |canvas| canvas.docs.as_slice());
+    let index = canvas.and_then(|canvas| canvas.document_index(name));
     if let Some(index) = index {
         if docs[index].revision.checked_add(1) != Some(data.revision) {
             return Err("a Board Canvas save must advance the document by one revision".to_owned());
@@ -501,17 +499,8 @@ where
         {
             return Err("only the Board Owner deletes a Board".to_owned());
         }
-        let mut members = board
-            .members
-            .iter()
-            .filter_map(|grant| match grant.member {
-                GroupMemberRef::User { id } if id != board.owner => Some(id),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        members.push(board.owner);
-        members.sort_unstable();
-        if data.members != members || data.was_public != board.everyone.is_some() {
+        if data.members != board.grants().user_ids() || data.was_public != board.everyone.is_some()
+        {
             return Err("a deleted Board names its former readers".to_owned());
         }
         if state

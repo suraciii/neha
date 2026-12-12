@@ -194,6 +194,44 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
     let personal_bot_id: Id = serde_json::from_value(personal_bot["bot"]["id"].clone()).unwrap();
     let personal_chat_id: Id = serde_json::from_value(personal_bot["chat"]["id"].clone()).unwrap();
 
+    // A claimant can work on a private Board, but must never become a shared
+    // Board's worker through a later Grant, even without a Bot Grant.
+    let claimant_board = |public| CommandCall::BoardCreate {
+        name: "Personal work".to_owned(),
+        users: Vec::new(),
+        bots: Vec::new(),
+        claimants: vec![personal_bot_id],
+        tags: Vec::new(),
+        public,
+    };
+    assert_eq!(
+        try_command(&mut member_ws, Id::new(), claimant_board(true))
+            .await
+            .unwrap_err()
+            .0,
+        ErrorCode::InvalidArgument
+    );
+    let private = command(&mut member_ws, Id::new(), claimant_board(false)).await;
+    let board = serde_json::from_value(private["board"].clone()).unwrap();
+    let share = CommandCall::BoardGrantSet {
+        board,
+        principal: neha::record::GroupPrincipal::Everyone,
+        role: neha::record::GroupRole::Read,
+    };
+    assert_eq!(
+        try_command(&mut member_ws, Id::new(), share)
+            .await
+            .unwrap_err()
+            .0,
+        ErrorCode::InvalidArgument
+    );
+    command(
+        &mut member_ws,
+        Id::new(),
+        CommandCall::BoardDelete { board },
+    )
+    .await;
+
     // Sharing that Bot or adding it to a Group is refused while it uses a Personal Model.
     let (code, _) = try_command(
         &mut member_ws,
@@ -823,6 +861,9 @@ async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not
         Id::new(),
         CommandCall::BoardCreate {
             name: "Work".to_owned(),
+            users: Vec::new(),
+            bots: Vec::new(),
+            public: false,
             claimants: vec![member_bot_id],
             tags: Vec::new(),
         },

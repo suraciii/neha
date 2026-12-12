@@ -1225,6 +1225,7 @@ async fn task_assignment_requires_group_post_and_creator_bot_access() {
             &mut fixture.member,
             CommandCall::TaskPromote {
                 message: root,
+                board: None,
                 assignee: Some(bot),
                 tags: Vec::new(),
                 needs: Vec::new(),
@@ -1277,6 +1278,7 @@ async fn task_promotion_appends_one_addressed_assignment_reply() {
         &mut fixture.member,
         CommandCall::TaskPromote {
             message: root,
+            board: None,
             assignee: Some(bot),
             tags: vec!["urgent".to_owned()],
             needs: Vec::new(),
@@ -1327,6 +1329,7 @@ async fn concurrent_task_promotions_create_one_task() {
             owner,
             CommandCall::TaskPromote {
                 message: root,
+                board: None,
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
@@ -1336,6 +1339,7 @@ async fn concurrent_task_promotions_create_one_task() {
             member,
             CommandCall::TaskPromote {
                 message: root,
+                board: None,
                 assignee: None,
                 tags: Vec::new(),
                 needs: Vec::new(),
@@ -1458,6 +1462,9 @@ async fn a_group_reader_lists_and_shows_its_attached_board() {
         &mut fixture.owner,
         CommandCall::BoardCreate {
             name: "Launch".to_owned(),
+            users: vec![fixture.member_id],
+            bots: Vec::new(),
+            public: false,
             claimants: fixture.bots.clone(),
             tags: vec!["ops".to_owned()],
         },
@@ -1473,11 +1480,15 @@ async fn a_group_reader_lists_and_shows_its_attached_board() {
     )
     .await;
 
-    let listed = command(&mut fixture.member, CommandCall::BoardList).await;
+    let listed = command(
+        &mut fixture.member,
+        CommandCall::BoardList { archived: false },
+    )
+    .await;
     assert_eq!(listed.as_array().unwrap().len(), 1);
     let shown = command(&mut fixture.member, CommandCall::BoardShow { board }).await;
     assert_eq!(shown["name"], json!("Launch"));
-    let outsider_list = try_command(&mut outsider, CommandCall::BoardList)
+    let outsider_list = try_command(&mut outsider, CommandCall::BoardList { archived: false })
         .await
         .expect("a list is an empty answer, not a refusal");
     assert!(
@@ -1500,6 +1511,9 @@ async fn deleting_one_board_does_not_detach_a_concurrent_attach() {
         &mut fixture.owner,
         CommandCall::BoardCreate {
             name: "First".to_owned(),
+            users: Vec::new(),
+            bots: Vec::new(),
+            public: false,
             claimants: Vec::new(),
             tags: Vec::new(),
         },
@@ -1510,12 +1524,26 @@ async fn deleting_one_board_does_not_detach_a_concurrent_attach() {
         &mut fixture.owner,
         CommandCall::BoardCreate {
             name: "Second".to_owned(),
+            users: Vec::new(),
+            bots: Vec::new(),
+            public: false,
             claimants: Vec::new(),
             tags: Vec::new(),
         },
     )
     .await;
     let second: Id = serde_json::from_value(created["board"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::BoardGrantSet {
+            board: second,
+            principal: neha::record::GroupPrincipal::User {
+                id: fixture.member_id,
+            },
+            role: neha::record::GroupRole::Manage,
+        },
+    )
+    .await;
     command(
         &mut fixture.owner,
         CommandCall::GroupBoardSet {
@@ -1582,6 +1610,9 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         &mut fixture.owner,
         CommandCall::BoardCreate {
             name: "Launch".to_owned(),
+            users: Vec::new(),
+            bots: Vec::new(),
+            public: false,
             claimants: vec![bot],
             tags: Vec::new(),
         },

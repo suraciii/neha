@@ -158,7 +158,7 @@ pub(crate) fn memory_prompt_for(
     let Some(bot) = state.bots.get(&bot) else {
         return MemoryPrompt::default();
     };
-    let group = state.groups.contains_key(&chat);
+    let group = crate::state::StateAccess::is_threaded_container(&*state, chat);
     let mut entries: Vec<&crate::state::MemoryView> = state
         .active_memories_of(bot.id)
         .into_iter()

@@ -23,7 +23,9 @@ use crate::conversation::access::require_group_bot_access;
 use crate::conversation::drafts::file_added;
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{ChatListEntry, ChatStatus, ChatView, ConversationView, GroupView, State};
+use crate::state::{
+    ChatListEntry, ChatStatus, ChatView, ConversationView, GroupView, State, StateAccess,
+};
 use crate::store::ProjectedStore;
 
 use super::{
@@ -891,9 +893,12 @@ fn require_file_post(state: &State, owner: Id, chat: Id) -> Result<(), ApiError>
     if !state.reads_conversation(chat, owner) {
         return Err(ApiError::not_found("no such Conversation"));
     }
-    if state.groups.contains_key(&chat)
+    if state.container_archived(chat) {
+        return Err(ApiError::conflict("the Board is archived"));
+    }
+    if state.is_threaded_container(chat)
         && !state
-            .group_role(chat, owner)
+            .container_role(chat, owner)
             .is_some_and(|role| role.includes(GroupRole::Post))
     {
         return Err(ApiError::forbidden("a Group reader cannot post a File"));
@@ -955,6 +960,11 @@ pub(crate) fn conversation_list(
                 let mut group = listed_group(group.clone());
                 group.background = Some(state.background_for_chat(group.id, Some(account.id)));
                 conversations.push(ConversationView::Group(group));
+            }
+        }
+        for id in state.boards.keys() {
+            if let Some(board) = state.reads_board(*id, account.id) {
+                conversations.push(ConversationView::Board(board.clone()));
             }
         }
         serde_json::to_value(conversations).map_err(json_error)
@@ -1522,9 +1532,9 @@ pub(crate) async fn group_threads_list(
         .await
         .map_err(store_error)?;
     read(context.state, |state| {
-        state
-            .reads_group(group, account.id)
-            .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        if !state.is_threaded_container(group) || !state.reads_container(group, account.id) {
+            return Err(ApiError::not_found("no such Group"));
+        }
         let threads = threads
             .into_iter()
             .map(|snapshot| {
@@ -1554,9 +1564,7 @@ pub(crate) async fn file_list(
         .await
         .map_err(store_error)?;
     read(context.state, |state| {
-        if state.owned_chat(chat, account.id).is_none()
-            && state.reads_group(chat, account.id).is_none()
-        {
+        if !state.reads_container(chat, account.id) {
             return Err(ApiError::not_found("no such Conversation"));
         }
         serde_json::to_value(files).map_err(json_error)
@@ -1623,9 +1631,7 @@ pub(crate) async fn conversation_read(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if state.owned_chat(conversation, account.id).is_none()
-            && state.reads_group(conversation, account.id).is_none()
-        {
+        if !state.reads_container(conversation, account.id) {
             return Err(ApiError::not_found("no such Conversation"));
         }
         if thread.is_some() && !thread_exists {
@@ -1634,15 +1640,13 @@ pub(crate) async fn conversation_read(
     }
     fill_run_summaries(context.store, context.state, account.id, &mut messages).await?;
     read(context.state, |state| {
-        if state.owned_chat(conversation, account.id).is_none()
-            && state.reads_group(conversation, account.id).is_none()
-        {
+        if !state.reads_container(conversation, account.id) {
             return Err(ApiError::not_found("no such Conversation"));
         }
         if thread.is_some() && !thread_exists {
             return Err(ApiError::not_found("no such Thread"));
         }
-        if state.groups.contains_key(&conversation) {
+        if state.is_threaded_container(conversation) {
             for message in &mut messages {
                 message.compacted = None;
                 message.compacted_summary = None;
