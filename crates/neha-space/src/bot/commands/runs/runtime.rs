@@ -282,8 +282,10 @@ impl RedactingRuntime<'_> {
         }
         // A Computer whose channel predates the process frames would drop the
         // whole channel on an unknown frame, so the call is refused here.
-        if let Some(version) = runtime_channel_version(&runtime)
-            && version < neha_computer::PROCESS_VERSION
+        if let Some(version) = match runtime_channel_version(&runtime).await {
+            Ok(version) => version,
+            Err(error) => return ActionResult::failed(error),
+        } && version < neha_computer::PROCESS_VERSION
         {
             return ActionResult::failed(format!(
                 "this Computer speaks channel version {version}, which cannot run managed process sessions; update the Computer to channel version {} and reconnect it, then try again",
@@ -3663,6 +3665,7 @@ mod tests {
             None,
             ScreenDeclaration::default(),
             neha_computer::channel::SECRET_FILES_VERSION - 1,
+            None,
         );
         let v12_connector = Arc::new(RemoteConnector::new(
             computer,
