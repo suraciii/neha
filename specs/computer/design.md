@@ -46,7 +46,8 @@ An owner MAY let one Bot drive a coding-agent CLI the machine's user already sig
 - **Staging**: the daemon copies the file into a process-private `0700` directory for one shell action or managed session, and makes the copy read-only. It sets `CODEX_HOME`, `PI_CODING_AGENT_DIR`, or `CLAUDE_CONFIG_DIR` to that directory.
 - **Sandbox delivery**: a Linux bubblewrap shell mounts a sealed in-memory copy at `/tmp/neha-cli/<cli>/auth.json`. A macOS Seatbelt shell stages it in the fence's scratch directory, and any other shell gets a host directory the guard removes.
 - **Nothing else**: the login directory, hooks, extensions, sessions, and projects are never copied or mounted.
-- **Lifetime and revocation**: the copy and its guard live with the command. A bridge revoked mid-Run stops staging on the next frame because the Space stamps current owner configuration.
+- **Lifetime**: the copy and its guard live with the action. A managed session keeps them until its record is removed, so a read of buffered output still verifies a refreshed login.
+- **Revocation**: a bridge revoked mid-Run stops staging on the next frame because the Space stamps current owner configuration.
 - **Redaction**: values extracted from the auth file (credential-named keys and opaque token-shaped values) join the command's redaction set. Action text, errors, structured stdout, and managed-session chunks are scrubbed before truncation or leaving the daemon.
 - **Split matches**: a token split across reads is withheld until the whole match is known. The marker is `[redacted]`.
 - **Refresh**: the daemon accumulates every credential a staged file shows, so a token replaced before a later read is still scrubbed. The file work runs off the async worker.

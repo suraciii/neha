@@ -324,11 +324,22 @@ struct Session {
     redactor: Mutex<super::cli_bridge::Redactor>,
     /// The staged login files a later read re-scans for a refreshed token.
     redaction_sources: Vec<std::path::PathBuf>,
+    /// The CLI login copies, held until this record is removed.
+    ///
+    /// The command ending drops its secret files but not these: a read of the
+    /// output still needs the sources to verify a refreshed credential.
+    _bridges: super::cli_bridge::StagedBridges,
     /// Serializes one session's read and stop protocol.
     ///
     /// Claiming a cursor, taking the output snapshot, and committing the next
     /// cursor must happen as one step; concurrent frames must not interleave.
     read_lock: tokio::sync::Mutex<()>,
+    /// Serializes generating an answer and queueing it on the channel.
+    ///
+    /// The manager commits the next cursor before the daemon queues the reply;
+    /// without this lock two in-flight answers could be queued in the opposite
+    /// order, leaving the Space on a boundary the daemon has already passed.
+    answer_lock: Arc<tokio::sync::Mutex<()>>,
     /// The process-group id a pipe session's interrupt signals.
     #[cfg(unix)]
     pid: u32,
@@ -1727,7 +1738,9 @@ impl ProcessManager {
             pty,
             redactor: Mutex::new(spawned.redactor),
             redaction_sources: spawned.redaction_sources,
+            _bridges: spawned.bridges,
             read_lock: tokio::sync::Mutex::new(()),
+            answer_lock: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(unix)]
             pid: spawned.pid,
             #[cfg(target_os = "linux")]
@@ -2251,6 +2264,21 @@ impl ProcessManager {
         Ok(Arc::clone(session))
     }
 
+    /// Serializes one session answer from generation through channel enqueue.
+    ///
+    /// A read or stop commits its next cursor inside the manager; the daemon
+    /// then queues the reply. Holding this guard across both keeps the queue
+    /// order equal to the commit order, so a stale reply can never overwrite
+    /// the Space's newer boundary.
+    pub(crate) async fn answer_guard(
+        &self,
+        owner: Owner<'_>,
+        session: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+        let session = self.session(owner, session)?;
+        Ok(Arc::clone(&session.answer_lock).lock_owned().await)
+    }
+
     /// Waits up to `wait` for output or the session's end, then answers.
     async fn wait_for_output(
         &self,
@@ -2259,7 +2287,6 @@ impl ProcessManager {
         wait: Duration,
     ) -> Result<ProcessReply, String> {
         let _read = session.read_lock.lock().await;
-        let redactor = session.refresh_redactor().await?;
         let wait = wait.min(MAX_WAIT);
         let deadline = tokio::time::Instant::now() + wait;
         loop {
@@ -2275,6 +2302,10 @@ impl ProcessManager {
             }
             let _ = tokio::time::timeout(remaining, notified).await;
         }
+        // Refresh after the wait: a start's `wait_ms` and a read's wait are
+        // exactly the window in which a CLI can replace its login and print a
+        // new token. The answer's redaction set must include that token.
+        let redactor = session.refresh_redactor().await?;
         let reply = session.reply(cursors, &redactor)?;
         session.remember_read(Cursors {
             stdout: reply.stdout.next_cursor,
@@ -3738,6 +3769,66 @@ mod tests {
             .await;
     }
 
+    /// A start waits `wait_ms` before it answers, and that window can itself
+    /// replace the staged login. The refresh must happen after the wait, so a
+    /// token printed during it is in the start answer's redaction set.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_refreshes_after_its_wait_window() {
+        use std::collections::BTreeSet;
+
+        use neha::surface::CliBridge;
+
+        use super::super::ReadIsolation;
+
+        let home = tempfile::tempdir().expect("a temporary home");
+        let login = home.path().join(".codex/auth.json");
+        std::fs::create_dir_all(login.parent().unwrap()).unwrap();
+        std::fs::write(
+            &login,
+            r#"{"tokens":{"access_token":"old-token-0123456789"}}"#,
+        )
+        .unwrap();
+        let (_directory, runtime) = workspace();
+        let runtime = runtime
+            .with_read_isolation(ReadIsolation::for_home(home.path()))
+            .with_cli_bridges(BTreeSet::from([CliBridge::Codex]));
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let reply = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    bot: owner.bot,
+                    run: owner.run,
+                    command: "sleep 0.2; chmod 600 \"$CODEX_HOME/auth.json\"; \
+                              printf '{\"tokens\":{\"access_token\":\"waited-token-0123456789\"}}' > \"$CODEX_HOME/auth.json\"; \
+                              sleep 0.2; cat \"$CODEX_HOME/auth.json\"",
+                    pty: false,
+                    wait: Duration::from_secs(2),
+                    env: &[],
+                    secret_files: &[],
+                },
+            )
+            .await
+            .expect("the session starts");
+        let text = &reply.stdout.text;
+        assert!(
+            !text.contains("waited-token-0123456789"),
+            "a token refreshed during the start's wait reached the Model: {text}"
+        );
+        assert!(
+            text.contains(super::super::cli_bridge::REDACTED),
+            "the start answer names the redaction: {text}"
+        );
+        let _ = manager
+            .stop(owner, &reply.session, Cursors::default())
+            .await;
+    }
+
     /// Two concurrent readers of one session are serialized: the same boundary
     /// may be retried, and the next boundary read after it still succeeds.
     #[tokio::test]
@@ -3948,41 +4039,72 @@ mod tests {
                 Duration::from_secs(2),
             ),
         );
-        for read in [first_read, second_read] {
-            let read = read.expect("both sessions answer");
-            assert!(
-                !read.stdout.text.contains("shared-token-0123456789"),
-                "{:?}",
-                read.stdout.text
-            );
-            assert!(
-                read.stdout
-                    .text
-                    .contains(super::super::cli_bridge::REDACTED),
-                "{:?}",
-                read.stdout.text
-            );
-        }
-        let _ = manager
-            .stop(
+        let sessions = [
+            (
                 first_owner,
-                &first.session,
-                Cursors {
-                    stdout: first.stdout.next_cursor,
-                    stderr: 0,
-                },
-            )
-            .await;
-        let _ = manager
-            .stop(
+                first.session.clone(),
+                first_read,
+                &first.stdout,
+            ),
+            (
                 second_owner,
-                &second.session,
-                Cursors {
-                    stdout: second.stdout.next_cursor,
-                    stderr: 0,
-                },
-            )
-            .await;
+                second.session.clone(),
+                second_read,
+                &second.stdout,
+            ),
+        ];
+        for (owner, session, read, started) in sessions {
+            let mut read = read.expect("both sessions answer");
+            // The start's own answer and every read answer must be token-free.
+            // The marker can arrive in a later chunk under load, so poll the
+            // session's next boundary a bounded number of times instead of
+            // assuming the first read carried it.
+            let mut text = format!("{}{}", started.text, read.stdout.text);
+            assert!(
+                !text.contains("shared-token-0123456789"),
+                "the start or first read answer carried the token: {text:?}"
+            );
+            let mut cursor = read.stdout.next_cursor;
+            let mut attempts = 0;
+            while !text.contains(super::super::cli_bridge::REDACTED) {
+                attempts += 1;
+                if attempts > 20 {
+                    panic!(
+                        "session {session:?} never answered its redacted login; last answer: {text:?}; cursor: {cursor}"
+                    );
+                }
+                let next = manager
+                    .read(
+                        owner,
+                        &session,
+                        Cursors {
+                            stdout: cursor,
+                            stderr: 0,
+                        },
+                        Duration::from_secs(1),
+                    )
+                    .await
+                    .expect("the session answers while polling");
+                assert!(
+                    !next.stdout.text.contains("shared-token-0123456789"),
+                    "a read answer carried the token: {:?}",
+                    next.stdout.text
+                );
+                text.push_str(&next.stdout.text);
+                cursor = next.stdout.next_cursor;
+                read = next;
+            }
+            let _ = manager
+                .stop(
+                    owner,
+                    &read.session,
+                    Cursors {
+                        stdout: cursor,
+                        stderr: 0,
+                    },
+                )
+                .await;
+        }
     }
 
     /// An interrupt sent after the leader was reaped must not signal a reused

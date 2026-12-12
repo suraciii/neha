@@ -1382,9 +1382,9 @@ impl LocalRuntime {
             redactor: _,
             redaction_sources: _,
         } = shell;
+        let bridges = _bridges;
         let guards = SessionGuards {
             _secret_files,
-            _bridges,
             #[cfg(target_os = "linux")]
             _grant_handles,
             #[cfg(target_os = "macos")]
@@ -1407,7 +1407,13 @@ impl LocalRuntime {
         #[cfg(windows)]
         if sandboxed {
             return self
-                .spawn_windows_sandbox_session(process, guards, redactor, redaction_sources)
+                .spawn_windows_sandbox_session(
+                    process,
+                    guards,
+                    bridges,
+                    redactor,
+                    redaction_sources,
+                )
                 .await;
         }
         #[cfg(windows)]
@@ -1483,6 +1489,7 @@ impl LocalRuntime {
             stdout,
             stderr,
             guards,
+            bridges,
             redactor,
             redaction_sources,
             #[cfg(target_os = "macos")]
@@ -1544,6 +1551,7 @@ impl LocalRuntime {
         &self,
         mut process: Command,
         mut guards: SessionGuards,
+        bridges: StagedBridges,
         redactor: Redactor,
         redaction_sources: Vec<std::path::PathBuf>,
     ) -> Result<SessionChild, ActionResult> {
@@ -1580,6 +1588,7 @@ impl LocalRuntime {
             stdin_pipe: running.stdin,
             job: Some(running.job),
             guards,
+            bridges,
             redactor,
             redaction_sources,
             #[cfg(target_os = "macos")]
@@ -1764,6 +1773,11 @@ pub(super) struct SessionChild {
     /// The private files, seatbelt fence, and descriptors this session's
     /// command needs while it runs.
     pub(super) guards: SessionGuards,
+    /// The CLI login copies this session's reads may re-scan.
+    ///
+    /// They outlive the command so a read of its buffered output can still
+    /// verify a refreshed credential; the record's removal drops them.
+    pub(super) bridges: StagedBridges,
     /// The credentials this session's command may print, for its output.
     pub(super) redactor: Redactor,
     /// The staged files a read re-scans for a refreshed credential.
@@ -1813,8 +1827,6 @@ impl SessionWait {
 /// The guards one managed session keeps for its whole life.
 pub(super) struct SessionGuards {
     _secret_files: SecretFiles,
-    /// The CLI login copies this session's command may read.
-    _bridges: StagedBridges,
     #[cfg(target_os = "linux")]
     _grant_handles: Vec<std::fs::File>,
     #[cfg(target_os = "macos")]
