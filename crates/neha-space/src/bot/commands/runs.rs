@@ -254,7 +254,7 @@ pub(crate) async fn run_stop(
                 .active
                 .as_ref()
                 .ok_or_else(|| ApiError::invalid_argument("the run is no longer active"))?;
-            let (mut drafts, confirmation) = stop_end_events(context, active)?;
+            let (drafts, confirmation) = stop_end_events(context, active)?;
             // The commit reactor settles the Task from this Run end and ends
             // every other live participant of its claim in the same batch, so
             // this writer records only the Run it was asked to stop.
@@ -314,30 +314,28 @@ async fn settle_bound_task(
         // transition names the owner as its author.
         let _ = account;
     }
-    let mut drafts = vec![
-        EventDraft::new(
-            EventKind::TaskStateChanged,
-            Author::User(account.id),
-            serde_json::to_value(neha::record::TaskStateChanged {
-                task: view.task,
-                state: neha::record::TaskState::Ready,
-                run: None,
-                bot: None,
-                by: view.owner,
-                reason: Some("the Task's remaining work was stopped".to_owned()),
-            })
-            .map_err(crate::commands::json_error)?,
-        )
-        .acting(account.id),
-    ];
+    let mut drafts = vec![EventDraft::new(
+        EventKind::TaskStateChanged,
+        Author::User(account.id),
+        serde_json::to_value(neha::record::TaskStateChanged {
+            task: view.task,
+            state: neha::record::TaskState::Ready,
+            run: None,
+            bot: None,
+            by: view.owner,
+            reason: Some("the Task's remaining work was stopped".to_owned()),
+        })
+        .map_err(crate::commands::json_error)?,
+    )];
     {
+        let chain = crate::state::task_chain::resolve(context.store, context.state, &view)
+            .await
+            .map_err(crate::commands::store_error)?;
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        drafts.extend(crate::bot::commands::subagents::cancel_claim_subagents(
-            &state, &view,
-        ));
+        drafts.extend(crate::commands::claim_cascade_drafts(&state, &chain));
     }
     let appended = crate::commit::append(
         context.store,

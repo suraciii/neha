@@ -20,6 +20,26 @@ use super::{
     replay_owned, store_error,
 };
 
+/// Builds the drafts that end every live participant of a settled Task claim.
+///
+/// The Board owns the claim and its cascade; this is the command-plane entry
+/// the Bot layer calls, so no Bot module depends on the Board module directly.
+pub(crate) fn claim_cascade_drafts(
+    state: &crate::state::State,
+    chain: &crate::state::TaskChain,
+) -> Vec<EventDraft> {
+    crate::board::cascade_drafts(state, chain)
+}
+
+/// Builds the cascade drafts while leaving `skip` Runs running.
+pub(crate) fn claim_cascade_drafts_except(
+    state: &crate::state::State,
+    chain: &crate::state::TaskChain,
+    skip: &std::collections::HashSet<Id>,
+) -> Vec<EventDraft> {
+    crate::board::cascade_drafts_except(state, chain, skip)
+}
+
 /// What the delivery queue does for one finished Subagent.
 ///
 /// The queue holds the Bot's gate when it asks, so the decision and the write
@@ -803,7 +823,7 @@ pub(super) async fn task_cancel(
         return Ok(outcome);
     }
     loop {
-        let (run_id, group, thread, bot) = {
+        let (run_id, bot) = {
             let state = context
                 .state
                 .read()
@@ -821,7 +841,7 @@ pub(super) async fn task_cancel(
                 view.active_run
                     .and_then(|run| state.runs.get(&run).map(|run| run.bot))
             });
-            (view.active_run, view.group, view.thread, bot)
+            (view.active_run, bot)
         };
         let (Some(run_id), Some(bot)) = (run_id, bot) else {
             return task_state(
@@ -838,7 +858,7 @@ pub(super) async fn task_cancel(
         // The Run writer holds the same gate, so this second read is the one
         // the append settles. A completion that won the race leaves nothing
         // to cancel and must not leave a canceled Task with a live Run.
-        let (owner, still_bound, active) = {
+        let (owner, still_bound, active, binding_task) = {
             let state = context
                 .state
                 .read()
@@ -856,7 +876,12 @@ pub(super) async fn task_cancel(
                 .get(&run_id)
                 .filter(|run| run.status.is_active())
                 .cloned();
-            (view.owner, view.active_run == Some(run_id), active)
+            (
+                view.owner,
+                view.active_run == Some(run_id),
+                active,
+                view.clone(),
+            )
         };
         if !still_bound {
             continue;
@@ -873,15 +898,18 @@ pub(super) async fn task_cancel(
         };
         // Cancel always ends the Task's claim, even when the bound Run already
         // ended and has no end left to write: its live children and the delivery
-        // Runs that continue it stop in this transaction.
+        // Runs that continue it stop in this transaction. The claim may continue
+        // through Runs only the projection holds, so it is resolved first.
         {
+            let chain =
+                crate::state::task_chain::resolve(context.store, context.state, &binding_task)
+                    .await
+                    .map_err(store_error)?;
             let state = context
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
-                &state, run_id,
-            ));
+            drafts.extend(claim_cascade_drafts(&state, &chain));
         };
         drafts.insert(
             0,
@@ -1617,11 +1645,21 @@ pub(crate) async fn settle_from_bot(
         .acting(acting),
     ];
     {
+        let view = state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?
+            .tasks
+            .get(&task_id)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Task"))?;
+        let chain = crate::state::task_chain::resolve(store, state, &view)
+            .await
+            .map_err(store_error)?;
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        let view = task(&state, task_id)?;
-        drafts.extend(crate::bot::commands::subagents::cancel_claim_subagents(
-            &state, &view,
-        ));
+        // The Run that released or failed the Task keeps its own turn: it
+        // loses the binding but is not one of the lanes the settlement ends.
+        let caller = std::collections::HashSet::from([run]);
+        drafts.extend(claim_cascade_drafts_except(&state, &chain, &caller));
     }
     append(
         store,
@@ -1633,6 +1671,36 @@ pub(crate) async fn settle_from_bot(
     )
     .await?;
     Ok(result)
+}
+
+/// Returns where the Run that spawned one Child came from.
+///
+/// The parent may have ended and left Hot state, so the query reads the
+/// projection row when Hot no longer holds it.
+async fn child_parent_origin(
+    plane: &crate::commands::plane::CommandPlane,
+    child: &crate::state::RunView,
+) -> Result<Option<neha::record::RunOrigin>, ApiError> {
+    let Some(parent) = child.subagent_parent else {
+        return Ok(None);
+    };
+    let hot = plane
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .runs
+        .get(&parent)
+        .map(|run| run.origin);
+    if hot.is_some() {
+        return Ok(hot);
+    }
+    Ok(plane
+        .store
+        .reader()
+        .run_by_id(parent)
+        .await
+        .map_err(store_error)?
+        .map(|run| run.origin))
 }
 
 /// Decides what one finished Subagent of a Board Task implies.
@@ -1658,10 +1726,16 @@ pub(crate) async fn delivery_decision_locked(
     let Some(task) = task else {
         return Ok(DeliveryDecision::Ordinary);
     };
-    // A Task that no longer owns a claim leaves its old results alone: they
-    // neither wake a Run nor become a new delivery.
+    // A Task that no longer owns a claim leaves its old results alone, but the
+    // Thread is ordinary again: a Child an ordinary Run spawned reads like any
+    // Chat or Group result, while a Child of the ended claim neither wakes nor
+    // becomes a new delivery.
     if !crate::board::is_bound(task.state) {
-        return Ok(DeliveryDecision::Wait);
+        return Ok(match child_parent_origin(plane, child).await? {
+            Some(neha::record::RunOrigin::BoardTask)
+            | Some(neha::record::RunOrigin::SubagentDelivery) => DeliveryDecision::Wait,
+            _ => DeliveryDecision::Ordinary,
+        });
     }
     let chain = crate::state::task_chain::resolve(&plane.store, &plane.state, &task)
         .await
@@ -1669,9 +1743,17 @@ pub(crate) async fn delivery_decision_locked(
     let Some(binding) = chain.bound() else {
         return Ok(DeliveryDecision::Wait);
     };
-    // Only a Subagent this claim spawned may continue it. A finished child of
+    // Only a Subagent this claim spawned may continue it. The child may have
+    // left Hot state already, so its own recorded parent decides: a child of
     // an earlier claim, or of an ordinary Run of the same Thread, is stale.
-    if !chain.is_child(child.id) {
+    let in_claim = child
+        .subagent_parent
+        .is_some_and(|parent| chain.is_claim(parent))
+        || chain.is_child(child.id);
+    let in_scope = child.chat == task.group
+        && child.thread_id.unwrap_or(child.message) == task.thread
+        && chain.acting().is_none_or(|acting| child.acting == acting);
+    if !in_claim || !in_scope {
         return Ok(DeliveryDecision::Wait);
     }
     // R-b: a delivery is queued only when the binding Run is terminal. A
@@ -1755,7 +1837,7 @@ pub(crate) async fn delivery_decision_locked(
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
-            drafts.extend(crate::board::cascade_drafts(&state, &snapshot.chain));
+            drafts.extend(claim_cascade_drafts(&state, &snapshot.chain));
         }
         plane
             .store

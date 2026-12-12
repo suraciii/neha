@@ -68,8 +68,7 @@ pub(crate) async fn derive_task_transitions(
         if transitioned.contains(&task.task) || !continuation::is_bound(task.state) {
             continue;
         }
-        let snapshot =
-            continuation::snapshot(store, state, &task, &batch, &HashMap::new()).await?;
+        let snapshot = continuation::snapshot(store, state, &task, &batch, &HashMap::new()).await?;
         let steps = continuation::steps(&snapshot);
         if steps.is_empty() {
             continue;
@@ -202,7 +201,10 @@ fn collect_batch(state: &SharedState, drafts: &[EventDraft]) -> Result<Batch, St
                 }
             }
             EventKind::RunReply => {
-                if let Some(consumed) = draft.data.get("consumed_deliveries").and_then(Value::as_array)
+                if let Some(consumed) = draft
+                    .data
+                    .get("consumed_deliveries")
+                    .and_then(Value::as_array)
                 {
                     batch.consumed.extend(
                         consumed
@@ -227,7 +229,10 @@ fn request_run(state: &SharedState, draft: &EventDraft) -> Result<Option<Id>, St
     let Some(request) = parse_id(&draft.data, "request") else {
         return Ok(None);
     };
-    Ok(awaitless_state(state)?.vault_requests.get(&request).map(|request| request.run))
+    Ok(awaitless_state(state)?
+        .vault_requests
+        .get(&request)
+        .map(|request| request.run))
 }
 
 /// Returns the Run one answered wait belongs to.
@@ -259,10 +264,8 @@ fn queued_run(state: &SharedState, draft: &EventDraft) -> Result<Option<QueuedRu
     let Some(run) = parse_id(&draft.data, "run") else {
         return Ok(None);
     };
-    let (Some(chat), Some(bot)) = (
-        parse_id(&draft.data, "chat"),
-        parse_id(&draft.data, "bot"),
-    ) else {
+    let (Some(chat), Some(bot)) = (parse_id(&draft.data, "chat"), parse_id(&draft.data, "bot"))
+    else {
         return Ok(None);
     };
     let origin = draft
@@ -315,9 +318,10 @@ fn affected_tasks(state: &SharedState, batch: &Batch) -> Result<Vec<TaskView>, S
             .find(|task| task.active_run == Some(run))
     };
     let by_thread = |run: Id| {
-        state.runs.get(&run).and_then(|run| {
-            state.task_for_thread(run.chat, state.run_thread(run))
-        })
+        state
+            .runs
+            .get(&run)
+            .and_then(|run| state.task_for_thread(run.chat, state.run_thread(run)))
     };
     for run in batch.ending.keys() {
         push(by_binding(*run));
@@ -361,24 +365,21 @@ fn step_drafts(
         )
     }) && let Some(bot) = task.claimed_by
     {
-        drafts.extend(ready_dependents(
-            state,
-            task,
-            bot,
-            transitioned,
-            completed,
-        )?);
+        drafts.extend(ready_dependents(state, task, bot, transitioned, completed)?);
     }
-    let settling = steps
-        .iter()
-        .any(|step| matches!(step, Step::Settle { .. }));
+    let settling = steps.iter().any(|step| matches!(step, Step::Settle { .. }));
     if settling {
         // A settled claim leaves no participant working: the binding, every
         // live child, and the Actions they never finished end in this batch.
         // Runs this batch already ends are excluded: the writer that ends them
         // owns their end, and a second one would rewrite it.
         let state = awaitless_state(state)?;
-        drafts.extend(cascade_except(&state, chain, &batch.ending));
+        drafts.extend(cascade_except(
+            &state,
+            chain,
+            &batch.ending,
+            &HashSet::new(),
+        ));
     }
     Ok(drafts)
 }
@@ -390,7 +391,20 @@ fn step_drafts(
 /// command that writes the settlement itself. Runs are de-duplicated by
 /// identifier, so a claim Run reached twice is ended once.
 pub(crate) fn cascade_drafts(state: &State, chain: &TaskChain) -> Vec<EventDraft> {
-    cascade_except(state, chain, &HashMap::new())
+    cascade_except(state, chain, &HashMap::new(), &HashSet::new())
+}
+
+/// Builds the cascade drafts while leaving `skip` Runs running.
+///
+/// A Bot tool can release or fail the Task it works without ending the Run
+/// that made the call: that Run keeps its turn and simply loses the binding, so
+/// it must not be cancelled with the claim's children.
+pub(crate) fn cascade_drafts_except(
+    state: &State,
+    chain: &TaskChain,
+    skip: &HashSet<Id>,
+) -> Vec<EventDraft> {
+    cascade_except(state, chain, &HashMap::new(), skip)
 }
 
 /// Builds the cascade drafts except for Runs another part of the batch ends.
@@ -398,11 +412,12 @@ fn cascade_except(
     state: &State,
     chain: &TaskChain,
     ending: &HashMap<Id, RunStatus>,
+    skip: &HashSet<Id>,
 ) -> Vec<EventDraft> {
     let mut ended = HashSet::new();
     let mut drafts = Vec::new();
     for run in chain.ending_runs(state) {
-        if ending.contains_key(&run) || !ended.insert(run) {
+        if ending.contains_key(&run) || skip.contains(&run) || !ended.insert(run) {
             continue;
         }
         if let Some(run) = state.runs.get(&run) {

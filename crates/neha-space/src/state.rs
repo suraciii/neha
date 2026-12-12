@@ -126,10 +126,10 @@ mod providers;
 mod questions;
 mod runs;
 pub(crate) mod runtime;
-pub(crate) mod task_chain;
 pub(crate) mod schedule;
 mod skills;
 mod standing;
+pub(crate) mod task_chain;
 pub(crate) use standing::update_standing_work;
 mod users;
 mod vault;
@@ -352,8 +352,6 @@ pub(crate) fn select_subagent_run<'a, T>(
         Some(current) => Some(current),
     })
 }
-
-impl State {}
 
 /// The current compaction boundary of one Chat.
 ///
@@ -1357,12 +1355,14 @@ impl State {
         match chain.relation(run) {
             // Only a claim Run consumes; a child Run never does.
             Relation::Member => chain.is_claim(run.id),
-            // A Board Run that lost the claim keeps no consumption right, and
-            // a claim Run whose walk is incomplete cannot prove it is not one.
-            Relation::Foreign => !matches!(
-                run.origin,
-                neha::record::RunOrigin::BoardTask | neha::record::RunOrigin::SubagentDelivery
-            ) && !task_chain::is_bound(task.state),
+            // Once the Task ends the Thread is ordinary again: an ordinary Run
+            // and the delivery Run queued for it read their results, while the
+            // claim's own Run keeps no right. An unreadable claim proves no
+            // right either.
+            Relation::Foreign => {
+                !task_chain::is_bound(task.state)
+                    && run.origin != neha::record::RunOrigin::BoardTask
+            }
             Relation::Unknown => false,
         }
     }
@@ -1392,17 +1392,6 @@ impl State {
         let task = self.task_for_thread(run.chat, self.run_thread(run));
         let chain = task.map(|task| self.task_chain(task));
         task_chain::may_continue(run, child, task, chain.as_ref())
-    }
-
-    /// Returns the Runs working one Thread of one Conversation.
-    pub(crate) fn thread_runs<'a>(
-        &'a self,
-        chat: Id,
-        thread: Id,
-    ) -> impl Iterator<Item = &'a RunView> + 'a {
-        self.runs
-            .values()
-            .filter(move |run| run.chat == chat && self.run_thread(run) == thread)
     }
 
     /// Returns the Task whose work log is one Thread of one Conversation.

@@ -1566,15 +1566,42 @@ impl Recorder for RunRecorder<'_> {
         };
         let chain = match &task {
             Some(task) => Some(
-                crate::state::task_chain::resolve(
-                    self.log.store(),
-                    self.log.state(),
-                    task,
-                )
-                .await
-                .map_err(|error| LoopError::Record(error.to_string()))?,
+                crate::state::task_chain::resolve(self.log.store(), self.log.state(), task)
+                    .await
+                    .map_err(|error| LoopError::Record(error.to_string()))?,
             ),
             None => None,
+        };
+        // Which results this Run may read is a claim question. A bound Task
+        // hands them to its claim only; an ended Task leaves the Thread
+        // ordinary, but its old claim's results stay unread.
+        let allowed = match &chain {
+            None => None,
+            Some(chain) => {
+                let mut allowed = std::collections::HashSet::new();
+                for child in &candidates {
+                    if let Some(parent) = child.subagent_parent {
+                        let readable = if chain.is_claim(parent) {
+                            true
+                        } else {
+                            !crate::state::task_chain::is_bound(chain.task.state)
+                                && !matches!(
+                                    child_parent_origin(self.log.store(), self.log.state(), parent)
+                                        .await
+                                        .map_err(|error| LoopError::Record(error.to_string()))?,
+                                    Some(
+                                        neha::record::RunOrigin::BoardTask
+                                            | neha::record::RunOrigin::SubagentDelivery
+                                    )
+                                )
+                        };
+                        if readable {
+                            allowed.insert(child.id);
+                        }
+                    }
+                }
+                Some(allowed)
+            }
         };
         let (deliveries, tainted): (Vec<neha_loop::Delivery>, bool) = {
             let state = self
@@ -1582,7 +1609,13 @@ impl Recorder for RunRecorder<'_> {
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let children = deliveries_in_thread(&state, self.log.run, candidates, chain.as_ref());
+            let children = deliveries_in_thread(
+                &state,
+                self.log.run,
+                candidates,
+                chain.as_ref(),
+                allowed.as_ref(),
+            );
             // A Subagent's answer is text this Run did not write. Only a child
             // whose durable flag is `Some(false)` is known clean: a missing
             // flag (a record written before it existed) fails closed.
@@ -2801,6 +2834,30 @@ impl Recorder for RunRecorder<'_> {
     }
 }
 
+/// Returns where the Run that spawned one finished Child came from.
+///
+/// The parent usually ended long ago and only the projection holds it.
+pub(crate) async fn child_parent_origin(
+    store: &crate::store::ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    parent: Id,
+) -> Result<Option<neha::record::RunOrigin>, crate::store::StoreError> {
+    let hot = state
+        .read()
+        .map_err(|_| crate::store::StoreError::Corrupt("the Space state is locked".to_owned()))?
+        .runs
+        .get(&parent)
+        .map(|run| run.origin);
+    if hot.is_some() {
+        return Ok(hot);
+    }
+    Ok(store
+        .reader()
+        .run_by_id(parent)
+        .await?
+        .map(|run| run.origin))
+}
+
 /// Returns the projected deliveries whose current anchor Message still puts
 /// them in the parent Run's Thread, as Hot holds them.
 ///
@@ -2813,6 +2870,7 @@ pub(crate) fn deliveries_in_thread(
     parent: Id,
     candidates: Vec<RunView>,
     chain: Option<&crate::state::TaskChain>,
+    allowed: Option<&std::collections::HashSet<Id>>,
 ) -> Vec<RunView> {
     let Some(parent) = state.runs.get(&parent) else {
         return Vec::new();
@@ -2853,32 +2911,13 @@ pub(crate) fn deliveries_in_thread(
                 return None;
             }
             // A Board Task Thread hands each result to one owner: the claim
-            // reads the results its claim Run spawned, an ordinary Run reads
-            // its own children only, and an ended claim's results stay
-            // unread.
-            if let Some(chain) = chain {
-                if !chain.is_complete() {
-                    return None;
-                }
-                if chain.is_claim(parent.id) {
-                    if !child
-                        .subagent_parent
-                        .is_some_and(|parent| chain.is_claim(parent))
-                    {
-                        return None;
-                    }
-                } else if crate::state::task_chain::is_bound(chain.task.state)
-                    || chain.task.active_run.is_some()
-                    || matches!(
-                        parent.origin,
-                        neha::record::RunOrigin::BoardTask
-                            | neha::record::RunOrigin::SubagentDelivery
-                    )
-                {
-                    return None;
-                } else if child.subagent_parent != Some(parent.id) {
-                    return None;
-                }
+            // reads the results its claim Run spawned, and the Thread stays
+            // ordinary after the Task ends while the ended claim's results stay
+            // unread. The caller resolved that set with the record.
+            if let (Some(chain), Some(allowed)) = (chain, allowed)
+                && (!chain.is_complete() || !allowed.contains(&child.id))
+            {
+                return None;
             }
             Some(child)
         })
@@ -4044,9 +4083,10 @@ impl RunRecorder<'_> {
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let callable = state.runs.get(&parent).is_some_and(|run| {
-                state.may_continue_subagent(run, &latest)
-            });
+            let callable = state
+                .runs
+                .get(&parent)
+                .is_some_and(|run| state.may_continue_subagent(run, &latest));
             if !callable {
                 return Ok(ToolOutput::full(
                     "This Subagent does not belong to the Run's Board Task claim.".to_owned(),

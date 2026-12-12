@@ -144,7 +144,12 @@ impl TaskChain {
             .claim
             .iter()
             .copied()
-            .filter(|run| state.runs.get(run).is_some_and(|run| run.status.is_active()))
+            .filter(|run| {
+                state
+                    .runs
+                    .get(run)
+                    .is_some_and(|run| run.status.is_active())
+            })
             .collect::<Vec<_>>();
         let mut children = self
             .children
@@ -195,7 +200,7 @@ impl State {
                 _ => break,
             }
         }
-        let children = self.claim_children(task, &claim);
+        let children = self.claim_children(task, &claim, &claim_seqs);
         TaskChain {
             task: task.clone(),
             claim,
@@ -207,21 +212,14 @@ impl State {
         }
     }
 
-    /// Returns the claim chain of the Task that owns one Thread.
-    pub(crate) fn task_chain_for_thread(&self, chat: Id, thread: Id) -> Option<TaskChain> {
-        let task = self.task_for_thread(chat, thread)?;
-        Some(self.task_chain(task))
-    }
-
-    /// Returns the claim chain that owns one Run, when a Task's claim does.
-    pub(crate) fn task_chain_of_run(&self, run: &RunView) -> Option<TaskChain> {
-        let task = self.task_for_thread(run.chat, self.run_thread(run))?;
-        let chain = self.task_chain(task);
-        (chain.relation(run) != Relation::Foreign).then_some(chain)
-    }
-
     /// Returns the Subagent Runs whose recorded parent is on this claim.
-    fn claim_children(&self, task: &TaskView, claim: &[Id]) -> HashSet<Id> {
+    ///
+    /// The parent may have left Hot state; its enqueue cursor was read with the
+    /// rest of the claim, so the ordering still says whether the child was
+    /// queued after the Run that spawned it. A claim whose cursor the walk did
+    /// not read cannot vouch for a child of that Run, and the child is left out
+    /// until [`resolve`] completes the walk.
+    fn claim_children(&self, task: &TaskView, claim: &[Id], claim_seqs: &[Seq]) -> HashSet<Id> {
         let mut children = HashSet::new();
         for run in self.runs.values() {
             if run.subagent.is_none() {
@@ -230,19 +228,19 @@ impl State {
             let Some(parent_id) = run.subagent_parent else {
                 continue;
             };
-            if !claim.contains(&parent_id) {
+            let Some(index) = claim.iter().position(|id| *id == parent_id) else {
                 continue;
-            }
-            let Some(parent) = self.runs.get(&parent_id) else {
+            };
+            let Some(parent_seq) = claim_seqs.get(index) else {
                 continue;
             };
             let in_scope = run.chat == task.group
                 && run.thread_id.unwrap_or(run.message) == task.thread
-                && task.claimed_by.is_none_or(|bot| run.bot == bot);
-            // A child is queued after the Run that spawned it, by that Run's
-            // Bot, for its Acting User.
-            let ordered = run.seq > parent.seq;
-            if in_scope && ordered && run.bot == parent.bot && run.acting == parent.acting {
+                && task.claimed_by == Some(run.bot);
+            // A child is queued after the Run that spawned it, for the same
+            // Acting User.
+            let ordered = run.seq > *parent_seq;
+            if in_scope && ordered {
                 children.insert(run.id);
             }
         }
@@ -314,6 +312,15 @@ pub(crate) async fn resolve(
         } else {
             chain.claim_seqs.push(run.seq);
         }
+    }
+    if chain.is_complete() {
+        // The cold claim Runs now carry their cursors, so the children the walk
+        // could not order before are known.
+        let state = state.read().map_err(|_| {
+            crate::store::StoreError::Corrupt("the Space state is locked".to_owned())
+        })?;
+        let children = state.claim_children(task, &chain.claim, &chain.claim_seqs);
+        chain.children = children;
     }
     Ok(chain)
 }
@@ -463,13 +470,7 @@ mod tests {
     }
 
     /// Inserts one main Run of the Task's Thread.
-    fn run(
-        state: &mut State,
-        ids: &Ids,
-        seq: &str,
-        origin: RunOrigin,
-        parent: Option<Id>,
-    ) -> Id {
+    fn run(state: &mut State, ids: &Ids, seq: &str, origin: RunOrigin, parent: Option<Id>) -> Id {
         let id = Id::new();
         let mut view: RunView = serde_json::from_value(serde_json::json!({
             "id": id,

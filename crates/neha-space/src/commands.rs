@@ -80,7 +80,7 @@ mod attention;
 pub(crate) mod authority;
 mod billing;
 mod board;
-pub(crate) use board::DeliveryDecision;
+pub(crate) use board::{DeliveryDecision, claim_cascade_drafts};
 mod chats;
 pub(crate) mod computers;
 mod mcp;
