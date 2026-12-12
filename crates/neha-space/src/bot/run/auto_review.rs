@@ -408,7 +408,7 @@ fn scan_hot_taint(state: &crate::state::State, run: &RunView) -> TaintScan {
 }
 
 /// Returns whether one Run's own record proves a Watcher trigger.
-fn watcher_trigger(run: &RunView) -> bool {
+pub(crate) fn watcher_trigger(run: &RunView) -> bool {
     if run.quiet || run.origin != neha::record::RunOrigin::StandingWork {
         return false;
     }
@@ -496,7 +496,7 @@ async fn resolve_scan(reader: &crate::store::StoreReader, scan: Option<TaintScan
 /// no `subagent` and `output` pair, and a definite "no such Subagent" answer is
 /// plain text, so both stay clean. A detail answer written before the flag
 /// existed fails closed to tainted.
-fn subagent_detail_taint(answer: &str) -> Option<bool> {
+pub(crate) fn subagent_detail_taint(answer: &str) -> Option<bool> {
     let value = serde_json::from_str::<Value>(answer).ok()?;
     value.get("subagent")?;
     value.get("output")?;

@@ -141,8 +141,12 @@ const app = {
   "bot.computer.sharing": "Sharing",
   "bot.computer.space": "Default Computer",
   "bot.computer.space.yes": "Yes",
+  "bot.computer.sshReadOnlyNote":
+    "This SSH Computer is read-only: a read may list or open files, while every command and write is refused.",
   "bot.computer.sshNote":
-    "The remote account's own rights apply on this SSH Computer; unless it is read-only, every command and write asks you first.",
+    "The remote account's own rights apply on this SSH Computer. A read-write Computer asks before every command or write; a read-only one refuses them and only reads files.",
+  "bot.computer.sshAddress": "SSH address",
+  "bot.computer.access": "Access",
   "bot.computer.status": "Status",
   "bot.computer.what": "What it may do",
   "bot.computer.remoteDir": "Remote directory",
@@ -1666,8 +1670,16 @@ const app = {
   "settings.computers.ssh.reached": "Signed in to the host.",
   "settings.computers.ssh.readOnly": "Read-only",
   "settings.computers.ssh.readOnly.hint": "The Bot may read files but not run commands or write.",
+  "settings.computers.ssh.test.credentialRequired":
+    "Enter the key or password before testing a changed endpoint or account.",
   "settings.computers.ssh.test": "Test sign-in",
   "settings.computers.ssh.testing": "Testing…",
+  "settings.computers.ssh.publicOnly":
+    "This hosted Space reaches public SSH hosts only. For an internal server, use a Local Computer that dials out.",
+  "settings.computers.ssh.readWrite": "Read-write",
+  "settings.computers.ssh.test.connection": "Test connection",
+  "settings.computers.ssh.test.ok": "The SSH connection works",
+  "settings.computers.ssh.test.failed": "The SSH connection test failed",
   "settings.computers.ssh.title": "Connect a machine over SSH",
   "settings.computers.ssh.updated": "SSH Computer updated",
   "settings.computers.ssh.username": "User",

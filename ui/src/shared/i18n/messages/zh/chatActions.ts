@@ -18,7 +18,7 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.approval.reason.crossComputerPivot":
     "此运行读取了外部或远程内容，现在请求操作 {computer}。仅在信任该请求时允许。",
   "chatActions.approval.reason.crossComputerPivot.generic":
-    "此运行读取了外部或远程内容，现在请求操作你的本地计算机。仅在信任该请求时允许。",
+    "此运行读取了外部或远程内容，现在请求操作你的计算机。仅在信任该请求时允许。",
 };
 
 export default chatActions;

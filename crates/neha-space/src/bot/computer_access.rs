@@ -200,6 +200,12 @@ pub(crate) fn resolve_named_computer(
 /// that acts only on the target Computer is not tainted by its own reads: a
 /// User who asks the Bot to tidy files on their laptop must not answer a card
 /// for every command.
+///
+/// The one-time pivot also reads the unified taint sources that reach no
+/// Computer Action: a Watcher trigger, a Subagent delivery the Run consumed,
+/// and a `subagent_list` detail read. Those answer with text the target
+/// machine never produced, so a Run that read one has crossed a boundary even
+/// when every Action it recorded ran on the target.
 #[must_use]
 pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> bool {
     let Some(view) = state.runs.get(&run.id) else {
@@ -212,7 +218,24 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
         .bots
         .get(&run.bot)
         .map(|bot| run.computer.unwrap_or(bot.computer));
-    view.actions.iter().any(|action| {
+    // A Subagent continuation turn replays the private history of the earlier
+    // turns in its prompt. A prior turn that was not proven clean makes this
+    // turn's input external even when it calls no new tool. A missing prior
+    // answer fails closed; a clean one adds no card.
+    if let Some(subagent) = view.subagent
+        && state.runs.values().any(|prior| {
+            prior.id != view.id
+                && prior.subagent == Some(subagent)
+                && prior.chat == view.chat
+                && prior.bot == view.bot
+                && prior.acting == view.acting
+                && prior.seq < view.seq
+                && prior.tainted != Some(false)
+        })
+    {
+        return true;
+    }
+    let action_tainted = view.actions.iter().any(|action| {
         if action.server.is_some() {
             return true;
         }
@@ -255,7 +278,120 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
             Some(computer) => computer != target,
             None => home.is_none_or(|home| home != target),
         }
+    });
+    if action_tainted {
+        return true;
+    }
+    // A Watcher's quiet check answers with command output the Run reads as
+    // its trigger; no Action records it, so the scan above cannot see it.
+    if crate::bot::run::auto_review::watcher_trigger(view) {
+        return true;
+    }
+    state.run_replies(run.id).iter().any(|reply| {
+        // A consumed delivery is text the child produced. Only a child known
+        // clean leaves the target alone; a child that left Hot cannot prove
+        // itself clean, so it fails closed like the taint scan does.
+        let delivered = reply.consumed_deliveries.iter().any(|child| {
+            state
+                .runs
+                .get(child)
+                .is_none_or(|child| child.tainted != Some(false))
+        });
+        // A detail read carries the child's durable flag. A plain list and a
+        // definite refusal carry no external text, so they stay clean.
+        let read = reply.calls.iter().any(|call| {
+            call.server.is_none()
+                && call.tool == neha_loop::tools::SUBAGENT_LIST
+                && call
+                    .arguments
+                    .get("subagent")
+                    .is_some_and(|subagent| !subagent.is_null())
+                && state
+                    .subagent_answers
+                    .get(&(run.id, reply.step, call.call.clone()))
+                    .and_then(|answer| crate::bot::run::auto_review::subagent_detail_taint(answer))
+                    == Some(true)
+        });
+        delivered || read
     })
+}
+
+/// The earlier turns of one Subagent continuation whose evidence may be cold.
+pub(crate) struct SubagentHistory {
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    subagent: Id,
+    before: neha::seq::Seq,
+    known: std::collections::HashMap<Id, Option<bool>>,
+    hot_tainted: bool,
+}
+
+/// Captures the identity and Hot evidence of a Subagent continuation's earlier
+/// turns without cloning the whole State.
+pub(crate) fn subagent_history(state: &State, run: &RunView) -> Option<SubagentHistory> {
+    let subagent = run.subagent?;
+    let mut known = std::collections::HashMap::new();
+    let mut hot_tainted = false;
+    for prior in state.runs.values().filter(|other| {
+        other.id != run.id
+            && other.subagent == Some(subagent)
+            && other.chat == run.chat
+            && other.bot == run.bot
+            && other.acting == run.acting
+            && other.seq < run.seq
+    }) {
+        known.insert(prior.id, prior.tainted);
+        hot_tainted |= prior.tainted != Some(false);
+    }
+    Some(SubagentHistory {
+        chat: run.chat,
+        bot: run.bot,
+        acting: run.acting,
+        subagent,
+        before: run.seq,
+        known,
+        hot_tainted,
+    })
+}
+
+/// Resolves whether the continuation's earlier turns are proven clean.
+///
+/// A prior turn the record no longer returns fails closed; a query failure is
+/// treated the same way. The Hot answer is already enough to ask.
+pub(crate) async fn subagent_history_tainted(
+    reader: &crate::store::StoreReader,
+    history: &SubagentHistory,
+) -> bool {
+    if history.hot_tainted {
+        return true;
+    }
+    let query = crate::store::read::SubagentQuery {
+        chat: Some(history.chat),
+        bot: Some(history.bot),
+        acting: Some(history.acting),
+        subagent: Some(history.subagent),
+        thread: None,
+        limit: None,
+        active_only: false,
+    };
+    let Ok(batch) = reader.subagent_runs(query).await else {
+        return true;
+    };
+    let mut returned = std::collections::HashSet::new();
+    for prior in batch.runs.iter().filter(|prior| prior.seq < history.before) {
+        returned.insert(prior.id);
+        let flag = history
+            .known
+            .get(&prior.id)
+            .copied()
+            .flatten()
+            .or(prior.tainted);
+        if flag != Some(false) {
+            return true;
+        }
+    }
+    history.known.keys().any(|id| !returned.contains(id))
 }
 
 /// Whether one tool name is an execution or write action.
@@ -291,9 +427,12 @@ pub(crate) fn is_computer_action_tool(tool: &str) -> bool {
 
 /// Whether one call must raise the one-time cross-boundary card.
 ///
-/// A granted Computer is the only target that asks: the Run must have read
-/// from outside it, and the call must be able to change the machine. A file
-/// copy between two filesystems always asks, whatever the Run read.
+/// A granted Computer and a Home SSH host are the only targets that ask: both
+/// are machines without a sandbox that a Run reaches directly. The Run must
+/// have read from outside the target, and the call must be able to change the
+/// machine. A Home Local or Hosted Computer keeps its own fence, so an outside
+/// read alone never raises a card there. A file copy between two filesystems
+/// always asks, whatever the Run read.
 ///
 /// `reaches_machine` says the target runs actions on a machine the Run reached
 /// rather than a sandbox: a Local Computer or an SSH Computer, never a Hosted
@@ -302,11 +441,12 @@ pub(crate) fn is_computer_action_tool(tool: &str) -> bool {
 pub(crate) fn requires_cross_boundary_card(
     tool: &str,
     granted: bool,
+    home_ssh: bool,
     reaches_machine: bool,
     tainted: bool,
 ) -> bool {
     tool == "transfer_file"
-        || (granted && reaches_machine && tainted && is_execution_or_write(tool))
+        || ((granted || home_ssh) && reaches_machine && tainted && is_execution_or_write(tool))
 }
 
 #[cfg(test)]

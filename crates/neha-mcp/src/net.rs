@@ -9,6 +9,7 @@
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -352,6 +353,10 @@ pub async fn resolve_outbound_tcp(
     allow_private: bool,
     allowlist: &[OutboundAllowEntry],
 ) -> Result<Vec<SocketAddr>, OutboundAddressError> {
+    /// A resolver has this long before a black-holed name holds the caller.
+    const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+    /// One name cannot make the caller try an unbounded address list.
+    const MAX_ADDRESSES: usize = 8;
     validate_outbound_host(host)?;
     let name = bare_host(host);
     if !allow_private
@@ -359,18 +364,20 @@ pub async fn resolve_outbound_tcp(
     {
         return Err(OutboundAddressError::refusal(PUBLIC_HOSTS_ONLY));
     }
-    let addresses = tokio::net::lookup_host((name, port))
+    let addresses = tokio::time::timeout(LOOKUP_TIMEOUT, tokio::net::lookup_host((name, port)))
         .await
+        .map_err(|_| OutboundAddressError::unresolved(format!("cannot resolve {host}: timed out")))?
         .map_err(|error| {
             OutboundAddressError::unresolved(format!("cannot resolve {host}: {error}"))
         })?;
     let addresses: Vec<SocketAddr> = if allow_private {
-        addresses.collect()
+        addresses.take(MAX_ADDRESSES).collect()
     } else {
         addresses
             .filter(|address| {
                 permitted_address_with_allowlist(name, address.ip(), false, allowlist)
             })
+            .take(MAX_ADDRESSES)
             .collect()
     };
     if addresses.is_empty() {

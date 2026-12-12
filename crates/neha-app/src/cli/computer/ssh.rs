@@ -604,7 +604,51 @@ fn password_from_file(path: &Path) -> Result<String> {
 /// The CLI does not parse keys; the Space does. It only asks for a passphrase
 /// when the file says the key has one.
 fn key_is_encrypted(key: &str) -> bool {
+    if key.contains("Proc-Type: 4,ENCRYPTED") {
+        return true;
+    }
+    if let Some(encrypted) = openssh_key_encrypted(key) {
+        return encrypted;
+    }
     key.contains("ENCRYPTED") || key.contains("bcrypt")
+}
+
+/// Reads an OpenSSH private key's cipher name from its base64 body.
+///
+/// A modern `BEGIN OPENSSH PRIVATE KEY` file records `none` for an unencrypted
+/// key and a cipher name (`aes256-ctr`, `aes256-cbc`,
+/// `chacha20-poly1305@openssh.com`, …) plus a bcrypt KDF for an encrypted one.
+/// The marker is binary inside the base64 body, so a plain text search cannot
+/// see it.
+fn openssh_key_encrypted(key: &str) -> Option<bool> {
+    use base64::Engine as _;
+
+    let body = key
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("-----"))
+        .collect::<String>();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .ok()?;
+    let mut rest = bytes.as_slice();
+    let magic = b"openssh-key-v1\0";
+    if !rest.starts_with(magic) {
+        return None;
+    }
+    rest = &rest[magic.len()..];
+    let cipher = openssh_string(&mut rest)?;
+    let kdf = openssh_string(&mut rest)?;
+    Some(cipher != b"none" || kdf != b"none")
+}
+
+/// Reads one SSH string (a four-byte big-endian length and its bytes).
+fn openssh_string<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let length = rest.get(..4)?;
+    let length = u32::from_be_bytes(length.try_into().ok()?) as usize;
+    let body = rest.get(4..4 + length)?;
+    *rest = &rest[4 + length..];
+    Some(body)
 }
 
 /// Returns a non-empty environment value.
@@ -1132,14 +1176,36 @@ mod tests {
 
     #[test]
     fn a_key_file_names_its_encryption() {
+        use base64::Engine as _;
+
         assert!(key_is_encrypted(
             "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n"
         ));
-        assert!(key_is_encrypted(
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA bcrypt AAAA\n"
-        ));
+
+        // A real encrypted OpenSSH ED25519 key (passphrase `test`). The
+        // bcrypt marker is in the decoded body, never in the PEM text.
+        let encrypted = "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABD1phlku5\n\
+A2G7Q9iP+DcOc9AAAAEAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIHeLC1lWiCYrXsf/\n\
+85O/pkbUFZ6OGIt49PX3nw8iRoXEAAAAkKRF0st5ZI7xxo9g6A4m4l6NarkQre3mycqNXQ\n\
+dP3jryYgvsCIBAA5jMWSjrmnOTXhidqcOy4xYCrAttzSnZ/cUadfBenL+DQq6neffw7j8r\n\
+0tbCxVGp6yCQlKrgSZf6c0Hy7dNEIU2bJFGxLe6/kWChcUAt/5Ll5rI7DVQPJdLgehLzvv\n\
+sJWR7W+cGvJ/vLsw==\n\
+-----END OPENSSH PRIVATE KEY-----";
+        assert!(key_is_encrypted(encrypted));
+
+        let mut body = b"openssh-key-v1\0".to_vec();
+        for value in [&b"none"[..], &b"none"[..], &b""[..]] {
+            body.extend_from_slice(&(value.len() as u32).to_be_bytes());
+            body.extend_from_slice(value);
+        }
+        let plain = format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----",
+            base64::engine::general_purpose::STANDARD.encode(body)
+        );
+        assert!(!key_is_encrypted(&plain));
         assert!(!key_is_encrypted(
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n"
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nnot base64\n"
         ));
     }
 }

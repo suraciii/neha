@@ -16,7 +16,7 @@ const chatActions = {
   "chatActions.approval.reason.crossComputerPivot":
     "This run read external or cloud content, and now asks to act on {computer}. Allow only if you trust this request.",
   "chatActions.approval.reason.crossComputerPivot.generic":
-    "This run read external or cloud content, and now asks to act on your local computer. Allow only if you trust this request.",
+    "This run read external or cloud content, and now asks to act on your computer. Allow only if you trust this request.",
 } as const;
 
 export default chatActions;

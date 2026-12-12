@@ -10,9 +10,9 @@ use neha::record::{ApprovalReason, ApprovalScope, RuleEffect, SshComputerConfig}
 use neha_loop::{Decision, Dispatched, RecordedCall as LoopCall};
 
 use crate::bot::approval::{
-    ReadDecision, ReadTarget, ScriptCall, ambiguous_rule_at, decisive_rule, display_scope,
-    grant_folder_for, lasting_scope_at, persistable_grant_for, read_grant_for, rule_matches_at_for,
-    rule_specificity, script_call,
+    ReadDecision, ReadTarget, ScriptCall, ambiguous_rule_at, ambiguous_ssh_shell, decisive_rule,
+    display_scope, grant_folder_for, lasting_scope_at, persistable_grant_for, read_grant_for,
+    rule_matches_at_for_target, rule_specificity, script_call,
 };
 use crate::state::{RuleView, State};
 
@@ -72,12 +72,54 @@ pub(super) enum ApprovalPlan {
 }
 
 /// Decides one ordinary Computer, script, or screen action from the projection.
+#[cfg(test)]
 pub(super) fn plan_approval(
     state: &State,
     log: &RunLog<'_>,
     call: &LoopCall,
 ) -> Result<ApprovalPlan, LoopError> {
     plan_approval_bound(state, log, call, None)
+}
+
+/// Decides one action with the outside-taint evidence read from the record.
+///
+/// A Subagent continuation replays earlier turns that may have left Hot, so
+/// the synchronous projection alone cannot prove its private history clean.
+pub(super) async fn plan_approval_async(
+    log: &RunLog<'_>,
+    call: &LoopCall,
+) -> Result<ApprovalPlan, LoopError> {
+    // Read only the continuation identity and Hot flags, then release the lock
+    // for the record query. The plan itself is built from a fresh State below
+    // so a drain or rule written during the query is not lost.
+    let history = {
+        let state = log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let run = state
+            .runs
+            .get(&log.run)
+            .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?
+            .clone();
+        crate::bot::computer_access::subagent_history(&state, &run)
+    };
+    let outside = match history {
+        Some(history) => {
+            crate::bot::computer_access::subagent_history_tainted(&log.store().reader(), &history)
+                .await
+        }
+        None => false,
+    };
+    // A Pod drain that began during the query must not write a card.
+    if log.pod_draining() {
+        return Err(LoopError::Draining);
+    }
+    let state = log
+        .state()
+        .read()
+        .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+    plan_approval_bound_with_taint(&state, log, call, None, Some(outside))
 }
 
 /// Decides one ordinary Computer, script, or screen action against a bound SSH
@@ -95,6 +137,18 @@ pub(super) fn plan_approval_bound(
     log: &RunLog<'_>,
     call: &LoopCall,
     bound: Option<(&SshComputerConfig, &str)>,
+) -> Result<ApprovalPlan, LoopError> {
+    plan_approval_bound_with_taint(state, log, call, bound, None)
+}
+
+/// The one approval policy, with optional evidence that the Run read outside
+/// its target when the projection alone cannot prove it.
+fn plan_approval_bound_with_taint(
+    state: &State,
+    log: &RunLog<'_>,
+    call: &LoopCall,
+    bound: Option<(&SshComputerConfig, &str)>,
+    outside_taint: Option<bool>,
 ) -> Result<ApprovalPlan, LoopError> {
     // A denied call never asks again in the same Run: repeating it is refused
     // outright, so a Model cannot turn one denial into a loop of cards.
@@ -273,7 +327,9 @@ pub(super) fn plan_approval_bound(
         .collect();
     let matching: Vec<RuleView> = covering
         .iter()
-        .filter(|rule| rule_matches_at_for(rule, judged, judged_cwd, script.as_ref(), style))
+        .filter(|rule| {
+            rule_matches_at_for_target(rule, judged, judged_cwd, script.as_ref(), style, ssh)
+        })
         // A path the Space cannot name matches no Allow rule, not even one that
         // names no prefix: a whole-tool answer would approve a target the User
         // never saw. An Ask rule keeps its ordinary card, and a lasting scope is
@@ -311,7 +367,12 @@ pub(super) fn plan_approval_bound(
     // On an SSH Computer only a rule bound to that Computer takes part in the
     // judgement, and the target is the path the host really reaches.
     let ambiguous_form = if ssh {
-        ambiguous_rule_at(judged, &covering, judged_cwd, style)
+        // The SSH guard asks for every execution and write by itself, so no
+        // Ask rule signals that a form defeats a prefix. A lasting Allow rule
+        // for one command (`ls`) must not cover a compound one (`ls; rm -rf /`):
+        // the guard checks the shell form whether or not a rule exists.
+        (ssh_guard && ambiguous_ssh_shell(call))
+            || ambiguous_rule_at(judged, &covering, judged_cwd, style)
     } else {
         ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style)
     };
@@ -408,12 +469,19 @@ pub(super) fn plan_approval_bound(
         .iter()
         .any(|rule| rule.effect == RuleEffect::Ask && rule.skill.is_some());
     // A Run that read from outside this Computer asks once before it executes
-    // or writes here, whatever rules or prompt mode would otherwise decide.
+    // or writes here, whatever rules or prompt mode would otherwise decide. A
+    // granted Computer and a Home SSH host are both machines without a fence;
+    // the Home host asks too when the Run read MCP, a Subagent, a Watcher, or
+    // another Computer, so a lasting answer cannot run an execution or write
+    // after such a read.
+    let home_ssh = computer == home && ssh;
     let cross_boundary = crate::bot::computer_access::requires_cross_boundary_card(
         &call.tool,
         granted,
+        home_ssh,
         local || ssh,
-        crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
+        outside_taint.unwrap_or(false)
+            || crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
     );
     let (reason, rule, ambiguous) = if cross_boundary {
         // A Granted SSH Computer joins the cross-boundary guard: the Run read
@@ -536,7 +604,17 @@ pub(super) fn plan_approval_bound(
         }));
     }
     let lasting_scope = match reason {
-        ApprovalReason::Rule => lasting_scope_at(judged, judged_cwd, style),
+        ApprovalReason::Rule => {
+            if ssh && call.tool == neha_loop::tools::SHELL {
+                // An SSH shell card is either a compound form wider than its
+                // first word, or a persistent Ask. A boundary-scoped Allow
+                // cannot delete that text Ask, so an "Always allow" here would
+                // not take effect. Keep the answer one-time.
+                None
+            } else {
+                lasting_scope_at(judged, judged_cwd, style)
+            }
+        }
         ApprovalReason::ReadGrant => {
             // Only the machine's owner widens what every later run may read;
             // another User's first use allows this one read.
@@ -1045,6 +1123,116 @@ mod tests {
             .rules
             .push(rule);
         id
+    }
+
+    /// Writes one lasting shell rule bound to `computer`.
+    fn write_shell_rule_for(panel: &Panel, computer: Id, effect: RuleEffect, prefix: &str) {
+        let mut rule = ask("shell", Some(prefix), None);
+        rule.effect = effect;
+        rule.bot = panel.bot.id;
+        rule.user = panel.bot.owner;
+        rule.computer = Some(computer);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(rule);
+    }
+
+    /// Records one finished Computer action the Run read: a shell or file read
+    /// on the Home Computer when `server` is `None`, and an MCP answer
+    /// otherwise.
+    fn record_action(panel: &Panel, tool: &str, server: Option<Id>) {
+        let mut state = panel.space.state.write().expect("the Space state");
+        state
+            .runs
+            .get_mut(&panel.run.id)
+            .expect("the Run")
+            .actions
+            .push(crate::state::ActionView {
+                id: Id::new(),
+                step: 1,
+                tool: tool.to_owned(),
+                arguments: json!({}),
+                server,
+                computer: None,
+                skill: None,
+                script: None,
+                script_sha256: None,
+                finished: true,
+                status: neha::record::ActionStatus::Succeeded,
+                output: String::new(),
+                shell: None,
+                truncated: false,
+                omitted_bytes: 0,
+                error: None,
+                image: None,
+            });
+    }
+
+    /// Records one parent reply that consumed the delivery of a Subagent Run
+    /// with the given durable taint.
+    fn consume_delivery(panel: &Panel, tainted: bool) {
+        let mut child = run_view(None);
+        child.id = Id::new();
+        child.bot = panel.bot.id;
+        child.chat = panel.bot.chat;
+        child.acting = panel.bot.owner;
+        child.subagent = Some(Id::new());
+        child.status = RunStatus::Succeeded;
+        child.tainted = Some(tainted);
+        let mut state = panel.space.state.write().expect("the Space state");
+        state.runs.insert(child.id, child.clone());
+        state.replies.insert(
+            panel.run.id,
+            vec![neha::record::RunReply {
+                run: panel.run.id,
+                step: 1,
+                consumed_steers: Vec::new(),
+                content: None,
+                calls: Vec::new(),
+                usage: None,
+                decision: None,
+                consumed_deliveries: vec![child.id],
+            }],
+        );
+    }
+
+    /// Records one `subagent_list` detail answer with the given durable taint.
+    fn read_subagent_detail(panel: &Panel, tainted: bool) {
+        let detail = neha::record::RecordedCall {
+            call: "detail-call".to_owned(),
+            tool: neha_loop::tools::SUBAGENT_LIST.to_owned(),
+            server: None,
+            model_name: None,
+            arguments: json!({"subagent": "00000000-0000-0000-0000-000000000000"}),
+            refused: None,
+        };
+        let answer = json!({
+            "subagent": "00000000-0000-0000-0000-000000000000",
+            "output": "the child found 42",
+            "tainted": tainted,
+        })
+        .to_string();
+        let mut state = panel.space.state.write().expect("the Space state");
+        state
+            .subagent_answers
+            .insert((panel.run.id, 1, detail.call.clone()), answer);
+        state.replies.insert(
+            panel.run.id,
+            vec![neha::record::RunReply {
+                run: panel.run.id,
+                step: 1,
+                consumed_steers: Vec::new(),
+                content: None,
+                calls: vec![detail],
+                usage: None,
+                decision: None,
+                consumed_deliveries: Vec::new(),
+            }],
+        );
     }
 
     #[tokio::test]
@@ -1580,6 +1768,133 @@ mod tests {
             }
             ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
             ApprovalPlan::Allow(_) => panic!("a transfer always asks"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ssh_allow_rule_never_covers_a_compound_shell() {
+        let panel = panel(false).await;
+        write_rule(&panel, RuleEffect::Allow, "ls");
+
+        assert!(
+            matches!(
+                panel.plan("shell", json!({"command": "ls /var/log"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "the rule still covers the plain command it was answered for"
+        );
+        for command in [
+            "ls /var/log && id",
+            "ls; id",
+            "ls\nid",
+            "ls $(id)",
+            "ls /var/log > /tmp/out",
+        ] {
+            match panel.plan("shell", json!({"command": command})) {
+                ApprovalPlan::Wait(card) => {
+                    assert!(
+                        card.ambiguous,
+                        "{command:?}: the SSH guard marks the compound form"
+                    );
+                    assert_eq!(
+                        card.lasting_scope, None,
+                        "{command:?}: a compound form must not become an Always allow"
+                    );
+                }
+                _ => panic!("{command:?} must ask on an SSH host"),
+            }
+        }
+
+        // A command word ends where whitespace begins, so `ls` is no prefix of
+        // `lsof`: the longer command asks its own SSH card rather than running
+        // under the rule.
+        match panel.plan("shell", json!({"command": "lsof"})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::SshAction);
+                assert_eq!(card.rule, None, "the ls rule must not match lsof");
+            }
+            _ => panic!("lsof must not run under an ls rule"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tainted_subagent_delivery_forces_the_pivot_on_a_granted_ssh() {
+        let panel = panel(false).await;
+        let granted = panel.grant_ssh("Web Box", "/srv");
+        write_shell_rule_for(&panel, granted, RuleEffect::Allow, "ls");
+        consume_delivery(&panel, true);
+
+        match panel.plan(
+            "shell",
+            json!({"command": "ls /srv", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                assert_eq!(card.rule, None, "the pivot outranks the lasting rule");
+                assert_eq!(card.lasting_scope, None, "the pivot answers once");
+            }
+            _ => panic!("a tainted delivery forces the pivot on a granted SSH host"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_home_ssh_ignores_a_lasting_allow_after_an_mcp_read() {
+        let panel = panel(false).await;
+        write_rule(&panel, RuleEffect::Allow, "pwd");
+
+        // The Run's own shell output on the host is not content from outside
+        // it, so the lasting rule keeps its ordinary meaning.
+        record_action(&panel, "shell", None);
+        assert!(
+            matches!(
+                panel.plan("shell", json!({"command": "pwd"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a Home SSH host's own read does not taint itself"
+        );
+
+        // An MCP answer is content the Home SSH host never produced.
+        record_action(&panel, "search", Some(Id::new()));
+        match panel.plan("shell", json!({"command": "pwd"})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                assert_eq!(card.rule, None, "the lasting rule must not answer it");
+                assert_eq!(card.lasting_scope, None, "the card answers once");
+            }
+            _ => panic!("an MCP read forces the one-time card on the Home SSH host"),
+        }
+        assert!(
+            matches!(
+                panel.plan("read_file", json!({"path": "notes.txt"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "an outside read still leaves ordinary reads alone"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tainted_subagent_read_forces_a_one_time_card_on_a_home_ssh() {
+        let clean = panel(false).await;
+        write_rule(&clean, RuleEffect::Allow, "ls");
+        read_subagent_detail(&clean, false);
+        assert!(
+            matches!(
+                clean.plan("shell", json!({"command": "ls /var/log"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a clean detail read leaves the lasting rule in charge"
+        );
+
+        let tainted = panel(false).await;
+        write_rule(&tainted, RuleEffect::Allow, "ls");
+        read_subagent_detail(&tainted, true);
+        match tainted.plan("shell", json!({"command": "ls /var/log"})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                assert_eq!(card.rule, None, "the lasting rule must not answer it");
+                assert_eq!(card.lasting_scope, None, "the card answers once");
+            }
+            _ => panic!("a tainted detail read forces the one-time card on a Home SSH host"),
         }
     }
 }

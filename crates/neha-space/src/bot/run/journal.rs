@@ -1742,15 +1742,7 @@ impl Recorder for RunRecorder<'_> {
         if self.log.pod_draining() {
             return Err(LoopError::Draining);
         }
-        let mut plan = match self.log.state().read() {
-            Ok(state) => match approval::plan_approval(&state, &self.log, call) {
-                Ok(plan) => plan,
-                Err(error) => return Err(error),
-            },
-            Err(_) => {
-                return Err(LoopError::Record("the Space state is locked".to_owned()));
-            }
-        };
+        let mut plan = approval::plan_approval_async(&self.log, call).await?;
         // The target may reconnect between the online check and approval: the
         // first pass then sees no FirstUseLocal claim but the planner writes
         // one. Claim now and re-plan under that claim instead of writing an
@@ -1771,15 +1763,7 @@ impl Recorder for RunRecorder<'_> {
             if self.log.pod_draining() {
                 return Err(LoopError::Draining);
             }
-            plan = match self.log.state().read() {
-                Ok(state) => match approval::plan_approval(&state, &self.log, call) {
-                    Ok(plan) => plan,
-                    Err(error) => return Err(error),
-                },
-                Err(_) => {
-                    return Err(LoopError::Record("the Space state is locked".to_owned()));
-                }
-            };
+            plan = approval::plan_approval_async(&self.log, call).await?;
         }
         let keep_claim = matches!(
             &plan,

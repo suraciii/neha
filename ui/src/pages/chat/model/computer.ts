@@ -17,9 +17,18 @@ export function computerKind(computer: Computer): string {
 // The account, host, and port the Space signs in to an SSH Computer with. The
 // settings are the owner's alone: a reader who is not the owner is told only
 // about the Computer's state.
-function sshEndpoint(computer: Computer): string | null {
-  if (computer.kind !== "ssh" || computer.ssh === null || computer.ssh === undefined) return null;
+export function sshEndpoint(computer: Computer | null | undefined): string | null {
+  if (computer?.kind !== "ssh" || computer.ssh === null || computer.ssh === undefined) return null;
   return `${computer.ssh.username}@${computer.ssh.host}:${computer.ssh.port}`;
+}
+
+// Whether the Space may only read from this SSH Computer. Null for any other
+// kind, so a caller can keep the two labels apart.
+export function sshReadOnly(computer: Computer | null | undefined): string | null {
+  if (computer?.kind !== "ssh" || computer.ssh == null) return null;
+  return t(
+    computer.ssh.read_only ? "settings.computers.ssh.readOnly" : "settings.computers.ssh.readWrite",
+  );
 }
 
 // How an SSH Computer's last connection ended in this Space process: Ready
@@ -66,7 +75,9 @@ export function computerLabel(known: Computer): string {
   const kind = computerKind(known);
   const endpoint = sshEndpoint(known);
   const named = known.workspace.trim();
-  const parts = [endpoint === null ? `${kind} ${known.id}` : `${kind} ${endpoint}`];
+  const parts = endpoint === null ? [`${kind} ${known.id}`] : [`${kind} ${known.name}`, endpoint];
+  const access = sshReadOnly(known);
+  if (access !== null) parts.push(access);
   if (named !== "") parts.push(named);
   const state = sshState(known);
   if (state !== null) parts.push(state);
