@@ -16,7 +16,7 @@ const CONNECT_TIMEOUT_MS = 8_000;
 
 module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = POLL_FLOOR_MS }) {
   const { shell, session } = electron;
-  const { URL } = lib;
+  const { URL, selection } = lib;
 
   // The one browser sign-in this shell is waiting on, if any.
   let pending = null;
@@ -107,12 +107,16 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
    * finished where the person can see it.
    */
   async function prepare(url) {
-    let location;
+    // The address policy runs before any request: a non-loopback `http`
+    // address must never be fetched in the clear, even when this module is
+    // reached from a bare address rather than Add a Space.
+    let normalized;
     try {
-      location = new URL(url);
+      normalized = selection.normalizeRemoteUrl(url);
     } catch {
       return { kind: "fallback" };
     }
+    const location = new URL(normalized);
     const token = invitationToken(location);
     const bootstrap = await ctx
       .fetchSpaceBootstrap(location.origin)
@@ -123,14 +127,17 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
         : location.origin;
     const config = await readConfig(root);
     if (config === null || config.initialized === false || config.account) {
-      return { kind: "fallback", bootstrap };
+      return { kind: "fallback", bootstrap, location };
     }
     if (token === null) {
       return { kind: "sign-in", root, target: url, invitation: false, bootstrap };
     }
     const target = await invitationTarget(root, token, config.address_mode);
     if (target === null) return { kind: "fallback", bootstrap };
-    return { kind: "sign-in", root, target, token, invitation: true, bootstrap };
+    // A Space on another origin must be probed there: the root's bootstrap
+    // says nothing about the subdomain the invitation opens.
+    const reusable = new URL(target).origin === location.origin ? bootstrap : undefined;
+    return { kind: "sign-in", root, target, token, invitation: true, bootstrap: reusable };
   }
 
   /** Opens one request on the deployment, carrying the invitation when it has one. */
@@ -164,6 +171,9 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
 
   /** Saves and opens the Space once its browser approval has landed. */
   async function finishApproved(state) {
+    // A decision that landed while the person was cancelling must not open
+    // anything.
+    if (state.status !== "waiting") return;
     try {
       await ctx.addRemoteSpace(state.target, state.bootstrap);
       settle(state, { status: "approved" });
@@ -186,12 +196,19 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
           state.root,
           `/api/host/connect/${encodeURIComponent(state.device)}/poll`,
           { method: "POST" },
-          AbortSignal.timeout(CONNECT_TIMEOUT_MS),
+          state.abort.signal,
         );
+        if (state.status !== "waiting") return;
         if (!answer.ok) {
           // The request is gone; no later poll can find it.
           if (answer.status === 404) {
             settle(state, { status: "expired" });
+            return;
+          }
+          // Any other refusal is permanent for this request; retrying the
+          // same poll cannot answer differently.
+          if (answer.status >= 400 && answer.status < 500) {
+            settle(state, { status: "failed" });
             return;
           }
           continue;
@@ -205,7 +222,10 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
           return;
         }
       } catch (error) {
-        if (error?.name === "AbortError") return;
+        if (error?.name === "AbortError") {
+          settle(state, { status: "cancelled" });
+          return;
+        }
         // A transient poll failure leaves the same request open.
       }
     }
@@ -232,18 +252,23 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
       status: "waiting",
       root: prepared.root,
       target: prepared.target,
-      bootstrap: prepared.bootstrap ?? null,
+      bootstrap: prepared.bootstrap,
       device: String(started.device ?? ""),
       expiresIn: Number(started.expires_in) || 900,
       interval: Number(started.interval) || 2,
       waiters: [],
+      abort: new AbortController(),
     };
     if (state.device === "") {
       ctx.log("the deployment answered a connect request without a device");
       return { status: "ready", bootstrap: prepared.bootstrap ?? null };
     }
     pending = state;
-    const browser = `${prepared.root}/device?code=${encodeURIComponent(String(started.code ?? ""))}`;
+    // A new invited Account registers on the approval page before approving.
+    // The invitation rides in the fragment, which the browser never sends to
+    // a server, so the sign-in form can admit it without a URL query.
+    const fragment = prepared.token ? `#${prepared.token}` : "";
+    const browser = `${prepared.root}/device?code=${encodeURIComponent(String(started.code ?? ""))}${fragment}`;
     try {
       await shell.openExternal(browser);
     } catch (error) {
@@ -268,6 +293,7 @@ module.exports = function createRemoteLogin({ ctx, electron, lib, pollFloorMs = 
   function cancelRemoteLogin() {
     if (pending === null) return { status: "idle" };
     const state = pending;
+    state.abort.abort();
     settle(state, { status: "cancelled" });
     return { status: "cancelled" };
   }

@@ -276,11 +276,14 @@ describe("DesktopLauncher", () => {
 
     await view.findByText(t("spaces.add.waiting"));
     expect(view.getByText("acme.example")).toBeTruthy();
-    expect(view.container.querySelector("form")).toBeNull();
+    // The address stays on screen, read-only, while the browser waits.
+    expect(view.container.querySelector("form")).not.toBeNull();
+    expect(field(view).readOnly).toBe(true);
 
     flush(() => finish({ status: "denied" }));
     await waitFor(() => expect(view.getByRole("alert").textContent).toBe(t("spaces.add.denied")));
     expect(view.queryByText(t("spaces.add.waiting"))).toBeNull();
+    expect(field(view).readOnly).toBe(false);
   });
 
   it("stops waiting for a browser sign-in on Escape", async () => {
@@ -301,6 +304,30 @@ describe("DesktopLauncher", () => {
     flush(() => fireEvent.keyDown(document.body, { key: "Escape" }));
     await waitFor(() => expect(shell.cancelRemoteLogin).toHaveBeenCalled());
     expect(view.queryByText(t("spaces.add.waiting"))).toBeNull();
+  });
+
+  it("explains a failed browser sign-in without calling it a refusal", async () => {
+    const shell = bridges();
+    shell.connectRemote.mockResolvedValueOnce({
+      ok: false,
+      waiting: true,
+      host: "acme.example",
+    });
+    let finish!: (outcome: { status: string }) => void;
+    shell.waitRemoteLogin.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const view = render(() => <DesktopLauncher />);
+    const remote = await view.findByRole("button", { name: t("desktop.remote.title") });
+    flush(() => fireEvent.click(remote));
+    flush(() => fireEvent.input(field(view), { target: { value: "https://acme.example" } }));
+    flush(() => fireEvent.click(button(view, t("spaces.add.connect"))));
+    await view.findByText(t("spaces.add.waiting"));
+    flush(() => finish({ status: "failed" }));
+    await waitFor(() => expect(view.getByRole("alert").textContent).toBe(t("spaces.add.failed")));
   });
 
   it.each(["Back", "Escape"])("discards the address and returns focus on %s", async (action) => {

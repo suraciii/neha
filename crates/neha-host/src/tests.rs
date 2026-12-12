@@ -555,6 +555,22 @@ impl Fixture {
         request.send().await.expect("a response")
     }
 
+    /// Sends one request as a desktop main process does: without `Origin`.
+    async fn post_without_origin(
+        &self,
+        path: &str,
+        host: &str,
+        body: serde_json::Value,
+    ) -> reqwest::Response {
+        self.client
+            .post(format!("{}{path}", self.base))
+            .header(reqwest::header::HOST, host)
+            .json(&body)
+            .send()
+            .await
+            .expect("a response")
+    }
+
     async fn delete(&self, path: &str, host: &str, cookie: Option<&str>) -> reqwest::Response {
         let mut request = self
             .client

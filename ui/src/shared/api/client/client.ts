@@ -196,6 +196,12 @@ export interface DevicePreview {
   expires_in: number;
   /** The client kind that started the request; the desktop app sends `desktop`. */
   client_kind?: string;
+  /**
+   * Whether the request carried a Space invitation. It stays true after the
+   * invitation is spent or expires, so the approval page can explain why the
+   * Space's facts below are missing instead of showing a plain device prompt.
+   */
+  invitation?: boolean;
   /** The Space invitation this request joins with, when it carried one. */
   space?: {
     /** The Space's readable name. */

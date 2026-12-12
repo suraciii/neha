@@ -868,12 +868,13 @@ impl ControlPlane {
         let _ = self.release_connect_source(&request.code_digest).await;
     }
 
-    /// Previews the client name behind one pending browser code.
+    /// Previews the client and invitation behind one pending browser code.
     pub(crate) async fn preview_browser_connect(&self, code: &str) -> Option<DeviceLoginPreview> {
         let request = self.browser_connect_by_code(code).await.ok()??;
         if request.state != ConnectState::Pending {
             return None;
         }
+        let invitation = request.space_invite.is_some();
         let space = self
             .invitation_preview(request.space_invite.as_deref())
             .await;
@@ -884,6 +885,7 @@ impl ControlPlane {
             )
             .unwrap_or(0),
             client_kind: request.client_kind,
+            invitation,
             space,
         })
     }
@@ -891,8 +893,8 @@ impl ControlPlane {
     /// The Space facts an invitation-carrying request shows before approval.
     ///
     /// A token that is expired, revoked, or spent reveals nothing, so the page
-    /// falls back to the plain device confirmation and the approval reports
-    /// the refusal.
+    /// learns only that the request carried an invitation and the approval
+    /// reports the refusal.
     async fn invitation_preview(&self, token: Option<&str>) -> Option<DevicePreviewSpace> {
         let token = token?;
         let info = self.lookup_space_invitation(token, None).await.ok()?;

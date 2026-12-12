@@ -117,8 +117,9 @@ External providers run at the Control Plane root origin from `[auth]` in `host/c
 ## Browser connect
 
 - **Pairing links**: `POST /api/host/connect/pair` builds QR links on the connect origin (`400` if none). `GET /api/host/connect/pair/{nonce}` reports `idle`, `waiting` (with client and code), `approved`, `denied`, or `expired` solely to its creator Account.
-- **Start and binding**: `POST /api/host/connect/start` returns an eight-character code, poll device id, 15-minute TTL, two-second interval, optional first-writer nonce bind, and `HttpOnly; SameSite=Strict; Path=/api/host/connect` binding cookie.
+- **Start and binding**: `POST /api/host/connect/start` returns an eight-character code, poll device id, 15-minute TTL, two-second interval, optional first-writer nonce bind, and `HttpOnly; SameSite=Strict; Path=/api/host/connect` binding cookie. It MAY carry a Space invitation, which stays in transient state redacted from logs and `Debug`.
 - **Approval and exchange**: `POST /api/host/devices/{preview,approve,deny}` shares CLI approval. `POST /api/host/connect/{device}/poll` verifies the binding in constant time, consumes atomically, sets a `kind=browser` `HttpOnly` Host Session cookie, and clears the binding cookie.
+- **Invitation-carrying requests**: Preview reports `invitation` plus the Space's public facts when the invitation is live, and approving joins that Account before the decision lands. The invitation token never appears in a URL, a response, or a log line.
 - **Browser connect guards**: Repeat polls, wrong bindings, expired, denied, or disabled states issue no Session, and browsers never touch tokens. Pending requests stay in transient auth state with no schema migration, and pairing nonces are unprivileged correlation values.
 
 ## Cluster deployments

@@ -104,6 +104,15 @@ export default function HostApp() {
       : returnSpaceId() !== ""
         ? `/login?space=${encodeURIComponent(returnSpaceId())}`
         : "";
+  // A desktop connect that carried a Space invitation opens the device page
+  // with the token in its fragment. An invite-only Deployment has no sign-up
+  // of its own, so a new invited Account is sent to the invitation's own
+  // registration route; the token keeps riding in the fragment there.
+  const deviceInviteRegisterHref = () => {
+    const token = spaceInviteToken();
+    if (token === "" || config()?.registration_mode === "open") return undefined;
+    return `/space-invite#${encodeURIComponent(token)}`;
+  };
   const joinRefs: JoinRefs = {};
   const spaceActionRefs: SpaceActionRefs = {};
   let emailCodeInput: HTMLInputElement | undefined;
@@ -831,6 +840,7 @@ export default function HostApp() {
                         loginReturnTo() ||
                         `/device${deviceCodeFromLocation() === null ? "" : `?code=${encodeURIComponent(deviceCodeFromLocation() ?? "")}`}`
                       }
+                      inviteRegisterHref={deviceInviteRegisterHref()}
                       onAuthed={afterLogin}
                     />
                   }

@@ -2110,11 +2110,12 @@ async fn a_desktop_connect_carries_a_space_invitation_into_one_approval() {
         .await;
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
 
+    // The Desktop's main process starts the request itself, so it carries no
+    // `Origin` and may name its client kind.
     let started = fixture
-        .post(
+        .post_without_origin(
             "/api/host/connect/start",
             DOMAIN,
-            None,
             json!({"space_invite": token, "client_kind": "desktop"}),
         )
         .await;
@@ -2142,6 +2143,7 @@ async fn a_desktop_connect_carries_a_space_invitation_into_one_approval() {
         .await;
     assert_eq!(preview.status(), StatusCode::OK);
     let preview: Value = preview.json().await.expect("the preview");
+    assert_eq!(preview["invitation"], json!(true));
     assert_eq!(preview["client_kind"], json!("desktop"));
     assert_eq!(
         preview["space"],
@@ -2192,5 +2194,39 @@ async fn a_desktop_connect_carries_a_space_invitation_into_one_approval() {
             .iter()
             .any(|space| space["id"].as_str() == Some(space_id.as_str())),
         "the approving Account is now a Member: {spaces}"
+    );
+
+    // A browser page always sends `Origin`, so it cannot claim the Desktop
+    // client. The spent invitation still names itself as an invitation, while
+    // the Space it no longer opens stays hidden.
+    let spent = fixture
+        .post(
+            "/api/host/connect/start",
+            DOMAIN,
+            None,
+            json!({"space_invite": token, "client_kind": "desktop"}),
+        )
+        .await;
+    assert_eq!(spent.status(), StatusCode::OK);
+    let spent: Value = spent.json().await.expect("the spent invitation request");
+    let spent_code = spent["code"].as_str().expect("a code").to_owned();
+    let spent = fixture
+        .post(
+            "/api/host/devices/preview",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"code": spent_code}),
+        )
+        .await;
+    assert_eq!(spent.status(), StatusCode::OK);
+    let spent: Value = spent.json().await.expect("the spent invitation preview");
+    assert_eq!(spent["invitation"], json!(true));
+    assert!(
+        spent.get("space").is_none(),
+        "a spent invitation reveals no Space: {spent}"
+    );
+    assert!(
+        spent.get("client_kind").is_none(),
+        "a browser page cannot claim the Desktop client: {spent}"
     );
 }

@@ -32,6 +32,9 @@ type ApprovalState =
   | "declined"
   | "invalid";
 
+/** What the pending request revealed before anyone decided about it. */
+type PreviewState = "idle" | "checking" | "ready" | "failed";
+
 function refusesCode(reason: unknown): boolean {
   return (
     reason instanceof ApiError &&
@@ -47,35 +50,59 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
   // The standalone route is its own page, so it keeps the banner landmark; the
   // Host root already renders the page's `<main>` around this body.
   const Root = dynamic(() => (props.standalone ? "main" : "div"), { static: true });
-  const [state, setState] = createSignal<ApprovalState>(
-    normalizeDeviceCode(props.code ?? "") === "" ? "entry" : "ready",
-  );
-  const [code, setCode] = createSignal(normalizeDeviceCode(props.code ?? ""));
-  const [codeDraft, setCodeDraft] = createSignal(normalizeDeviceCode(props.code ?? ""));
+  const initialCode = normalizeDeviceCode(props.code ?? "");
+  const [state, setState] = createSignal<ApprovalState>(initialCode === "" ? "entry" : "ready");
+  const [code, setCode] = createSignal(initialCode);
+  const [codeDraft, setCodeDraft] = createSignal(initialCode);
   const [preview, setPreview] = createSignal<DevicePreview | null>(null);
+  const [previewState, setPreviewState] = createSignal<PreviewState>(
+    initialCode === "" ? "idle" : "checking",
+  );
+  const [previewAttempt, setPreviewAttempt] = createSignal(0);
   const [error, setError] = createSignal<string | null>(null);
   let heading: HTMLHeadingElement | undefined;
   let codeInput: HTMLInputElement | undefined;
 
-  createEffect(code, (requested) => {
-    setPreview(null);
-    if (requested === "") return;
-    let active = true;
-    void api.devicePreview(formatDeviceCode(requested)).then(
-      (answer) => {
-        if (active) setPreview(answer);
-      },
-      () => {
-        // The preview adds context; it is not permission to approve.
-      },
-    );
-    return () => {
-      active = false;
-    };
-  });
+  createEffect(
+    () => [code(), previewAttempt()] as const,
+    ([requested]) => {
+      setPreview(null);
+      if (requested === "") {
+        setPreviewState("idle");
+        return;
+      }
+      setPreviewState("checking");
+      let active = true;
+      void api.devicePreview(formatDeviceCode(requested)).then(
+        (answer) => {
+          if (!active) return;
+          setPreview(answer);
+          setPreviewState("ready");
+        },
+        () => {
+          // A preview adds context; an answer nobody could read withholds
+          // approval until it succeeds, because allowing blind would decide
+          // about a request the page could not even name.
+          if (active) setPreviewState("failed");
+        },
+      );
+      return () => {
+        active = false;
+      };
+    },
+  );
 
   const isDesktop = () => preview()?.client_kind === "desktop";
   const invitedSpace = () => preview()?.space ?? null;
+  const previewPending = () => previewState() === "checking";
+  const previewFailed = () => previewState() === "failed";
+  // The request still names an invitation that no longer reveals its Space:
+  // it is spent, revoked, or expired, so approval could only fail at the
+  // server. The page explains that instead of offering the join.
+  const invitationUnavailable = () =>
+    previewState() === "ready" && preview()?.invitation === true && invitedSpace() === null;
+  const canApprove = () =>
+    state() === "ready" && previewState() === "ready" && !invitationUnavailable();
   const previewClient = () => {
     const answer = preview();
     if (answer === null) return null;
@@ -148,6 +175,11 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
     queueMicrotask(() => codeInput?.focus());
   }
 
+  function retryPreview(): void {
+    setError(null);
+    setPreviewAttempt((attempt) => attempt + 1);
+  }
+
   async function allow(): Promise<void> {
     if (state() !== "ready" || code() === "") return;
     setError(null);
@@ -190,7 +222,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
   return (
     <Root
       class={`terminal-approval${props.standalone ? " terminal-approval--standalone" : ""}`}
-      aria-busy={busy() ? "true" : "false"}
+      aria-busy={busy() || previewPending() ? "true" : "false"}
     >
       <Show when={props.standalone}>
         <header class="terminal-approval__head">
@@ -264,9 +296,35 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
                 </p>
               )}
             </Show>
-            <p class="terminal-approval__sub">{t("device.approval.sub")}</p>
+            <p class="terminal-approval__sub">
+              {isDesktop() ? t("device.approval.subDesktop") : t("device.approval.sub")}
+            </p>
             <div class="terminal-approval__code">{formatDeviceCode(code())}</div>
-            <p class="terminal-approval__note">{t("device.approval.note")}</p>
+            <Show when={previewPending()}>
+              <p class="terminal-approval__note">{t("device.approval.checking")}</p>
+            </Show>
+            <Show when={previewFailed()}>
+              <p class="terminal-approval__error" role="alert">
+                {t("device.approval.previewFailed")}
+              </p>
+              <button
+                class="btn btn--quiet terminal-approval__retry"
+                type="button"
+                onClick={retryPreview}
+              >
+                {t("common.retry")}
+              </button>
+            </Show>
+            <Show when={invitationUnavailable()}>
+              <p class="terminal-approval__error" role="alert">
+                {t("device.approval.invitationUnavailable")}
+              </p>
+            </Show>
+            <Show when={!previewPending() && !previewFailed()}>
+              <p class="terminal-approval__note">
+                {isDesktop() ? t("device.approval.noteDesktop") : t("device.approval.note")}
+              </p>
+            </Show>
             <Show when={error()}>
               {(message) => (
                 <p class="terminal-approval__error" role="alert">
@@ -285,14 +343,23 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
                   ? t("device.approval.declining")
                   : t("device.approval.decline")}
               </button>
-              <button
-                class="btn btn--primary"
-                type="button"
-                disabled={busy()}
-                onClick={() => void allow()}
+              <Show
+                when={invitationUnavailable()}
+                fallback={
+                  <button
+                    class="btn btn--primary"
+                    type="button"
+                    disabled={busy() || !canApprove()}
+                    onClick={() => void allow()}
+                  >
+                    {state() === "approving" ? t("device.approval.allowing") : approveLabel()}
+                  </button>
+                }
               >
-                {state() === "approving" ? t("device.approval.allowing") : approveLabel()}
-              </button>
+                <button class="btn btn--primary" type="button" onClick={props.onLeave}>
+                  {t("device.approval.back")}
+                </button>
+              </Show>
             </div>
           </Show>
 
@@ -300,7 +367,9 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
             <div class="terminal-approval__check" aria-hidden="true">
               <Icon name="check" size="lg" />
             </div>
-            <h1 class="terminal-approval__title">{t("device.approved.title")}</h1>
+            <h1 class="terminal-approval__title">
+              {isDesktop() ? t("device.approved.titleDesktop") : t("device.approved.title")}
+            </h1>
             <p class="terminal-approval__sub">
               {isDesktop() ? t("device.approved.subDesktop") : t("device.approved.sub")}
             </p>

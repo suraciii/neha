@@ -422,7 +422,7 @@ pub struct ConnectPairState {
 }
 
 /// One phone's request to connect.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 pub struct BrowserConnectStart {
     /// The desktop nonce the scan carried, when it carried one.
@@ -442,6 +442,19 @@ pub struct BrowserConnectStart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub client_kind: Option<String>,
+}
+
+impl std::fmt::Debug for BrowserConnectStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserConnectStart")
+            .field("pair", &self.pair)
+            .field(
+                "space_invite",
+                &self.space_invite.as_ref().map(|_| "<redacted>"),
+            )
+            .field("client_kind", &self.client_kind)
+            .finish()
+    }
 }
 
 /// The answer that starts one browser connection.
@@ -468,4 +481,23 @@ pub struct BrowserConnectPolled {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub account: Option<HostAccount>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BrowserConnectStart;
+
+    #[test]
+    fn browser_connect_start_debug_redacts_the_space_invitation() {
+        let start = BrowserConnectStart {
+            pair: Some("pair-nonce".to_owned()),
+            space_invite: Some("invitation-token".to_owned()),
+            client_kind: Some("desktop".to_owned()),
+        };
+        let debug = format!("{start:?}");
+        assert!(!debug.contains("invitation-token"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
+        assert!(debug.contains("pair-nonce"), "{debug}");
+        assert!(debug.contains("desktop"), "{debug}");
+    }
 }

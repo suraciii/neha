@@ -106,3 +106,4 @@ Every Deployment signs in through its Control Plane using email (Hosted) or user
 - **Code matching and approval**: Opening the link or `/connect` issues an eight-character code polling every two seconds for 15 minutes. The computer shows the client name and code for approve or deny via `/device` or `neha device approve <code>`; no-nonce phones approve by typed code.
 - **Session and nonce safety**: Approval issues an ordinary browser Session listed and revocable like any other, while denied, expired, used, unknown, or disabled states issue none. A leaked nonce only surfaces an approval prompt and grants nothing without User confirmation.
 - **Invitation-carrying request**: A request MAY carry a Space invitation. Approval names the Space and its inviter, and joins the Account in the same decision.
+- **New Account via an invitation**: A new Account joins through the invitation page first; its approval then signs this computer in.

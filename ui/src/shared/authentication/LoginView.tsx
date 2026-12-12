@@ -35,6 +35,12 @@ export interface LoginViewProps {
    */
   accountInvitationToken?: string;
   clearFragmentOnSubmit?: boolean;
+  /**
+   * Where a reader without an Account starts an invited registration. An
+   * invite-only Deployment has no sign-up of its own, so without this path the
+   * page leaves a new invited Account with no way in.
+   */
+  inviteRegisterHref?: string;
   onAuthed?: (account: HostAccount) => void | Promise<void>;
 }
 
@@ -637,6 +643,13 @@ export default function LoginView(props: LoginViewProps) {
               <a class="auth__link" href="/reset">
                 {t("host.login.forgot")}
               </a>
+            </Show>
+            <Show when={props.inviteRegisterHref}>
+              {(href) => (
+                <a class="auth__link auth__link--invite" href={href()}>
+                  {t("auth.login.inviteRegister")}
+                </a>
+              )}
             </Show>
           </>
         }

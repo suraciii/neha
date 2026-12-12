@@ -602,7 +602,13 @@ pub struct DeviceLoginPreview {
     pub expires_in: u64,
     /// The kind of client that started the request, when it named one.
     pub client_kind: Option<String>,
-    /// The Space invitation this request is joining with, when it carried one.
+    /// Whether the request carried a Space invitation.
+    ///
+    /// The invitation may have expired or been spent, so this stays true while
+    /// `space` stays absent; carrying an invitation is not the same as being
+    /// able to show its details.
+    pub invitation: bool,
+    /// The Space details the invitation still opens, when it is still usable.
     pub space: Option<DevicePreviewSpace>,
 }
 

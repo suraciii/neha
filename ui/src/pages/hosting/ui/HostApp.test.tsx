@@ -449,7 +449,9 @@ describe("the Deployment root", () => {
     );
     expect(location.pathname).toBe("/device");
     expect(location.search).toBe("?code=ABCD-2345");
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Allow" })));
+    const allow = view.getByRole<HTMLButtonElement>("button", { name: "Allow" });
+    await waitFor(() => expect(allow.disabled).toBe(false));
+    flush(() => fireEvent.click(allow));
     await waitFor(() =>
       expect(view.container.querySelector(".terminal-approval__title")?.textContent).toBe(
         "Terminal signed in",
@@ -459,6 +461,55 @@ describe("the Deployment root", () => {
       "/api/host/devices/approve",
       expect.objectContaining({ body: JSON.stringify({ code: "ABCD-2345" }) }),
     );
+  });
+
+  it("offers an invited reader a way to register from the device sign-in page", async () => {
+    history.replaceState({}, "", "/device?code=ABCD-EFGH#space-secret");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return answer({ ...config, account: null });
+      if (path === "/api/host/login") return answer(account);
+      if (path === "/api/host/devices/preview") {
+        return answer({ client: "pluto", expires_in: 900 });
+      }
+      throw new Error(`unexpected request ${path}`);
+    });
+    const view = render(() => <HostApp />);
+
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    // The invitation stays in the fragment and only feeds this exit: the
+    // reader without an Account registers on the invitation's own page.
+    expect(
+      view
+        .getByRole("link", { name: "No account? Create one with the invitation link" })
+        .getAttribute("href"),
+    ).toBe("/space-invite#space-secret");
+
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.container.querySelector("form")!));
+
+    // Signing in must return to the device page and leave the invitation to the
+    // approval: accepting it here would consume it and strand the desktop.
+    await waitFor(() =>
+      expect(view.container.querySelector(".terminal-approval__code")?.textContent).toBe(
+        "ABCD-EFGH",
+      ),
+    );
+    expect(location.pathname).toBe("/device");
+    expect(location.search).toBe("?code=ABCD-EFGH");
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/space-invitations/accept"),
+    ).toBe(false);
+    // The invitation stays in the fragment, so no request this page made could
+    // have carried it to the server.
+    expect(fetchSpy.mock.calls.every(([url]) => !String(url).includes("space-secret"))).toBe(true);
   });
 
   it("renders the approval inside the Host frame without a second main or Brand", async () => {
