@@ -99,6 +99,41 @@ pub(super) struct FrameContext<'a> {
 /// How long a daemon waits for the Space to acknowledge its greeting.
 const HELLO_ACK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Generations of channels this daemon process has opened.
+///
+/// A session id names its Computer, the daemon process, and this number, so
+/// two channels never produce the same id: a reconnect's sessions cannot
+/// overwrite a record the Space still holds for the previous connection.
+static CONNECTION_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Starts the task that turns one channel's session exits into frames.
+///
+/// A natural exit has no request to answer, so it cannot travel as a result.
+/// The task forwards the notice through the same answer queue, which keeps the
+/// channel's byte budget and its back-pressure: a full queue simply waits
+/// instead of dropping the notice.
+fn spawn_exit_notice(
+    answers: mpsc::Sender<(String, usize)>,
+    outbound: Arc<AtomicUsize>,
+) -> mpsc::UnboundedSender<crate::local::SessionEnded> {
+    let (ended, mut exits) = mpsc::unbounded_channel::<crate::local::SessionEnded>();
+    tokio::spawn(async move {
+        while let Some(exit) = exits.recv().await {
+            let frame = DeviceFrame::ProcessEnded {
+                bot: exit.bot,
+                run: exit.run,
+                session: exit.session,
+            };
+            match queue_frame(&answers, &outbound, &frame).await {
+                Ok(()) => {}
+                Err(QueueError::TooLarge) => {}
+                Err(QueueError::Broken) => break,
+            }
+        }
+    });
+    ended
+}
+
 /// A reader, writer, or action task panicked. The payload is deliberately not
 /// carried: Supervisor gets a nonzero exit and diagnostics gets the location.
 #[derive(Debug)]
@@ -498,7 +533,21 @@ pub(super) async fn serve_channel(
     let desktop_starts: Arc<tokio::sync::Mutex<()>> = Arc::new(tokio::sync::Mutex::new(()));
     // The managed sessions this channel started. They outlive the frames that
     // started them and end with the channel, like every other command (Law 7).
-    let processes: Arc<crate::ProcessManager> = Arc::new(crate::ProcessManager::new());
+    // One channel's session ids carry the Computer and this connection's
+    // generation, so a reconnected daemon never reuses an id the Space still
+    // remembers from the previous connection.
+    let processes: Arc<crate::ProcessManager> = Arc::new(
+        crate::ProcessManager::with_scope(format!(
+            "{}-{}-{}",
+            config.computer,
+            std::process::id(),
+            CONNECTION_EPOCH.fetch_add(1, Ordering::SeqCst)
+        ))
+        .with_exit_notice(spawn_exit_notice(
+            answers.clone(),
+            Arc::clone(&outbound_bytes),
+        )),
+    );
     let (frames, mut incoming) = mpsc::channel::<(HostFrame, usize)>(CHANNEL_QUEUE);
     let inbound_bytes = Arc::new(AtomicUsize::new(0));
     // The runtime of the action the worker is running, so the worker can stop

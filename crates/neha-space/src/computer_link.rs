@@ -713,6 +713,7 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
         // these frames to tell a waiting viewer what happened.
         DeviceFrame::ScreenFailed { .. }
         | DeviceFrame::ScreenStopped { .. }
+        | DeviceFrame::ProcessEnded { .. }
         | DeviceFrame::Hello { .. }
         | DeviceFrame::Permissions { .. }
         | DeviceFrame::Pong => None,
