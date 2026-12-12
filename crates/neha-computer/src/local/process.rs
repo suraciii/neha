@@ -420,31 +420,6 @@ fn kill_tree_inner(pid: Option<u32>, group: bool) {
     }
 }
 
-/// Delivers one signal to a leader and the descendants it recorded.
-///
-/// The session's group is never named here: only the task that owns the
-/// `Child` can hold the leader unreaped, so only it may signal a group whose
-/// process id could otherwise have been reused.
-#[cfg(unix)]
-pub(super) fn signal_descendants(pid: u32, signal: i32) {
-    // SAFETY: the caller confirmed this pid's identity, so it still names the
-    // session's leader.
-    unsafe {
-        libc::kill(pid as i32, signal);
-    }
-    #[cfg(target_os = "linux")]
-    for (child, start_time) in process_descendants(pid) {
-        if process_start_time(child) != Some(start_time) {
-            continue;
-        }
-        // SAFETY: the recorded start time proves this is the descendant the
-        // snapshot saw, not a reused process id.
-        unsafe {
-            libc::kill(child as i32, signal);
-        }
-    }
-}
-
 /// Returns the live descendants of `root` and their start times.
 ///
 /// A `/proc` snapshot is what lets an unsandboxed shell's whole tree be found:
