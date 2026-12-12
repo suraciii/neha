@@ -44,6 +44,10 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How long a session waits before it asks again for a kill the platform
 /// could not confirm.
 const KILL_RETRY: Duration = Duration::from_millis(100);
+
+/// How many consecutive platform errors a polling watch tolerates before it
+/// reaps without a group sweep.
+const MAX_WATCH_ERRORS: usize = 50;
 /// Why a start was refused: its leader could not be identified.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const UNIDENTIFIED: &str =
@@ -641,12 +645,22 @@ impl Session {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take();
-        if let Some(signal) = signal
-            && matches!(self.leader(), Identity::Live(()))
-        {
-            // The leader is not reaped while its owner runs this, so the group
-            // is this session's on every Unix.
-            super::process::signal_group(self.pid, signal);
+        if let Some(signal) = signal {
+            match self.leader() {
+                // The leader is not reaped while its owner runs this, so the
+                // group is this session's on every Unix.
+                Identity::Live(()) => super::process::signal_group(self.pid, signal),
+                // The platform could not name the leader just now: the request
+                // goes back and the retry timer asks again, so a caller that
+                // was told success is not silently dropped.
+                Identity::Unknown => {
+                    *self
+                        .signal_pending
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) = Some(signal);
+                }
+                Identity::Gone => {}
+            }
         }
         if self.kill_pending.load(Ordering::SeqCst) {
             self.signal_owned();
@@ -676,6 +690,17 @@ impl Session {
             // set and the supervising task asks again after its retry delay.
             Identity::Unknown => {}
         }
+    }
+
+    /// Whether any request is still waiting for the platform.
+    #[cfg(unix)]
+    fn has_pending(&self) -> bool {
+        self.kill_pending.load(Ordering::SeqCst)
+            || self
+                .signal_pending
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .is_some()
     }
 
     /// Clears a pending kill: the platform answered.
@@ -977,7 +1002,7 @@ async fn end_group_before_reap(
         }
         // A kill that waits for an unreadable identity is asked again until
         // the platform answers.
-        if session.kill_pending.load(Ordering::SeqCst) && retry_at.is_none() {
+        if session.has_pending() && retry_at.is_none() {
             retry_at = Some(tokio::time::Instant::now() + KILL_RETRY);
         }
     }
@@ -1069,7 +1094,12 @@ async fn watch_pidfd(
                 // Readiness says the leader ended; `waitid` confirms it while
                 // leaving the zombie in place for the group sweep.
                 let _ready = ready?;
-                return waitid_nowait(pid);
+                return match waitid_nowait(pid) {
+                    Ok(true) => Ok(()),
+                    Ok(false) | Err(_) => Err(std::io::Error::other(
+                        "the readiness did not name a finished leader",
+                    )),
+                };
             }
             // A stop, a Run's end, a drop, or an interrupt asked for the tree;
             // the owner of the `Child` is the task that signals it.
@@ -1079,15 +1109,18 @@ async fn watch_pidfd(
                 retry_at = None;
             }
         }
-        if session.kill_pending.load(Ordering::SeqCst) && retry_at.is_none() {
+        if session.has_pending() && retry_at.is_none() {
             retry_at = Some(tokio::time::Instant::now() + KILL_RETRY);
         }
     }
 }
 
 /// Reports one leader's exit without reaping it.
+///
+/// `Ok(true)` means the leader ended and stays a zombie; `Ok(false)` means it
+/// is still running; an error means the platform could not answer.
 #[cfg(target_os = "linux")]
-fn waitid_nowait(pid: u32) -> std::io::Result<()> {
+fn waitid_nowait(pid: u32) -> std::io::Result<bool> {
     loop {
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
         // SAFETY: the leader is unreaped and owned by this task, so its pid
@@ -1104,10 +1137,7 @@ fn waitid_nowait(pid: u32) -> std::io::Result<()> {
             // WNOHANG returns at once whether or not the leader ended, so the
             // report itself decides: an empty one means it is still running.
             // SAFETY: `waitid` filled the structure it was given.
-            if unsafe { info.si_pid() } != 0 {
-                return Ok(());
-            }
-            return Err(std::io::Error::other("the leader has not ended"));
+            return Ok(unsafe { info.si_pid() } != 0);
         }
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::EINTR) {
@@ -1135,13 +1165,24 @@ fn pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
 #[cfg(target_os = "linux")]
 async fn watch_without_pidfd(pid: u32, session: &Arc<Session>) -> std::io::Result<()> {
     let mut retry_at: Option<tokio::time::Instant> = None;
+    let mut errors = 0usize;
     loop {
         match waitid_nowait(pid) {
-            Ok(()) => return Ok(()),
+            Ok(true) => return Ok(()),
             // The leader was already reaped, so its id proves nothing about the
             // group: the caller must not sweep it.
             Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return Err(error),
-            Err(_) => {}
+            Ok(false) => errors = 0,
+            Err(_) => {
+                // A platform that keeps failing cannot be polled forever: the
+                // caller reaps without a sweep rather than looping here.
+                errors += 1;
+                if errors >= MAX_WATCH_ERRORS {
+                    return Err(std::io::Error::other(
+                        "the platform could not report the leader's exit",
+                    ));
+                }
+            }
         }
         let retry = async {
             match retry_at {
@@ -1158,7 +1199,7 @@ async fn watch_without_pidfd(pid: u32, session: &Arc<Session>) -> std::io::Resul
             }
             _ = tokio::time::sleep(KILL_RETRY) => {}
         }
-        if session.kill_pending.load(Ordering::SeqCst) && retry_at.is_none() {
+        if session.has_pending() && retry_at.is_none() {
             retry_at = Some(tokio::time::Instant::now() + KILL_RETRY);
         }
     }
@@ -1216,6 +1257,8 @@ impl Registry {
 
 /// The sessions one Computer channel started.
 pub struct ProcessManager {
+    /// How many supervisors ended without confirming their tree.
+    unconfirmed: Arc<std::sync::atomic::AtomicUsize>,
     /// Every supervising task, whether or not its session is still registered.
     ///
     /// A cancelled or rolled-back start removes its record before the tree is
@@ -1268,6 +1311,7 @@ impl ProcessManager {
             ended: None,
             closed: Arc::new(AtomicBool::new(false)),
             supervisors: Mutex::new(Vec::new()),
+            unconfirmed: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -1468,13 +1512,24 @@ impl ProcessManager {
         // failure (a cancelled start, a broken terminal, a refused commit) only
         // asks it to end the tree, so no path is left without a supervisor.
         let supervisor = tokio::spawn(finish(Arc::clone(&session), spawned.wait));
-        {
+        // Finished supervisors are reaped here, outside the lock, so a panic
+        // that never confirmed a tree is counted instead of dropped.
+        let finished: Vec<tokio::task::JoinHandle<()>> = {
             let mut supervisors = self
                 .supervisors
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            supervisors.retain(|handle| !handle.is_finished());
+            let (finished, active): (Vec<_>, Vec<_>) = std::mem::take(&mut *supervisors)
+                .into_iter()
+                .partition(|handle| handle.is_finished());
+            *supervisors = active;
             supervisors.push(supervisor);
+            finished
+        };
+        for handle in finished {
+            if handle.await.is_err() {
+                self.unconfirmed.fetch_add(1, Ordering::SeqCst);
+            }
         }
         if ticket.is_cancelled() {
             // A Cancel, a Run's end, or a channel stop that landed since the
@@ -1896,7 +1951,7 @@ impl ProcessManager {
         // One deadline for all of them: the wait is bounded by the stop grace,
         // not by how many sessions the Computer happened to run.
         let deadline = tokio::time::Instant::now() + STOP_GRACE;
-        let mut unconfirmed = 0;
+        let mut unconfirmed = self.unconfirmed.load(Ordering::SeqCst);
         for supervisor in supervisors {
             match tokio::time::timeout_at(deadline, supervisor).await {
                 Ok(Ok(())) => {}
