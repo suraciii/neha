@@ -170,7 +170,7 @@ pub(crate) fn may_stop_run(
         run.chat,
         run.acting,
         run.origin,
-        state.run_in_board_task(run),
+        state.run_is_board_claim(run),
         account,
     )
 }
@@ -229,8 +229,14 @@ pub(crate) async fn run_stop(
                 events: Vec::new(),
             })
         }
-        // A run that answered or failed ended on its own; a stop changes
-        // nothing about it and says so.
+        // A Run that answered or failed ended on its own; a stop changes
+        // nothing about it and says so. One exception is the Board Task's
+        // binding: while the Task still holds it, stopping it means ending the
+        // Task's remaining work, which settles the Task without writing a
+        // second end for the Run.
+        RunStatus::Succeeded | RunStatus::Failed if target.board => {
+            settle_bound_task(context, account, command_id, fingerprint, run, target.bot).await
+        }
         RunStatus::Succeeded | RunStatus::Failed => Err(ApiError::invalid_argument(
             "the run already finished; there is nothing to stop",
         )),
@@ -249,17 +255,9 @@ pub(crate) async fn run_stop(
                 .as_ref()
                 .ok_or_else(|| ApiError::invalid_argument("the run is no longer active"))?;
             let (mut drafts, confirmation) = stop_end_events(context, active)?;
-            // Stopping a Board Task's Run also stops the Subagents its Task
-            // owns: the Task cannot settle while a child lane keeps working.
-            {
-                let state = context
-                    .state
-                    .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
-                drafts.extend(crate::bot::commands::subagents::cancel_task_subagents(
-                    &state, active.id,
-                ));
-            }
+            // The commit reactor settles the Task from this Run end and ends
+            // every other live participant of its claim in the same batch, so
+            // this writer records only the Run it was asked to stop.
             let appended = crate::commit::append(
                 context.store,
                 command_id,
@@ -282,6 +280,88 @@ pub(crate) async fn run_stop(
             })
         }
     }
+}
+
+/// Ends a Board Task whose binding Run already finished.
+///
+/// The Run keeps its recorded end: a second `RunFinished` would rewrite the
+/// work it did. The Task settles to `ready` instead, and every live child or
+/// queued delivery of its claim ends in the same transaction, because a Task
+/// that returns to the Board owns no lane any more.
+async fn settle_bound_task(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    run: Id,
+    bot: Id,
+) -> Result<Outcome, ApiError> {
+    let result = json!({"run": run, "status": RunStatus::Cancelled});
+    let view = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .tasks
+            .values()
+            .find(|task| task.active_run == Some(run))
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such run"))?
+    };
+    if view.owner != account.id {
+        // `may_stop_run` already admitted the Task's people; the recorded
+        // transition names the owner as its author.
+        let _ = account;
+    }
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(account.id),
+            serde_json::to_value(neha::record::TaskStateChanged {
+                task: view.task,
+                state: neha::record::TaskState::Ready,
+                run: None,
+                bot: None,
+                by: view.owner,
+                reason: Some("the Task's remaining work was stopped".to_owned()),
+            })
+            .map_err(crate::commands::json_error)?,
+        )
+        .acting(account.id),
+    ];
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        drafts.extend(crate::bot::commands::subagents::cancel_claim_subagents(
+            &state, &view,
+        ));
+    }
+    let appended = crate::commit::append(
+        context.store,
+        command_id,
+        fingerprint,
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    for child in appended
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunFinished)
+        .filter_map(|event| serde_json::from_value::<Id>(event.data["run"].clone()).ok())
+    {
+        context.runs.release_first_use_for_run(child);
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: vec![bot],
+        events: appended.events,
+    })
 }
 
 /// Chooses the newer of one SQL snapshot and the later Hot read.
@@ -346,7 +426,7 @@ async fn stop_target(
             StopTarget {
                 bot: target.bot,
                 origin: target.origin,
-                board: state.run_in_board_task(target),
+                board: state.run_is_board_claim(target),
                 active: (load_active_body && target.status.is_active()).then(|| target.clone()),
             },
             status,
@@ -356,13 +436,24 @@ async fn stop_target(
         if projected.id != run {
             return Err(ApiError::not_found("no such run"));
         }
+        // A binding Run that already ended lives only in the projection. The
+        // Task still names it, and that recorded binding is the Board
+        // authority: an ordinary terminal Run of the Thread keeps the ordinary
+        // rule.
+        let board = state.tasks.values().any(|task| {
+            task.active_run == Some(projected.id)
+                && matches!(
+                    task.state,
+                    neha::record::TaskState::Claimed | neha::record::TaskState::Blocked
+                )
+        });
         may_stop_run_identity(
             &state,
             projected.bot,
             projected.chat,
             projected.acting,
             projected.origin,
-            false,
+            board,
             account.id,
         )?;
         let status = projected.status;
@@ -370,7 +461,7 @@ async fn stop_target(
             StopTarget {
                 bot: projected.bot,
                 origin: projected.origin,
-                board: false,
+                board,
                 active: None,
             },
             status,

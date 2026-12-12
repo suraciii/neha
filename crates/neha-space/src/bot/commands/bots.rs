@@ -1047,7 +1047,7 @@ pub(crate) async fn bot_delete_inner(
             .collect::<Vec<_>>();
         (member_groups, affected, archived_pages)
     };
-    let (runs, bound_tasks, orphaned) = {
+    let (runs, bound_tasks) = {
         let state = context
             .state
             .read()
@@ -1074,13 +1074,7 @@ pub(crate) async fn bot_delete_inner(
             })
             .map(|task| (task.task, task.group, task.thread, task.owner))
             .collect::<Vec<_>>();
-        let mut orphaned = Vec::new();
-        for (_, group, thread, _) in &bound_tasks {
-            orphaned.extend(crate::bot::commands::subagents::cancel_thread_subagents(
-                &state, *group, *thread, bot,
-            ));
-        }
-        (runs, bound_tasks, orphaned)
+        (runs, bound_tasks)
     };
     let notice_drafts = match notice_reason {
         Some(reason) => {
@@ -1113,7 +1107,6 @@ pub(crate) async fn bot_delete_inner(
             .map_err(crate::commands::json_error)?,
         ));
     }
-    drafts.extend(orphaned);
     for run in runs {
         let (mut ended, confirmation) = stop_end_events(context, &run)?;
         confirmations.extend(crate::commands::maybe_settle_legacy_command(

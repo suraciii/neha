@@ -2148,22 +2148,30 @@ async fn read_delivery_context(
         .collect::<Result<Vec<_>, _>>()?;
 
     let deliveries_since_user = if query.include_budget {
-        let mut user_q = exec.sql();
-        user_q
-            .push("SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors WHERE ")
-            .where_space()
-            .push("chat_id = ")
-            .bind(query.chat);
-        match query.thread {
-            Some(thread) => {
-                user_q.push(" AND thread_id = ").bind(thread);
-            }
+        let last_user = match query.since {
+            // A Board Task's budget belongs to its claim: it starts at the
+            // binding Run that opened the claim, so a reopened Task does not
+            // inherit the deliveries of the claim before it.
+            Some(since) => since.as_i64(),
             None => {
-                user_q.push(" AND thread_id IS NULL");
+                let mut user_q = exec.sql();
+                user_q
+                    .push("SELECT COALESCE(MAX(seq), 0) FROM proj_message_cursors WHERE ")
+                    .where_space()
+                    .push("chat_id = ")
+                    .bind(query.chat);
+                match query.thread {
+                    Some(thread) => {
+                        user_q.push(" AND thread_id = ").bind(thread);
+                    }
+                    None => {
+                        user_q.push(" AND thread_id IS NULL");
+                    }
+                }
+                user_q.push(" AND bot_id IS NULL");
+                exec.fetch_i64(user_q).await?
             }
-        }
-        user_q.push(" AND bot_id IS NULL");
-        let last_user = exec.fetch_i64(user_q).await?;
+        };
 
         let mut count_q = exec.sql();
         count_q

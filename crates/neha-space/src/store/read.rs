@@ -917,6 +917,13 @@ pub(crate) struct DeliveryContextQuery {
     pub(crate) acting: Id,
     /// The anchor Message's current Thread, absent for a private Chat line.
     pub(crate) thread: Option<Id>,
+    /// The cursor one claim started at.
+    ///
+    /// A Board Task counts the automatic wake-ups of its current claim only, so
+    /// a reopened or re-claimed Task never inherits the budget of a claim that
+    /// settled before it. A Chat or Group delivery counts since the Thread's
+    /// latest human cursor instead, and leaves this absent.
+    pub(crate) since: Option<neha::seq::Seq>,
     /// Whether to count automatic deliveries since the Thread's latest human
     /// cursor. Skipped on the pre-lock check that only tests whether a delivery
     /// Run is needed.

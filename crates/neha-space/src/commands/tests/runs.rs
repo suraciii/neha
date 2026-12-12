@@ -5419,7 +5419,7 @@ async fn a_delivery_follows_the_anchor_message_thread_recorded_after_its_run() {
         "the anchor Message joined its Thread after the Run was queued"
     );
     let state = space.plane.state.read().unwrap();
-    let deliveries = crate::bot::run::deliveries_in_thread(&state, parent, candidates);
+    let deliveries = crate::bot::run::deliveries_in_thread(&state, parent, candidates, None);
     assert_eq!(
         deliveries.iter().map(|run| run.id).collect::<Vec<_>>(),
         [child],
@@ -5436,6 +5436,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
     let (subagent_a, subagent_b) = (Id::new(), Id::new());
     let (sub_a_running, sub_a_queued, sub_b_queued) = (Id::new(), Id::new(), Id::new());
     let task_id = Id::new();
+    let binding = Id::new();
 
     // Seed a Group, Thread, repeated-ID human/bot cursor pair, Runs across
     // Main and Subagent lanes, and a Board Task bound to `parent`.
@@ -5653,7 +5654,35 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
                     }),
                 )
                 .acting(owner),
-                // Board Task claimed by `parent`.
+                // A Run of the Task's own Group is its binding: a Task only
+                // ever binds a Run that works its Thread.
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": binding,
+                        "chat": group,
+                        "bot": bot,
+                        "command": binding,
+                        "message": root,
+                        "settles_command": false,
+                        "origin": "board_task",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": binding,
+                        "chat": group,
+                        "bot": bot,
+                        "command": binding,
+                        "message": root,
+                    }),
+                )
+                .acting(owner),
+                // Board Task claimed by `binding`.
                 EventDraft::new(
                     EventKind::TaskCreated,
                     Author::User(owner),
@@ -5673,7 +5702,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
                     json!({
                         "task": task_id,
                         "state": "claimed",
-                        "run": parent,
+                        "run": binding,
                         "bot": bot,
                         "by": owner,
                     }),
@@ -5722,6 +5751,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
             chat: group,
             acting: owner,
             thread: Some(root),
+            since: None,
             include_budget: true,
         })
         .await
@@ -5733,7 +5763,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
             EventDraft::new(
                 EventKind::ApprovalRequested,
                 Author::Bot(bot),
-                json!({"run": parent}),
+                json!({"run": binding}),
             )
             .acting(owner),
         ],
@@ -5750,7 +5780,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
             EventDraft::new(
                 EventKind::RunFinished,
                 Author::Bot(bot),
-                json!({"run": parent, "status": neha::record::RunStatus::Cancelled}),
+                json!({"run": binding, "status": neha::record::RunStatus::Cancelled}),
             )
             .acting(owner),
         ],
@@ -5815,7 +5845,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         state
             .tasks
             .values()
-            .find(|task| task.active_run == Some(parent))
+            .find(|task| task.active_run == Some(binding))
             .map(|task| task.task)
     };
 

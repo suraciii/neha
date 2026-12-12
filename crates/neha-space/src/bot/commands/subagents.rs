@@ -60,7 +60,7 @@ pub(crate) async fn list(
                 state
                     .runs
                     .get(&latest.id)
-                    .is_some_and(|run| state.run_in_board_task(run)),
+                    .is_some_and(|run| state.run_is_board_claim(run)),
                 account.id,
             )
             .is_ok(),
@@ -110,7 +110,7 @@ pub(crate) async fn show(
                 state
                     .runs
                     .get(&run.id)
-                    .is_some_and(|run| state.run_in_board_task(run)),
+                    .is_some_and(|run| state.run_is_board_claim(run)),
                 account.id,
             )
             .is_ok(),
@@ -165,7 +165,7 @@ pub(crate) async fn stop(
             state
                 .runs
                 .get(&latest.id)
-                .is_some_and(|run| state.run_in_board_task(run)),
+                .is_some_and(|run| state.run_is_board_claim(run)),
             account.id,
         )?;
     }
@@ -317,40 +317,23 @@ pub(crate) fn stop_drafts(
     })
 }
 
-/// Ends every active Subagent Run of one Thread.
+/// Ends every live participant of one Board Task's claim.
 ///
-/// Stopping or canceling a Board Task must leave no child lane working after
-/// the Task settles, so every caller that ends the Task's bound Run ends the
-/// Subagents of its Thread in the same transaction. The Runs end in record
-/// order, the way the queue started them.
-pub(crate) fn cancel_thread_subagents(
-    state: &State,
-    chat: Id,
-    thread: Id,
-    bot: Id,
-) -> Vec<EventDraft> {
-    let mut runs = state
-        .runs
-        .values()
-        .filter(|run| {
-            run.subagent.is_some()
-                && run.status.is_active()
-                && run.bot == bot
-                && run.chat == chat
-                && state.run_thread(run) == thread
-        })
-        .collect::<Vec<_>>();
-    runs.sort_by_key(|run| run.seq);
-    runs.into_iter()
-        .flat_map(|run| super::runs::stop_run_drafts(state, run))
-        .collect()
+/// Stopping, failing, or canceling a Board Task must leave no lane of the claim
+/// working after the Task settles: the binding Run, every live Subagent the
+/// claim spawned, and the delivery Runs that continue it end in the same
+/// transaction. A Run outside the claim is never touched, so stopping a Task
+/// never stops an ordinary Run of its Thread or another Bot's Run.
+pub(crate) fn cancel_claim_subagents(state: &State, task: &crate::state::TaskView) -> Vec<EventDraft> {
+    let chain = state.task_chain(task);
+    crate::board::cascade_drafts(state, &chain)
 }
 
-/// Ends every active Subagent of the Board Task one Run is bound to.
+/// Ends every live participant of the claim one Run binds.
 ///
-/// A Run that is not a Task's `active_run` owns no Task child lanes, so this
-/// returns nothing for a Chat or Group Run: stopping a Chat never stops its
-/// Bot's Subagents.
+/// A Run that is not a Task's `active_run` owns no Task lane, so this returns
+/// nothing for a Chat or Group Run: stopping a Chat never stops its Bot's
+/// Subagents.
 pub(crate) fn cancel_task_subagents(state: &State, run: Id) -> Vec<EventDraft> {
     let Some(task) = state
         .tasks
@@ -359,11 +342,5 @@ pub(crate) fn cancel_task_subagents(state: &State, run: Id) -> Vec<EventDraft> {
     else {
         return Vec::new();
     };
-    let bot = task
-        .claimed_by
-        .or_else(|| state.runs.get(&run).map(|run| run.bot));
-    let Some(bot) = bot else {
-        return Vec::new();
-    };
-    cancel_thread_subagents(state, task.group, task.thread, bot)
+    cancel_claim_subagents(state, task)
 }

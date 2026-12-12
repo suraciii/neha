@@ -948,21 +948,21 @@ impl WaitExpiryPolicy {
     }
 }
 
-/// Whether a Run works a Thread a Board Task still owns.
+/// Whether a Run participates in a Board Task's live claim.
 ///
-/// A finished or canceled Task no longer protects its Thread: a request left
-/// there is an ordinary unattended request and expires like one.
+/// Only the Task's own claim is protected: its binding Run, the delivery Runs
+/// that continue it, and the Subagents it spawned wait for a person like the
+/// Task does. A finished or canceled Task protects nothing, and an ordinary Run
+/// of the same Thread keeps the ordinary unattended expiry even while a Task
+/// lives beside it.
 fn board_task_thread(state: &State, run: &RunView) -> bool {
-    state
-        .task_for_thread(run.chat, state.run_thread(run))
-        .is_some_and(|task| {
-            !matches!(
-                task.state,
-                neha::record::TaskState::Completed
-                    | neha::record::TaskState::Failed
-                    | neha::record::TaskState::Canceled
-            )
-        })
+    let Some(task) = state.task_for_thread(run.chat, state.run_thread(run)) else {
+        return false;
+    };
+    if !super::task_chain::is_bound(task.state) {
+        return false;
+    }
+    state.task_chain(task).relation(run) == super::Relation::Member
 }
 
 /// Why one account may not answer a takeover request, when it may not.
@@ -1574,9 +1574,14 @@ mod tests {
             );
         }
 
-        // A Subagent of a live Board Task Thread waits like the Task: the Task
-        // answered by a person has no unattended expiry.
+        // A Subagent of a live Board Task claim waits like the Task: the
+        // request a person answers has no unattended expiry.
         let task = Id::new();
+        let mut binding = make(RunOrigin::BoardTask, user_msg);
+        binding.bot = bot;
+        binding.acting = user;
+        let binding_id = binding.id;
+        state.runs.insert(binding_id, binding);
         state.tasks.insert(
             task,
             crate::state::TaskView {
@@ -1589,23 +1594,50 @@ mod tests {
                 tags: Vec::new(),
                 needs: Vec::new(),
                 state: neha::record::TaskState::Claimed,
-                active_run: Some(Id::new()),
+                active_run: Some(binding_id),
                 claimed_by: Some(bot),
                 created: Timestamp::UNIX_EPOCH,
                 changed_seq: Seq::ZERO,
             },
         );
-        for origin in [RunOrigin::Subagent, RunOrigin::SubagentDelivery] {
-            assert_eq!(
-                WaitExpiryPolicy::for_run(&state, &make(origin, user_msg)),
-                WaitExpiryPolicy::NoExpiry
-            );
-        }
+        let mut claim_run = |origin: RunOrigin, subagent: bool| {
+            let mut run = make(origin, user_msg);
+            run.bot = bot;
+            run.acting = user;
+            run.seq = Seq::from_i64(2).unwrap();
+            run.subagent_parent = Some(binding_id);
+            run.subagent = subagent.then(Id::new);
+            state.runs.insert(run.id, run.clone());
+            run
+        };
+        let subagent_run = claim_run(RunOrigin::Subagent, true);
+        let delivery_run = claim_run(RunOrigin::SubagentDelivery, false);
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &subagent_run),
+            WaitExpiryPolicy::NoExpiry
+        );
+        // A delivery Run carries the claim only while the Task binds it: the
+        // reactor binds it in the same commit that queues it.
+        state.tasks.get_mut(&task).unwrap().active_run = Some(delivery_run.id);
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &delivery_run),
+            WaitExpiryPolicy::NoExpiry
+        );
+        state.tasks.get_mut(&task).unwrap().active_run = Some(binding_id);
+        // An ordinary Run of the same Thread expires like any unattended one.
+        let ordinary = make(RunOrigin::User, bot_msg);
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &ordinary),
+            WaitExpiryPolicy::Unattended
+        );
         // Once the Task is done, the same Thread is an ordinary unattended one.
         state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Completed;
         for origin in [RunOrigin::Subagent, RunOrigin::SubagentDelivery] {
+            let mut run = make(origin, user_msg);
+            run.subagent_parent = Some(binding_id);
+            run.subagent = (origin == RunOrigin::Subagent).then(Id::new);
             assert_eq!(
-                WaitExpiryPolicy::for_run(&state, &make(origin, user_msg)),
+                WaitExpiryPolicy::for_run(&state, &run),
                 WaitExpiryPolicy::Unattended
             );
         }

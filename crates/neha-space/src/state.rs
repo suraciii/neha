@@ -126,6 +126,7 @@ mod providers;
 mod questions;
 mod runs;
 pub(crate) mod runtime;
+pub(crate) mod task_chain;
 pub(crate) mod schedule;
 mod skills;
 mod standing;
@@ -138,6 +139,7 @@ pub(crate) mod wakeup;
 pub use providers::legacy_thinking_levels;
 pub(crate) use questions::QuestionRefusal;
 pub(crate) use runtime::SharedRuntime;
+pub(crate) use task_chain::{Relation, TaskChain};
 pub(crate) use vault::CredentialRefusal;
 pub(crate) use waits::TakeoverRefusal;
 pub(crate) use wakeup::WakeupState;
@@ -1248,11 +1250,13 @@ impl State {
 
     /// Returns whether `account` may stop a Run with this identity.
     ///
-    /// `board` says the Run works a live Board Task Thread, including a Run
-    /// that ended but still holds the Task's settlement. Board stop authority
-    /// belongs to the Task's people (the Acting User, the Bot's owner, and a
-    /// Group manager) for as long as that binding exists, not only while the
-    /// Run carries a Board origin.
+    /// `board` says the Run carries a live Board Task's claim: it is the
+    /// Task's `active_run`, including one that already ended but still holds
+    /// the Task's settlement. Board stop authority belongs to the Task's
+    /// people (the Acting User, the Bot's owner, and a Group manager) for as
+    /// long as that binding exists, not only while the Run carries a Board
+    /// origin. A Subagent of the Task is not the binding: it stops through the
+    /// Task's cascade, not through Board authority.
     #[must_use]
     pub fn may_stop_run(
         &self,
@@ -1283,18 +1287,19 @@ impl State {
         bot.owner == account && !bot.access.allows(bot.owner, acting)
     }
 
-    /// Whether one Run works a live Board Task Thread.
+    /// Whether one Run is the binding Run of a claimed or blocked Task.
     ///
-    /// A Task that is `claimed` or `blocked` still binds its Run; a finished
-    /// Task releases it.
+    /// Board stop authority covers the binding Run and a delivery Run only
+    /// while they hold the Task. Another Run of the same Thread, including a
+    /// Subagent the Task spawned, keeps its ordinary permissions.
     #[must_use]
-    pub(crate) fn run_in_board_task(&self, run: &RunView) -> bool {
+    pub(crate) fn run_is_board_claim(&self, run: &RunView) -> bool {
         self.task_for_thread(run.chat, self.run_thread(run))
             .is_some_and(|task| {
                 matches!(
                     task.state,
                     neha::record::TaskState::Claimed | neha::record::TaskState::Blocked
-                )
+                ) && task.active_run == Some(run.id)
             })
     }
 
@@ -1332,22 +1337,61 @@ impl State {
         self.run_thread_id(run).unwrap_or(run.message)
     }
 
-    /// Whether one main Run may read the finished Subagent answers of its
-    /// Thread.
+    /// Whether one main Run may read finished Subagent answers at all.
     ///
     /// A Chat or Group Thread lets any main Run of the scope read them. A
-    /// Board Task Thread belongs to one Task: its bound Run or the delivery Run
-    /// that will settle it reads the answers, and an ordinary Run of the same
-    /// Thread leaves them for the delivery instead of stranding the Task.
+    /// Board Task Thread belongs to one claim: while the Task is bound only a
+    /// claim Run reads the results the claim owes, and an ordinary Run of the
+    /// Thread leaves them for the delivery instead of stranding the Task. An
+    /// ended claim leaves its old results unread, so a Board Run whose claim is
+    /// gone reads nothing; an ordinary Run works its own children.
     #[must_use]
     pub(crate) fn may_consume_deliveries(&self, run: &RunView) -> bool {
-        match self.task_for_thread(run.chat, self.run_thread(run)) {
-            None => true,
-            Some(task) => {
-                run.origin == neha::record::RunOrigin::SubagentDelivery
-                    || task.active_run == Some(run.id)
-            }
+        if run.subagent.is_some() {
+            return false;
         }
+        let Some(task) = self.task_for_thread(run.chat, self.run_thread(run)) else {
+            return true;
+        };
+        let chain = self.task_chain(task);
+        match chain.relation(run) {
+            // Only a claim Run consumes; a child Run never does.
+            Relation::Member => chain.is_claim(run.id),
+            // A Board Run that lost the claim keeps no consumption right, and
+            // a claim Run whose walk is incomplete cannot prove it is not one.
+            Relation::Foreign => !matches!(
+                run.origin,
+                neha::record::RunOrigin::BoardTask | neha::record::RunOrigin::SubagentDelivery
+            ) && !task_chain::is_bound(task.state),
+            Relation::Unknown => false,
+        }
+    }
+
+    /// Whether one main Run may spawn or continue a Subagent in its Thread.
+    ///
+    /// While a Board Task is bound, only the Task's own claim may derive: the
+    /// binding Run and the delivery Runs that continued it. A Run that lost the
+    /// Task's binding never starts another lane, and an ordinary Run of the
+    /// Thread waits for the Task to settle. Once the Task is no longer bound,
+    /// the Thread keeps the ordinary rule: any main Run may derive its own
+    /// Subagents, while the Runs of the ended claim no longer may.
+    #[must_use]
+    pub(crate) fn may_derive_subagent(&self, run: &RunView) -> bool {
+        let task = self.task_for_thread(run.chat, self.run_thread(run));
+        let chain = task.map(|task| self.task_chain(task));
+        task_chain::may_derive(run, task, chain.as_ref())
+    }
+
+    /// Whether one main Run may continue the Subagent behind `child`.
+    ///
+    /// The caller passes the Subagent's latest Run. A bound Task only lets a
+    /// claim Run continue a Subagent of that same claim, so a follow-up never
+    /// reaches into another Task's lane or an ordinary lane of the Thread.
+    #[must_use]
+    pub(crate) fn may_continue_subagent(&self, run: &RunView, child: &RunView) -> bool {
+        let task = self.task_for_thread(run.chat, self.run_thread(run));
+        let chain = task.map(|task| self.task_chain(task));
+        task_chain::may_continue(run, child, task, chain.as_ref())
     }
 
     /// Returns the Runs working one Thread of one Conversation.
@@ -1437,7 +1481,7 @@ impl State {
                                 run.chat,
                                 run.acting,
                                 run.origin,
-                                self.run_in_board_task(run),
+                                self.run_is_board_claim(run),
                                 account,
                             )
                         }),

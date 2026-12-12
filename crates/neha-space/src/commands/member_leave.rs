@@ -739,7 +739,11 @@ async fn stop_runs(
         crate::commands::in_lock_order_root(),
         "the Run stop path must enter a command root before taking admits"
     );
-    let bots = {
+    // The Bots this stop touches: the ones with a live Run of the Account, and
+    // the ones whose Task claim is only waiting on undelivered child results.
+    // The second group has no live Run to end, so the Task must be released
+    // explicitly or it would keep a claim nobody can settle.
+    let (bots, bound_tasks) = {
         let state = context
             .state
             .read()
@@ -757,9 +761,24 @@ async fn stop_runs(
             })
             .map(|run| run.bot)
             .collect::<Vec<_>>();
+        let bound_tasks = state
+            .tasks
+            .values()
+            .filter(|task| {
+                crate::board::is_bound(task.state)
+                    && task.claimed_by.is_some_and(|bot| {
+                        state
+                            .bots
+                            .get(&bot)
+                            .is_some_and(|bot| bot.owner == account)
+                    })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        bots.extend(bound_tasks.iter().filter_map(|task| task.claimed_by));
         bots.sort_unstable();
         bots.dedup();
-        bots
+        (bots, bound_tasks)
     };
     if bots.is_empty() {
         return Ok(());
@@ -794,10 +813,28 @@ async fn stop_runs(
         runs.sort_by_key(|run| run.seq);
         runs
     };
-    if runs.is_empty() {
+    if runs.is_empty() && bound_tasks.is_empty() {
         return Ok(());
     }
     let mut drafts = Vec::new();
+    for task in &bound_tasks {
+        drafts.push(
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::User(account),
+                serde_json::to_value(neha::record::TaskStateChanged {
+                    task: task.task,
+                    state: neha::record::TaskState::Ready,
+                    run: None,
+                    bot: None,
+                    by: task.owner,
+                    reason: Some("the member who owned the claim left".to_owned()),
+                })
+                .map_err(super::json_error)?,
+            )
+            .acting(account),
+        );
+    }
     let mut confirmations = Vec::new();
     for run in &runs {
         let (mut ended, confirmation) = stop_end_events(context, run)?;
