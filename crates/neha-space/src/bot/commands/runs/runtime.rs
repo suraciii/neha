@@ -730,17 +730,6 @@ impl RedactingRuntime<'_> {
         worker.draining_reason(target)
     }
 
-    /// Returns the failure that stops a `screen_act` batch, or the Run's
-    /// terminal refusal when the batch stopped because the Computer drained.
-    /// A drain refuses every later step, so the loop must end the Run instead
-    /// of reading it as one failed Action it may retry.
-    fn batch_stop(&self, failure: ActionResult) -> Result<ActionResult, LoopError> {
-        match self.draining_refusal() {
-            Some(reason) => Err(LoopError::Refused(reason)),
-            None => Ok(failure),
-        }
-    }
-
     /// Returns the screen generation one action's reply was decided from, when
     /// the action changes a Bot's screen.
     fn screen_input_generation(&self, action: &neha_computer::Action) -> Option<u64> {
@@ -813,7 +802,7 @@ impl RedactingRuntime<'_> {
         let mut details: Vec<String> = Vec::new();
         for (index, command) in batch.commands.iter().enumerate() {
             if let Some(refusal) = self.batch_step_refusal(Some(command.is_input())).await {
-                return self.batch_stop(refusal);
+                return Ok(refusal);
             }
             let result = self
                 .execute(Action::Screen {
@@ -840,7 +829,7 @@ impl RedactingRuntime<'_> {
             // batch from returning pixels: the picture is a fresh look, and a
             // look the run did not get leaves the batch with no image.
             if let Some(refusal) = self.batch_step_refusal(Some(false)).await {
-                return self.batch_stop(refusal);
+                return Ok(refusal);
             }
             let result = self
                 .execute(Action::Screen {
@@ -1013,6 +1002,13 @@ impl RedactingRuntime<'_> {
             Ok(runtime) => runtime,
             Err(error) => return neha_computer::ActionResult::failed(error),
         };
+        // Bind before recording a Vault use: a failed bind or an older
+        // channel must not leave an audit entry for an action that never ran.
+        if !selection.entries.is_empty()
+            && let Err(error) = runtime.ensure_connected().await
+        {
+            return neha_computer::ActionResult::failed(error);
+        }
         // A Computer whose channel predates secret files would silently run
         // without the file the Vault delivered. Refuse now, before any
         // `neha.vault.used` records a use that never happened.
@@ -1233,6 +1229,14 @@ impl RedactingRuntime<'_> {
                 .ok_or_else(|| "that Computer does not exist".to_owned())?;
             (view.kind.clone(), view.owner)
         };
+        if plane
+            .runtime
+            .lock()
+            .map(|runtime| runtime.is_resetting(computer))
+            .unwrap_or(true)
+        {
+            return Err("the Computer is resetting".to_owned());
+        }
         // A process-local Hosted Computer has no channel: its own sandbox
         // runtime writes inside its Workspace, never the Home Computer's.
         if kind == "hosted" && !plane.links.hosted_workers() {
@@ -1831,6 +1835,11 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Ok(runtime) => runtime,
                         Err(error) => return Ok(ActionResult::failed(error)),
                     };
+                    if !selection.entries.is_empty()
+                        && let Err(error) = runtime.ensure_connected().await
+                    {
+                        return Ok(ActionResult::failed(error));
+                    }
                     if let Some(reason) = vault_delivery_refusal(
                         &script_action,
                         &selection.secret_files,
@@ -1848,16 +1857,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     if let Some(reason) = self.grant_denial(target) {
                         return Ok(ActionResult::failed(reason));
                     }
-                    if let Some(worker) = self
-                        .plane
-                        .as_ref()
-                        .and_then(|plane| plane.worker_runtime.as_ref())
-                        .or_else(|| {
-                            self.deps
-                                .and_then(|deps| deps.plane.worker_runtime.as_ref())
-                        })
-                        && let Some(reason) = worker.draining_reason(target)
-                    {
+                    if let Some(reason) = self.draining_denial(target) {
                         return Ok(ActionResult::failed(reason));
                     }
                     let result = runtime.execute(script_action).await;
@@ -2377,6 +2377,123 @@ mod tests {
         );
         assert_eq!(ran.status, ActionStatus::Succeeded, "{ran:?}");
         assert!(ran.output.text.contains("plain output"));
+    }
+
+    /// A lazy Local bind that fails must not leave a Vault use behind: the
+    /// action never reached the Computer, so there is nothing to audit.
+    #[tokio::test]
+    async fn a_failed_lazy_bind_records_no_vault_use() {
+        use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
+
+        let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        let _file = save_file_credential(&space, owner).await;
+        let connector = Arc::new(crate::remote::RemoteConnector::new(
+            computer,
+            owner,
+            owner,
+            run,
+            false,
+            "action",
+            Arc::clone(&space.plane.links),
+            None,
+            None,
+            Arc::clone(&space.plane.runs),
+            space.plane.state.clone(),
+            space.plane.runs.stop_changes(),
+            None,
+        ));
+        let inner = Arc::new(RunRuntime::Remote(RemoteRuntime::lazy(
+            connector,
+            bot,
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            Duration::from_secs(5),
+        )));
+        let groups = GroupLocks::default();
+        let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+
+        let refused = runtime
+            .execute(Action::Shell {
+                command: "printf '%s' \"$PROD_BASTION_PRIVATE_KEY_FILE\"".to_owned(),
+            })
+            .await;
+        assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
+        assert!(
+            refused
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("offline")),
+            "{refused:?}"
+        );
+        assert!(
+            vault_uses(&space).await.is_empty(),
+            "an action whose lazy bind failed leaves no Vault use"
+        );
+    }
+
+    /// A lazy channel that negotiates an older version refuses the file
+    /// credential before the audit records the action it cannot deliver.
+    #[tokio::test]
+    async fn a_lazy_old_channel_records_no_vault_use() {
+        use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
+
+        let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        let _file = save_file_credential(&space, owner).await;
+        let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+        let link = space.plane.links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration::default(),
+            neha_computer::channel::SECRET_FILES_VERSION - 1,
+        );
+        let connector = Arc::new(crate::remote::RemoteConnector::new(
+            computer,
+            owner,
+            owner,
+            run,
+            false,
+            "action",
+            Arc::clone(&space.plane.links),
+            None,
+            None,
+            Arc::clone(&space.plane.runs),
+            space.plane.state.clone(),
+            space.plane.runs.stop_changes(),
+            None,
+        ));
+        let inner = Arc::new(RunRuntime::Remote(RemoteRuntime::lazy(
+            connector,
+            bot,
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            Duration::from_secs(5),
+        )));
+        let groups = GroupLocks::default();
+        let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+
+        let refused = runtime
+            .execute(Action::Shell {
+                command: "printf '%s' \"$PROD_BASTION_PRIVATE_KEY_FILE\"".to_owned(),
+            })
+            .await;
+        assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
+        assert!(
+            refused
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("cannot receive the Vault file credential")),
+            "{refused:?}"
+        );
+        assert!(
+            outgoing.try_recv().is_err(),
+            "no action reaches the channel"
+        );
+        assert!(
+            vault_uses(&space).await.is_empty(),
+            "an old channel leaves no Vault use"
+        );
+        let _ = link;
     }
 
     /// The Vault reaches the actions that can read it, and no other: a File or

@@ -1600,6 +1600,16 @@ pub(crate) enum RunRuntime {
 }
 
 impl RunRuntime {
+    /// Binds a lazy Computer now so its channel version is known.
+    pub(crate) async fn ensure_connected(&self) -> Result<(), String> {
+        match self {
+            Self::Managed(_) => Ok(()),
+            Self::Remote(runtime) => runtime.ensure_connected().await,
+        }
+    }
+}
+
+impl RunRuntime {
     /// Replaces the environment the next action sees.
     ///
     /// The Vault is resolved per action, so an entry the User removes while the

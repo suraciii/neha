@@ -679,9 +679,6 @@ async fn admission_rechecks_pause_global_membership_overlap_and_quota() {
     ));
 }
 
-/// A Group records its firings for every member: an owner's exact monthly
-/// amounts must not reach one through a skipped occurrence.
-
 #[tokio::test]
 async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
     for concurrent in [1, 3] {

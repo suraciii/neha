@@ -19,6 +19,8 @@ use crate::screens::control::{claim_control, inherit_control};
 use crate::screens::control::{claim_control_with_pause, inherit_control_with_pause};
 use neha::diagnostics::scrub_error;
 
+use crate::wait_window::WaitWindow;
+
 pub(crate) use crate::screens::control::{
     control_change_draft, control_moved_draft, control_released_draft, notify_control_change,
     notify_control_moved, screen_generation,
@@ -1187,58 +1189,6 @@ async fn wait_drain_change(changes: &mut Option<tokio::sync::watch::Receiver<u64
             let _ = changes.changed().await;
         }
         None => std::future::pending::<()>().await,
-    }
-}
-
-/// The moving deadline of one viewer's wait for its Computer's channel.
-///
-/// A held pull keeps the wait alive up to the overall pull budget. When the
-/// pull finishes, the ordinary attach window starts from that moment, because
-/// the container start that follows is part of the same first start; the
-/// overall budget still caps it.
-struct WaitWindow {
-    started: tokio::time::Instant,
-    attach: std::time::Duration,
-    pull_limit: std::time::Duration,
-    pull_seen: bool,
-    pull_finished: Option<tokio::time::Instant>,
-}
-
-impl WaitWindow {
-    fn new(
-        started: tokio::time::Instant,
-        attach: std::time::Duration,
-        pull_limit: std::time::Duration,
-    ) -> Self {
-        Self {
-            started,
-            attach,
-            pull_limit,
-            pull_seen: false,
-            pull_finished: None,
-        }
-    }
-
-    /// Records the pull state this wait observed.
-    fn observe(&mut self, pulling: bool, now: tokio::time::Instant) {
-        if pulling {
-            // A new pull returns the wait to the overall pull budget and
-            // clears the finished window it had started.
-            self.pull_seen = true;
-            self.pull_finished = None;
-        } else if self.pull_seen && self.pull_finished.is_none() {
-            self.pull_finished = Some(now);
-        }
-    }
-
-    /// Returns the instant this wait ends.
-    fn deadline(&self) -> tokio::time::Instant {
-        let overall = self.started + self.pull_limit;
-        match self.pull_finished {
-            Some(finished) => (finished + self.attach).min(overall),
-            None if self.pull_seen => overall,
-            None => (self.started + self.attach).min(overall),
-        }
     }
 }
 

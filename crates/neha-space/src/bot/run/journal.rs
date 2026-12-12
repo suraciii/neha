@@ -1702,6 +1702,7 @@ impl Recorder for RunRecorder<'_> {
                 .ok()?;
                 let view = state.computers.get(&computer)?;
                 (view.kind == "local"
+                    && self.log.links().online(computer)
                     && !state.first_use_allowed(bot.id, self.log.acting, computer)
                     && !state.local_run_allowed(self.log.run))
                 .then_some((bot.id, self.log.acting, computer))

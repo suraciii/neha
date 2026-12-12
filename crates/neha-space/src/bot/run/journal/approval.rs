@@ -111,14 +111,6 @@ pub(super) fn plan_approval(
     {
         return Ok(ApprovalPlan::Refuse(reason));
     }
-    // A file copy is checked at both ends before its card: a card that cannot
-    // run because the source is unreadable or the destination unwritable must
-    // not ask the User to approve it.
-    if call.tool == neha_loop::tools::TRANSFER_FILE
-        && let Some(reason) = transfer_precheck(state, log, &run, &bot, home, computer, call)
-    {
-        return Ok(ApprovalPlan::Refuse(reason));
-    }
     let computer_view = state
         .computers
         .get(&computer)
@@ -127,12 +119,22 @@ pub(super) fn plan_approval(
     // A Local Computer that is offline answers before a card: an answer could
     // not run, and the Model must say so instead of asking the User to approve
     // a command the machine will never see. Home and granted Local share this
-    // rule; a sleeping Hosted Computer still asks and wakes on approval.
+    // rule; a sleeping Hosted Computer still asks and wakes on approval. This
+    // check runs before a transfer's path precheck, which would otherwise use
+    // the style of an absent machine and report a misleading write refusal.
     if computer_view.kind == "local" && !log.links().online(computer) {
         return Ok(ApprovalPlan::Refuse(format!(
             "{} is offline, so nothing can run there now",
             computer_view.name
         )));
+    }
+    // A file copy is checked at both ends before its card: a card that cannot
+    // run because the source is unreadable or the destination unwritable must
+    // not ask the User to approve it.
+    if call.tool == neha_loop::tools::TRANSFER_FILE
+        && let Some(reason) = transfer_precheck(state, log, &run, &bot, home, computer, call)
+    {
+        return Ok(ApprovalPlan::Refuse(reason));
     }
     let style = log.links().path_style(computer);
     let local = computer_view.kind == "local";
