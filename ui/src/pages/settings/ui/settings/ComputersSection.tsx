@@ -655,23 +655,24 @@ export default function ComputersSection(
         aria-busy={props.status === "idle" || props.status === "loading" ? "true" : "false"}
       >
         <h2 class="settings-section__title">{t("settings.section.computers")}</h2>
-        <Show
-          when={props.status === "idle" || props.status === "loading" || props.status === "error"}
-        >
+        <Show when={props.status === "idle" || props.status === "loading"}>
+          <p class="rows__empty" role="status">
+            {t("common.loading")}
+          </p>
+        </Show>
+        <Show when={props.status === "error"}>
           <div class="settings-error-bar">
-            <p class="panel__note" role={props.status === "error" ? "alert" : "status"}>
-              {props.status === "error" ? t("settings.read.error") : t("common.loading")}
+            <p class="panel__note" role="alert">
+              {t("settings.read.error")}
             </p>
-            <Show when={props.status === "error"}>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={props.busy}
-                onClick={() => void props.onRefresh()}
-              >
-                {t("common.retry")}
-              </button>
-            </Show>
+            <button
+              class="btn btn--quiet"
+              type="button"
+              disabled={props.busy}
+              onClick={() => void props.onRefresh()}
+            >
+              {t("common.retry")}
+            </button>
           </div>
         </Show>
         {/* Every User has a built-in Space Computer, so the list says

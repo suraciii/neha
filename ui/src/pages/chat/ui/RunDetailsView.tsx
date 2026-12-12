@@ -32,6 +32,7 @@ import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import { formatRunCost } from "@/shared/lib/usage";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import Icon from "@/shared/ui/Icon";
+import PageHeader from "@/shared/ui/PageHeader";
 import FileLightbox from "./FileLightbox";
 import "./RunDetailsView.css";
 
@@ -260,7 +261,11 @@ function ReasoningRow(props: ReasoningRowProps) {
             fallback={
               <Show
                 when={props.error}
-                fallback={<p class="run-details__state">{t("common.loading")}</p>}
+                fallback={
+                  <p class="run-details__state" role="status">
+                    {t("common.loading")}
+                  </p>
+                }
               >
                 <div class="run-details__detail-error" role="alert">
                   <span>{t("runDetails.loadFailed")}</span>
@@ -339,7 +344,11 @@ function ActionRow(props: ActionRowProps) {
             fallback={
               <Show
                 when={props.error}
-                fallback={<p class="run-details__state">{t("common.loading")}</p>}
+                fallback={
+                  <p class="run-details__state" role="status">
+                    {t("common.loading")}
+                  </p>
+                }
               >
                 <div class="run-details__detail-error" role="alert">
                   <span>{t("runDetails.actionError")}</span>
@@ -754,24 +763,22 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
       aria-labelledby={titleId}
       data-run-details={props.run}
     >
-      <header class="run-details__head">
-        <button
-          class="icon-btn page__back run-details__back"
-          ref={back}
-          type="button"
-          data-run-details-back
-          aria-label={t("common.back")}
-          title={t("common.back")}
-          onClick={props.onClose}
-        >
-          <Icon name="chevron-left" size="sm" />
-        </button>
-        <div class="run-details__identity">
-          <h1 class="run-details__title" id={titleId}>
-            {t("runDetails.title")}
-          </h1>
+      <PageHeader
+        class="run-details__head"
+        measure="read"
+        backClass="run-details__back"
+        backDataAttr="data-run-details-back"
+        backLabel={t("common.back")}
+        backRef={(element) => {
+          back = element;
+        }}
+        onBack={props.onClose}
+        title={t("runDetails.title")}
+        titleId={titleId}
+        titleClass="run-details__title"
+        sub={
           <Show when={meta().length > 0}>
-            <p class="run-details__meta">
+            <span class="run-details__meta">
               <For each={meta()}>
                 {(part, index) => (
                   <>
@@ -784,10 +791,10 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                   </>
                 )}
               </For>
-            </p>
+            </span>
           </Show>
-        </div>
-      </header>
+        }
+      />
 
       <div class="run-details__body" ref={body}>
         <div class="run-details__column">

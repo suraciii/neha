@@ -10,6 +10,7 @@ import Checkbox from "@/shared/ui/Checkbox";
 import CheckRow from "@/shared/ui/CheckRow";
 import CommandSnippet from "@/shared/ui/CommandSnippet";
 import Icon from "@/shared/ui/Icon";
+import PageHeader from "@/shared/ui/PageHeader";
 import StatePill from "@/shared/ui/StatePill";
 
 const DEFAULT_PORT = 7337;
@@ -338,27 +339,29 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
       }
     >
       <section class="desktop__remote-access" ref={section} aria-labelledby={titleId}>
-        <div class="desktop__remote-head">
-          <Show when={props.onBack}>
-            {(goBack) => (
-              <button class="desktop__back" type="button" onClick={() => goBack()()}>
-                <Icon name="chevron-left" size="sm" />
-                <span>{t("common.back")}</span>
-              </button>
-            )}
-          </Show>
-          <div class="desktop__remote-title-row">
-            <h2 class="desktop__remote-title" id={titleId} tabindex="-1" ref={title}>
-              {t("desktop.remoteAccess.title")}
-            </h2>
+        <PageHeader
+          variant="inline"
+          measure="full"
+          class="desktop__remote-head"
+          headingLevel={2}
+          titleId={titleId}
+          titleClass="desktop__remote-title"
+          titleRef={(element) => {
+            title = element;
+          }}
+          titleTabIndex={-1}
+          title={t("desktop.remoteAccess.title")}
+          backLabel={t("common.back")}
+          onBack={props.onBack}
+          actions={
             <StatePill
               state={savedEnabled() ? "connected" : "idle"}
               label={t(
                 savedEnabled() ? "desktop.remoteAccess.statusOn" : "desktop.remoteAccess.statusOff",
               )}
             />
-          </div>
-        </div>
+          }
+        />
 
         <form class="desktop__remote-form" onSubmit={(event) => void save(event)}>
           <CheckRow

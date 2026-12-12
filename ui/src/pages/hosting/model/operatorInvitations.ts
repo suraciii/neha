@@ -2,6 +2,7 @@
 
 import { createSignal } from "solid-js";
 import { t } from "@/shared/i18n";
+import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { call } from "./hostApi";
 import type { CreatedInvitation, Invitation, InvitationsResponse } from "./hostTypes";
 
@@ -22,8 +23,11 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
   const [invitations, setInvitations] = createSignal<Invitation[]>([]);
   const [invitationQuota, setInvitationQuota] = createSignal("1");
   const [generated, setGenerated] = createSignal<CreatedInvitation | null>(null);
-  const [copied, setCopied] = createSignal(false);
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
+  const copyFeedback = createCopyFeedback({
+    resetOnFail: false,
+    fallbackElement: () => deps.refs.inviteUrl,
+  });
 
   async function loadInvitations() {
     const value = await call<InvitationsResponse>("GET", "/api/host/invitations");
@@ -39,7 +43,7 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
         return;
       }
       setGenerated(null);
-      setCopied(false);
+      copyFeedback.reset();
       setArmedRevoke(null);
       const answer = await call<CreatedInvitation>("POST", "/api/host/invitations", { quota });
       setGenerated(answer);
@@ -62,15 +66,7 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
   async function copyInvitation() {
     const link = generatedLink();
     if (!link) return;
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(true);
-      deps.setNotice(t("host.operator.copied"));
-    } catch {
-      deps.refs.inviteUrl?.focus();
-      deps.refs.inviteUrl?.select();
-      deps.setNotice(t("host.operator.copy_failed"));
-    }
+    await copyFeedback.copy(link);
   }
 
   function revokeInvitation(invitation: Invitation) {
@@ -85,7 +81,7 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
       setInvitations((current) => current.filter((known) => known.id !== invitation.id));
       if (generated()?.invitation.id === invitation.id) {
         setGenerated(null);
-        setCopied(false);
+        copyFeedback.reset();
       }
       deps.setNotice(t("host.operator.revoked"));
     });
@@ -98,8 +94,8 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
     setInvitationQuota,
     generated,
     setGenerated,
-    copied,
-    setCopied,
+    copyState: copyFeedback.state,
+    resetCopy: copyFeedback.reset,
     armedRevoke,
     setArmedRevoke,
     loadInvitations,

@@ -259,8 +259,8 @@ export default function HostApp() {
     invitationQuota,
     setInvitationQuota,
     setGenerated,
-    copied,
-    setCopied,
+    copyState,
+    resetCopy,
     armedRevoke,
     setArmedRevoke,
     loadInvitations,
@@ -530,7 +530,7 @@ export default function HostApp() {
       setSpaces([]);
       setInvitations([]);
       setGenerated(null);
-      setCopied(false);
+      resetCopy();
       setArmedRevoke(null);
       setAdminAccounts([]);
       setAdminSpaces([]);
@@ -622,7 +622,7 @@ export default function HostApp() {
       setInvitationQuota={setInvitationQuota}
       generateInvitation={generateInvitation}
       generatedLink={generatedLink()}
-      copied={copied()}
+      copyState={copyState()}
       copyInvitation={copyInvitation}
       invitations={invitations()}
       armedRevoke={armedRevoke()}

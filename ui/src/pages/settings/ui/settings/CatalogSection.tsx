@@ -84,7 +84,7 @@ export default function CatalogSection(props: {
         </button>
         <Show when={props.admin}>
           <button
-            class="row-action"
+            class="btn btn--ghost btn--sm"
             type="button"
             disabled={props.busy}
             onClick={() => void refresh()}

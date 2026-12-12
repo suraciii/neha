@@ -382,7 +382,9 @@ export default function SpacesMenu() {
               </p>
             </Show>
             <Show when={loading()}>
-              <p class="spaces__note">{t("common.loading")}</p>
+              <p class="spaces__note" role="status">
+                {t("common.loading")}
+              </p>
             </Show>
             <Show when={!loading() && spaces().length > 0}>
               <SpaceList

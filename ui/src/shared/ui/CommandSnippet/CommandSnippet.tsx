@@ -1,6 +1,7 @@
-import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, Show, untrack } from "solid-js";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
+import { createCopyFeedback, selectElementText } from "@/shared/lib/copyFeedback";
 import Icon from "@/shared/ui/Icon";
 import "./CommandSnippet.css";
 
@@ -9,15 +10,15 @@ export interface CommandSnippetProps {
   description?: MessageKey;
 }
 
-type CopyState = "idle" | "working" | "copied" | "failed";
-
 // A command belongs to the Space that served this page. Keep the origin in the
 // command itself, never in the locale catalog, so a copied command always names
 // the Space the User is looking at.
 export default function CommandSnippet(props: CommandSnippetProps) {
-  const [copyState, setCopyState] = createSignal<CopyState>("idle");
-  let copyRequest = 0;
   let code: HTMLPreElement | undefined;
+  const copyFeedback = createCopyFeedback({
+    resetOnFail: false,
+    fallbackElement: () => code,
+  });
   // The command may follow a field the reader edits (a port, an origin); the
   // initial value is read outside the effect, so it must not join its tracking
   // scope. Changes still reach the effect and the rendered code below.
@@ -28,39 +29,12 @@ export default function CommandSnippet(props: CommandSnippetProps) {
     (command) => {
       if (command === previousCommand) return;
       previousCommand = command;
-      copyRequest += 1;
-      setCopyState("idle");
+      copyFeedback.reset();
     },
   );
-  onCleanup(() => {
-    copyRequest += 1;
-  });
 
   function selectCommand() {
-    if (!code) return;
-    const selection = window.getSelection();
-    if (!selection) return;
-    const range = document.createRange();
-    range.selectNodeContents(code);
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }
-
-  async function copy() {
-    const request = ++copyRequest;
-    setCopyState("working");
-    try {
-      await navigator.clipboard.writeText(props.command);
-      if (request !== copyRequest) return;
-      setCopyState("copied");
-    } catch {
-      if (request !== copyRequest) return;
-      // Clipboard access can be refused. Select the wrapped command so the
-      // keyboard's normal copy action remains a complete fallback.
-      setCopyState("failed");
-      code?.focus();
-      selectCommand();
-    }
+    selectElementText(code);
   }
 
   return (
@@ -85,21 +59,25 @@ export default function CommandSnippet(props: CommandSnippetProps) {
         <button
           class="btn btn--quiet command-snippet__copy"
           type="button"
-          disabled={copyState() === "working"}
-          onClick={() => void copy()}
+          disabled={copyFeedback.state() === "working"}
+          onClick={() => void copyFeedback.copy(props.command)}
         >
-          <Icon name="copy" size="sm" />
-          {copyState() === "working" ? t("common.working") : t("settings.command.copy")}
+          <Icon name={copyFeedback.state() === "copied" ? "check" : "copy"} size="sm" />
+          {copyFeedback.state() === "working"
+            ? t("common.working")
+            : copyFeedback.state() === "copied"
+              ? t("settings.command.copied")
+              : t("settings.command.copy")}
         </button>
       </div>
-      <Show when={copyState() === "copied" || copyState() === "failed"}>
+      <Show when={copyFeedback.state() === "copied" || copyFeedback.state() === "failed"}>
         <span
           class="command-snippet__status"
           role="status"
           aria-live="polite"
-          data-state={copyState()}
+          data-state={copyFeedback.state()}
         >
-          {copyState() === "copied"
+          {copyFeedback.state() === "copied"
             ? t("settings.command.copied")
             : t("settings.command.copyFailed")}
         </span>

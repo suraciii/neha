@@ -134,7 +134,8 @@ function remoteField(view: ReturnType<typeof render>, name: string): HTMLInputEl
 
 function button(view: ReturnType<typeof render>, text: string): HTMLButtonElement {
   const found = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button")).find(
-    (known) => known.textContent?.trim() === text,
+    (known) =>
+      known.textContent?.trim() === text || known.getAttribute("aria-label")?.trim() === text,
   );
   if (!found) throw new Error(`no ${text} button in the launcher`);
   return found;

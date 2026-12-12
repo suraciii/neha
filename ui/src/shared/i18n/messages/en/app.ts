@@ -1176,6 +1176,7 @@ const app = {
   "search.filter.allGroups": "All Groups",
   "search.filter.any": "Any time",
   "search.filter.bot": "Bot",
+  "search.filter.clear": "Clear filters",
   "search.filter.day": "Past 24 hours",
   "search.filter.file": "With a File",
   "search.filter.group": "Group",

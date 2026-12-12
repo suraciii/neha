@@ -3,6 +3,7 @@ import type { IndexEntryView, InstalledPackage, PackageBrowseView } from "@/shar
 import { t } from "@/shared/i18n";
 import { createMediaQuery } from "@/shared/lib/viewport";
 import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -522,16 +523,21 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
               </Show>
 
               <Show when={noMatch()}>
-                <div class="browse__no-match">
-                  <p class="browse__no-match-title">
-                    {query().trim() === ""
+                <EmptyState
+                  class="browse__no-match"
+                  align="start"
+                  live
+                  title={
+                    query().trim() === ""
                       ? t("browse.empty.filter")
-                      : t("browse.empty.search", { query: query().trim() })}
-                  </p>
-                  <Button variant="quiet" size="sm" onClick={resetFilters}>
-                    {t("browse.filter.clear")}
-                  </Button>
-                </div>
+                      : t("browse.empty.search", { query: query().trim() })
+                  }
+                  action={
+                    <Button variant="quiet" size="sm" onClick={resetFilters}>
+                      {t("browse.filter.clear")}
+                    </Button>
+                  }
+                />
               </Show>
             </>
           );
@@ -539,7 +545,9 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
       </Show>
 
       <Show when={props.data === null && props.loading}>
-        <p class="muted library__loading">{t("library.loading")}</p>
+        <p class="muted library__loading" role="status">
+          {t("library.loading")}
+        </p>
       </Show>
     </div>
   );

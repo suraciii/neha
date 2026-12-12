@@ -7,7 +7,7 @@
     margin-top: var(--sp-2);
     padding: 14px;
     border: 1px solid var(--line);
-    border-radius: 14px;
+    border-radius: var(--r-xl);
     background: var(--raised);
   }
 

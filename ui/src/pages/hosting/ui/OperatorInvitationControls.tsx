@@ -2,6 +2,8 @@
 
 import { createUniqueId, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import type { CopyState } from "@/shared/lib/copyFeedback";
+import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import StatePill from "@/shared/ui/StatePill";
 import { invitationTime } from "../model/hostFormat";
@@ -19,7 +21,7 @@ export interface OperatorInvitationControlsProps {
   setInvitationQuota: (value: string) => void;
   generateInvitation: (event: SubmitEvent) => void;
   generatedLink: string | null;
-  copied: boolean;
+  copyState: CopyState;
   copyInvitation: () => Promise<void>;
   invitations: Invitation[];
   armedRevoke: string | null;
@@ -82,11 +84,20 @@ export default function OperatorInvitationControls(props: OperatorInvitationCont
                 class="btn btn--quiet"
                 type="button"
                 onClick={() => void props.copyInvitation()}
-                disabled={props.busy}
+                disabled={props.busy || props.copyState === "working"}
               >
-                {props.copied ? t("host.operator.copied") : t("host.operator.copy")}
+                <Icon name={props.copyState === "copied" ? "check" : "copy"} size="sm" />
+                {props.copyState === "copied" ? t("host.operator.copied") : t("host.operator.copy")}
               </button>
+              <span class="sr-only" role="status" aria-live="polite">
+                {props.copyState === "copied" ? t("host.operator.copied") : ""}
+              </span>
             </div>
+            <Show when={props.copyState === "failed"}>
+              <p class="form__error" role="alert">
+                {t("host.operator.copy_failed")}
+              </p>
+            </Show>
           </div>
         )}
       </Show>

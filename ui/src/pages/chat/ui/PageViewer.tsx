@@ -313,7 +313,7 @@ export default function PageViewer(props: PageViewerProps) {
           <Show when={owner() && !renaming()}>
             <div class="page-viewer__actions">
               <button
-                class="page-viewer__action"
+                class="btn btn--ghost btn--sm page-viewer__action"
                 type="button"
                 aria-label={t("page.rename")}
                 onClick={beginRename}
@@ -322,7 +322,7 @@ export default function PageViewer(props: PageViewerProps) {
                 <span class="page-viewer__action-label">{t("page.rename")}</span>
               </button>
               <button
-                class="page-viewer__action"
+                class="btn btn--ghost btn--sm page-viewer__action"
                 type="button"
                 aria-label={t("page.share")}
                 onClick={beginShare}
@@ -331,7 +331,7 @@ export default function PageViewer(props: PageViewerProps) {
                 <span class="page-viewer__action-label">{t("page.share")}</span>
               </button>
               <button
-                class="page-viewer__action page-viewer__action--danger"
+                class="btn btn--ghost btn--ghost-danger btn--sm page-viewer__action"
                 type="button"
                 aria-label={t("page.delete")}
                 onClick={beginDelete}

@@ -11,6 +11,7 @@ import {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import PageHeader from "@/shared/ui/PageHeader";
 
 export default function HostAccountPage(props: {
   account: HostAccount;
@@ -140,12 +141,17 @@ export default function HostAccountPage(props: {
 
   return (
     <section class="host__card host__account">
-      <div class="host__account-head">
-        <h1>{t("settings.section.account")}</h1>
-        <a class="btn btn--quiet" href="/">
-          {t("host.admin.back")}
-        </a>
-      </div>
+      <PageHeader
+        variant="inline"
+        measure="full"
+        class="host__account-head"
+        title={t("settings.section.account")}
+        actions={
+          <a class="btn btn--quiet" href="/">
+            {t("host.admin.back")}
+          </a>
+        }
+      />
       <Show when={identityStatus() === "loading"}>
         <p class="host__muted" role="status">
           {t("settings.account.identity.loading")}

@@ -1,6 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import type { AuthenticatorSetup, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import Icon from "@/shared/ui/Icon";
 import QrCode from "./QrCode";
 
@@ -24,9 +25,11 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
   const [code, setCode] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
   const [status, setStatus] = createSignal<string | null>(null);
-  const [copied, setCopied] = createSignal(false);
-  const [copyFailed, setCopyFailed] = createSignal(false);
-  let copyRequest = 0;
+  let secretCode: HTMLElement | undefined;
+  const copyFeedback = createCopyFeedback({
+    resetOnFail: false,
+    fallbackElement: () => secretCode,
+  });
   let addTrigger: HTMLButtonElement | undefined;
   let removeTrigger: HTMLButtonElement | undefined;
   let confirmInput: HTMLInputElement | undefined;
@@ -39,11 +42,9 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
   const validCode = () => /^\d{6}$/.test(code());
 
   function clearDraft() {
-    copyRequest += 1;
+    copyFeedback.reset();
     setCode("");
     setError(null);
-    setCopied(false);
-    setCopyFailed(false);
   }
 
   function focusCode(input: HTMLInputElement) {
@@ -86,18 +87,7 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
   async function copySecret() {
     const secret = enrollment()?.secret;
     if (secret === undefined) return;
-    const request = ++copyRequest;
-    setCopied(false);
-    setCopyFailed(false);
-    try {
-      await navigator.clipboard.writeText(secret);
-      if (request !== copyRequest) return;
-      setCopied(true);
-    } catch {
-      if (request !== copyRequest) return;
-      // The key stays selectable for a browser that refuses the clipboard.
-      setCopyFailed(true);
-    }
+    await copyFeedback.copy(secret);
   }
 
   async function start() {
@@ -267,7 +257,7 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                   type="submit"
                   disabled={props.busy || !validCode()}
                 >
-                  {t("settings.account.authenticator.confirm")}
+                  {props.busy ? t("common.working") : t("settings.account.authenticator.confirm")}
                 </button>
               </div>
             </form>
@@ -304,22 +294,35 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
             <div class="field">
               <span class="field__label">{t("settings.account.authenticator.secret")}</span>
               <div class="invite__actions">
-                <code class="invite__link mono">{setup().secret}</code>
+                <code
+                  ref={(element) => {
+                    secretCode = element;
+                  }}
+                  class="invite__link mono"
+                  tabindex="0"
+                >
+                  {setup().secret}
+                </code>
                 <button
                   class="btn btn--quiet"
                   type="button"
-                  disabled={props.busy}
+                  disabled={props.busy || copyFeedback.state() === "working"}
                   onClick={() => void copySecret()}
                 >
-                  <Icon name="copy" size="sm" />
-                  {copied()
+                  <Icon name={copyFeedback.state() === "copied" ? "check" : "copy"} size="sm" />
+                  {copyFeedback.state() === "copied"
                     ? t("settings.account.authenticator.copied")
                     : t("settings.account.authenticator.copy")}
                 </button>
+                <span class="sr-only" role="status" aria-live="polite">
+                  {copyFeedback.state() === "copied"
+                    ? t("settings.account.authenticator.copied")
+                    : ""}
+                </span>
               </div>
               <span class="field__hint">{t("settings.account.authenticator.once")}</span>
             </div>
-            <Show when={copyFailed()}>
+            <Show when={copyFeedback.state() === "failed"}>
               <p class="form__error" role="alert">
                 {t("settings.account.authenticator.copy.failed")}
               </p>
@@ -350,7 +353,7 @@ export default function AccountAuthenticator(props: AccountAuthenticatorProps) {
                   type="submit"
                   disabled={props.busy || !validCode()}
                 >
-                  {t("settings.account.authenticator.confirm")}
+                  {props.busy ? t("common.working") : t("settings.account.authenticator.confirm")}
                 </button>
               </div>
             </label>

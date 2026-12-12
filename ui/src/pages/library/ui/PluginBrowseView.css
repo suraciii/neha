@@ -177,6 +177,7 @@
     min-width: 0;
     min-height: 68px;
     isolation: isolate;
+    transition: background-color 140ms var(--ease-soft);
   }
 
   /* Hover tints the row itself; there is no card edge to lift. */

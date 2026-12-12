@@ -166,16 +166,6 @@
     opacity: 1;
   }
 
-  .launcher__secondary {
-    gap: var(--sp-1);
-    color: var(--ink-3);
-  }
-
-  .launcher__secondary:hover:not(:disabled) {
-    color: var(--ink);
-    background: var(--ink-hover-soft);
-  }
-
   .launcher__stage .desktop__add-form {
     width: min(100%, 360px);
     grid-template-columns: minmax(0, 1fr);
@@ -384,53 +374,6 @@
     gap: var(--sp-4);
   }
 
-  .desktop__remote-head {
-    display: grid;
-    gap: var(--sp-3);
-  }
-
-  .desktop__back {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    justify-self: start;
-    min-height: var(--h-ctl-sm);
-    margin-left: -6px;
-    padding: 0 8px 0 4px;
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
-  }
-
-  .desktop__back:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .desktop__back:active:not(:disabled) {
-    transform: translateY(1px);
-  }
-
-  .desktop__remote-title-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-  }
-
-  .desktop__remote-title {
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 600;
-    line-height: 1.25;
-    letter-spacing: -0.015em;
-  }
-
   /* The heading takes focus only to place the screen reader's cursor after the
      shell's menu opens this page; it is not a control. */
   .desktop__remote-title:focus:not(:focus-visible) {
@@ -552,7 +495,6 @@
   }
 
   @media (max-width: 900px) {
-    .desktop__back,
     .desktop__tunnel-toggle {
       min-height: var(--h-ctl-md);
     }

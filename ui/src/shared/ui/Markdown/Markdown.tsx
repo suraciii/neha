@@ -15,17 +15,16 @@ import {
   type Accessor,
   createContext,
   createMemo,
-  createSignal,
   For,
   Match,
-  onCleanup,
   Show,
   Switch,
   useContext,
 } from "solid-js";
 import { t } from "@/shared/i18n";
+import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { externalLink } from "@/shared/lib/domain";
-import Icon from "../Icon";
+import IconButton from "../IconButton";
 import { parseMarkdown } from "./parse";
 import "./Markdown.css";
 
@@ -328,66 +327,40 @@ function renderCell(cell: TableCell, align: AlignType, header: boolean) {
 }
 
 function CodeBlock(props: { code: string; lang?: string | null }) {
-  const [state, setState] = createSignal<"idle" | "copied" | "failed">("idle");
   let codeRef: HTMLElement | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => {
-    if (timer) clearTimeout(timer);
+  const copyFeedback = createCopyFeedback({
+    fallbackElement: () => codeRef,
   });
 
-  async function copy() {
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
-      await navigator.clipboard.writeText(props.code);
-      setState("copied");
-    } catch {
-      setState("failed");
-      selectCode();
-    }
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => setState("idle"), 2000);
-  }
-
-  function selectCode() {
-    if (!codeRef) return;
-    try {
-      const selection = window.getSelection();
-      if (!selection) return;
-      const range = document.createRange();
-      range.selectNodeContents(codeRef);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    } catch {
-      // A browser that exposes no Selection leaves the code for a manual copy.
-    }
-  }
+  const label = () =>
+    copyFeedback.state() === "copied"
+      ? t("chat.markdown.copied")
+      : copyFeedback.state() === "failed"
+        ? t("chat.markdown.copyFailed")
+        : t("chat.markdown.copyCode");
 
   return (
     <div class="md-code">
       <div class="md-code__head">
         <span class="md-code__lang">{props.lang || t("chat.markdown.code")}</span>
-        <button
+        <IconButton
           class="md-code__copy"
-          type="button"
-          data-state={state()}
-          aria-label={
-            state() === "copied"
-              ? t("chat.markdown.copied")
-              : state() === "failed"
-                ? t("chat.markdown.copyFailed")
-                : t("chat.markdown.copyCode")
+          size="sm"
+          icon={
+            copyFeedback.state() === "copied"
+              ? "check"
+              : copyFeedback.state() === "failed"
+                ? "alert"
+                : "copy"
           }
-          onClick={() => void copy()}
-        >
-          <Icon
-            name={state() === "copied" ? "check" : state() === "failed" ? "alert" : "copy"}
-            size="sm"
-          />
-        </button>
-        <span class="md-sr" role="status">
-          {state() === "copied"
+          label={label()}
+          data-state={copyFeedback.state()}
+          onClick={() => void copyFeedback.copy(props.code)}
+        />
+        <span class="md-sr" role="status" aria-live="polite">
+          {copyFeedback.state() === "copied"
             ? t("chat.markdown.copied")
-            : state() === "failed"
+            : copyFeedback.state() === "failed"
               ? t("chat.markdown.copyFailed")
               : ""}
         </span>

@@ -279,7 +279,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
   const resetButton = (name: ModelOverrideField, label: string) => (
     <Show when={customized(name)}>
       <button
-        class="model-config__reset"
+        class="btn btn--ghost btn--sm model-config__reset"
         type="button"
         aria-pressed={reset(name) ? "true" : "false"}
         aria-label={t("model.field.resetFor", {
@@ -532,7 +532,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
             </p>
           </Show>
           <button
-            class="model-config__disclosure"
+            class="btn btn--ghost btn--sm model-config__disclosure"
             type="button"
             aria-expanded={showCache() ? "true" : "false"}
             disabled={props.busy}

@@ -1,7 +1,8 @@
-import { For, Show } from "solid-js";
+import { createEffect, For, Show } from "solid-js";
 import { QrCode } from "@/shared/account";
 import type { CreatedSpaceInvitation, SpaceInvitation } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
+import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -36,11 +37,24 @@ export default function InvitationsSection(
     setInviteLabel,
     maxUses,
     setMaxUses,
-    copied,
-    setCopied,
     armedRevoke,
     setArmedRevoke,
   } = props.state;
+  let inviteCode: HTMLElement | undefined;
+  const copyFeedback = createCopyFeedback({
+    resetOnFail: false,
+    fallbackElement: () => inviteCode,
+    onResult: (outcome) => {
+      props.onNote(outcome === "failed" ? "settings.people.copy.failed" : null);
+    },
+  });
+
+  createEffect(
+    () => props.shown,
+    (shown) => {
+      if (!shown) copyFeedback.reset();
+    },
+  );
 
   const createdLink = () => {
     const answer = created();
@@ -75,7 +89,7 @@ export default function InvitationsSection(
   async function invite() {
     if (props.busy) return;
     setCreated(null);
-    setCopied(false);
+    copyFeedback.reset();
     props.onNote(null);
     const answer = await props.onInvite(inviteLabel().trim(), maxUses());
     if (answer === null) return;
@@ -90,12 +104,7 @@ export default function InvitationsSection(
   async function copy() {
     const link = createdLink();
     if (link === null) return;
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(true);
-    } catch {
-      props.onNote("settings.people.copy.failed");
-    }
+    await copyFeedback.copy(link);
   }
 
   async function revoke(invitation: string) {
@@ -190,15 +199,33 @@ export default function InvitationsSection(
               <div class="invite__details">
                 <div class="field">
                   <span class="field__label">{t("settings.people.invite.link")}</span>
-                  <code class="invite__link mono">{link()}</code>
+                  <code
+                    ref={(element) => {
+                      inviteCode = element;
+                    }}
+                    class="invite__link mono"
+                    tabindex="0"
+                  >
+                    {link()}
+                  </code>
                 </div>
                 <p class="panel__note">{t("settings.people.invite.once")}</p>
                 <p class="panel__note">{createdMemberNote()}</p>
                 <div class="invite__actions">
-                  <button class="btn btn--primary" type="button" onClick={() => void copy()}>
-                    <Icon name="copy" size="sm" />
-                    {copied() ? t("settings.people.copied") : t("settings.people.copy")}
+                  <button
+                    class="btn btn--primary"
+                    type="button"
+                    disabled={copyFeedback.state() === "working"}
+                    onClick={() => void copy()}
+                  >
+                    <Icon name={copyFeedback.state() === "copied" ? "check" : "copy"} size="sm" />
+                    {copyFeedback.state() === "copied"
+                      ? t("settings.people.copied")
+                      : t("settings.people.copy")}
                   </button>
+                  <span class="sr-only" role="status" aria-live="polite">
+                    {copyFeedback.state() === "copied" ? t("settings.people.copied") : ""}
+                  </span>
                 </div>
               </div>
               <QrCode value={link()} label={t("settings.people.qr")} />

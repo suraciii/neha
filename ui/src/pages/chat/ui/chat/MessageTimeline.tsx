@@ -14,6 +14,7 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
+import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { dayLabel, escapeControls, plainPreview, timeOfDay } from "@/shared/lib/format";
 import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
@@ -121,34 +122,12 @@ type MessageTimelineProps = Pick<
 };
 
 function CopyMessageButton(props: { text: string }) {
-  const [state, setState] = createSignal<"idle" | "copied" | "failed">("idle");
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let disposed = false;
-  onCleanup(() => {
-    disposed = true;
-    if (timer !== undefined) clearTimeout(timer);
-  });
-
-  async function copy() {
-    if (timer !== undefined) clearTimeout(timer);
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
-      await navigator.clipboard.writeText(props.text);
-      if (disposed) return;
-      setState("copied");
-    } catch {
-      if (disposed) return;
-      setState("failed");
-    }
-    timer = setTimeout(() => {
-      if (!disposed) setState("idle");
-    }, 1800);
-  }
+  const copyFeedback = createCopyFeedback();
 
   const label = () =>
-    state() === "copied"
+    copyFeedback.state() === "copied"
       ? t("chat.message.copied")
-      : state() === "failed"
+      : copyFeedback.state() === "failed"
         ? t("chat.message.copyFailed")
         : t("chat.message.copy");
 
@@ -157,18 +136,24 @@ function CopyMessageButton(props: { text: string }) {
       <button
         class="chat__copy"
         type="button"
-        data-state={state()}
+        data-state={copyFeedback.state()}
         aria-label={label()}
         title={label()}
-        onClick={() => void copy()}
+        onClick={() => void copyFeedback.copy(props.text)}
       >
         <Icon
-          name={state() === "copied" ? "check" : state() === "failed" ? "alert" : "copy"}
+          name={
+            copyFeedback.state() === "copied"
+              ? "check"
+              : copyFeedback.state() === "failed"
+                ? "alert"
+                : "copy"
+          }
           size="sm"
         />
       </button>
-      <span class="md-sr" role="status" aria-live="polite">
-        {state() === "idle" ? "" : label()}
+      <span class="sr-only" role="status" aria-live="polite">
+        {copyFeedback.state() === "copied" || copyFeedback.state() === "failed" ? label() : ""}
       </span>
     </>
   );

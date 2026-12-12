@@ -8,38 +8,20 @@
     background: var(--bg);
   }
 
-  .automations-page__head {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    flex: none;
-    min-height: 56px;
-    padding: 8px 20px;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .automations-page__head h1 {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-    overflow: hidden;
-    font-size: var(--text-lg);
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .automations-page__body {
-    display: flex;
     flex: 1;
     min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .automations-page__column {
+    display: flex;
     flex-direction: column;
     gap: 20px;
-    width: 100%;
-    max-width: var(--measure-wide);
+    width: min(100%, var(--measure-wide));
     margin: 0 auto;
     padding: 24px var(--gutter-page);
-    overflow-y: auto;
   }
 
   .automations-page__note {

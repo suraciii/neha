@@ -108,7 +108,7 @@
   .host__card {
     padding: clamp(20px, 4vw, 28px);
     border: 1px solid var(--line);
-    border-radius: 14px;
+    border-radius: var(--r-xl);
     background: var(--raised);
   }
 
@@ -180,6 +180,7 @@
     color: var(--ink-2);
     font-size: var(--text-md);
     text-underline-offset: 3px;
+    transition: color 140ms var(--ease-soft);
   }
 
   .host__forgot:hover {
@@ -197,7 +198,7 @@
     margin: 0;
     padding: 12px 14px;
     border: 1px solid var(--danger-line);
-    border-radius: 10px;
+    border-radius: var(--r-md);
     background: var(--danger-soft);
     color: var(--danger);
     font-size: var(--text-md);
@@ -216,7 +217,7 @@
     margin: 0;
     padding: 12px 14px;
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: var(--r-md);
     background: var(--raised);
     color: var(--success);
     font-size: var(--text-md);
@@ -457,11 +458,12 @@
   }
 
   .host__account-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .host__account-head .page__head-inner {
     flex-wrap: wrap;
-    gap: var(--sp-3);
   }
 
   .host__admin-stack {
@@ -630,7 +632,7 @@
   }
 
   .host__main--admin {
-    width: min(1120px, 100%);
+    width: min(var(--measure-wide), 100%);
   }
 
   .host__admin {
@@ -640,20 +642,19 @@
   }
 
   .host__admin-head {
-    display: flex;
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .host__admin-head .page__head-inner {
     align-items: flex-start;
-    justify-content: space-between;
     flex-wrap: wrap;
-    gap: var(--sp-4);
   }
 
   /* A management surface's title keeps the title step; section headings step
      down beneath it so h1 > h2 holds everywhere. */
   .host__admin-head h1 {
-    margin: 0;
     font-size: var(--text-title);
-    font-weight: 600;
-    letter-spacing: -0.01em;
   }
 
   .host__admin h2 {
@@ -664,7 +665,7 @@
   }
 
   .host__admin-head p {
-    margin-top: var(--sp-1);
+    margin: 0;
   }
 
   .host__table-wrap {
@@ -1004,6 +1005,7 @@
     gap: 2px;
     max-height: 240px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -1018,6 +1020,7 @@
     min-height: var(--h-ctl-sm);
     padding: 4px var(--sp-2);
     border-radius: var(--r-sm);
+    transition: background-color 140ms var(--ease-soft);
   }
 
   .host__billing-model-option:hover {

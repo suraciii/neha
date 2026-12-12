@@ -993,7 +993,11 @@ export default function Roster(props: RosterProps) {
           >
             <div class="side-empty" role="alert">
               <p class="side-empty__text">{t("roster.readFailed")}</p>
-              <button class="side-empty__retry" type="button" onClick={props.onRetryWorkspace}>
+              <button
+                class="btn btn--quiet btn--sm side-empty__retry"
+                type="button"
+                onClick={props.onRetryWorkspace}
+              >
                 {t("boot.retry")}
               </button>
             </div>
@@ -1032,7 +1036,7 @@ export default function Roster(props: RosterProps) {
                     </p>
                     <Show when={props.workspaceFailed || props.readFailed}>
                       <button
-                        class="side-empty__retry"
+                        class="btn btn--quiet btn--sm side-empty__retry"
                         type="button"
                         onClick={props.onRetryWorkspace}
                       >

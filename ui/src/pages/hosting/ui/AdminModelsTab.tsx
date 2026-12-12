@@ -579,7 +579,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                         </td>
                         <td data-label={t("settings.models.pricing.title")}>
                           <div class="host__billing-price-view">
-                            <span class="mono">
+                            <span class="host__num">
                               {rate() ?? t("settings.models.pricing.unpriced")}
                             </span>
                             <button

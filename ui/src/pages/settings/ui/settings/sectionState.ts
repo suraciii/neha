@@ -134,7 +134,6 @@ export function createInvitationsSectionState() {
   const [created, setCreated] = createSignal<CreatedSpaceInvitation | null>(null);
   const [inviteLabel, setInviteLabel] = createSignal("");
   const [maxUses, setMaxUses] = createSignal<number>(1);
-  const [copied, setCopied] = createSignal(false);
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
   return {
     created,
@@ -143,8 +142,6 @@ export function createInvitationsSectionState() {
     setInviteLabel,
     maxUses,
     setMaxUses,
-    copied,
-    setCopied,
     armedRevoke,
     setArmedRevoke,
   };
