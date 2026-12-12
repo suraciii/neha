@@ -1799,20 +1799,22 @@ pub(crate) async fn delivery_decision_locked(
         .subagent_parent
         .is_some_and(|parent| chain.is_claim(parent))
         || chain.is_child(child.id);
+    if !in_claim {
+        // An ordinary child is ordinary Group work even while a Task lives
+        // beside it: it follows its own scope, not the Task's acting User, and
+        // its own delivery wakes it without touching the Task's binding.
+        let parent = child_parent(plane, child).await?;
+        return Ok(delivery_for_orphan(
+            parent.as_ref().map(crate::state::task_chain::is_claim_run),
+        ));
+    }
+    // The claim's own child must work this Task: its Thread and the User the
+    // claim acts for.
     let in_scope = child.chat == task.group
         && child.thread_id.unwrap_or(child.message) == task.thread
         && chain.acting().is_none_or(|acting| child.acting == acting);
     if !in_scope {
         return Ok(DeliveryDecision::Wait);
-    }
-    if !in_claim {
-        // An ordinary child is ordinary Group work even while a Task lives
-        // beside it: its own delivery wakes it, and the Task's binding is not
-        // touched.
-        let parent = child_parent(plane, child).await?;
-        return Ok(delivery_for_orphan(
-            parent.as_ref().map(crate::state::task_chain::is_claim_run),
-        ));
     }
     // R-b: a delivery is queued only when the binding Run is terminal. A
     // working or waiting binding reads its own results at its next step.
