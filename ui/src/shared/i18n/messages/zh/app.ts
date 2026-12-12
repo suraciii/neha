@@ -1599,6 +1599,8 @@ const app: Record<AppKey, string> = {
   "settings.computers.ssh.reached": "已登录到这台主机。",
   "settings.computers.ssh.readOnly": "只读",
   "settings.computers.ssh.readOnly.hint": "Bot 只能读取文件，不能执行命令或写入。",
+  "settings.computers.ssh.test.credentialRequired":
+    "修改主机、端口或账户后，请先输入密钥或密码再测试。",
   "settings.computers.ssh.test": "测试登录",
   "settings.computers.ssh.testing": "正在测试…",
   "settings.computers.ssh.publicOnly":

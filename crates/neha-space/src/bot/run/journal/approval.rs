@@ -86,11 +86,18 @@ pub(super) fn plan_approval(
 /// A Subagent continuation replays earlier turns that may have left Hot, so
 /// the synchronous projection alone cannot prove its private history clean.
 pub(super) async fn plan_approval_async(
-    state: &State,
     log: &RunLog<'_>,
     call: &LoopCall,
 ) -> Result<ApprovalPlan, LoopError> {
+    // The evidence query may hit the record. Take the snapshot it needs, then
+    // release the lock; the plan itself is built from a fresh State below so a
+    // drain or rule written during the query is not lost.
     let outside = {
+        let state = log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?
+            .clone();
         let run = state
             .runs
             .get(&log.run)
@@ -99,11 +106,11 @@ pub(super) async fn plan_approval_async(
             .bots
             .get(&run.bot)
             .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
-        match crate::bot::computer_access::resolve_tool_target(state, run, bot, &call.arguments) {
+        match crate::bot::computer_access::resolve_tool_target(&state, run, bot, &call.arguments) {
             Ok(target) => {
                 crate::bot::computer_access::tainted_outside_computer_async(
                     &log.store().reader(),
-                    state,
+                    &state,
                     run,
                     target,
                 )
@@ -112,7 +119,11 @@ pub(super) async fn plan_approval_async(
             Err(_) => false,
         }
     };
-    plan_approval_bound_with_taint(state, log, call, None, Some(outside))
+    let state = log
+        .state()
+        .read()
+        .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+    plan_approval_bound_with_taint(&state, log, call, None, Some(outside))
 }
 
 /// Decides one ordinary Computer, script, or screen action against a bound SSH

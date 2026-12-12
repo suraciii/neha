@@ -170,6 +170,15 @@ export default function SshComputerForm(props: SshComputerFormProps) {
   const credentialProvided = () =>
     sshAuthKind() === "private_key" ? sshPrivateKey().trim() !== "" : sshPassword() !== "";
   const credentialMissing = () => sshEditing() === null && !credentialProvided();
+  // A stored credential is tested only against the endpoint it was sealed for.
+  // Changing the host, port, or account requires a new credential first.
+  const canUseStored = () =>
+    sshEditing() !== null &&
+    !credentialProvided() &&
+    !hostChanged() &&
+    !portChanged() &&
+    recorded()?.username === sshUsername().trim();
+  const credentialBlocked = () => sshEditing() !== null && !credentialProvided() && !canUseStored();
   const hostMissing = () => sshHost().trim() === "";
   const usernameMissing = () => sshUsername().trim() === "";
   const nameMissing = () => sshName().trim() === "";
@@ -316,12 +325,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
     if (!validate("signin") || !trusted()) return;
     // An edited Computer can test its stored credential while its endpoint is
     // unchanged; a new Computer or a changed endpoint still needs the secret.
-    const stored =
-      sshEditing() !== null &&
-      !credentialProvided() &&
-      !hostChanged() &&
-      !portChanged() &&
-      recorded()?.username === sshUsername().trim();
+    const stored = canUseStored();
     if (!stored && !credentialProvided()) return;
     const confirmed = fingerprint();
     if (confirmed === "") return;
@@ -460,13 +464,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
                 { value: "shared", label: t("computer.sharing.shared") },
                 { value: "exclusive", label: t("computer.sharing.exclusive") },
               ]}
-              disabled={
-                props.busy ||
-                pending() ||
-                (sshEditing() !== null &&
-                  !credentialProvided() &&
-                  (hostChanged() || portChanged() || recorded()?.username !== sshUsername().trim()))
-              }
+              disabled={props.busy || pending()}
               onChange={setSshSharing}
             />
           </div>
@@ -727,11 +725,16 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             <button
               class="btn btn--quiet"
               type="button"
-              disabled={props.busy || pending()}
+              disabled={props.busy || pending() || credentialBlocked()}
               onClick={() => void testSignIn()}
             >
               {testing() ? t("settings.computers.ssh.testing") : t("settings.computers.ssh.test")}
             </button>
+            <Show when={credentialBlocked()}>
+              <span class="field__hint field__hint--warn">
+                {t("settings.computers.ssh.test.credentialRequired")}
+              </span>
+            </Show>
             <button class="btn btn--primary" type="submit" disabled={!canSubmit()}>
               {sshEditing() === null
                 ? saving()

@@ -1134,6 +1134,18 @@ describe("ComputersSection SSH Computers", () => {
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.ssh.test.ok"));
   });
 
+  it("requires a new credential after an SSH endpoint or account change", async () => {
+    const view = renderSection({ computers: [sshComputer()], onProbeSsh: vi.fn(async () => null) });
+    rowMenu(view, "Build");
+    press(menuItem(view, "Edit Build"));
+    const username = view.container.querySelector<HTMLInputElement>('[name="ssh_username"]');
+    if (!username) throw new Error("no username field");
+    flush(() => fireEvent.input(username, { target: { value: "root" } }));
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Test sign-in" }).disabled).toBe(
+      true,
+    );
+  });
+
   it("reveals the host key then the sign-in step before Add SSH Computer is usable", async () => {
     const onProbeSsh = vi.fn(async (input: ComputerSshProbe) => {
       const hostKey = {

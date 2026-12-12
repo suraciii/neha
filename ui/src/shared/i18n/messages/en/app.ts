@@ -1671,6 +1671,8 @@ const app = {
   "settings.computers.ssh.reached": "Signed in to the host.",
   "settings.computers.ssh.readOnly": "Read-only",
   "settings.computers.ssh.readOnly.hint": "The Bot may read files but not run commands or write.",
+  "settings.computers.ssh.test.credentialRequired":
+    "Enter the key or password before testing a changed endpoint or account.",
   "settings.computers.ssh.test": "Test sign-in",
   "settings.computers.ssh.testing": "Testing…",
   "settings.computers.ssh.publicOnly":

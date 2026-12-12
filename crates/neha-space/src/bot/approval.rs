@@ -91,10 +91,10 @@ pub(crate) fn rule_covers_for(derived: &DerivedRule, ask: &RuleView, style: Path
         derived.command_prefix.as_deref(),
         derived.path_prefix.as_deref(),
     ) {
-        (Some(prefix), _) => ask
-            .command_prefix
-            .as_deref()
-            .is_some_and(|ask| command_prefix_matches(ask, prefix)),
+        // Only the same command prefix is removed. A narrower Ask must keep
+        // asking: its textual-prefix set is a separate boundary the User (or
+        // an old record) chose, even when this Allow also happens to match it.
+        (Some(prefix), _) => ask.command_prefix.as_deref() == Some(prefix),
         (None, Some(prefix)) => ask
             .path_prefix
             .as_deref()
@@ -369,7 +369,15 @@ pub(crate) fn ambiguous_ssh_shell(call: &LoopCall) -> bool {
             .arguments
             .get("command")
             .and_then(Value::as_str)
-            .is_some_and(ambiguous_shell)
+            .is_some_and(|command| {
+                // POSIX separates command words with space and tab only. A
+                // non-ASCII whitespace (including leading NBSP) is part of the
+                // command word to the shell, so a prefix cannot judge it.
+                let unusual_whitespace = command
+                    .chars()
+                    .any(|ch| ch.is_whitespace() && ch != ' ' && ch != '\t');
+                unusual_whitespace || ambiguous_shell(command)
+            })
 }
 
 /// Returns whether a path is ambiguous for the rules that exist.
@@ -864,13 +872,14 @@ fn command_prefix_matches(command: &str, prefix: &str) -> bool {
     if prefix.is_empty() {
         return true;
     }
-    let command = command.trim_start();
+    let command = command.trim_start_matches([' ', '\t']);
     let Some(rest) = command.strip_prefix(prefix) else {
         return false;
     };
     rest.is_empty()
-        || rest.starts_with(char::is_whitespace)
-        || prefix.ends_with(char::is_whitespace)
+        || rest.starts_with([' ', '\t'])
+        || prefix.ends_with(' ')
+        || prefix.ends_with('\t')
 }
 
 #[cfg(test)]
@@ -1581,8 +1590,9 @@ mod tests {
             rule_covers(&derived(tool, command_prefix, path_prefix), ask)
         };
 
-        // A command prefix covers its longer commands, not the other way.
-        assert!(covers(
+        // Only the same command prefix is covered; a narrower Ask keeps its
+        // own textual boundary instead of disappearing under a wider Allow.
+        assert!(!covers(
             "shell",
             Some("git"),
             None,
@@ -1741,6 +1751,22 @@ mod tests {
         assert!(rule_matches(
             &ask_rule,
             &call(neha_loop::tools::SHELL, json!({"command": "github"})),
+        ));
+        // An Allow "git" does not cover an Ask "git status": the Ask still
+        // names commands that the boundary-scoped Allow does not.
+        let status_ask = RuleView {
+            effect: RuleEffect::Ask,
+            tool: neha_loop::tools::SHELL.to_owned(),
+            command_prefix: Some("git status".to_owned()),
+            ..ask(neha_loop::tools::SHELL, None, None)
+        };
+        assert!(!rule_covers(
+            &derived("shell", Some("git"), None),
+            &status_ask
+        ));
+        assert!(rule_covers(
+            &derived("shell", Some("git status"), None),
+            &status_ask
         ));
         // A prefix that itself contains whitespace keeps its own meaning.
         assert!(matches("git status", "git status --short"));

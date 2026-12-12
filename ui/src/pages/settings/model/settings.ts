@@ -235,7 +235,9 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function resolveDeployment(space: SpaceSettings): Promise<DeploymentConfig> {
+  async function resolveDeployment(
+    space: SpaceSettings,
+  ): Promise<DeploymentConfig & { allow_private_endpoints?: boolean }> {
     let bootstrap: SpaceBootstrap | null = null;
     try {
       bootstrap = await api.spaceBootstrap();
@@ -249,7 +251,15 @@ export function createSettings(deps: SettingsDeps) {
       return space.space_name ? { ...derived, space_name: space.space_name } : derived;
     }
     try {
-      return await api.deploymentConfig();
+      const config = await api.deploymentConfig();
+      // The SingleOrigin host answer predates the Space policy field; the
+      // bootstrap read above is the one that carries the effective value.
+      return bootstrap?.allow_private_endpoints === undefined
+        ? config
+        : {
+            ...config,
+            allow_private_endpoints: bootstrap.allow_private_endpoints,
+          };
     } catch (reason) {
       if (bootstrap === null && reason instanceof ApiError && reason.status === 404) {
         return deploymentFromSpaceSettings(space, location.origin);
