@@ -433,17 +433,17 @@ async fn a_post_member_edits_the_board_canvas() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bot_thread_reply_is_not_promoted_to_a_task() {
+async fn a_group_bot_thread_reply_is_not_promoted_to_a_board_task() {
     let (mut fixture, _outsider) =
         group_fixture(&["Scout"], vec![GroupReply::Text("bot reply".to_owned())]).await;
     let bot = fixture.bots[0];
     let board = id(&command(&mut fixture.owner, create(vec![], vec![bot])).await["board"]);
-    let mut root = group_message(board, "thread root");
+    let mut root = group_message(fixture.group, "thread root");
     root.mentions = vec![bot];
     let sent = group_send(&mut fixture.owner, root).await;
     let run: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
     group_run(&mut fixture.owner, run, "succeeded").await;
-    let history = command(&mut fixture.owner, read(board)).await;
+    let history = command(&mut fixture.owner, read(fixture.group)).await;
     let reply = history
         .as_array()
         .unwrap()
