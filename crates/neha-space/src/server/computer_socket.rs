@@ -472,6 +472,7 @@ async fn handle_computer_socket(
                             read_isolation,
                             permissions,
                             origin,
+                            connection,
                         }) => Some((
                             version,
                             named,
@@ -492,6 +493,7 @@ async fn handle_computer_socket(
                                 supports_app_control,
                                 permissions,
                             ),
+                            connection,
                         )),
                         _ => None,
                     }
@@ -503,7 +505,8 @@ async fn handle_computer_socket(
     // A daemon that cannot fence its machine never runs unless the Space
     // operator explicitly opted in to unsandboxed Local Computers. A connection
     // that names another Computer would act as that Computer: both are refused.
-    let Some((version, named, sandbox, access, origin, read_isolation, screen)) = hello else {
+    let Some((version, named, sandbox, access, origin, read_isolation, screen, connection)) = hello
+    else {
         return;
     };
     if !supported_channel_version(version)
@@ -557,6 +560,15 @@ async fn handle_computer_socket(
         },
         None => None,
     };
+    // The connection generation scopes this channel's session ids and its
+    // records in the Space. A greeting from an older daemon carries none; the
+    // Space mints one so the connection is still isolated and replaceable.
+    let generation = connection
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
+    server
+        .process_sessions()
+        .connected(computer, generation.clone());
 
     // A revoke may have deleted the token after the HTTP check and before this
     // Hello passed its checks. The gate makes the final authentication and the
@@ -986,12 +998,14 @@ async fn handle_computer_socket(
         }
     }
 
-    if server.links.disconnect(&link) {
-        // The Computer ends every session it started when its channel ends.
-        // A link a reconnect replaced is not this channel's to correct: the
-        // new connection owns the Computer's sessions now.
-        server.process_sessions().disconnected(computer);
-    }
+    // The Computer ends every session it started when its channel ends.
+    // Clearing is keyed by generation, not by the Computer: a replaced
+    // connection's records were already dropped when its successor greeted,
+    // and this disconnect must never clear the successor's sessions.
+    server.links.disconnect(&link);
+    server
+        .process_sessions()
+        .disconnected(computer, &generation);
     // A handler that opened a session always settles its own token. The meter
     // ignores a token another connection already replaced, so a replaced link
     // can neither lose its last slice nor close the new session.

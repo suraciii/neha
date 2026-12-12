@@ -99,13 +99,6 @@ pub(super) struct FrameContext<'a> {
 /// How long a daemon waits for the Space to acknowledge its greeting.
 const HELLO_ACK_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Generations of channels this daemon process has opened.
-///
-/// A session id names its Computer, the daemon process, and this number, so
-/// two channels never produce the same id: a reconnect's sessions cannot
-/// overwrite a record the Space still holds for the previous connection.
-static CONNECTION_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
 /// Starts the task that turns one channel's session exits into frames.
 ///
 /// A natural exit has no request to answer, so it cannot travel as a result.
@@ -292,6 +285,15 @@ pub fn http_status(
     })
 }
 
+/// Mints the random generation one connection's sessions are scoped by.
+///
+/// A 128-bit random value cannot repeat between two connections of one
+/// Computer, so a replacement can never inherit the old connection's session
+/// ids, and a session id names its connection as well as its Computer.
+fn connection_token() -> String {
+    format!("{:032x}", rand::random::<u128>())
+}
+
 /// Holds the channel to the Space until it closes, then returns the failure.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn connect_and_serve(
@@ -372,6 +374,7 @@ pub(super) async fn connect_and_serve(
     } else {
         read_isolation_report(&config.workspace, hidden, denied, isolation).map(Box::new)
     };
+    let connection = connection_token();
     let hello_frame = DeviceFrame::Hello {
         version: CHANNEL_VERSION,
         computer: config.computer.clone(),
@@ -399,6 +402,7 @@ pub(super) async fn connect_and_serve(
         // keeps the deployment variable for its Bot environment; a Local
         // Computer reports the origin it actually serves.
         origin: (!worker).then(|| config.space_url.clone()),
+        connection: Some(connection.clone()),
     };
     let hello = send(&mut socket, &hello_frame);
     if channel_step(&mut stopped, hello).await?.is_none() {
@@ -426,6 +430,7 @@ pub(super) async fn connect_and_serve(
         isolation,
         worker,
         socket,
+        connection,
         runtimes,
         local_apps,
         local_control,
@@ -502,6 +507,7 @@ pub(super) async fn serve_channel(
     isolation: &ReadIsolation,
     worker: bool,
     socket: Socket,
+    connection: String,
     runtimes: Runtimes,
     local_apps: Arc<LocalApps>,
     local_control: bool,
@@ -562,14 +568,13 @@ pub(super) async fn serve_channel(
     let process_tasks: Arc<super::process::ProcessTasks> =
         Arc::new(super::process::ProcessTasks::default());
     let reader_process_tasks = Arc::clone(&process_tasks);
+    // A session id names its Computer and this connection's random
+    // generation. Two connections of one Computer can never mint the same id,
+    // so a reconnect cannot overwrite a record the Space still holds for the
+    // connection it replaced.
     let processes: Arc<crate::ProcessManager> = Arc::new(
-        crate::ProcessManager::with_scope(format!(
-            "{}-{}-{}",
-            config.computer,
-            std::process::id(),
-            CONNECTION_EPOCH.fetch_add(1, Ordering::SeqCst)
-        ))
-        .with_exit_notice(exit_notices),
+        crate::ProcessManager::with_scope(format!("{}-{}", config.computer, connection))
+            .with_exit_notice(exit_notices),
     );
     let (frames, mut incoming) = mpsc::channel::<(HostFrame, usize)>(CHANNEL_QUEUE);
     let inbound_bytes = Arc::new(AtomicUsize::new(0));
@@ -1533,7 +1538,17 @@ mod tests {
     use crate::{ActionStatus, DeviceFrame, ToolOutput, WirePicture};
     use tokio::sync::mpsc;
 
-    use super::{OUTBOUND_QUEUE_BYTES, PICTURE_NOT_SENT, queue_answer};
+    use super::{OUTBOUND_QUEUE_BYTES, PICTURE_NOT_SENT, connection_token, queue_answer};
+
+    /// Every connection mints its own generation, so two connections of one
+    /// Computer cannot produce the same session id from the same counter.
+    #[test]
+    fn a_connection_generation_never_repeats() {
+        let first = connection_token();
+        let second = connection_token();
+        assert_eq!(first.len(), 32, "a 128-bit value in hex: {first}");
+        assert_ne!(first, second, "two connections share a generation");
+    }
 
     #[cfg(feature = "test-support")]
     #[tokio::test]

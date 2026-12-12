@@ -2805,6 +2805,9 @@ async fn send_hello_with_report(
         read_isolation: read_isolation.map(Box::new),
         permissions: vec![],
         origin,
+        // Each test connection is its own generation, so a replacement in a
+        // test clears the old connection's sessions like a real one does.
+        connection: Some(neha::id::Id::new().to_string()),
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -4250,6 +4253,7 @@ async fn connect_worker_with_screen(
             permissions: vec![],
             read_isolation: None,
             origin: None,
+            connection: Some(neha::id::Id::new().to_string()),
         },
     )
     .await;
