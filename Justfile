@@ -153,6 +153,15 @@ doc:
 check-python-cache:
     python3 scripts/check_python_cache.py
 
+# Reject tracked paths that are reserved Windows device names.
+[group('check')]
+check-windows-paths: check-windows-paths-tests
+    python3 scripts/check_windows_paths.py
+
+[group('check')]
+check-windows-paths-tests:
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_check_windows_paths.py
+
 # Compile tracked Python sources in memory without creating bytecode caches.
 [group('check')]
 check-python:
@@ -184,7 +193,7 @@ check-chaos-baseline:
 
 # Documentation, Python, and CI classifier hygiene; needs no Rust, Node, or Java.
 [group('check')]
-checks-docs: check-python-cache check-python check-specs check-ci-changes check-local-dx check-chaos-baseline
+checks-docs: check-python-cache check-windows-paths check-python check-specs check-ci-changes check-local-dx check-chaos-baseline
 
 # Fast Rust formatting, dependency policy, and clippy lint checks.
 [group('check')]

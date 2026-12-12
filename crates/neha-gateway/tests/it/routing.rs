@@ -61,6 +61,33 @@ fn misdirected(owner: &str) -> Response {
         .unwrap()
 }
 
+/// Reserves a port that no other test can take and that refuses connections.
+///
+/// Dropping a bound `TcpListener` leaves the port free: another routing test
+/// starting its own server between the drop and the gateway's connect would
+/// turn the expected connection failure into a request served by a stranger.
+/// A bound socket that never listens keeps the port reserved for this test and
+/// still answers every connect attempt with `ECONNREFUSED`.
+fn refused_addr() -> (socket2::Socket, SocketAddr) {
+    let socket =
+        reserve_refused(SocketAddr::from(([127, 0, 0, 1], 0))).expect("a free ephemeral port");
+    let address = socket.local_addr().unwrap().as_socket().unwrap();
+    (socket, address)
+}
+
+/// Binds `address` without listening, so connects are refused and no other
+/// listener can take the port.
+fn reserve_refused(address: SocketAddr) -> std::io::Result<socket2::Socket> {
+    let domain = if address.is_ipv4() {
+        socket2::Domain::IPV4
+    } else {
+        socket2::Domain::IPV6
+    };
+    let socket = socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
+    socket.bind(&address.into())?;
+    Ok(socket)
+}
+
 const OWNER_HEADER: &str = "x-neha-owner-addr";
 
 #[tokio::test(flavor = "multi_thread")]
@@ -660,9 +687,7 @@ async fn a_connection_failure_refreshes_once_and_retries_only_a_changed_owner() 
         }
     }))
     .await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
+    let (_refused, dead_addr) = refused_addr();
     let id = SPACE.parse().unwrap();
     let initial = snapshot(
         vec![node(dead_addr, false), node(new.addr, false)],
@@ -723,9 +748,7 @@ async fn a_connection_failure_refreshes_to_a_cold_space_and_wakes_once() {
         }
     }))
     .await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
+    let (_refused, dead_addr) = refused_addr();
     let id = SPACE.parse().unwrap();
     let initial = snapshot(
         vec![node(dead_addr, false), node(backend.addr, false)],
@@ -780,9 +803,7 @@ async fn a_connection_retry_keeps_the_single_421_retry() {
         }
     }))
     .await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
+    let (_refused, dead_addr) = refused_addr();
     let id = SPACE.parse().unwrap();
     let nodes = vec![
         node(dead_addr, false),
@@ -824,9 +845,7 @@ async fn a_connection_retry_does_not_replay_a_forged_421_owner() {
         }
     }))
     .await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
+    let (_refused, dead_addr) = refused_addr();
     let id: Id = SPACE.parse().unwrap();
     let initial = snapshot(
         vec![node(dead_addr, false)],
@@ -895,9 +914,7 @@ async fn a_connection_retry_replays_expect_continue_without_a_second_handshake()
         }
     }))
     .await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead.local_addr().unwrap();
-    drop(dead);
+    let (_refused, dead_addr) = refused_addr();
     let id = SPACE.parse().unwrap();
     let initial = snapshot(
         vec![node(dead_addr, false), node(backend.addr, false)],
@@ -1671,15 +1688,24 @@ async fn a_root_connect_failure_retries_only_a_replayable_request() {
     let root_addr: SocketAddr = root.addr;
     let (gateway, _directory, mut roots) =
         gateway(vec![root], snapshot(Vec::new(), Vec::new())).await;
-    // Stop the Host listener and wait until its address refuses connections.
+    // Stop the Host listener and keep its address bound but not listening:
+    // the gateway sees the refusal, and another test's server cannot take the
+    // port while this test waits for the retry delay.
     drop(roots.remove(0));
-    let reservation = loop {
-        match TcpListener::bind(root_addr).await {
-            Ok(listener) => break listener,
-            Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
+    let release_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let _refused = loop {
+        match reserve_refused(root_addr) {
+            Ok(socket) => break socket,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                assert!(
+                    std::time::Instant::now() < release_deadline,
+                    "the stopped Host listener never released {root_addr}"
+                );
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            Err(error) => panic!("cannot reserve {root_addr}: {error}"),
         }
     };
-    drop(reservation);
 
     gateway.set_root_connect_retry_delay_for_test(Duration::from_millis(300));
     let started = std::time::Instant::now();
@@ -2168,9 +2194,7 @@ async fn simultaneous_max_surge_drains_across_three_pods_produce_zero_502s() {
 async fn root_retry_fails_over_upstreams_and_recovers_from_idle_keepalive_close() {
     // 1. Multi-upstream failover: first upstream refuses connections, second
     //    upstream is healthy.
-    let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = dead_listener.local_addr().unwrap();
-    drop(dead_listener);
+    let (_refused, dead_addr) = refused_addr();
     let live = server(Router::new().fallback(|| async { "live host" })).await;
     let directory = Arc::new(neha_gateway::MemoryDirectory::default());
     directory.set(snapshot(Vec::new(), Vec::new()));

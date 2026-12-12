@@ -3677,6 +3677,33 @@ mod tests {
     use crate::state::SharedRuntime;
     use crate::state::State;
 
+    /// Binds a port without listening on it.
+    ///
+    /// A connect is refused while the socket exists, and the port cannot be
+    /// taken by another test process in the meantime, so a reconnect probe is
+    /// deterministic instead of racing a free ephemeral port.
+    fn refused_supervisor_addr() -> (socket2::Socket, std::net::SocketAddr) {
+        let socket = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )
+        .unwrap();
+        socket
+            .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
+            .unwrap();
+        let address = socket.local_addr().unwrap().as_socket().unwrap();
+        (socket, address)
+    }
+
+    /// Starts listening on a socket bound by [`refused_supervisor_addr`].
+    fn listen_on(socket: socket2::Socket) -> tokio::net::TcpListener {
+        socket.listen(1024).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let listener: std::net::TcpListener = socket.into();
+        tokio::net::TcpListener::from_std(listener).unwrap()
+    }
+
     #[test]
     fn a_drain_change_notifies_viewers_and_subscribed_clients() {
         let config = WorkerConfig::for_test(
@@ -3971,9 +3998,7 @@ mod tests {
             super::ConnectRetryPolicy::production().budget >= Duration::from_secs(10),
             "production connect-retry budget must survive a Supervisor Recreate restart"
         );
-        let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = reserved.local_addr().unwrap();
-        drop(reserved);
+        let (_refused, address) = refused_supervisor_addr();
         let budget = Duration::from_millis(80);
         let config = WorkerConfig::for_test(
             format!("http://{address}"),
@@ -4011,14 +4036,12 @@ mod tests {
     #[tokio::test]
     async fn a_refused_supervisor_connection_recovers_in_send_and_post_reset() {
         let computer = Id::new();
-        let reserved = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = reserved.local_addr().unwrap();
-        drop(reserved);
+        let (reserved, address) = refused_supervisor_addr();
 
         // Bring the Supervisor up mid-retry to simulate a Recreate restart.
         let server_task = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(25)).await;
-            let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+            let listener = listen_on(reserved);
             let app = Router::new()
                 .route("/v1/workers", get(|| async { axum::http::StatusCode::OK }))
                 .route(
@@ -4057,12 +4080,10 @@ mod tests {
         server_task.abort();
 
         // Now repeat the same restart-recovery check for `post_reset`.
-        let reserved_reset = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let reset_address = reserved_reset.local_addr().unwrap();
-        drop(reserved_reset);
+        let (reserved_reset, reset_address) = refused_supervisor_addr();
         let reset_server = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(25)).await;
-            let listener = tokio::net::TcpListener::bind(reset_address).await.unwrap();
+            let listener = listen_on(reserved_reset);
             let app = Router::new().route(
                 "/v1/workers/{computer}/reset",
                 post(|| async {
