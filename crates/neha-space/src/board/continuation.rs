@@ -127,20 +127,39 @@ pub(crate) fn budget_reason(limit: u32) -> String {
 ///
 /// 1. A claim that cannot be read completely settles nothing: every answer
 ///    below would rest on a guess.
-/// 2. A participant that still waits for a person keeps (or makes) the Task
+/// 2. A binding Run that failed, was stopped, or is gone ends the claim. A
+///    person's unanswered card cannot keep a Task alive whose Run will never
+///    read the answer: the cascade ends the waiting participant with the Task.
+/// 3. A participant that still waits for a person keeps (or makes) the Task
 ///    `blocked`, and no delivery is queued over that wait.
-/// 3. A binding Run still working (including an answered wait about to resume,
+/// 4. A binding Run still working (including an answered wait about to resume,
 ///    and a passive Take control pause) keeps the claim.
-/// 4. A binding Run that succeeded lets the claim finish: a queued delivery
+/// 5. A binding Run that succeeded lets the claim finish: a queued delivery
 ///    Run takes the binding, an undelivered or live child keeps the claim, and
 ///    only then does the Task complete.
-/// 5. A failed, stopped, or dead binding ends the claim.
 #[must_use]
 pub(crate) fn steps(snapshot: &Snapshot) -> Vec<Step> {
     if !snapshot.resolved {
         // The claim could not be read to its start. Settling or rebinding on a
         // partial claim would hand the Task to a Run that may not own it.
         return Vec::new();
+    }
+    // Termination outranks every human wait. A stop, a failure, or a binding
+    // the record no longer holds ends the claim while children still wait:
+    // their cards close with the cascade instead of staying answerable for a
+    // Task that already settled.
+    let ended = match snapshot.bound {
+        Some(RunStatus::Failed) => settle(TaskState::Failed, None),
+        // A stopped Run, or a binding the record no longer holds, returns
+        // the Task to the Board instead of keeping a dead claim.
+        Some(RunStatus::Cancelled) | None => settle(TaskState::Ready, None),
+        // A Run still working, or one that succeeded, continues below.
+        Some(
+            RunStatus::Queued | RunStatus::Running | RunStatus::Waiting | RunStatus::Succeeded,
+        ) => Vec::new(),
+    };
+    if !ended.is_empty() {
+        return ended;
     }
     if snapshot.waiting {
         let mut steps = Vec::new();
@@ -163,22 +182,8 @@ pub(crate) fn steps(snapshot: &Snapshot) -> Vec<Step> {
         claim(&mut steps);
         return steps;
     }
-    // A verified delivery Run continues this claim only while the chain still
-    // owes an undelivered result; otherwise the delivery Run would become the
-    // binding with nothing to settle.
-    // A binding Run that ended in failure, a stop, or a missing record ends
-    // the claim whatever children are left: the cascade ends them with the
-    // Task, so they cannot keep it claimed. Only a success continues the
-    // claim through its remaining child work.
-    let succeeded = snapshot.bound == Some(RunStatus::Succeeded);
-    if !succeeded {
-        return match snapshot.bound {
-            Some(RunStatus::Failed) => settle(TaskState::Failed, None),
-            // A stopped Run, or a binding the record no longer holds, returns
-            // the Task to the Board instead of keeping a dead claim.
-            _ => settle(TaskState::Ready, None),
-        };
-    }
+    // The binding Run succeeded: only a success continues the claim through
+    // its remaining child work.
     // A verified delivery Run continues this claim only while the chain still
     // owes an undelivered result; otherwise the delivery Run would become the
     // binding with nothing to settle.
@@ -506,4 +511,161 @@ fn bound_change(
     })
     .map_err(|error| crate::store::StoreError::Corrupt(error.to_string()))?;
     Ok(EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(task.owner))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+
+    /// One Run of a Task's claim or of a Subagent it spawned.
+    fn run(seq: i64, origin: RunOrigin, parent: Option<Id>, subagent: bool) -> RunView {
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.seq = Seq::from_i64(seq).unwrap();
+        run.origin = origin;
+        run.subagent_parent = parent;
+        run.subagent = subagent.then(Id::new);
+        run
+    }
+
+    /// One Run that works for the same Bot, User, and Thread as `scope`.
+    fn run_like(
+        seq: i64,
+        origin: RunOrigin,
+        parent: Option<Id>,
+        subagent: bool,
+        scope: &RunView,
+    ) -> RunView {
+        let mut run = run(seq, origin, parent, subagent);
+        run.chat = scope.chat;
+        run.bot = scope.bot;
+        run.acting = scope.acting;
+        run.message = scope.message;
+        run
+    }
+
+    /// A Task whose Thread, Bot, and binding match `binding`.
+    fn task(binding: &RunView, state: TaskState) -> TaskView {
+        TaskView {
+            task: Id::new(),
+            group: binding.chat,
+            root_message: binding.message,
+            thread: binding.message,
+            owner: binding.acting,
+            assignee: Some(binding.bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state,
+            active_run: Some(binding.id),
+            claimed_by: Some(binding.bot),
+            created: Timestamp::UNIX_EPOCH,
+            changed_seq: Seq::ZERO,
+        }
+    }
+
+    /// The snapshot of one Task whose claim is complete and has nothing left
+    /// but a child that still waits for a person.
+    fn snapshot_with(
+        state: &State,
+        task: &TaskView,
+        bound: Option<RunStatus>,
+        waiting: bool,
+    ) -> Snapshot {
+        Snapshot {
+            chain: state.task_chain(task),
+            bound,
+            waiting,
+            active_children: 1,
+            undelivered: 0,
+            delivery: None,
+            budget_exhausted: None,
+            resolved: true,
+        }
+    }
+
+    /// A Task blocked on its child's card, with the binding's end to decide on.
+    fn blocked_on_a_child() -> (State, TaskView) {
+        let mut state = State::default();
+        let binding = run(1, RunOrigin::BoardTask, None, false);
+        let mut child = run_like(2, RunOrigin::Subagent, Some(binding.id), true, &binding);
+        child.status = RunStatus::Waiting;
+        let task = task(&binding, TaskState::Blocked);
+        let binding_id = binding.id;
+        state.runs.insert(binding_id, binding);
+        state.runs.insert(child.id, child);
+        state.tasks.insert(task.task, task.clone());
+        (state, task)
+    }
+
+    #[test]
+    fn termination_outranks_a_participants_human_wait() {
+        for (bound, expected) in [
+            (RunStatus::Failed, TaskState::Failed),
+            (RunStatus::Cancelled, TaskState::Ready),
+        ] {
+            let (state, task) = blocked_on_a_child();
+            let snapshot = snapshot_with(&state, &task, Some(bound), true);
+            assert_eq!(
+                steps(&snapshot),
+                vec![Step::Settle {
+                    state: expected,
+                    reason: None
+                }],
+                "a {bound:?} binding settles the Task although a child still waits"
+            );
+        }
+
+        // A binding the record no longer holds is dead: the Task returns to
+        // the Board with the same priority.
+        let (state, task) = blocked_on_a_child();
+        let snapshot = snapshot_with(&state, &task, None, true);
+        assert_eq!(
+            steps(&snapshot),
+            vec![Step::Settle {
+                state: TaskState::Ready,
+                reason: None,
+            }],
+            "a dead binding releases a Task whose child still waits"
+        );
+    }
+
+    #[test]
+    fn a_live_binding_still_waits_for_the_person() {
+        for bound in [RunStatus::Queued, RunStatus::Running, RunStatus::Waiting] {
+            let (state, task) = blocked_on_a_child();
+            let snapshot = snapshot_with(&state, &task, Some(bound), true);
+            assert!(
+                steps(&snapshot).is_empty(),
+                "a {bound:?} binding keeps a blocked Task blocked"
+            );
+
+            let claimed = TaskView {
+                state: TaskState::Claimed,
+                ..task.clone()
+            };
+            let snapshot = snapshot_with(&state, &claimed, Some(bound), true);
+            assert_eq!(
+                steps(&snapshot),
+                vec![Step::Block],
+                "a {bound:?} binding blocks a claimed Task on its child's card"
+            );
+        }
+
+        // Only a success keeps the claim while the person has not answered.
+        let (state, task) = blocked_on_a_child();
+        let snapshot = snapshot_with(&state, &task, Some(RunStatus::Succeeded), true);
+        assert!(steps(&snapshot).is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_claim_settles_nothing() {
+        let (state, task) = blocked_on_a_child();
+        let mut snapshot = snapshot_with(&state, &task, Some(RunStatus::Failed), true);
+        snapshot.resolved = false;
+        assert!(
+            steps(&snapshot).is_empty(),
+            "a partial claim proves neither the binding nor the cascade"
+        );
+    }
 }

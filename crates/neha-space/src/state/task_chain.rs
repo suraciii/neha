@@ -139,6 +139,10 @@ impl TaskChain {
     }
 
     /// The live claim Runs and children to end when the Task settles.
+    ///
+    /// A delivery Run the claim queued but the Task never bound continues a
+    /// claim Run all the same: a settled Task leaves it no result to read, so
+    /// it ends with the lanes that did bind.
     pub(crate) fn ending_runs(&self, state: &State) -> Vec<Id> {
         let mut runs = self
             .claim
@@ -151,6 +155,15 @@ impl TaskChain {
                     .is_some_and(|run| run.status.is_active())
             })
             .collect::<Vec<_>>();
+        let mut deliveries = state
+            .runs
+            .values()
+            .filter(|run| self.continues_claim(run))
+            .filter(|run| !runs.contains(&run.id))
+            .map(|run| run.id)
+            .collect::<Vec<_>>();
+        deliveries.sort_unstable();
+        runs.extend(deliveries);
         let mut children = self
             .children
             .iter()
@@ -160,6 +173,16 @@ impl TaskChain {
         children.sort_by_key(|run| run.seq);
         runs.extend(children.into_iter().map(|run| run.id));
         runs
+    }
+
+    /// Whether one queued Run is a delivery this claim queued and the Task
+    /// never bound.
+    fn continues_claim(&self, run: &RunView) -> bool {
+        run.origin == RunOrigin::SubagentDelivery
+            && run.status == neha::record::RunStatus::Queued
+            && run
+                .subagent_parent
+                .is_some_and(|parent| self.is_claim(parent))
     }
 }
 
@@ -653,5 +676,56 @@ mod tests {
 
         let chain = state.task_chain(&task);
         assert!(!chain.is_complete(), "another Bot's Run cannot precede it");
+    }
+
+    #[test]
+    fn a_settlement_ends_the_queued_delivery_the_claim_never_bound() {
+        let ids = ids();
+        let mut state = State::default();
+        let origin = run(&mut state, &ids, "1", RunOrigin::BoardTask, None);
+        // The Run that opened the claim ended before its delivery continued it.
+        state.runs.get_mut(&origin).unwrap().status = neha::record::RunStatus::Succeeded;
+        let binding = run(
+            &mut state,
+            &ids,
+            "2",
+            RunOrigin::SubagentDelivery,
+            Some(origin),
+        );
+        let task = task(&ids, binding);
+        state.tasks.insert(ids.task, task.clone());
+        // A delivery Run the claim queued after the Task stopped binding to
+        // new deliveries: it continues the claim without being part of it.
+        let unbound = run(
+            &mut state,
+            &ids,
+            "3",
+            RunOrigin::SubagentDelivery,
+            Some(origin),
+        );
+        // An ordinary delivery, and one continuing a Run outside the claim,
+        // belong to other work.
+        let ordinary = run(&mut state, &ids, "4", RunOrigin::SubagentDelivery, None);
+        let outside = run(&mut state, &ids, "5", RunOrigin::User, None);
+        let foreign = run(
+            &mut state,
+            &ids,
+            "6",
+            RunOrigin::SubagentDelivery,
+            Some(outside),
+        );
+        for queued in [unbound, ordinary, foreign] {
+            state.runs.get_mut(&queued).unwrap().status = neha::record::RunStatus::Queued;
+        }
+
+        let chain = state.task_chain(&task);
+        let mut ended = chain.ending_runs(&state);
+        ended.sort_unstable();
+        let mut expected = vec![binding, unbound];
+        expected.sort_unstable();
+        assert_eq!(
+            ended, expected,
+            "the cascade ends the binding and the claim's queued delivery only"
+        );
     }
 }
