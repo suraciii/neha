@@ -1,6 +1,12 @@
 import { createSignal } from "solid-js";
 import { createAccountSectionState } from "@/shared/account";
-import type { Computer, CreatedSpaceInvitation, DepartureImpact } from "@/shared/api";
+import type {
+  Computer,
+  CreatedSpaceInvitation,
+  DepartureImpact,
+  SshAuthKind,
+  SshProbeResult,
+} from "@/shared/api";
 
 export { createAccountSectionState } from "@/shared/account";
 
@@ -22,6 +28,27 @@ export function createComputersSectionState() {
   const [computerSharing, setComputerSharing] = createSignal<Computer["sharing"]>("exclusive");
   const [pairingCode, setPairingCode] = createSignal("");
   const [armedComputerRevoke, setArmedComputerRevoke] = createSignal<string | null>(null);
+  // The SSH form is a disclosure: it starts folded and keeps the User's drafts
+  // while the dialog stays open. `sshEditing` names the Computer it changes, so
+  // the same form adds a new one and edits a listed one.
+  const [sshOpen, setSshOpen] = createSignal(false);
+  const [sshEditing, setSshEditing] = createSignal<string | null>(null);
+  const [sshName, setSshName] = createSignal("");
+  const [sshHost, setSshHost] = createSignal("");
+  const [sshPort, setSshPort] = createSignal("22");
+  const [sshUsername, setSshUsername] = createSignal("");
+  const [sshAuthKind, setSshAuthKind] = createSignal<SshAuthKind>("private_key");
+  const [sshPrivateKey, setSshPrivateKey] = createSignal("");
+  const [sshPassphrase, setSshPassphrase] = createSignal("");
+  const [sshPassword, setSshPassword] = createSignal("");
+  const [sshWorkspace, setSshWorkspace] = createSignal("");
+  const [sshSharing, setSshSharing] = createSignal<Computer["sharing"]>("exclusive");
+  const [sshReadOnly, setSshReadOnly] = createSignal(false);
+  const [sshProbe, setSshProbe] = createSignal<SshProbeResult | null>(null);
+  const [sshFingerprintConfirmed, setSshFingerprintConfirmed] = createSignal(false);
+  const [sshTested, setSshTested] = createSignal(false);
+  const [sshError, setSshError] = createSignal<string | null>(null);
+  const [armedSshDelete, setArmedSshDelete] = createSignal<string | null>(null);
   return {
     armedReset,
     setArmedReset,
@@ -41,6 +68,42 @@ export function createComputersSectionState() {
     setPairingCode,
     armedComputerRevoke,
     setArmedComputerRevoke,
+    sshOpen,
+    setSshOpen,
+    sshEditing,
+    setSshEditing,
+    sshName,
+    setSshName,
+    sshHost,
+    setSshHost,
+    sshPort,
+    setSshPort,
+    sshUsername,
+    setSshUsername,
+    sshAuthKind,
+    setSshAuthKind,
+    sshPrivateKey,
+    setSshPrivateKey,
+    sshPassphrase,
+    setSshPassphrase,
+    sshPassword,
+    setSshPassword,
+    sshWorkspace,
+    setSshWorkspace,
+    sshSharing,
+    setSshSharing,
+    sshReadOnly,
+    setSshReadOnly,
+    sshProbe,
+    setSshProbe,
+    sshFingerprintConfirmed,
+    setSshFingerprintConfirmed,
+    sshTested,
+    setSshTested,
+    sshError,
+    setSshError,
+    armedSshDelete,
+    setArmedSshDelete,
   };
 }
 
@@ -133,6 +196,7 @@ export function disarmSettingsConfirmations(state: ReturnType<typeof createSetti
   state.computers.setArmedDesktopDelete(null);
   state.computers.setArmedDesktopStop(null);
   state.computers.setArmedComputerRevoke(null);
+  state.computers.setArmedSshDelete(null);
   state.spaceComputers.setArmedAdminStop(null);
   state.invitations.setArmedRevoke(null);
   state.members.setArmedTransfer(null);

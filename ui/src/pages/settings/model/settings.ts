@@ -14,6 +14,9 @@ import type {
   CatalogVendor,
   CommandArgs,
   Computer,
+  ComputerSshCreate,
+  ComputerSshProbe,
+  ComputerSshUpdate,
   CreatedSpaceInvitation,
   DepartureImpact,
   DeploymentConfig,
@@ -32,6 +35,7 @@ import type {
   SpaceMember,
   SpaceQuotaGetResult,
   SpaceSettings,
+  SshProbeResult,
   ThinkingLevel,
   UsagePeriod,
   UsageSummaryResult,
@@ -1139,6 +1143,49 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  // An SSH host may spend the Space's whole dial and handshake budget before
+  // the Space answers, which is longer than the command's default wait.
+  const SSH_COMMAND_TIMEOUT_MS = 30_000;
+
+  // A probe is a read: it sets no `managing` and leaves the form's step in
+  // place. A refused command answers null so the dialog banners it, while the
+  // probe's own `error` stays on the answer for the form to show inline.
+  async function probeSshComputer(input: ComputerSshProbe): Promise<SshProbeResult | null> {
+    patch({ manageError: null });
+    try {
+      return await commands.command("computer_ssh_probe", input, SSH_COMMAND_TIMEOUT_MS);
+    } catch (reason) {
+      patch({ manageError: reason });
+      return null;
+    }
+  }
+
+  async function createSshComputer(input: ComputerSshCreate): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("computer_ssh_create", input, SSH_COMMAND_TIMEOUT_MS);
+      await refreshComputerLists();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
+  async function updateSshComputer(input: ComputerSshUpdate): Promise<boolean> {
+    patch({ managing: true, manageError: null });
+    try {
+      await commands.command("computer_ssh_update", input, SSH_COMMAND_TIMEOUT_MS);
+      await refreshComputerLists();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      patch({ manageError: reason, managing: false });
+      return false;
+    }
+  }
+
   async function wakeComputer(computer: string): Promise<boolean> {
     patch({ managing: true, manageError: null });
     try {
@@ -1422,6 +1469,9 @@ export function createSettings(deps: SettingsDeps) {
     refreshVaultRead: refreshVault,
     refreshProviders,
     createComputer,
+    probeSshComputer,
+    createSshComputer,
+    updateSshComputer,
     renameComputer,
     setDesktopQuotas,
     refreshAdminComputers,

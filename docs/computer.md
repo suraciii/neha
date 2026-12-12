@@ -1,8 +1,8 @@
 # Computers
 
-A Computer is the machine a Bot's actions run on: a Hosted Computer the Space provides, or a Local Computer a User controls. Every User receives a Default Computer, a shared Hosted Computer they own by default, and a new Bot starts on it unless its owner names another Computer.
+A Computer is the machine a Bot's actions run on: a Hosted Computer the Space provides, a Local Computer a User controls, or an SSH Computer the Space reaches over SSH. Every User receives a Default Computer, a shared Hosted Computer they own by default, and a new Bot starts on it unless its owner names another Computer.
 
-This guide creates and shares Hosted Computers, and pairs the machine that runs a Space as a Local Computer. It follows [Quick start](quickstart.md), so the Space, its Admin, a Provider, and a Chat already exist.
+This guide creates and shares Hosted Computers, adds and deletes SSH Computers, and pairs the machine that runs a Space as a Local Computer. It follows [Quick start](quickstart.md), so the Space, its Admin, a Provider, and a Chat already exist.
 
 This guide pairs the machine that runs the Space through its local ticket, and a machine on another network, or a containerized Space on this one, through a pairing code. One machine may serve several Spaces at once. A public Space needs a public https origin and a proxy in front of it; [Deploying a Space](deploying.md) covers that.
 
@@ -198,6 +198,49 @@ A worker-backed Hosted Computer uses the worker image's operating system. It car
 A run that is queued, running, or waiting refuses the reset with a conflict until it ends. A second reset of an empty Workspace succeeds, and a reset restores no file.
 
 A process-local Hosted Computer needs `bubblewrap` on the Space machine. Where it cannot start the sandbox, `bot create` and `computer create` fail and name `--computer local` as the alternative; they do not fall back. A containerized Hosted Space does not need `bubblewrap` in the Space image; its worker container is the boundary. The Space also refuses a Hosted Computer when `NEHA_HOME` would be inside a read-only system directory or the CLI directory, and when the Workspace path uses a symlink. A Bot's directory that holds a hard link, a symlink, or a special file fails its run until the Computer is reset.
+
+## Add an SSH Computer
+
+An SSH Computer is a host you hold an account on. The Space signs in to it over SSH itself, installs nothing there, and runs each action with that account's own rights and no Neha file fence.
+
+An SSH Computer has no Screen, no folder grants, and no full access. It can be a Bot's Home Computer or a Computer Grant's target, and a writable one asks before every action that executes or writes there. A read-only one refuses every action that runs or writes, and still reads and lists files.
+
+An SSH Computer is not a Vault entry. A Vault `ssh` entry stores a credential a Bot's shell or skill script uses, while an SSH Computer is a machine the Space reaches on its own. [Vault](vault.md#templates) covers the entry.
+
+The host must be reachable from the Space. Where the Deployment refuses private endpoints, name a public address or one the Operator allowlisted; a private host needs a Local Computer on its network instead.
+
+A Deployment that delegates tenant egress to an HTTP proxy refuses SSH Computers, because an SSH connection cannot use that proxy.
+
+Connect one in Settings → Personal → Computers, in the advanced SSH form:
+
+1. Enter a name for the Computer, then the host, port, and sign-in user, and choose **Check host**. The form shows the host key's SHA-256 fingerprint and the sign-in methods the host offers. The browser form starts the new Computer exclusive to one Bot; `neha computer ssh add` starts it shared.
+2. Compare the fingerprint with the host's own key, then confirm it. No credential is sent before this step.
+3. Enter a private key and its passphrase, or a password, then choose **Test sign-in**. **Add SSH Computer** becomes available once the sign-in and the SFTP connection both work.
+
+The form takes an optional default remote directory for relative paths. It must be an absolute path such as `/srv/app`; leave it empty to use the login directory.
+
+Editing an SSH Computer keeps the stored credential when the new credential is blank. A change of host or port asks you to confirm the new host key first.
+
+Mark the Computer read-only to refuse `shell`, `write_file`, `run_skill_script`, and a write by `transfer_file` before any card. A read-only SSH Computer still reads and lists files. [Approvals](approvals.md#when-a-bot-asks) covers the card a writable one shows.
+
+Settings → Personal → Computers lists the Computer; its row offers Rename, Make shared while it is exclusive, and Delete when no Bot lives there. The Space refuses Delete while a Grant or a Run still uses the Computer, and the confirmation says the stored credential goes with it.
+
+The CLI creates and changes the same Computer:
+
+```bash
+target/debug/neha computer ssh probe ada@example.com
+target/debug/neha computer ssh add ada@example.com --name prod --workspace /srv/app
+target/debug/neha computer ssh update <computer-id> --read-only on
+target/debug/neha computer delete <computer-id>
+```
+
+`neha computer ssh probe` checks a host without recording it, and prints the host key fingerprint and the sign-in methods. `neha computer ssh add` records the Computer only after it tests the host key and the credential.
+
+`--fingerprint SHA256:...` answers the trust prompt for a script. `neha computer ssh update` changes one field per option, and a new host or port needs the new fingerprint. `neha computer delete` removes the Computer and its sealed credential.
+
+An SSH Computer is shared by default, and `--exclusive` keeps it to one Bot.
+
+The Space seals the credential in its own storage: no client shows it again and no Bot reads it. Deleting the Computer removes the credential, and so does the owner leaving the Space. A User may own at most 20 SSH Computers.
 
 ## Run Hosted Computers in local containers
 
@@ -445,7 +488,11 @@ LAPTOP_ID="<the Local Computer>"
 target/debug/neha computer grant "$LAPTOP_ID" "$BOT_ID"
 ```
 
-In the app, open the Bot's details and choose its **Computer** tab: **Granted Computers** lists each machine you let it use, with that machine's folders, full access, and online state. **Add Computer** offers your other Local Computers, and **Remove** revokes one. The same rosters appear under **Settings → Computers**: a machine's **Home Bots** run there, and its **Granted Bots** may reach it from their own Home.
+In the app, open the Bot's details and choose its **Computer** tab: **Granted computers** lists each machine you let it use, with that machine's kind and status. **Add computer** offers your other Local and SSH Computers, and **Remove** revokes one.
+
+An SSH Computer has no folders and no full access; its machine decides what it allows. It also offers no Screen and no app control, because the Space reaches it over SSH alone.
+
+The same rosters appear under **Settings → Personal → Computers**: a machine's **Home Bots** run there, and its **Granted Bots** may reach it from their own Home.
 
 `neha computer ungrant "$LAPTOP_ID" "$BOT_ID"` revokes it, and revoking takes effect at the next action that names that machine. A grant works only when you own both the Bot and the Computer, and only in your own private Chat with that Bot: a Group, a Board Task, an Automation, or a Subagent cannot use it. An exclusive Computer still holds only one Bot, counting the Bot that lives on it and the Bot a grant lets use it; make it shared first or choose another Computer.
 
@@ -455,28 +502,28 @@ Ask the Bot to work on the second machine by naming it:
 target/debug/neha chat send --bot "$BOT_ID" "Read ~/Desktop/Q4.xlsx on my laptop and summarize it here"
 ```
 
-The Bot sees both Computers in its prompt and can pass `computer` (a name or id) to `shell`, `read_file`, `write_file`, `list_files`, and `run_skill_script`. `list_computers` reports which are online, and `transfer_file` copies a file of at most 16 MiB between them. Omitting `computer` runs on the Home Computer, so a prompt that names no machine changes nothing.
+The Bot sees both Computers in its prompt and can pass `computer` (a name or id) to `shell`, `read_file`, `write_file`, `list_files`, and `run_skill_script`. `list_computers` reports each Computer's connection state, and `transfer_file` copies a file of at most 16 MiB between them. Omitting `computer` runs on the Home Computer, so a prompt that names no machine changes nothing.
 
 The two filesystems stay separate. Reading or writing a path names the Computer it is on, and a Bot never assumes a file from one machine exists on the other.
 
-While a Chat's Bot may use more than its Home Computer, the **Computer** panel above its details shows one button per machine. It follows the machine of the Run's latest action and lets you choose another; the preview and Screen below stay with the Home Computer, while a granted machine shows its details and online state. Activity rows and Approval cards name the machine when an action is not on the Home Computer, and a lasting approval says which machine it covers.
+While a Chat's Bot may use more than its Home Computer, the **Computer** panel above its details shows one button per machine. It follows the machine of the Run's latest action and lets you choose another; the preview and Screen below stay with the Home Computer, while a granted machine shows its details and status. Activity rows and Approval cards name the machine when an action is not on the Home Computer, and a lasting approval says which machine it covers.
 
-`neha computer grant` names a Local Computer only in this version; a Hosted Computer is refused with that explanation. A granted Local Computer that is offline answers with a readable error before the Chat shows an approval card. The grant never blocks a message and is never woken just because a run started.
+`neha computer grant` names a Local or SSH Computer in this version; a Hosted Computer is refused with that explanation. A granted Local Computer that is offline answers with a readable error before the Chat shows an approval card. The grant never blocks a message and is never woken just because a run started.
 
-Each Computer keeps its own folder grants, full access, and approval rules. Use `--computer` to change the second machine's access without touching the Home Computer:
+Each Computer keeps its own approval rules; a Local Computer also keeps its own folder grants and full access. Use `--computer` to change the second machine's access without touching the Home Computer:
 
 ```bash
 target/debug/neha bot grant "$BOT_ID" ~/Desktop --computer "$LAPTOP_ID"
 target/debug/neha bot full-access "$BOT_ID" on --computer "$LAPTOP_ID"
 ```
 
-`neha bot access "$BOT_ID"` then prints one block per Computer. A Hosted Computer still serves no folder grants, so `--computer` applies only to a Local Computer.
+`neha bot access "$BOT_ID"` then prints one block per Computer. A Hosted or SSH Computer serves no folder grants, so `--computer` applies only to a Local Computer.
 
-If a run read something outside the granted machine first, such as a web page through an MCP server or a command on the Home Computer, the next command or write on the laptop asks once before it runs. That card explains the cross-machine move, offers only Allow once or Deny, and cannot be skipped by Minimal prompts or Auto review; it never becomes a lasting rule. A new message starts a clean run.
+If a run read something outside the granted machine first, such as a web page through an MCP server or a command on the Home Computer, the next command or write on the laptop or SSH host asks once before it runs. That card explains the cross-machine move, offers only Allow once or Deny, and cannot be skipped by Minimal prompts or Auto review; it never becomes a lasting rule. A new message starts a clean run.
 
 ## Moving a Bot
 
-Move a Bot between any Computers you own: Local to Local, Hosted to Hosted, and between the two kinds. The target is another Computer, so its id is not the `COMPUTER_ID` you created the Bot with:
+Move a Bot between any Computers you own: Local, Hosted, and SSH, in any direction. The target is another Computer, so its id is not the `COMPUTER_ID` you created the Bot with:
 
 ```bash
 BOT_ID=$(target/debug/neha bot list | awk '$2 == "Runner" {print $1; exit}')
@@ -484,11 +531,11 @@ COMPUTER_ID="<the id of the other Computer>"
 target/debug/neha bot move "$BOT_ID" --computer "$COMPUTER_ID"
 ```
 
-An exclusive target accepts one Bot, so a move to it is refused when it already holds another Bot; make it shared first or choose another Computer. If the Bot has granted folders or full access, a move to a Hosted Computer is refused because a Hosted Computer serves neither. The refusal names what to change.
+An exclusive target accepts one Bot, so a move to it is refused when it already holds another Bot; make it shared first or choose another Computer. If the Bot has granted folders or full access, a move to a Hosted or SSH Computer is refused because neither serves them. The refusal names what to change.
 
 The command prints the Computer the Bot now works on. The Bot's memory, its Chats, and the Files it delivered stay with it.
 
-Files do not move. The old Computer keeps its Workspace, so work the Bot did not deliver stays there. The new Computer gives the Bot a directory of its own inside its Workspace; the first action there creates the directory when it does not exist, and a directory that already exists keeps its files. A Bot moved to a Local Computer asks for approval on its first action there; a Hosted Computer asks nothing.
+Files do not move. The old Computer keeps its Workspace, so work the Bot did not deliver stays there. A Local or Hosted Computer gives the Bot a directory of its own inside its Workspace; the first action there creates the directory when it does not exist, and a directory that already exists keeps its files. An SSH Computer creates nothing: every Bot on it works in the login directory or the default remote directory the owner set, so Bots there share the remote tree. A Bot moved to a Local Computer asks for approval on its first action there, and one moved to an SSH Computer asks on every action that runs or writes; a Hosted Computer asks nothing.
 
 A run already under way finishes on the old Computer. A run that starts after the move uses the new Computer, including a request that was still waiting in the queue for a reset or for Local Standing Work.
 
@@ -497,6 +544,8 @@ The old Computer may be offline when you move the Bot. If the new Computer is of
 ## While the machine is offline
 
 A Local Computer is online while its daemon holds the channel to the Space. A process-local Hosted Computer is always online because it runs in the Space process. A worker-backed Hosted Computer is online only while its worker's channel is up; it may be asleep between runs. If a Computer is offline, `neha computer list` says so. A Message still reaches the Model; a Local Computer tool answers offline, and a worker-backed Hosted Computer wakes on the first Computer tool.
+
+An SSH Computer is Ready before its first connection and after an idle connection closes, Connected while a connection is open, and Unreachable after an attempt fails. Its status names the reason to its owner, while a reader who does not own it sees only that the host could not be reached. An action on an Unreachable SSH Computer fails and names the reason.
 
 A worker-backed Hosted Computer wakes when a Computer tool, Hosted Watcher check, Watch, or Wake needs it, and stops after an idle period with no such demand. The operator chooses the idle period and whether a Computer stays awake; [Run a Space in containers](container.md#hosted-computers) covers the settings. A Computer Action already in flight when the worker stops is recorded as failed or unknown; a purely textual Run continues, and its next Computer tool wakes the worker again.
 
@@ -552,9 +601,11 @@ The machine ends the command it was running when the channel drops. macOS cleans
 ## Limits
 
 - A Local Computer can be revoked but not deleted; re-pairing creates a new Computer and leaves the old record offline.
+- An SSH Computer can be deleted, and its sealed credential goes with it. The Space refuses Delete while a Bot, a Grant, or a Run still uses it, and a User may own at most 20.
 - One machine may serve several Spaces. Each has its own pairing entry, Local Computer, and Workspace root; `neha computer unpair --space <url>` forgets one entry, and one Space's revocation leaves the others serving.
 - Moving a Bot does not carry its files: the old Computer keeps its Workspace, and the new one gives the Bot a directory of its own. Saving and restoring a Workspace are not available.
 - A Hosted Computer in a Local Space still runs only in the Space process. The containerized Hosted Space runs it in a worker container; a Local Computer never does.
+- An SSH Computer has no Screen and no folder fence. A Bot there runs with the remote account's own rights, and a read-only one refuses every action that runs or writes.
 - There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes on its first Computer tool and stops from its idle setting; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.
 - A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither. A Vault entry reaches a Bot's shell and skill scripts on a Hosted Computer, and the file tools receive no Vault value.
 - A Hosted Computer runs its sandbox actions without asking unless an Ask rule names one; [Approvals](approvals.md) covers the gate for an action it runs.

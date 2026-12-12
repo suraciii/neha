@@ -22,6 +22,8 @@ import {
   computerSharing,
   localComputerCanWatch,
   localComputerIsHere,
+  sshState,
+  sshStateWithReason,
 } from "../model/computer";
 import { planProgress, runningTool } from "../model/runs";
 import { listSubagents, type SubagentItem, type SubagentListItem } from "../model/runtime";
@@ -246,6 +248,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // own summary, because the Chat's Screen and Stop control belong to the
   // machine the Bot lives on.
   const onHome = () => props.computer === null || chosen()?.home !== false;
+  // Whether the target can be reached now. An SSH Computer reports Ready or
+  // Connected as online and Unreachable as not; the word it reads comes from
+  // the state the Space records, not this boolean.
   const online = (target: PanelTarget): boolean =>
     target.home ? computerOnline() : target.computer.online === true;
   // A new Chat starts from the Run's own target rather than the previous Chat's
@@ -300,8 +305,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // A Computer with a screen opens it from the preview frame; while the Screen
   // is open the frame is gone rather than duplicated beside the conversation.
   const preview = () => screenOffered() && props.screenOpen !== true;
-  const note = (): "screen" | "local" | "hosted" | null => {
+  const note = (): "screen" | "local" | "hosted" | "ssh" | null => {
     if (screenOffered()) return preview() ? "screen" : null;
+    if (props.computer?.kind === "ssh") return "ssh";
     if (props.computer?.kind === "hosted") return "hosted";
     if (props.computer?.kind === "local" && props.computer.screen === true) return "local";
     return null;
@@ -319,9 +325,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     return computer.space ? t("computer.space") : computer.name;
   };
   // A Desktop states its worker's phase; a Computer without a screen keeps the
-  // online or offline word the record and its channel agree on. Only a Hosted
-  // Computer is billed for Compute, so a Local Computer never reads a billing
-  // phase from the Space's Compute capability.
+  // state word the record and its channel agree on. Only a Hosted Computer is
+  // billed for Compute, so a Local Computer never reads a billing phase from
+  // the Space's Compute capability, and an SSH Computer reports Ready,
+  // Connected, or Unreachable instead.
   const desktopState = (): "asleep" | "starting" | "awake" | null => {
     const computer = props.computer;
     // A Hosted Computer bills while it is awake whether or not it offers a
@@ -342,6 +349,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         ? t("computer.state.awake")
         : `${t("computer.state.awake")} · ${formatComputeDuration(seconds)}`;
     }
+    const ssh = sshStateWithReason(props.computer);
+    if (ssh !== null) return ssh;
     return props.computer?.online === true ? t("chat.online") : t("chat.offline");
   };
   const computeSupported = () => computerComputeSupported(capability());
@@ -378,7 +387,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     }
   }
   // Only an awake Desktop reads as online; a sleeping or starting one is a
-  // plain state, not an offline alarm.
+  // plain state, not an offline alarm. An SSH Computer reads as online while
+  // the Space reports it Ready or Connected.
   const computerOnline = (): boolean =>
     desktopState() === "awake" || (desktopState() === null && props.computer?.online === true);
 
@@ -390,11 +400,14 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   };
   // The compact status row for a Computer that offers no screen to this client.
   const compactText = (): string => {
-    if (props.computer?.kind === "local") {
-      if (props.computer.screen !== true) return t("computer.panel.localNoScreen");
+    const computer = props.computer;
+    if (computer === null) return t("chat.loading");
+    if (computer.kind === "ssh") return t("computer.panel.sshNoScreen");
+    if (computer.kind === "local") {
+      if (computer.screen !== true) return t("computer.panel.localNoScreen");
       return localHere() ? t("computer.panel.localScreenHere") : t("computer.panel.localScreen");
     }
-    if (props.computer?.kind === "hosted") return t("computer.panel.noScreen");
+    if (computer.kind === "hosted") return t("computer.panel.noScreen");
     return t("chat.loading");
   };
 
@@ -455,7 +468,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                     class={`computer__status-dot${online(target) ? " computer__status-dot--online" : ""}`}
                     aria-hidden="true"
                   />
-                  <span>{online(target) ? t("chat.online") : t("chat.offline")}</span>
+                  <span>
+                    {sshState(target.computer) ??
+                      (online(target) ? t("chat.online") : t("chat.offline"))}
+                  </span>
                   <Show when={target.home}>
                     <span class="computer__target-tag">{t("chat.target.home")}</span>
                   </Show>
@@ -482,13 +498,18 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             <div class="computer__screen computer__screen--compact">
               <Icon name="monitor" size="lg" />
               <span class="computer__screen-text">
-                {target().computer.screen === true
-                  ? t("chat.target.screenUnavailable")
-                  : t("computer.panel.localNoScreen")}
+                {target().computer.kind === "ssh"
+                  ? t("computer.panel.sshNoScreen")
+                  : target().computer.screen === true
+                    ? t("chat.target.screenUnavailable")
+                    : t("computer.panel.localNoScreen")}
               </span>
             </div>
             <Show when={target().computer.screen === true}>
               <p class="computer__note">{t("chat.target.screenElsewhere")}</p>
+            </Show>
+            <Show when={target().computer.kind === "ssh"}>
+              <p class="computer__note">{t("computer.panel.sshNoScreenNote")}</p>
             </Show>
             <section class="computer__details" aria-labelledby="computer-target-details-title">
               <h3 class="computer__section" id="computer-target-details-title">
@@ -507,7 +528,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                   <dt>{t("bot.computer.status")}</dt>
                   <dd>
                     <span class={online(target()) ? "state-text state-text--online" : "state-text"}>
-                      {online(target()) ? t("chat.online") : t("chat.offline")}
+                      {sshStateWithReason(target().computer) ??
+                        (online(target()) ? t("chat.online") : t("chat.offline"))}
                     </span>
                   </dd>
                 </div>
@@ -577,7 +599,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                   ? localViewing()
                     ? t("computer.panel.localScreenNote")
                     : t("computer.panel.localViewingUnavailable")
-                  : t("computer.panel.noScreenNote")}
+                  : kind() === "ssh"
+                    ? t("computer.panel.sshNoScreenNote")
+                    : t("computer.panel.noScreenNote")}
             </p>
           )}
         </Show>

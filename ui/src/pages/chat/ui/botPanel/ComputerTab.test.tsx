@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Commands, Computer } from "@/shared/api";
-import { setLocale, useCatalogs } from "@/shared/i18n";
+import { setLocale, t, useCatalogs } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import ComputerTab from "./ComputerTab";
 
@@ -37,6 +37,38 @@ const laptop: Computer = {
 const travel: Computer = { ...home, id: "p3", name: "Travel Laptop" };
 
 const hosted: Computer = { ...home, id: "h1", kind: "hosted", name: "Hosted One", space: true };
+
+// The SSH Computers the Space signs in to itself: one Ready to take work and
+// one whose last attempt failed.
+const sshHome: Computer = {
+  ...home,
+  id: "s1",
+  kind: "ssh",
+  workspace: "/srv/app",
+  name: "Build Box",
+  supports_grants: false,
+  supports_full_access: false,
+  ssh: {
+    host: "build.example.com",
+    port: 2222,
+    username: "ada",
+    host_key_fingerprint: "SHA256:abc",
+    auth_kind: "private_key",
+    read_only: false,
+  },
+  ssh_status: "ready",
+};
+
+const sshGranted: Computer = {
+  ...sshHome,
+  id: "s2",
+  online: false,
+  name: "Deploy Box",
+  ssh_status: { unreachable: "connection refused" },
+};
+
+// A Hosted Computer the User owns, which keeps its Workspace Reset.
+const hostedOwn: Computer = { ...hosted, id: "h2", space: false };
 
 const bot: Bot = {
   id: "b1",
@@ -162,5 +194,56 @@ describe("ComputerTab Computer Grants", () => {
     expect(view.container.textContent).not.toContain("Granted computers");
     expect(view.container.querySelector('section[aria-label="Granted computers"]')).toBeNull();
     expect(command).not.toHaveBeenCalled();
+  });
+});
+
+describe("ComputerTab Computer kinds", () => {
+  it("keeps Workspace Reset to a Hosted Computer and names an SSH Computer's state", () => {
+    const ssh = renderTab({ ...bot, computer: "s1" }, [sshHome]);
+    // The Space would refuse a Workspace Reset on an SSH Computer, so the tab
+    // offers none.
+    expect(ssh.view.container.textContent).not.toContain("Reset Workspace");
+    expect(ssh.view.container.textContent).toContain("SSH Computer");
+    expect(ssh.view.container.textContent).toContain("Ready");
+    // The tab names what the SSH Computer asks and the account whose rights
+    // answer there, and keeps the Hosted sandbox note for a Hosted Computer.
+    const notes = [...ssh.view.container.querySelectorAll(".bot-section__note")].map(
+      (note) => note.textContent,
+    );
+    expect(notes).toContain(t("bot.computer.sshNote"));
+    expect(notes).not.toContain(t("bot.computer.hostedNote"));
+
+    // A Hosted Computer the User owns keeps its Workspace Reset.
+    const hostedView = renderTab({ ...bot, computer: "h2" }, [hostedOwn]);
+    expect(hostedView.view.container.textContent).toContain("Reset Workspace");
+  });
+
+  it("offers an SSH Computer as a grant target and labels a granted one by kind", async () => {
+    const granted = {
+      ...bot,
+      computer: "p1",
+      granted_computers: ["s2"],
+      computer_access: {
+        p1: { full_access: false, grants: [], read_grants: [] },
+        s2: { full_access: false, grants: [], read_grants: [] },
+      },
+    };
+    const { view, command } = renderTab(granted, [home, sshGranted, sshHome, hosted]);
+    const section = view.container.querySelector<HTMLElement>(
+      'section[aria-label="Granted computers"]',
+    );
+    // The granted SSH Computer names its kind and its own state, and takes no
+    // folder or full-access rows the Space would refuse.
+    expect(section?.textContent).toContain("SSH · Unreachable");
+    expect(section?.textContent).not.toContain("Read & write folders");
+    // An SSH Computer the Bot does not hold yet is a candidate; a Hosted
+    // Computer never is.
+    const select = view.container.querySelector<HTMLSelectElement>('select[name="grant_computer"]');
+    expect([...(select?.options ?? [])].map((option) => option.value)).toEqual(["", "s1"]);
+    flush(() => fireEvent.change(select as HTMLSelectElement, { target: { value: "s1" } }));
+    fireEvent.submit((select as HTMLSelectElement).closest("form") as HTMLFormElement);
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("computer_grant_add", { computer: "s1", bot: "b1" }),
+    );
   });
 });

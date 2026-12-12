@@ -1,7 +1,7 @@
 // The chat page's public API: what the shell and the other surfaces read.
 
 export { DEFAULT_CARD_CSP, MAX_CARD_BYTES } from "./model/cards";
-export { computerLabel } from "./model/computer";
+export { computerIsOwnMachine, computerLabel } from "./model/computer";
 export { requestGroupView } from "./model/groupView";
 export { liveRetained } from "./model/reads";
 export { ended } from "./model/runs";

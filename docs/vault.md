@@ -26,6 +26,8 @@ The Vault workspace shows when a Bot last used each entry, or that no Bot has us
 
 An `ssh` entry needs at least one secret value, so a key, a passphrase, or a password alone is enough. The other secret fields may stay empty.
 
+An `ssh` entry in the Vault stores a credential a Bot's shell or skill script uses; the secret reaches the command that needs it and never the Chat. An [SSH Computer](computer.md#add-an-ssh-computer) is a machine the Space signs in to on its own with a credential it seals, not a Vault entry.
+
 A custom schema is a flat JSON Schema object that declares one to twelve fields and at least one secret field. [Vault design](../specs/vault/design.md#schema) lists the allowed field types, formats, limits, and the `x-secret` rule.
 
 ## Open the Vault workspace

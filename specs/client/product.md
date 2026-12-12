@@ -677,7 +677,7 @@ A Message that carries a File shows a file card with the File's name and size. A
 
 [Message](../messaging/message/product.md#files) owns what a File is and where its bytes live.
 
-The Chat header names the Bot with its picture in one quiet line, with no rule under it. On a phone the picture and name ride in one floating pill. The Computer kind (Local Computer or Hosted Computer) and whether the Computer is online stay in the Bot's details panel, which the name opens, and in the Computer panel.
+The Chat header names the Bot with its picture in one quiet line, with no rule under it. On a phone the picture and name ride in one floating pill. The Computer kind (Local, Hosted, or SSH Computer) and its status stay in the Bot's details panel, which the name opens, and in the Computer panel.
 
 A Chat that is no longer available opens no details panel and offers no screen or Stop control. The place of its composer states that the Bot is no longer available to the User.
 
@@ -704,6 +704,8 @@ A waiting Question Card renders the Bot's recorded Question:
 The Card draws the Question Message itself, so the stream shows one copy of the question rather than a text bubble and a Card that repeats it. The supporting text explains how to answer: it leaves once the Question is answered, skipped, expired, or closed, while the Card keeps the question and the answer it recorded.
 
 An Approval names the Computer whose Action it covers: its name, its kind, and whether the Action runs there. A lasting answer names that Computer too, so a later Run on another Computer never inherits it.
+
+An Approval on an SSH Computer offers Always allow bound to that Bot, the Acting User, and that Computer. A card whose path the Space cannot name offers none. A rule for another Computer and a rule for an MCP server's tool never cover that action.
 
 The cross-boundary card says the Run read outside the Computer it now asks to change, offers Allow once and Deny only, and never offers a lasting answer.
 
@@ -771,11 +773,13 @@ A failed Run leaves a Bot Message that states the failure. The Chat keeps the Me
 
 ### The Computer panel
 
-On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a collapsible third column beside the roster and the conversation. The panel states the Computer's name, kind, online state, sharing, and its Workspace when the Space knows one.
+On a viewport 1280 CSS pixels or wider, a Chat shows its Bot's Computer in a collapsible third column beside the roster and the conversation. The panel states the Computer's name, kind, status, sharing, and its Workspace when the Space knows one.
 
-When its Bot MAY use more than its Home Computer, the panel offers one selector above its details: the Home Computer and each granted Local Computer, with online state. It follows the Computer of the Run's latest Action, and a User who chooses one keeps it selected until they choose again.
+For an SSH Computer the panel words its status Ready, Connected, or Unreachable. It offers no Screen or preview frame, and says that the remote account's own rights apply with no folder fence.
 
-The preview and Screen remain the Home Computer's; selecting a granted machine shows its details and online state.
+When its Bot MAY use more than its Home Computer, the panel offers one selector above its details: the Home Computer and each granted Local or SSH Computer, with its status. It follows the Computer of the Run's latest Action, and a User who chooses one keeps it selected until they choose again.
+
+The preview and Screen remain the Home Computer's; selecting a granted machine shows its details and status.
 
 The User hides the panel with its Close control and restores it from the Chat header's panel control.
 
@@ -805,7 +809,7 @@ A remote Local Computer that advertises viewing offers its owner Watch and I'm d
 
 On the paired machine the Local Computer panel shows the machine's Screen and viewer status. It opens no viewer connection and loads no noVNC client for that Screen.
 
-What has a Screen is [computer](../computer/product.md#the-panel)'s rule. A Chat without one offers no Screen control; its Computer panel says a Hosted Computer without a Screen runs commands and files only, and which Screen capability a Local Computer reports.
+What has a Screen is [computer](../computer/product.md#the-panel)'s rule. A Chat without one offers no Screen control; its Computer panel says a Hosted Computer without a Screen runs commands and files only, and which Screen capability a Local Computer reports. An SSH Computer has no Screen.
 
 The panel names whether the Bot or the User has the Screen. It offers Take control while a Bot has it, and I'm done while the User does. A claim on a Screen another User holds is refused, and the panel says the Screen is in use.
 
@@ -902,7 +906,7 @@ The roster lists the Bots the User owns or can use, and a row opens the User's C
 
 The roster offers **New Bot**: the User names the Bot, customizes its picture through the shared picture editor, and picks its Computer. The editor defaults to the `dice` engine's colour and 1 through 20 roll, and shows a series selector whenever more than one engine is registered.
 
-The Space keeps the chosen picture with the Bot, so a later name change does not change it. The choice lists the Local Computers the User owns, and one that is offline cannot be picked. Without a choice the Bot starts on the User's Default Computer.
+The Space keeps the chosen picture with the Bot, so a later name change does not change it. The choice lists the Local and SSH Computers the User owns, and one that is offline or Unreachable cannot be picked. Without a choice the Bot starts on the User's Default Computer.
 
 On a wide viewport the form opens as a centred dialog over the client, while the roster stays in place below it, with focus on the name beside the large front live preview. It holds the picture editor controls and the Computer choice; closing it returns focus to the plus.
 
@@ -925,7 +929,7 @@ A row states its label and its value, or the control that changes it; some rows 
 | Tab | What it shows |
 | --- | --- |
 | Activity | The Run the Bot's Chat holds now: its state, its Computer, its Plan and how far it has come, the Plan's entries, the tools it used, and why a Run failed; Recent runs when enabled; the Bot's Usage totals |
-| Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write, full access, moving the Bot, and resetting the Workspace of a Hosted Computer the User created |
+| Computer | Where the Bot works: the Computer's name, kind, sharing, status, and the Workspace when the Space knows it, the folders it MAY write and full access where the Computer serves them, moving the Bot, and resetting the Workspace of a Hosted Computer the User created |
 | Vault | The Vault entries this Bot MAY use, the control that grants another, and the control that revokes one |
 | Info | Who the Bot is: its name and picture, its owner, its instructions, its Model and thinking level with the Model's limits, who MAY use it, the skills and MCP servers it has enabled, and the reader's WeChat channel target when one names this Bot |
 | Rules & memory | What the Bot holds: its Ask and Allow rules and its memory entries |
@@ -952,7 +956,7 @@ Info shows the Bot's instructions. The owner edits them there; another User who 
 
 The owner also changes its picture there via **Change**, which opens the shared picture editor dialog with a live preview and commits the change on **Save** (showing a series selector whenever more than one avatar engine is registered).
 
-The Computer tab shows the Computer's kind and whether it is online, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
+The Computer tab shows the Computer's kind and status, and the owner moves the Bot to another Computer they own. A Hosted Computer is not special.
 
 For the owner of a Bot that is not the Primary Bot, Info offers **Set as Primary Bot**. It keeps this Bot first in the roster and makes its Chat the wide-screen default.
 
@@ -990,17 +994,23 @@ A reader who does not own the Bot reads the Model's name without the unavailable
 
 For a Bot on a Local Computer, the Computer tab shows the folders it can write and whether it has full access. The owner grants a folder, revokes one, and turns full access on or off there. The panel offers only the access the Bot's Computer supports.
 
+An SSH Computer serves neither folder grants nor full access, so the tab offers no such control, and the remote account's own rights apply.
+
+The Computer tab's **Granted computers** section lists the Local and SSH Computers a Computer Grant lets this Bot use beside its Home, with each one's kind and status. The owner adds one from the Local or SSH Computers they own and revokes one there.
+
+A Hosted Computer is never a grant target. An SSH Computer serves no folder grant and no full access.
+
 Turning full access on states the risk and asks the owner to confirm, as the CLI does at a terminal. [Computer](../computer/product.md#what-a-bot-can-do) owns the access model.
 
-The Rules & memory tab lists the Bot's Ask and Allow rules under **Approval rules**, and the owner removes them there. The panel adds Approval rules for Actions the Bot's Computer runs on either Computer kind; on a Hosted Computer an Ask rule makes the sandbox ask.
+The Rules & memory tab lists the Bot's Ask and Allow rules under **Approval rules**, and the owner removes them there. The panel adds rules for Actions on a Local, Hosted, or SSH Computer. On a Hosted Computer an Ask rule makes the sandbox ask, and on an SSH Computer an Allow rule lets a matching action run without asking.
 
-A rule that names a granted Local Computer shows that Computer's name beside its tool. While the Bot MAY use more than its Home Computer, the add form takes the Computer the rule covers; it covers the Home Computer when the User names no other.
+A rule that names a granted Local or SSH Computer shows that Computer's name beside its tool. While the Bot MAY use more than its Home Computer, the add form takes the Computer the rule covers; it covers the Home Computer when the User names no other.
 
 For a Bot on a Hosted Computer, Rules & memory still lists and removes Approval rules for calls the Space answers — a Skill's script or an MCP server's tool — which apply on either Computer. [Bot](../bot/product.md#asking-before-an-action) owns what an Approval rule covers.
 
 Info shows who MAY use the Bot: the owner alone, every User of the Space, or named Users. The owner changes it there, and a User who is not the owner reads it and changes nothing. The panel offers that User no owner-only control.
 
-When the Bot's Computer is a Local Computer, Info states the machine risk beside that access: an allowed User makes the Bot act on the owner's machine and approves those actions themselves. [Bot](../bot/product.md#access) owns the wording and the access modes.
+When the Bot's Computer is a Local or SSH Computer, Info states the machine risk beside that access: an allowed User makes the Bot act on the owner's machine and approves those actions themselves. [Bot](../bot/product.md#access) owns the wording and the access modes.
 
 When the reader's WeChat connection targets this Bot, Info shows a read-only row that names the channel and its state. The row links to Settings → Personal → 消息通道, which owns the target and every other change. Info offers no channel control.
 
@@ -1555,13 +1565,15 @@ A User who is neither the Space Owner nor an Admin sees no Invitations block. Yo
 
 ## Personal Computers
 
-Settings → Personal → Computers lists the Computers the User added or created: Local Computers and Hosted Computers. On a Space that runs worker-backed Hosted Computers, the list starts with the Default Computer under a Default mark, and its row offers Wake and Stop alone with no rename, delete, reset, or sharing control.
+Settings → Personal → Computers lists the Computers the User added or created: Local Computers, Hosted Computers, and SSH Computers. On a Space that runs worker-backed Hosted Computers, the list starts with the Default Computer under a Default mark, and its row offers Wake and Stop alone with no rename, delete, reset, or sharing control.
 
 Every other Space shows no Default Computer row, and [Computer](../computer/product.md) owns what a Computer is.
 
-Each listed Computer shows its name, kind, sharing, and status. A Computer also says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits.
+Each listed Computer shows its name, kind, sharing, status, and its Workspace when the Space knows one. A Local Computer also says what a Bot's shell runs as on it, and one that has not answered the Space yet says it waits.
 
 The client shows a worker-backed Hosted Computer as Asleep, Setting up, or Awake; a Local Computer or a process-local Hosted Computer shows Online or Offline. A live Screen also offers Take control and I'm done. [Computer](../computer/product.md#worker-backed-hosted-computers) owns what a worker-backed Hosted Computer is.
+
+An SSH Computer shows Ready, Connected, or Unreachable with the Space's reason. Only its owner sees the real reason; another reader sees only that the host could not be reached.
 
 A worker-backed Hosted Computer also shows its awake time, kept current, its rate when above zero, and, while draining, that it stops soon and keeps its Files. A Local Deployment shows the awake time with no rate.
 
@@ -1569,11 +1581,17 @@ On a Space that runs worker-backed Hosted Computers, a User creates one there, n
 
 A Member reads that quota hint and receives no quota control. A Space that runs none shows no create form; its empty list says to pair a Computer, and the section says Bots run on the Default Computer or a paired Computer.
 
+The SSH Computer form is offered on every Space, as an advanced entry in the Computers section. It shows the host key's fingerprint before it sends a credential, and the User confirms the fingerprint first.
+
 Pairing shows a CommandSnippet for `neha computer pair --space <origin>`, with `<origin>` replaced by the current Space origin. The User runs it on the Computer to add and enters the printed code.
 
-A Hosted Computer's owner renames it in its row: Rename turns the name into an input, and Save sends the new name. Each worker-backed Hosted Computer row offers Wake while it is asleep and Stop while it is starting or awake, unless the Space keeps them awake.
+A Hosted or SSH Computer's owner renames it in its row: Rename turns the name into an input, and Save sends the new name. Each worker-backed Hosted Computer row offers Wake while it is asleep and Stop while it is starting or awake, unless the Space keeps them awake.
 
-Each Bot on a worker-backed Hosted Computer is a chip; choosing it opens that Bot's Chat and Screen. A Hosted Computer the User created with no Bot offers Delete, which asks for confirmation; on a worker-backed one this removes its Worker and its Workspace. The owner makes an exclusive Computer shared there.
+Each Bot on a worker-backed Hosted Computer is a chip; choosing it opens that Bot's Chat and Screen. A Hosted Computer the User created with no Bot offers Delete, which asks for confirmation; on a worker-backed one this removes its Worker and its Workspace. The owner makes an exclusive Hosted Computer shared there.
+
+An SSH Computer with no Bot offers Delete, and the confirmation says the stored credential goes with it. The Space refuses a Delete while a Grant or a Run still uses the Computer. The owner makes an exclusive SSH Computer shared in its row.
+
+The owner grants one of their Bots use of a Local or SSH Computer from its row, and revokes that use there. A Hosted Computer offers no Grant.
 
 On a phone, opening a worker-backed Hosted Computer's Bot replaces the Settings entry, so the system Back returns to the view before Settings.
 
@@ -1587,7 +1605,7 @@ The Personal Computers list shows a Permissions block for a Local Computer that 
 
 The Computer reports each permission state. A User grants permissions in the system settings on that machine.
 
-A Bot moves on its own details panel, between the Computers its owner owns.
+A Bot moves on its own details panel, between the Local, Hosted, and SSH Computers its owner owns.
 
 ## Space Computers
 

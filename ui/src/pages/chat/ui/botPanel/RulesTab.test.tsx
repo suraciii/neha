@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Computer, MemoryList, Rule } from "@/shared/api";
-import { setLocale, useCatalogs } from "@/shared/i18n";
+import { setLocale, t, useCatalogs } from "@/shared/i18n";
 import RulesTab from "./RulesTab";
 
 const home = {
@@ -13,6 +13,9 @@ const home = {
   name: "Studio Laptop",
 } as Computer;
 const laptop = { ...home, id: "p2", online: false, name: "My MacBook" } as Computer;
+// An SSH Computer runs Ask and Allow rules itself, so BotPanel passes
+// hosted={false} for it like a Local Computer.
+const sshHome = { ...home, id: "s1", name: "Build Box", kind: "ssh" } as Computer;
 
 const bot = {
   id: "b1",
@@ -153,5 +156,15 @@ describe("RulesTab Computers", () => {
     // The local tools run on the granted Computer, so its rules stay editable.
     expect(view.container.querySelector('select[name="rule_computer"]')).not.toBeNull();
     expect(view.container.textContent).toContain("My MacBook");
+  });
+
+  it("keeps the add form for an SSH Computer's rules", () => {
+    const view = renderTab([], {
+      bot: { ...bot, computer: "s1" } as Bot,
+      computers: [sshHome],
+      hosted: false,
+    });
+    expect(view.container.querySelector("form.bot-form")).not.toBeNull();
+    expect(view.container.textContent).not.toContain(t("bot.rules.hosted"));
   });
 });

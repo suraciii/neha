@@ -333,7 +333,9 @@ describe("App bots", () => {
     expect(option.textContent).toBe("Local Computer p1 · /w · Offline");
     expect(option.disabled).toBe(true);
     // The list says why it cannot be chosen.
-    expect(element(doc(), ".field__hint").textContent).toContain("offline Computer");
+    expect(element(doc(), ".field__hint").textContent).toContain(
+      "An offline or unreachable Computer cannot take a new Bot yet.",
+    );
     // A name that is typed still makes a Bot, on the Space Computer the form
     // starts with.
     type(view, "bot_name", "Nova");

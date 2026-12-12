@@ -1,7 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
+import type { Computer } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
-import { computerCanControl, localComputerCanControl } from "./computer";
+import {
+  computerCanControl,
+  computerKind,
+  computerLabel,
+  localComputerCanControl,
+  sshState,
+  sshStateWithReason,
+} from "./computer";
 
 const accountId = space.account.id;
 const bot = { ...space.bot, owner: accountId };
@@ -14,6 +23,70 @@ const computer = {
   supports_local_viewing: true,
   supports_local_control: true,
 };
+
+// The SSH Computer the Space signs in to itself: its endpoint and connection
+// state are the owner's to read.
+const sshComputer: Computer = {
+  ...computer,
+  id: "s1",
+  kind: "ssh",
+  workspace: "/srv/app",
+  screen: false,
+  supports_local_viewing: false,
+  supports_local_control: false,
+  supports_grants: false,
+  supports_full_access: false,
+  ssh: {
+    host: "build.example.com",
+    port: 2222,
+    username: "ada",
+    host_key_fingerprint: "SHA256:abc",
+    auth_kind: "private_key",
+    read_only: false,
+  },
+  ssh_status: "ready",
+};
+
+beforeEach(() => setLocale("en-US"));
+
+describe("Computer kinds and labels", () => {
+  it("names all three kinds", () => {
+    expect(computerKind({ ...computer, kind: "local" })).toBe("Local Computer");
+    expect(computerKind({ ...computer, kind: "hosted" })).toBe("Hosted Computer");
+    expect(computerKind(sshComputer)).toBe("SSH Computer");
+  });
+
+  it("names an SSH Computer by its endpoint and connection state", () => {
+    expect(computerLabel(sshComputer)).toBe(
+      "SSH Computer ada@build.example.com:2222 · /srv/app · Ready",
+    );
+    expect(computerLabel({ ...sshComputer, ssh_status: "connected" })).toContain("Connected");
+    const failed = computerLabel({
+      ...sshComputer,
+      online: false,
+      ssh_status: { unreachable: "connection refused" },
+    });
+    expect(failed).toContain("Unreachable");
+    expect(failed).not.toContain("Offline");
+  });
+
+  it("keeps the identifier when a non-owner cannot see the SSH settings", () => {
+    expect(computerLabel({ ...sshComputer, ssh: null })).toBe("SSH Computer s1 · /srv/app · Ready");
+  });
+
+  it("reads the SSH state with the Space's reason", () => {
+    expect(sshState(sshComputer)).toBe("Ready");
+    expect(sshState({ ...sshComputer, kind: "local" })).toBeNull();
+    expect(
+      sshStateWithReason({
+        ...sshComputer,
+        online: false,
+        ssh_status: { unreachable: "connection refused" },
+      }),
+    ).toBe("Unreachable · connection refused");
+    expect(sshStateWithReason({ ...sshComputer, ssh_status: "connected" })).toBe("Connected");
+  });
+});
 
 describe("Local Computer control", () => {
   it("lets a remote owner control a capable daemon", () => {

@@ -24,6 +24,9 @@ import type {
   CommandOptions,
   CommandResultMap,
   Computer,
+  ComputerSshCreate,
+  ComputerSshProbe,
+  ComputerSshUpdate,
   EventKind,
   FileSummary,
   Group,
@@ -75,6 +78,7 @@ import type {
   SkillDetail,
   SkillUpdateInput,
   SpaceInvitation,
+  SshProbeResult,
   StandingWorkFireView,
   StandingWorkView,
   SubscriptionHandlers,
@@ -1833,6 +1837,12 @@ export const space = {
   adminStops: [] as string[],
   computerDeletes: [] as string[],
   computerUpdates: [] as { computer: string; sharing: Computer["sharing"] }[],
+  // The SSH probes, creates, and updates the client sent, and the answer a
+  // test makes every probe give; null answers from the inputs alone.
+  sshProbes: [] as ComputerSshProbe[],
+  sshCreates: [] as ComputerSshCreate[],
+  sshUpdates: [] as ComputerSshUpdate[],
+  sshProbeReply: null as SshProbeResult | null,
   // The rules the Space was asked to add and to remove.
   ruleAdds: [] as unknown[],
   ruleRemoves: [] as string[],
@@ -2081,6 +2091,10 @@ export const space = {
     space.adminStops = [];
     space.computerDeletes = [];
     space.computerUpdates = [];
+    space.sshProbes = [];
+    space.sshCreates = [];
+    space.sshUpdates = [];
+    space.sshProbeReply = null;
     space.ruleAdds = [];
     space.ruleRemoves = [];
     space.memorySaves = [];
@@ -3190,6 +3204,110 @@ export class FakeCommands {
           computer: asked.computer,
           owner: known.owner,
         } satisfies CommandResultMap["computer_delete"];
+      }
+      case "computer_ssh_probe": {
+        // The first probe reports the host key and no credential; the second
+        // carries the chosen credential and reports the sign-in.
+        const asked = args as ComputerSshProbe;
+        space.sshProbes.push(asked);
+        if (space.sshProbeReply !== null) return { ...space.sshProbeReply };
+        const answered: SshProbeResult = {
+          reachable: true,
+          host_key_fingerprint: "SHA256:ZmFrZS1ob3N0LWtleS1maW5nZXJwcmludA",
+          key_type: "ssh-ed25519",
+          methods: ["publickey", "password"],
+          auth_ok: asked.auth !== null && asked.auth !== undefined,
+          sftp_ok: asked.auth !== null && asked.auth !== undefined,
+          ...(asked.auth === null || asked.auth === undefined ? {} : { default_cwd: "/srv/app" }),
+        };
+        return answered satisfies CommandResultMap["computer_ssh_probe"];
+      }
+      case "computer_ssh_create": {
+        const asked = args as ComputerSshCreate;
+        space.sshCreates.push(asked);
+        const created: Computer = {
+          id: `p${space.computers.length + 10}`,
+          owner: "u1",
+          kind: "ssh",
+          online: true,
+          workspace: asked.workspace ?? "",
+          name: asked.name,
+          sharing: asked.sharing,
+          space: false,
+          screen: false,
+          app_control: false,
+          permissions: [],
+          asleep: false,
+          starting: false,
+          supports_grants: false,
+          supports_full_access: false,
+          supports_cwd: true,
+          path_style: "posix",
+          sandboxed: false,
+          ssh: {
+            host: asked.host,
+            port: asked.port,
+            username: asked.username,
+            host_key_fingerprint: asked.host_key_fingerprint,
+            auth_kind: "private_key" in asked.auth ? "private_key" : "password",
+            read_only: asked.read_only,
+          },
+          ssh_status: "ready",
+        };
+        space.computers = [...space.computers, created];
+        emit("neha.computer.created", {
+          computer: created.id,
+          owner: created.owner,
+          kind: created.kind,
+          workspace: created.workspace,
+          name: created.name,
+          sharing: created.sharing,
+          space: created.space,
+          ssh: created.ssh,
+        });
+        return { ...created } satisfies CommandResultMap["computer_ssh_create"];
+      }
+      case "computer_ssh_update": {
+        const asked = args as ComputerSshUpdate;
+        space.sshUpdates.push(asked);
+        const known = space.computers.find((entry) => entry.id === asked.computer);
+        if (!known) throw refuseCommand("not_found", "no such Computer");
+        if (asked.name !== null && asked.name !== undefined) known.name = asked.name;
+        if (asked.sharing !== null && asked.sharing !== undefined) known.sharing = asked.sharing;
+        if (asked.workspace !== null && asked.workspace !== undefined) {
+          known.workspace = asked.workspace;
+        }
+        if (known.ssh !== null && known.ssh !== undefined) {
+          if (asked.read_only !== null && asked.read_only !== undefined) {
+            known.ssh.read_only = asked.read_only;
+          }
+          if (asked.host !== null && asked.host !== undefined) known.ssh.host = asked.host;
+          if (asked.port !== null && asked.port !== undefined) known.ssh.port = asked.port;
+          if (asked.username !== null && asked.username !== undefined) {
+            known.ssh.username = asked.username;
+          }
+          if (asked.host_key_fingerprint !== null && asked.host_key_fingerprint !== undefined) {
+            known.ssh.host_key_fingerprint = asked.host_key_fingerprint;
+          }
+          if (asked.auth !== null && asked.auth !== undefined) {
+            known.ssh.auth_kind = "private_key" in asked.auth ? "private_key" : "password";
+          }
+          if (
+            (asked.host !== null && asked.host !== undefined) ||
+            (asked.port !== null && asked.port !== undefined)
+          ) {
+            known.ssh_status = "ready";
+          }
+        }
+        emit("neha.computer.updated", {
+          computer: known.id,
+          sharing: known.sharing,
+          ...(known.ssh === null || known.ssh === undefined ? {} : { ssh: known.ssh }),
+        });
+        if (asked.name !== null && asked.name !== undefined) {
+          emit("neha.computer.renamed", { computer: known.id, name: known.name });
+        }
+        return { ...known } satisfies CommandResultMap["computer_ssh_update"];
       }
       case "computer_create": {
         // A Space names the Hosted Computer it now holds and writes it to the
@@ -5228,9 +5346,6 @@ export class FakeCommands {
           | "computer_add"
           | "computer_grant_add"
           | "computer_grant_remove"
-          | "computer_ssh_create"
-          | "computer_ssh_probe"
-          | "computer_ssh_update"
           | "conversation_list"
           | "mcp_sign_in_finish"
           | "model_reset"

@@ -28,7 +28,8 @@ interface RulesTabProps {
   rules: Accessor<Rule[]>;
   // BotPanel.memories: the entries and capacity the Space answers with.
   memories: Accessor<MemoryList>;
-  // BotPanel.hosted: a Hosted Computer takes no Local action rules.
+  // BotPanel.hosted: a Hosted Computer takes no Local action rules. A Local or
+  // SSH Computer runs those tools itself, so it keeps the add form.
   hosted: Accessor<boolean>;
   // BotPanel.busy: a write is on its way to the Space.
   busy: Accessor<boolean>;
@@ -284,11 +285,11 @@ export default function RulesTab(props: RulesTabProps) {
             </div>
           </Show>
 
-          {/* The form adds rules for actions the Bot's Computer runs. A Hosted
-              Computer runs those tools only on the Local Computers granted to
-              it, so it keeps the note when it holds none. A rule for a call the
-              Space answers still applies on a Hosted Bot, and the rows above
-              list and remove it. */}
+          {/* The form adds rules for actions the Bot's Computer runs. A Local or
+              SSH Computer runs those tools itself. A Hosted Computer runs them
+              only on the Local Computers granted to it, so it keeps the note
+              when it holds none; a rule for a call the Space answers still
+              applies on a Hosted Bot, and the rows above list and remove it. */}
           <Show
             when={props.hosted() && grantedComputers().length === 0}
             fallback={

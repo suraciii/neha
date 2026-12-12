@@ -6,6 +6,7 @@ import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { cautionsOf, isLongSummary, isWaitingApproval, localScope } from "../model/approvals";
+import { computerKind } from "../model/computer";
 import "./ApprovalCard.css";
 
 interface ApprovalCardProps {
@@ -36,12 +37,19 @@ interface ApprovalCardProps {
   // A retained Chat whose Bot is no longer available shows details only.
   readOnly?: boolean;
   // The Computers the Chat knows, so the card names the machine the action
-  // would run on and whether it is Local or Hosted. A caller with only names
-  // still labels the machine; with neither, the card keeps its older shape.
+  // would run on and whether it is Local, Hosted, or SSH. A caller with only
+  // names still labels the machine; with neither, the card keeps its older
+  // shape.
   computers?: Computer[];
   computerNames?: Record<string, string>;
-  // The Bot's Home Computer. A card on Home keeps its original wording.
+  // The Bot's Home Computer. A card on Home keeps its original wording, because
+  // the Chat already names it — unless Home is an SSH Computer, whose machine a
+  // reader cannot otherwise see.
   homeComputer?: string | null;
+  // The Home Computer's record, when the page has it: a shared Bot's owner may
+  // not be the reader, and the Chat's Computer list omits a Computer the reader
+  // does not own, so the card would otherwise know no kind for its own machine.
+  computer?: Computer | null;
 }
 
 // The name the page knows for a Computer. A full record names it best; a
@@ -151,17 +159,30 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
   // The machine this action would run on, when the record names one: the
   // approval carries its id, and the Chat's Computers say its name and kind.
-  const targetComputer = () =>
-    props.computers?.find((computer) => computer.id === props.approval.computer) ?? null;
-  const targetName = () =>
-    props.approval.computer
-      ? computerNameOf(props.approval.computer, props.computers, props.computerNames)
-      : null;
+  const targetComputer = () => {
+    const listed = props.computers?.find((computer) => computer.id === props.approval.computer);
+    if (listed) return listed;
+    const home = props.computer;
+    return home && home.id === props.approval.computer ? home : null;
+  };
+  const targetName = () => {
+    if (!props.approval.computer) return null;
+    // The Home record names its own machine when the Chat's list omits it: a
+    // Bot shared with a reader does not list a Computer that reader cannot see.
+    const home = targetComputer();
+    if (home && !props.computers?.some((computer) => computer.id === home.id)) {
+      return home.name;
+    }
+    return computerNameOf(props.approval.computer, props.computers, props.computerNames);
+  };
   const targetKind = () => {
     const known = targetComputer();
     if (!known) return null;
-    return known.kind === "local" ? t("chat.localComputer") : t("chat.hostedComputer");
+    return computerKind(known);
   };
+  // The machine's kind, not its word: whether the card must name its Home
+  // machine turns on what that machine is.
+  const targetIsSsh = () => targetComputer()?.kind === "ssh";
 
   // The Cross-Computer Pivot guard: a Run that read outside its local machine
   // now asks to act on it. The card says so plainly and takes one answer.
@@ -239,6 +260,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         approval.reason !== "first_mcp_call" &&
         approval.reason !== "first_screen_use" &&
         approval.reason !== "first_app_control" &&
+        approval.reason !== "ssh_action" &&
         approval.reason !== "space_management") ||
       shownScope === null
     )
@@ -261,12 +283,18 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     return local ? t("approval.scope", { scope: t(local.key, local.params) }) : null;
   };
 
+  // Whether the card's machine is the Chat's own Home Computer.
+  const onHome = () =>
+    Boolean(props.homeComputer) && props.approval.computer === props.homeComputer;
+
   // Where the action would run, at the top of the card: its machine and kind,
   // or just its name when the page has names alone.
   const targetLine = () => {
     const name = targetName();
     if (name === null) return null;
-    if (props.homeComputer && props.approval.computer === props.homeComputer) return null;
+    // Home keeps its older wording unless it is an SSH Computer: that machine
+    // is somewhere else entirely, and the card is the only place naming it.
+    if (onHome() && !targetIsSsh()) return null;
     const kind = targetKind();
     return kind === null
       ? t("chatActions.approval.computerName", { computer: name })
@@ -291,8 +319,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // The lasting answer names the machine it covers, so a reader never takes it
   // for one that reaches another Computer.
   const lastingLabel = () => {
-    const name =
-      props.homeComputer && props.approval.computer === props.homeComputer ? null : targetName();
+    const name = onHome() && !targetIsSsh() ? null : targetName();
     if (props.approval.reason === "read_grant") {
       return name === null
         ? t("chat.approval.alwaysAllowRead")

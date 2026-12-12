@@ -23,7 +23,7 @@ describe("i18n", () => {
     expect(t("bots.new")).toBe("New Bot");
     // A new Bot works on a Computer of its own unless one is chosen.
     expect(t("bots.new.computer")).toBe("Computer");
-    expect(t("bots.new.computer.offline")).toContain("offline Computer");
+    expect(t("bots.new.computer.offline")).toContain("cannot take a new Bot");
     expect(t("bots.new.noProvider")).toContain("Provider");
     // A compaction marks where the summary starts, without showing it.
     expect(t("chat.compacted")).toBe("Earlier Messages were compacted");

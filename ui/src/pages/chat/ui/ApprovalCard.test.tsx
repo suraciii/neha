@@ -61,6 +61,34 @@ const computers: Computer[] = [
     supports_cwd: true,
     path_style: "posix",
   },
+  {
+    id: "c3",
+    owner: "u1",
+    kind: "ssh",
+    online: true,
+    workspace: "/srv/app",
+    name: "Build Server",
+    sharing: "exclusive",
+    space: false,
+    screen: false,
+    app_control: false,
+    permissions: [],
+    asleep: false,
+    starting: false,
+    supports_grants: false,
+    supports_full_access: false,
+    supports_cwd: true,
+    path_style: "posix",
+    ssh: {
+      host: "build.example.com",
+      port: 22,
+      username: "ada",
+      host_key_fingerprint: "SHA256:abc",
+      auth_kind: "private_key",
+      read_only: false,
+    },
+    ssh_status: "ready",
+  },
 ];
 
 // The cross-boundary guard's card: a Run that read outside its local machine
@@ -93,7 +121,13 @@ const byRule: Approval = {
   lasting_scope: null,
 };
 
-function card(approval: Approval, pending = false, canLasting?: boolean, known: Computer[] = []) {
+function card(
+  approval: Approval,
+  pending = false,
+  canLasting?: boolean,
+  known: Computer[] = [],
+  home?: { homeComputer: string; computer: Computer },
+) {
   return render(() => (
     <ApprovalCard
       approval={approval}
@@ -101,6 +135,8 @@ function card(approval: Approval, pending = false, canLasting?: boolean, known: 
       canLasting={canLasting}
       pending={pending}
       computers={known}
+      homeComputer={home?.homeComputer}
+      computer={home?.computer}
       onDecide={() => undefined}
     />
   ));
@@ -619,6 +655,31 @@ describe("ApprovalCard", () => {
     expect(screen.getByText("From Subagent Research")).toBeTruthy();
   });
 
+  it("names an SSH Home's machine, which the Chat header cannot stand in for", () => {
+    const ssh = computers.find((computer) => computer.kind === "ssh");
+    // The real page passes the Home id, and the Home's record: a shared Bot's
+    // reader does not own that Computer, so the Chat's list omits it.
+    const screen = card(
+      {
+        ...byRule,
+        computer: "c3",
+        lasting_scope: { shell: { prefix: "uname" } },
+      },
+      false,
+      true,
+      [],
+      { homeComputer: "c3", computer: ssh ?? ({} as Computer) },
+    );
+    expect(element(screen.container, ".approval__computer").textContent).toBe(
+      "Runs on Build Server · SSH Computer",
+    );
+    expect(buttons(screen.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Always allow on Build Server",
+      "Deny",
+    ]);
+  });
+
   it("names the target machine and limits a lasting answer to it", () => {
     const screen = card(
       {
@@ -636,6 +697,30 @@ describe("ApprovalCard", () => {
     expect(buttons(screen.container).map((button) => button.textContent)).toEqual([
       "Allow once",
       "Always allow on My MacBook",
+      "Deny",
+    ]);
+  });
+
+  it("names an SSH Computer and offers a lasting answer on it", () => {
+    // The Space sends a lasting scope for an SSH action, so the card must name
+    // the machine and offer to cover it there.
+    const screen = card(
+      {
+        ...byRule,
+        reason: "ssh_action",
+        computer: "c3",
+        lasting_scope: { shell: { prefix: "git" } },
+      },
+      false,
+      true,
+      computers,
+    );
+    expect(element(screen.container, ".approval__computer").textContent).toBe(
+      "Runs on Build Server · SSH Computer",
+    );
+    expect(buttons(screen.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Always allow on Build Server",
       "Deny",
     ]);
   });

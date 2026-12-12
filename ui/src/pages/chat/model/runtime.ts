@@ -2658,14 +2658,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.action.started" && run && keepsRun(run)) {
+      const target = typeof event.data.computer === "string" ? event.data.computer : null;
       startAction(
         run,
         stepOf(event.data),
         actionOf(event.data),
         toolOf(event.data),
         serverOf(event.data),
-        typeof event.data.computer === "string" ? event.data.computer : null,
+        target,
       );
+      // Remember which actions ran on an SSH Computer: a granted one may be
+      // shown while the Chat's Home is Local or Hosted.
+      const mine = chatState.computers.find((known) => known.id === target);
+      if (mine?.kind === "ssh") sshActions.add(actionOf(event.data));
     }
     if (event.kind === "neha.action.finished" && run) {
       const error = typeof event.data.error === "string" ? event.data.error : null;
@@ -2678,6 +2683,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       } else {
         finishStoppedAction(run, stepOf(event.data), actionOf(event.data), status, error, image);
       }
+      // An SSH Computer's connection state changes in the pool, not on the
+      // link channel this page follows, so the panel could keep saying Ready
+      // after a connection succeeded or failed. A Chat that shows one reads the
+      // list again when its action settles.
+      const finished = actionOf(event.data);
+      const ranOnSsh = sshActions.delete(finished);
+      if (ranOnSsh || showsSshComputer()) void refreshOpenComputers();
     }
     if (event.kind === "neha.run.finished") {
       // RunFinished carries no Chat, so the page looks up the Chat it remembered
@@ -5213,6 +5225,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // come from ComputerList; a Computer another User owns is absent from that
   // list, so its open Chat uses the authorized BotShow path. An open Bot page
   // always reloads through BotShow, which also retires any older page read.
+  // The actions this page saw run on an SSH Computer, so their status is read
+  // again when they settle.
+  const sshActions = new Set<string>();
+
+  // Whether the Chat on screen shows an SSH Computer, whose status only the
+  // Computer list carries.
+  function showsSshComputer(): boolean {
+    const shown = [chatState.activeComputer, chatState.pageComputer];
+    return shown.some((computer) => computer?.kind === "ssh");
+  }
+
   async function refreshOpenComputers() {
     const refreshes = [refreshComputers()];
     if (chatState.activeBot && chatState.activeComputer?.owner !== account()?.id) {
