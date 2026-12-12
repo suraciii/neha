@@ -4036,3 +4036,66 @@ async fn subagent_stop_answers_only_to_the_lanes_own_claim() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_of_an_ended_parent_asks_without_an_expiry() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        hold_tool(
+            neha_loop::tools::SUBAGENT_SPAWN,
+            json!({"title": "Research", "prompt": "Find X"}),
+        ),
+        text("the parent finished its turn"),
+        hold_tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    ask_before_shell(&mut socket, bot).await;
+    let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let (_task, _root, run) = create_assigned_task(&mut socket, group, bot, "research X").await;
+
+    // The parent ends and leaves Hot state before its child asks anything.
+    wait_status(&mut socket, run, "running").await;
+    let (reached, child_release) = neha_space::test_support::server::pause_start_for_test(bot);
+    gates[0].open();
+    reach_start_pause(&reached).await;
+    wait_for_requests(&recorded, 2).await;
+    child_release.notify_one();
+    wait_status(&mut socket, run, "succeeded").await;
+    let children = wait_for_subagents(&running, group, 1).await;
+    let child = children[0];
+    {
+        let state = running.test_fields().state.read().unwrap();
+        assert!(
+            !state.runs.contains_key(&run),
+            "the ended parent left Hot state"
+        );
+    }
+
+    // Only now does the child ask: its parent is no longer resident, and the
+    // claim is read from the record.
+    gates[1].open();
+    let card = child_approval(&mut socket, child).await;
+    assert!(
+        card["expires_at"].is_null(),
+        "a Board Task Subagent's Approval has no unattended expiry: {card}"
+    );
+    let requested = live_record(&running)
+        .await
+        .into_iter()
+        .find(|event| {
+            event.kind == EventKind::ApprovalRequested && event.data["run"] == json!(child)
+        })
+        .expect("the child asked");
+    assert!(
+        requested.data["expires_at"].is_null(),
+        "the record carries no deadline: {}",
+        requested.data["expires_at"]
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

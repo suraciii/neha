@@ -20,6 +20,7 @@ use neha::time::Timestamp;
 
 use super::{
     AFTER_CONTROL_NOTE, RunView, RunWaitView, State, StateCollections, TAKEOVER_DECLINED_NOTE,
+    TaskChain,
 };
 
 /// The one active wait a Run is parked on, if any.
@@ -897,9 +898,11 @@ pub(crate) fn run_is_attended(state: &State, run: &RunView) -> bool {
 /// Single authoritative expiry policy deciding whether a Run's requests expire.
 ///
 /// - `RunOrigin::BoardTask` never expires (a blocked Task waits indefinitely).
-/// - `Subagent` and `SubagentDelivery` Runs of a live Board Task Thread never
-///   expire: the Task's request waits for a person like the Task itself.
-/// - `RunOrigin::StandingWork`, and Subagent Runs outside a Board Task Thread,
+/// - `Subagent` and `SubagentDelivery` Runs that belong to a live Board
+///   Task's claim never expire: the Task's request waits for a person like
+///   the Task itself. The claim is the one the caller resolved from the
+///   record, so a parent that already ended and left Hot state still counts.
+/// - `RunOrigin::StandingWork`, and Subagent Runs outside a Board Task claim,
 ///   are unattended and carry the Space's unattended expiry deadline.
 /// - `RunOrigin::User` expires only when its initiating Message was not written
 ///   by a User (for example, a Bot handoff).
@@ -913,13 +916,17 @@ pub(crate) enum WaitExpiryPolicy {
 
 impl WaitExpiryPolicy {
     /// Classifies `run`'s request-expiry policy from the projection.
+    ///
+    /// `chain` is the claim of the Task in `run`'s Thread, resolved from the
+    /// record by a caller that can read it; a caller with Hot state alone
+    /// leaves it absent.
     #[must_use]
-    pub(crate) fn for_run(state: &State, run: &RunView) -> Self {
+    pub(crate) fn for_run(state: &State, run: &RunView, chain: Option<&TaskChain>) -> Self {
         match run.origin {
             RunOrigin::BoardTask => Self::NoExpiry,
             RunOrigin::StandingWork => Self::Unattended,
             RunOrigin::Subagent | RunOrigin::SubagentDelivery => {
-                if board_task_thread(state, run) {
+                if board_task_thread(state, run, chain) {
                     Self::NoExpiry
                 } else {
                     Self::Unattended
@@ -952,17 +959,27 @@ impl WaitExpiryPolicy {
 ///
 /// Only the Task's own claim is protected: its binding Run, the delivery Runs
 /// that continue it, and the Subagents it spawned wait for a person like the
-/// Task does. A finished or canceled Task protects nothing, and an ordinary Run
-/// of the same Thread keeps the ordinary unattended expiry even while a Task
-/// lives beside it.
-fn board_task_thread(state: &State, run: &RunView) -> bool {
+/// Task does. A finished or canceled Task protects nothing, and an ordinary
+/// Run of the same Thread keeps the ordinary unattended expiry even while a
+/// Task lives beside it. A Run the claim cannot place counts as protected:
+/// Hot state alone no longer holds a parent that ended, and expiring a Board
+/// Task's request is the one answer that cannot be taken back.
+fn board_task_thread(state: &State, run: &RunView, chain: Option<&TaskChain>) -> bool {
     let Some(task) = state.task_for_thread(run.chat, state.run_thread(run)) else {
         return false;
     };
     if !super::task_chain::is_bound(task.state) {
         return false;
     }
-    state.task_chain(task).relation(run) == super::Relation::Member
+    let hot;
+    let chain = match chain {
+        Some(chain) => chain,
+        None => {
+            hot = state.task_chain(task);
+            &hot
+        }
+    };
+    chain.relation(run) != super::Relation::Foreign
 }
 
 /// Why one account may not answer a takeover request, when it may not.
@@ -1535,15 +1552,15 @@ mod tests {
         };
 
         assert_eq!(
-            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::User, user_msg)),
+            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::User, user_msg), None),
             WaitExpiryPolicy::NoExpiry
         );
         assert_eq!(
-            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::User, bot_msg)),
+            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::User, bot_msg), None),
             WaitExpiryPolicy::Unattended
         );
         assert_eq!(
-            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::User, Id::new())),
+            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::User, Id::new()), None,),
             WaitExpiryPolicy::Unattended
         );
         // Hydrated Hot state records attended runs without cold Message history.
@@ -1551,16 +1568,16 @@ mod tests {
         state.attended_runs.insert(hydrated_attended.id);
         assert!(run_is_attended(&state, &hydrated_attended));
         assert_eq!(
-            WaitExpiryPolicy::for_run(&state, &hydrated_attended),
+            WaitExpiryPolicy::for_run(&state, &hydrated_attended, None),
             WaitExpiryPolicy::NoExpiry
         );
         // BoardTask never carries an unattended expiry regardless of root author.
         assert_eq!(
-            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::BoardTask, user_msg)),
+            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::BoardTask, user_msg), None),
             WaitExpiryPolicy::NoExpiry
         );
         assert_eq!(
-            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::BoardTask, bot_msg)),
+            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::BoardTask, bot_msg), None),
             WaitExpiryPolicy::NoExpiry
         );
         for origin in [
@@ -1569,7 +1586,7 @@ mod tests {
             RunOrigin::SubagentDelivery,
         ] {
             assert_eq!(
-                WaitExpiryPolicy::for_run(&state, &make(origin, user_msg)),
+                WaitExpiryPolicy::for_run(&state, &make(origin, user_msg), None),
                 WaitExpiryPolicy::Unattended
             );
         }
@@ -1613,21 +1630,21 @@ mod tests {
         let subagent_run = claim_run(RunOrigin::Subagent, true);
         let delivery_run = claim_run(RunOrigin::SubagentDelivery, false);
         assert_eq!(
-            WaitExpiryPolicy::for_run(&state, &subagent_run),
+            WaitExpiryPolicy::for_run(&state, &subagent_run, None),
             WaitExpiryPolicy::NoExpiry
         );
         // A delivery Run carries the claim only while the Task binds it: the
         // reactor binds it in the same commit that queues it.
         state.tasks.get_mut(&task).unwrap().active_run = Some(delivery_run.id);
         assert_eq!(
-            WaitExpiryPolicy::for_run(&state, &delivery_run),
+            WaitExpiryPolicy::for_run(&state, &delivery_run, None),
             WaitExpiryPolicy::NoExpiry
         );
         state.tasks.get_mut(&task).unwrap().active_run = Some(binding_id);
         // An ordinary Run of the same Thread expires like any unattended one.
         let ordinary = make(RunOrigin::User, bot_msg);
         assert_eq!(
-            WaitExpiryPolicy::for_run(&state, &ordinary),
+            WaitExpiryPolicy::for_run(&state, &ordinary, None),
             WaitExpiryPolicy::Unattended
         );
         // Once the Task is done, the same Thread is an ordinary unattended one.
@@ -1637,7 +1654,7 @@ mod tests {
             run.subagent_parent = Some(binding_id);
             run.subagent = (origin == RunOrigin::Subagent).then(Id::new);
             assert_eq!(
-                WaitExpiryPolicy::for_run(&state, &run),
+                WaitExpiryPolicy::for_run(&state, &run, None),
                 WaitExpiryPolicy::Unattended
             );
         }

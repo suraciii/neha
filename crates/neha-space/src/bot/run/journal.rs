@@ -399,11 +399,42 @@ impl<'a> RunLog<'a> {
             .and_then(|state| state.run_decision(self.run))
     }
 
+    /// The claim of the Board Task in this Run's Thread, as the record holds
+    /// it; `None` when no Task owns the Thread.
+    ///
+    /// The claim is read before the request is written: a parent that ended
+    /// and left Hot state is still part of it, which Hot state alone cannot
+    /// tell. A claim the record cannot walk to its start is returned as it
+    /// is, for the reader to treat strictly.
+    async fn thread_claim(&self) -> Result<Option<crate::state::TaskChain>, LoopError> {
+        let task = {
+            let state = self
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let Some(run) = state.runs.get(&self.run) else {
+                return Ok(None);
+            };
+            state
+                .task_for_thread(run.chat, state.run_thread(run))
+                .cloned()
+        };
+        match task {
+            Some(task) => crate::state::task_chain::resolve(&self.plane.store, self.state(), &task)
+                .await
+                .map(Some)
+                .map_err(|error| LoopError::Record(error.to_string())),
+            None => Ok(None),
+        }
+    }
+
     /// Returns the deadline this run's next unattended request carries.
-    fn expires_at(&self) -> Result<Option<neha::time::Timestamp>, LoopError> {
+    async fn expires_at(&self) -> Result<Option<neha::time::Timestamp>, LoopError> {
+        // The claim is resolved from the record before the read lock is
+        // taken, and the lock is not held across the read.
+        let chain = self.thread_claim().await?;
         let state = self
-            .plane
-            .state
+            .state()
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         let run = state
@@ -411,7 +442,7 @@ impl<'a> RunLog<'a> {
             .get(&self.run)
             .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
 
-        Ok(self.expiry().expires_at(&state, run))
+        Ok(self.expiry().expires_at(&state, run, chain.as_ref()))
     }
 
     /// Whether the run owes a fresh screenshot after the action being
@@ -1343,7 +1374,7 @@ async fn approve_mcp(
         // changes, and the card names no caution.
         "cautions": Vec::<Caution>::new(),
         "decision": recorder.log.decision(),
-        "expires_at": recorder.log.expires_at()?,
+        "expires_at": recorder.log.expires_at().await?,
     });
     if let Some(reason) = review_reason {
         data["review_reason"] = json!(reason);
@@ -2030,7 +2061,7 @@ impl Recorder for RunRecorder<'_> {
                     "path_style": card.path_style,
                     "cautions": cautions(&call.tool),
                     "decision": self.log.decision(),
-                    "expires_at": self.log.expires_at()?,
+                    "expires_at": self.log.expires_at().await?,
                 });
                 if let Some(source) = transfer_from {
                     data["transfer_from"] = json!(source);
@@ -2717,7 +2748,7 @@ impl Recorder for RunRecorder<'_> {
             index,
             call: call.call.clone(),
             input: input.clone(),
-            expires_at: self.log.expires_at()?,
+            expires_at: self.log.expires_at().await?,
         };
         let data = serde_json::to_value(&requested)
             .map_err(|error| LoopError::Record(error.to_string()))?;
@@ -3148,7 +3179,7 @@ impl RunRecorder<'_> {
             "path_style": path_style,
             "cautions": Vec::<neha::record::Caution>::new(),
             "decision": self.log.decision(),
-            "expires_at": self.log.expires_at()?,
+            "expires_at": self.log.expires_at().await?,
         });
         if let Some(reason) = reason {
             data["review_reason"] = json!(reason);
@@ -3484,7 +3515,7 @@ impl RunRecorder<'_> {
                 .path_style(run.computer.unwrap_or(bot.computer)),
             "cautions": Vec::<Caution>::new(),
             "decision": self.log.decision(),
-            "expires_at": self.log.expires_at()?,
+            "expires_at": self.log.expires_at().await?,
         });
         if let Some(reason) = review_reason {
             data["review_reason"] = json!(reason);
@@ -3765,7 +3796,7 @@ impl RunRecorder<'_> {
             "label": label,
             "purpose": purpose,
             "replace": replaced,
-            "expires_at": self.log.expires_at()?,
+            "expires_at": self.log.expires_at().await?,
         });
         if structured {
             data["template"] = json!(template);
