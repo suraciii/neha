@@ -382,19 +382,25 @@ impl ComputerLink {
             && self.frames.try_send(frame).is_ok()
     }
 
-    /// Sends one control notice that must not be lost, or closes the channel.
+    /// Sends one notice that must not be lost, or closes the channel.
     ///
     /// The writer's queue is bounded, so a Computer that stopped reading can
-    /// refuse the frame. A control notice the Computer never heard would leave
-    /// the Space and the machine disagreeing about a screen; a closed channel
-    /// is better, because the reconnect restates the Space's control state
+    /// refuse the frame. A notice the Computer never heard would leave the
+    /// Space and the machine disagreeing about work it still runs; a closed
+    /// channel is better, because the Computer ends every session it started
+    /// when its channel closes, and the reconnect restates the Space's state
     /// before the machine does any work on it.
-    pub fn notify_control(&self, frame: HostFrame) -> bool {
+    pub fn notify_reliably(&self, frame: HostFrame) -> bool {
         if self.notify(frame) {
             return true;
         }
         self.close();
         false
+    }
+
+    /// Sends one control notice that must not be lost, or closes the channel.
+    pub fn notify_control(&self, frame: HostFrame) -> bool {
+        self.notify_reliably(frame)
     }
 
     /// Runs one action on the Computer and waits for its result.
@@ -1595,6 +1601,29 @@ mod tests {
         assert!(
             link.is_closed(),
             "the channel closes so the reconnect restates the control state"
+        );
+    }
+
+    /// A Run's end tells the Computer to stop its sessions by (bot, run). If
+    /// the bounded queue cannot take that notice, the channel must close: the
+    /// Computer ends every session on disconnect, so the Run cannot outlive
+    /// its Computer's belief about it.
+    #[tokio::test]
+    async fn a_run_end_notice_a_full_queue_cannot_take_closes_the_channel() {
+        let (_links, _computer, link, _outgoing) = connected();
+        for _ in 0..FRAME_QUEUE {
+            assert!(link.notify(super::HostFrame::Ping), "the queue has room");
+        }
+        assert!(
+            !link.notify_reliably(super::HostFrame::ProcessStopRun {
+                bot: Id::new().to_string(),
+                run: Id::new().to_string(),
+            }),
+            "a lost end notice is not reported as sent"
+        );
+        assert!(
+            link.is_closed(),
+            "the channel closes so the Computer ends the sessions it started"
         );
     }
 

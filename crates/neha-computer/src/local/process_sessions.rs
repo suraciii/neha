@@ -920,6 +920,25 @@ impl ProcessManager {
         ProcessListReply { sessions }
     }
 
+    /// Ends one session whose start answer never reached the Space.
+    ///
+    /// The Space has no id for such a session, so no later request could name
+    /// it. The record is removed and its tree killed here, before the caller
+    /// returns to serve more frames.
+    pub fn discard(&self, owner: Owner<'_>, session: &str) {
+        let removed = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .sessions
+            .remove(session);
+        if let Some(removed) = removed
+            && removed.owns(owner)
+        {
+            removed.kill();
+        }
+    }
+
     /// Ends every session one Run owns.
     ///
     /// The Space sends this after the Run ended. It cannot wait for the exits:
