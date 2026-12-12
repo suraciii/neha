@@ -415,9 +415,7 @@ export default function SearchDialog(props: SearchDialogProps) {
                                     return (
                                       <BotAvatar
                                         name={name()}
-                                        shape={known()?.picture?.shape}
-                                        colour={known()?.picture?.colour}
-                                        value={known()?.picture?.value ?? undefined}
+                                        picture={known()?.picture}
                                         size="sm"
                                       />
                                     );

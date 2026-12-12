@@ -60,10 +60,9 @@ async fn a_repeated_picture_has_no_committed_frame_on_first_call_or_replay() {
             computer: None,
             thinking: None,
             model: None,
-            picture: Some(neha::surface::BotPicture {
-                shape: neha::surface::BotPictureShape::Heart,
+            picture: Some(neha::surface::BotPicture::Dice {
                 colour: neha::surface::BotPictureColour::Cyan,
-                value: Some(8),
+                value: 8,
             }),
 
             instructions: None,
@@ -73,10 +72,9 @@ async fn a_repeated_picture_has_no_committed_frame_on_first_call_or_replay() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let call = CommandCall::BotUpdate(BotUpdate {
         bot,
-        picture: Some(neha::surface::BotPicture {
-            shape: neha::surface::BotPictureShape::Heart,
+        picture: Some(neha::surface::BotPicture::Dice {
             colour: neha::surface::BotPictureColour::Cyan,
-            value: Some(8),
+            value: 8,
         }),
         name: None,
         full_access: None,
@@ -168,10 +166,9 @@ async fn a_bot_update_replays_after_its_bot_is_deleted_only_for_its_owner() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let call = CommandCall::BotUpdate(BotUpdate {
         bot,
-        picture: Some(neha::surface::BotPicture {
-            shape: neha::surface::BotPictureShape::Heart,
+        picture: Some(neha::surface::BotPicture::Dice {
             colour: neha::surface::BotPictureColour::Cyan,
-            value: Some(8),
+            value: 8,
         }),
         name: None,
         full_access: None,
@@ -203,10 +200,9 @@ async fn a_bot_update_replays_after_its_bot_is_deleted_only_for_its_owner() {
     let CommandCall::BotUpdate(mut different) = call.clone() else {
         unreachable!("the recorded call is a Bot update");
     };
-    different.picture = Some(neha::surface::BotPicture {
-        shape: neha::surface::BotPictureShape::Heart,
+    different.picture = Some(neha::surface::BotPicture::Dice {
         colour: neha::surface::BotPictureColour::Cyan,
-        value: Some(9),
+        value: 9,
     });
     let different = CommandCall::BotUpdate(different);
     let owner_conflict = try_command(&mut socket, command_id, different.clone()).await;

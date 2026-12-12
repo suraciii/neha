@@ -53,14 +53,7 @@ export default function MemberPictures(props: MemberPicturesProps) {
             keyed
             fallback={<Avatar name={initialOf(member.member.id)} />}
           >
-            {(bot) => (
-              <BotAvatar
-                name={bot.name}
-                shape={bot.picture?.shape}
-                colour={bot.picture?.colour}
-                value={bot.picture?.value ?? undefined}
-              />
-            )}
+            {(bot) => <BotAvatar name={bot.name} picture={bot.picture} />}
           </Show>
         )}
       </For>

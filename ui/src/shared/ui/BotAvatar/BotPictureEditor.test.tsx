@@ -1,0 +1,249 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { BotPicture } from "@/shared/api";
+import {
+  type AnyAvatarEngine,
+  AVATAR_ENGINES,
+  type BotColour,
+  BotPictureDialog,
+  BotPictureEditor,
+  ColourPicker,
+  diceEngine,
+  eraseAvatarEngine,
+  isBotColour,
+  loadPreferredEngine,
+  pictureColour,
+} from "./index";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+type SecondPicture = { engine: "mock_bot"; colour: BotColour; variant: string };
+
+function makeSecondEngine(): AnyAvatarEngine {
+  return {
+    id: "mock_bot" as BotPicture["engine"],
+    labelKey: "bot.info.picture",
+    isValid(picture): picture is BotPicture {
+      if (picture == null || typeof picture !== "object") return false;
+      const candidate = picture as Record<string, unknown>;
+      return (
+        candidate.engine === "mock_bot" &&
+        isBotColour(candidate.colour) &&
+        typeof candidate.variant === "string"
+      );
+    },
+    derive: () =>
+      ({ engine: "mock_bot", colour: "violet", variant: "star" }) as unknown as BotPicture,
+    random: (hint) =>
+      ({
+        engine: "mock_bot",
+        colour: hint?.colour ?? "violet",
+        variant: "star",
+      }) as unknown as BotPicture,
+    adaptFrom(previous) {
+      return {
+        engine: "mock_bot",
+        colour: pictureColour(previous) ?? "violet",
+        variant: "star",
+      } as unknown as BotPicture;
+    },
+    describe(picture) {
+      const cast = picture as unknown as SecondPicture;
+      return `Mock ${cast.variant} ${cast.colour}`;
+    },
+    Render(props) {
+      const cast = () => props.picture as unknown as SecondPicture;
+      return <div class="bav__art bav__art--mock" data-mock-variant={cast().variant} />;
+    },
+    Controls(props) {
+      const cast = () => props.picture as unknown as SecondPicture;
+      return (
+        <div class="bpe__controls">
+          <button
+            type="button"
+            disabled={props.disabled}
+            onClick={() =>
+              props.onChange({
+                ...cast(),
+                variant: cast().variant === "star" ? "heart" : "star",
+              } as unknown as BotPicture)
+            }
+          >
+            Next variant
+          </button>
+          <ColourPicker
+            colour={cast().colour}
+            disabled={props.disabled}
+            onPick={(colour) =>
+              props.onChange({ ...cast(), colour } as unknown as BotPicture, {
+                colourChanged: true,
+              })
+            }
+          />
+        </div>
+      );
+    },
+  };
+}
+
+describe("BotPictureEditor", () => {
+  it("hides the series switcher when only one engine is registered", () => {
+    const onChange = vi.fn();
+    const view = render(() => (
+      <BotPictureEditor
+        name="Scout"
+        picture={{ engine: "dice", colour: "violet", value: 12 }}
+        engines={AVATAR_ENGINES}
+        onChange={onChange}
+      />
+    ));
+    expect(view.container.querySelector(".bpe__series")).toBeNull();
+    expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
+  });
+
+  it("switches series cleanly, inherits colour, preserves drafts, and never persists before commit", () => {
+    const engines: readonly AnyAvatarEngine[] = [eraseAvatarEngine(diceEngine), makeSecondEngine()];
+    const [picture, setPicture] = createSignal<BotPicture>({
+      engine: "dice",
+      colour: "cyan",
+      value: 17,
+    });
+
+    const view = render(() => (
+      <BotPictureEditor
+        name="Scout"
+        picture={picture()}
+        engines={engines}
+        showPreview
+        onChange={(next) => setPicture(next)}
+      />
+    ));
+
+    const seriesButtons =
+      view.container.querySelectorAll<HTMLButtonElement>("[data-avatar-series]");
+    expect(seriesButtons).toHaveLength(2);
+    expect(seriesButtons[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(seriesButtons[1]?.getAttribute("aria-pressed")).toBe("false");
+
+    // Switching from Dice(cyan, 17) to the second engine inherits cyan and does
+    // not mutate the persisted preferred engine before Save/Create.
+    flush(() => fireEvent.click(seriesButtons[1]!));
+    expect(picture()).toEqual({ engine: "mock_bot", colour: "cyan", variant: "star" });
+    expect(loadPreferredEngine(engines)).toBe("dice");
+    expect(
+      view.container.querySelector(".bpe__preview .bav")?.getAttribute("data-avatar-engine"),
+    ).toBe("mock_bot");
+
+    // Customizing the second engine (variant + colour) and switching back to
+    // Dice restores the saved roll (17) while carrying over the new colour.
+    const nextVariant = Array.from(view.container.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Next variant",
+    );
+    const red = view.container.querySelector<HTMLButtonElement>(
+      '[data-colour-swatch][aria-label="Red"]',
+    );
+    if (!nextVariant || !red) throw new Error("missing second engine controls");
+    flush(() => fireEvent.click(nextVariant));
+    flush(() => fireEvent.click(red));
+    expect(picture()).toEqual({ engine: "mock_bot", colour: "red", variant: "heart" });
+
+    flush(() => fireEvent.click(seriesButtons[0]!));
+    expect(picture()).toEqual({ engine: "dice", colour: "red", value: 17 });
+
+    // Switching back to the second engine restores its chosen variant ("heart").
+    flush(() => fireEvent.click(seriesButtons[1]!));
+    expect(picture()).toEqual({ engine: "mock_bot", colour: "red", variant: "heart" });
+  });
+
+  it("keeps unvisited series thumbnails stable and matches what clicking them selects", () => {
+    const engines: readonly AnyAvatarEngine[] = [eraseAvatarEngine(diceEngine), makeSecondEngine()];
+    const rolls = [0.2, 0.85];
+    let index = 0;
+    vi.spyOn(Math, "random").mockImplementation(() => rolls[index++] ?? 0.5);
+
+    const [picture, setPicture] = createSignal<BotPicture>({
+      engine: "mock_bot",
+      colour: "blue",
+      variant: "star",
+    } as unknown as BotPicture);
+
+    const view = render(() => (
+      <BotPictureEditor
+        name="Scout"
+        picture={picture()}
+        engines={engines}
+        showPreview
+        onChange={(next) => setPicture(next)}
+      />
+    ));
+
+    const diceThumbValue = () =>
+      view.container
+        .querySelector('[data-avatar-series="dice"] svg[data-die-value]')
+        ?.getAttribute("data-die-value");
+    const firstShown = diceThumbValue();
+    expect(firstShown).toBe("5");
+
+    // Changing colour on the active series updates the unvisited dice thumbnail
+    // colour without re-rolling its number.
+    const green = view.container.querySelector<HTMLButtonElement>(
+      '[data-colour-swatch][aria-label="Green"]',
+    );
+    if (!green) throw new Error("missing green swatch");
+    flush(() => fireEvent.click(green));
+    expect(diceThumbValue()).toBe("5");
+
+    // Clicking the dice series selects the exact value shown on its thumbnail.
+    const diceSeries = view.container.querySelector<HTMLButtonElement>(
+      '[data-avatar-series="dice"]',
+    );
+    if (!diceSeries) throw new Error("missing dice series button");
+    flush(() => fireEvent.click(diceSeries));
+    expect(picture()).toEqual({ engine: "dice", colour: "green", value: 5 });
+  });
+
+  it("keeps the dialog open with an error when saving returns false or rejects", async () => {
+    const onClose = vi.fn();
+    const onSave = vi.fn().mockRejectedValueOnce(new Error("network down"));
+    render(() => (
+      <BotPictureDialog
+        name="Scout"
+        initial={{ engine: "dice", colour: "violet", value: 5 }}
+        onClose={onClose}
+        onSave={onSave}
+      />
+    ));
+
+    const dialog = () => document.querySelector<HTMLElement>(".bpe-dialog");
+    const green = dialog()?.querySelector<HTMLButtonElement>(
+      '[data-colour-swatch][aria-label="Green"]',
+    );
+    const buttonByText = (label: string) =>
+      Array.from(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+        (button) => button.textContent?.trim() === label,
+      );
+    expect(buttonByText("Save")?.disabled).toBe(true);
+    if (!green) throw new Error("missing green swatch");
+    flush(() => fireEvent.click(green));
+    expect(buttonByText("Save")?.disabled).toBe(false);
+
+    flush(() => fireEvent.click(buttonByText("Save")!));
+    await waitFor(() =>
+      expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain(
+        "could not be changed",
+      ),
+    );
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith({ engine: "dice", colour: "green", value: 5 });
+    expect(onClose).not.toHaveBeenCalled();
+    // Dialog must unlock cleanly after rejection so the User can retry or cancel.
+    expect(buttonByText("Cancel")?.disabled).toBe(false);
+    expect(buttonByText("Save")?.disabled).toBe(false);
+  });
+});

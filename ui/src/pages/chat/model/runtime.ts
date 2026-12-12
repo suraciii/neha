@@ -5078,7 +5078,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   async function saveBotPicture(picture: BotPicture): Promise<boolean> {
-    return botPage.updateBot({ picture });
+    return botPage.updateBot({ picture }, { surfaceError: false });
   }
 
   async function deleteBot(bot: string): Promise<string | null> {

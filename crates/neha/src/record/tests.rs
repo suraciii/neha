@@ -950,17 +950,16 @@ fn a_bot_update_picture_is_additive() {
     };
     assert_eq!(update.picture, None);
 
-    let picture = serde_json::json!({"shape": "heart", "colour": "cyan", "value": 7});
+    let picture = serde_json::json!({"engine": "dice", "colour": "cyan", "value": 7});
     let changed = serde_json::json!({"bot": bot, "picture": picture});
     let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&changed).unwrap() else {
         panic!("bot_update decodes to its data");
     };
     assert_eq!(
         update.picture,
-        Some(crate::surface::BotPicture {
-            shape: crate::surface::BotPictureShape::Heart,
+        Some(crate::surface::BotPicture::Dice {
             colour: crate::surface::BotPictureColour::Cyan,
-            value: Some(7),
+            value: 7,
         })
     );
     assert_eq!(serde_json::to_value(&update).unwrap(), changed);

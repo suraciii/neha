@@ -179,7 +179,7 @@ async fn a_member_saves_and_edits_a_private_memory_entry() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
-    use neha::surface::{BotPicture, BotPictureColour, BotPictureShape, BotResponseMode};
+    use neha::surface::{BotPicture, BotPictureColour, BotResponseMode};
 
     let (_dir, running, invite) = running().await;
     let (mut owner, _, _) = owner_socket(&running, &invite).await;
@@ -194,10 +194,9 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
     )
     .await;
 
-    let picture = BotPicture {
-        shape: BotPictureShape::Heart,
+    let picture = BotPicture::Dice {
         colour: BotPictureColour::Cyan,
-        value: Some(7),
+        value: 7,
     };
     let request = |picture, response_mode| {
         CommandCall::BotUpdate(neha::surface::BotUpdate {
@@ -228,7 +227,7 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
     let changed = command(&mut owner, update(Some(picture))).await;
     assert_eq!(
         changed["picture"],
-        json!({"shape": "heart", "colour": "cyan", "value": 7})
+        json!({"engine": "dice", "colour": "cyan", "value": 7})
     );
     let shown = command(&mut member, CommandCall::BotShow { bot }).await;
     assert_eq!(shown["bot"]["picture"], changed["picture"]);
@@ -236,9 +235,9 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
     let before = running.test_fields().store.last_seq().await.unwrap();
     let refused = try_command(
         &mut member,
-        update(Some(BotPicture {
-            value: Some(0),
-            ..picture
+        update(Some(BotPicture::Dice {
+            colour: BotPictureColour::Cyan,
+            value: 0,
         })),
     )
     .await;
@@ -265,9 +264,9 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
     for value in [0, 21] {
         let refused = try_command(
             &mut owner,
-            update(Some(BotPicture {
-                value: Some(value),
-                ..picture
+            update(Some(BotPicture::Dice {
+                colour: BotPictureColour::Cyan,
+                value,
             })),
         )
         .await;
@@ -276,18 +275,6 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
             "a d20 result of {value} is refused: {refused:?}"
         );
     }
-    let refused = try_command(
-        &mut owner,
-        update(Some(BotPicture {
-            value: None,
-            ..picture
-        })),
-    )
-    .await;
-    assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, ref message)) if message.contains("picture") && message.contains("1 through 20")),
-        "a picture update needs a result: {refused:?}"
-    );
 
     let before = running.test_fields().store.last_seq().await.unwrap();
     let unchanged = command(&mut owner, update(Some(picture))).await;

@@ -70,10 +70,9 @@ model?: string | null,
 /**
  * The picture the User chose, if any.
  *
- * An absent picture gets one from the Space, which persists a colour and
- * a d20 result with the Bot. A picture set here is kept with the Bot; a
- * picture recorded before the dice engine derives its result from the
- * name.
+ * An absent picture gets a persisted default from the Space (currently
+ * the d20 dice engine). A picture set here is validated and kept with the
+ * Bot.
  */
 picture?: BotPicture | null, 
 /**
@@ -82,34 +81,26 @@ picture?: BotPicture | null,
 instructions?: string | null, };
 
 /**
- * A Bot's picture: one of the product's shapes and colours, and the d20
- * result it shows.
+ * A Bot's picture: selects one built-in avatar engine and its parameters.
+ *
+ * Each variant names one avatar series on the wire under `"engine"`. Adding a
+ * new built-in engine is a new variant here, which keeps server validation,
+ * generated wire types, and the client engine registry exhaustively aligned.
  */
-export type BotPicture = { 
+export type BotPicture = { "engine": "dice", 
 /**
- * The body shape. Kept for pictures recorded before the dice engine; the
- * dice silhouette does not use it.
- */
-shape: BotPictureShape, 
-/**
- * The body colour.
+ * The die colour.
  */
 colour: BotPictureColour, 
 /**
- * The d20 result, 1 through 20. Absent on pictures recorded before the
- * dice engine; the client derives one from the name.
+ * The d20 result, 1 through 20.
  */
-value?: number | null, };
+value: number, };
 
 /**
  * The colours a Bot's picture may use.
  */
 export type BotPictureColour = "black" | "blue" | "brown" | "cyan" | "gray" | "green" | "magenta" | "orange" | "red" | "violet" | "yellow";
-
-/**
- * The body shapes a Bot's picture may use.
- */
-export type BotPictureShape = "arch" | "bean" | "blob" | "capsule" | "cloud" | "clover" | "crystal" | "cylinder" | "dome" | "egg" | "flower" | "gem" | "heart" | "hex" | "house" | "leaf" | "pebble" | "pumpkin" | "shield" | "sparkle" | "square" | "squircle" | "star" | "tablet" | "teardrop" | "wedge";
 
 /**
  * How a Bot answers unaddressed Group Messages.

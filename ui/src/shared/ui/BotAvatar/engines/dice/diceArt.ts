@@ -2,11 +2,17 @@
 // triangular face carrying the roll, a faceted surround, and a cream numeral.
 // It is deliberately an icon, not an exact 20-face perspective render: it stays
 // legible at 26px and the number never falls outside its face.
-const MIN = 1;
-const MAX = 20;
+export const DICE_MIN = 1;
+export const DICE_MAX = 20;
+
+export function isValidDieValue(value: unknown): value is number {
+  return (
+    typeof value === "number" && Number.isInteger(value) && value >= DICE_MIN && value <= DICE_MAX
+  );
+}
 
 export function dieValue(value: number | null | undefined, fallback: number): number {
-  if (value != null && Number.isInteger(value) && value >= MIN && value <= MAX) return value;
+  if (isValidDieValue(value)) return value;
   return fallback;
 }
 
@@ -17,7 +23,7 @@ function numeral(value: number): string {
 }
 
 function crit(value: number): string {
-  if (value !== MAX) return "";
+  if (value !== DICE_MAX) return "";
   return [
     `<g data-die-crit>`,
     `<path d="M99 19L101 27L109 29L101 31L99 39L97 31L89 29L97 27Z" fill="var(--die-number)" stroke="var(--die-ink)" stroke-width="1.2" stroke-linejoin="round" />`,
@@ -32,7 +38,7 @@ export interface DiceArt {
 }
 
 export function diceArt(value: number): DiceArt {
-  const roll = dieValue(value, 20);
+  const roll = dieValue(value, DICE_MAX);
   const light = "color-mix(in srgb, var(--bav-fill), white 28%)";
   const mid = "var(--bav-fill)";
   const soft = "color-mix(in srgb, var(--bav-fill), white 12%)";

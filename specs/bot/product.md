@@ -14,7 +14,7 @@ Owned by bot. A Bot depends on [Computer](../computer/product.md) for where it l
 
 A Space with a Provider and a default Model offers New Bot in its roster.
 
-A User creates a Bot with a name and, when they choose, a picture; without a chosen picture it is drawn from the name. The Bot starts on its owner's Default Computer unless the owner names another Computer they own, and its Chat with the owner opens.
+A User creates a Bot with a name and, when they choose, a picture; without a chosen picture the Space assigns a persisted default using the `dice` engine. The Bot starts on its owner's Default Computer unless the owner names another Computer they own, and its Chat with the owner opens.
 
 A Space offers a joining User a Bot named Neha on their Default Computer, with its own Chat and following the Space's default Model, unless the Space turned First Bot off; [Space settings](../space/product.md#settings) covers the switch. The offer happens even before any Provider or default Model exists, so first-run onboarding happens inside Neha's Chat.
 
@@ -96,11 +96,11 @@ The system prompt adds a short management guide only when the Run offers these t
 
 ## The Bot's picture
 
-A Bot's picture is chosen when the User creates it: one of its eleven named die colors and a d20 result from 1 through 20. The create page rolls the result and keeps it with the Bot. The catalogue's shape values remain for old pictures and are not offered on the create page; the dice silhouette does not use them.
+A Bot's picture selects one built-in avatar engine and that engine's parameters, recorded under its `engine` tag. Neha's built-in default engine is `dice`: one of eleven named die colors and a d20 result from 1 through 20. Additional built-in avatar series MAY be added as new engine variants without changing how Bots or conversations store pictures.
 
-The twenty-six shape values stay in the catalogue for pictures recorded before the dice engine. A create that names no picture gets a persisted colour and result from the Space; an old picture that names no result derives one from the name.
+A create that names a picture validates it against its engine's rules and keeps it with the Bot. A create that names no picture gets a persisted default from the Space using the `dice` engine (a random colour and d20 result), so the picture stays fixed if the Bot is renamed.
 
-The owner MAY choose another color and roll a new result on the details panel. Other Users read the picture. [Client](../client/design-system.md) owns the colours and how the client draws the d20.
+The owner MAY change the Bot's picture (including switching avatar series when more than one is available) from the details panel. Other Users read the picture. [Client](../client/design-system.md) owns the shared palette, shell chrome, and built-in engines.
 
 ## The Bot's details panel
 
@@ -113,7 +113,7 @@ The owner also sets the Bot as their Primary Bot there; [Primary Bot](#primary-b
 | Field | What it holds | Who changes it |
 | --- | --- | --- |
 | Name | The Bot's name | The owner, on the panel or with `neha bot rename` |
-| Picture | The Bot's picture: the color and d20 result chosen at creation or changed later, or the name-derived default; the legacy shape stays for old pictures | The owner, on the panel |
+| Picture | The Bot's picture: the chosen avatar engine and its parameters (defaulting to `dice` colour and d20 result), or the name-derived default when absent | The owner, on the panel |
 | Computer | The Hosted, Local, or SSH Computer it lives on | The owner, on the panel or with `neha bot move` |
 | Access | The Bot's Grant: the owner alone, every User of the Space, or named Users MAY use it | The owner |
 | Model | The Model it thinks with and its thinking level; the Space's default unless the owner chooses | The owner; an Admin sets the Space's default |

@@ -1613,7 +1613,7 @@ fn a_bot_picture_update_reaches_users_with_only_the_picture() {
         Author::User(fixture.owner),
         json!({
             "bot": fixture.bot,
-            "picture": {"shape": "heart", "colour": "cyan", "value": 1},
+            "picture": {"engine": "dice", "colour": "cyan", "value": 1},
             "manage_bots": true,
             "instructions": "private",
         }),
@@ -1630,7 +1630,7 @@ fn a_bot_picture_update_reaches_users_with_only_the_picture() {
         shared.data,
         json!({
             "bot": fixture.bot,
-            "picture": {"shape": "heart", "colour": "cyan", "value": 1},
+            "picture": {"engine": "dice", "colour": "cyan", "value": 1},
         })
     );
     let owner = full_projection(&fixture.state, fixture.owner, update.clone(), &capabilities)
