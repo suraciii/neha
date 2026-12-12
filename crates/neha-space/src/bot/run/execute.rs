@@ -1736,6 +1736,8 @@ impl RunRuntime {
         match self {
             Self::Managed(_) => Ok(()),
             Self::Remote(runtime) => runtime.bind().await,
+            // An SSH Computer is dialed as the frame is sent, not bound ahead.
+            Self::Ssh(_) => Ok(()),
         }
     }
 
