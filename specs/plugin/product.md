@@ -20,6 +20,7 @@ A **Plugin index** is a read-only directory of Plugins browsable by Users and in
 - **Official bundled index**: Neha embeds `builtin://official` enabled by default with zero configuration. Its initial entries are official first-party Streamable HTTP servers: Context7, Excalidraw, Fastmail, Gmail, Linear, Notion, and Sentry.
 - **Disabling built-in discovery**: An Operator MAY disable the built-in index with `[plugins] builtin_index = false`. Disabling hides built-in entries from discovery while leaving installed Plugins intact.
 - **Validation parity and resilience**: Built-in entries undergo the same preview and validation as external Plugins. Failing indexes report their reason without blocking other indexes, and truncated pages indicate omitted entries.
+- **Official identity**: Official names, descriptions, and icons belong to `builtin://official` alone; a package from another source keeps its manifest identity.
 
 ## Roles and control
 

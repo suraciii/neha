@@ -769,7 +769,8 @@ describe("the mobile client", () => {
     expect(history.state?.view).toBe("plugins");
     expect(history.state?.pluginsTab).toBe("discover");
 
-    flush(() => fireEvent.click(element(view, '[data-plugins-tab-button="added"]')));
+    const manage = await waitFor(() => element(view, '[data-plugins-tab-button="added"]'));
+    flush(() => fireEvent.click(manage));
     await waitFor(() =>
       expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
@@ -780,13 +781,20 @@ describe("the mobile client", () => {
     history.back();
     await waitFor(() => expect(view.container.querySelector(".library")).toBeNull());
     expect(rosterRow(view, "Scout")).toBeTruthy();
+
+    flush(() => fireEvent.click(element(view, ".roster__plugins")));
+    await waitFor(() => expect(history.state?.view).toBe("plugins"));
+    expect(view.container.querySelector("[data-plugins-resize]")).toBeNull();
+    flush(() => fireEvent.click(element(view, "[data-plugins-back]")));
+    await waitFor(() => expect(view.container.querySelector(".library-frame")).toBeNull());
+    expect(history.state?.view).not.toBe("plugins");
   });
 
   it("restores either legacy library route into Plugins without losing its tab", async () => {
     history.replaceState({ chat: null, view: "skills", section: null, bot: null }, "");
     mobile();
     const skills = renderApp();
-    await waitFor(() => expect(element(skills, ".library__head h1").textContent).toBe("Plugins"));
+    await waitFor(() => expect(element(skills, ".library__head h1").textContent).toBe("Added"));
     await waitFor(() =>
       expect(skills.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
@@ -811,7 +819,7 @@ describe("the mobile client", () => {
     mobile();
     const view = renderApp();
 
-    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Added"));
     await waitFor(() =>
       expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );

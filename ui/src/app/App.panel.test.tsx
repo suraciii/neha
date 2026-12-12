@@ -380,9 +380,7 @@ describe("the Bot details panel", () => {
     await waitFor(() =>
       expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
-    expect(element(view, '[data-plugins-tab-button="added"]').getAttribute("aria-pressed")).toBe(
-      "true",
-    );
+    expect(element(view, ".library__head h1").textContent).toBe("Added");
     expect(view.container.querySelector(".bot-panel")).toBeNull();
   });
 

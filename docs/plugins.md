@@ -261,20 +261,37 @@ base is named once.
 
 ## In the browser client
 
-The Plugins view opens on Discover by default. Discover lists the built-in
-official index before configured external indexes and provides search and
-category filters. Built-in category names follow the interface language.
+Plugins opens from the roster. On a computer it opens over the workspace as a
+centered dialog. Expand it to work in the main area beside the roster, or
+collapse it back to the dialog; either way you keep your place. On a phone it
+fills the screen.
+
+Discover is the default. It searches Plugin names, descriptions, keywords, and
+categories, and lists the built-in official index before configured external
+indexes. Category chips narrow the list, and the categories that do not fit sit
+under **More**. Press `/` to focus the search field. Built-in category names
+follow the interface language. When the Space reads an external index, a source
+filter narrows the list by source.
+
+**Refresh** reads the indexes again, and **Manual add** sits beside search.
+
+Discover lists the Plugins you can add. A Plugin you already have appears in the
+Added summary; one with an update also stays in Discover so an Admin can update
+it. The summary lists the entries in the Space, with their connection state and
+the Bots that use them. Choose **Manage** to open Added.
+
+Added lists installed Plugins and any custom MCP servers or Skills. Search
+narrows the list, and a Bot filter shows what one Bot uses or what no Bot uses.
+A Plugin row opens its details. Back returns to Discover.
 
 Every signed-in User can browse Discover and read installed Plugin details. An
 Admin sees Add or Update; another User sees “Added by an Admin.”
 
-Added lists installed Plugins and any custom MCP servers or Skills. A Plugin
-row shows its connection state and how many Bots use it.
-
-Plugin details list the Tools of each connected MCP server by name and
-description. A long description shows two lines and expands in place. Before
-connection, the view asks the User to connect the server to view its tools.
-The view head's Back returns to the list; the list tabs stay on the list.
+Version appears in Plugin details, not in Discover or Added. Plugin details also
+offer Update to an Admin when the same source has a newer version. Plugin
+details list the Tools of each connected MCP server by name and description. A
+long description shows two lines and expands in place. Before connection, the
+view asks you to connect the server to view its tools. Back returns to the list.
 
 The Skills section shows each Skill's body, reference and asset file names, and
 script contents as read-only content. Plugin Skills stay read-only.

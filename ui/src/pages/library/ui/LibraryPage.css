@@ -5,42 +5,90 @@
 
   /* ------------------------------------------------------------- library --- */
 
-  /* The page head spans the main area with one rule at the management step; its
-   content sits on the surface's measure. */
+  .library-layer,
+  .library-frame {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .library-layer {
+    position: relative;
+    z-index: var(--z-overlay);
+  }
+
+  .library-frame {
+    --library-measure: var(--measure-wide);
+    --library-gutter: var(--gutter-page);
+    flex-direction: column;
+    width: 100%;
+    background: var(--bg);
+    outline: none;
+    overflow: hidden;
+  }
+
+  .library-frame--read {
+    --library-measure: var(--measure-read);
+  }
+
+  .library-layer--floating {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-dialog);
+    align-items: center;
+    justify-content: center;
+    background: var(--scrim);
+  }
+
+  .library-layer--floating .library-frame {
+    --library-gutter: clamp(28px, 3vw, 36px);
+    width: min(948px, 100% - 96px);
+    height: min(684px, 100% - 88px);
+    border-radius: var(--r-sheet);
+    background: var(--raised);
+    box-shadow: var(--dialog-shadow);
+  }
+
+  @media (max-height: 640px) {
+    .library-layer--floating .library-frame {
+      height: calc(100% - 32px);
+    }
+  }
 
   .library__head {
     display: flex;
     flex: none;
-    min-height: 56px;
+    min-height: var(--h-head-page);
     border-bottom: 1px solid var(--line);
+  }
+
+  .library-layer--floating .library__head {
+    margin-top: var(--sp-4);
+    border-bottom: 0;
   }
 
   .library__head-inner {
     display: flex;
     align-items: center;
-    gap: var(--sp-3);
-    width: min(100% - 2 * var(--gutter-page), var(--measure-wide));
+    gap: var(--sp-1);
+    width: min(100% - 2 * var(--library-gutter), var(--library-measure));
     margin: 0 auto;
     padding: 8px 0;
   }
 
-  .library__head-inner--read {
-    width: min(100% - 2 * var(--gutter-page), var(--measure-read));
+  .library__head-inner .icon-btn:last-child {
+    margin-inline-end: calc(-1 * var(--sp-2));
   }
 
   .library__head h1 {
     flex: 1;
     min-width: 0;
-    overflow-wrap: anywhere;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     font-size: var(--text-lg);
     line-height: 1.3;
     font-weight: 600;
-  }
-
-  .library__tabs {
-    display: flex;
-    gap: var(--sp-1);
-    min-width: 0;
   }
 
   /* One body owns the page's scrolling: a detail, Manual add, and the install
@@ -54,13 +102,18 @@
   }
 
   .library-scroll__column {
-    width: min(100% - 2 * var(--gutter-page), var(--measure-wide));
+    width: min(100% - 2 * var(--library-gutter), var(--library-measure));
     margin: 0 auto;
     padding: var(--sp-4) 0 var(--sp-8);
   }
 
-  .library-scroll__column--read {
-    width: min(100% - 2 * var(--gutter-page), var(--measure-read));
+  .library-layer--floating .library-scroll__column {
+    padding-top: var(--sp-1);
+    padding-bottom: var(--sp-6);
+  }
+
+  .library-layer--floating .library__head h1 {
+    font-size: var(--text-title);
   }
 
   /* The surface under the head is a pass-through; the column owns the measure. */
@@ -143,44 +196,11 @@
     color: var(--ink-3);
   }
 
-  .plugin-row__name {
-    min-height: 24px;
-    padding: 0;
-    text-align: left;
-  }
-
-  .plugin-row__name-text {
-    font-size: var(--text-md);
-    font-weight: 600;
-  }
-
-  .plugin-row__name:hover {
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
-
-  .plugin-row__meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-1) var(--sp-3);
-    font-size: var(--text-sm);
-  }
-
   .plugin-row__member-note {
     max-width: 18ch;
     color: var(--ink-3);
     font-size: var(--text-sm);
     text-align: right;
-  }
-
-  .plugin-filters {
-    margin-top: var(--sp-2);
-    gap: 6px;
-  }
-
-  .plugin-filters--source {
-    margin-top: var(--sp-2);
   }
 
   /* A row action is a text control with a 40px touch line. The line is the hit
@@ -213,111 +233,6 @@
   .plugin-row__action--muted {
     color: var(--ink-4);
     cursor: default;
-  }
-
-  .plugin-version {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .plugin-version__arrow {
-    margin: 0 4px;
-    color: var(--ink-4);
-  }
-
-  /* Manual add is a quiet page action, per the Plugins contract. */
-
-  .plugin-manual-add {
-    min-height: 32px;
-    padding: 0 8px;
-    border: 0;
-    background: transparent;
-    color: var(--ink-2);
-  }
-
-  .plugin-manual-add:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  /* Discover's category groups are index taxonomy, not page sections: a quiet
-   label above a hairline list keeps them below the page title in the
-   hierarchy. */
-
-  .browse__group {
-    margin-top: var(--sp-5);
-  }
-
-  .browse__group .library-section__head {
-    padding-bottom: var(--sp-2);
-    border-bottom: 1px solid var(--line-soft);
-  }
-
-  .browse__group .library-section__head h2 {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    letter-spacing: 0;
-  }
-
-  /* Discover is a directory: each category heads a two-column grid of light
-   bordered cards, so the eye scans a short index instead of a wide list. */
-
-  .plugin-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--sp-3);
-    margin-top: var(--sp-2);
-  }
-
-  .plugin-card {
-    display: grid;
-    gap: var(--sp-2);
-    min-width: 0;
-    padding: 14px 16px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--raised);
-    transition: border-color 140ms var(--ease-soft);
-  }
-
-  .plugin-card:hover {
-    border-color: var(--line-strong);
-  }
-
-  .plugin-card__head {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--sp-3);
-    min-width: 0;
-  }
-
-  .plugin-card__text {
-    display: grid;
-    flex: 1;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .plugin-card__description {
-    display: -webkit-box;
-    overflow: hidden;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-  }
-
-  .plugin-card .plugin-row__icon,
-  .plugin-card .plugin-row__glyph {
-    padding: 4px;
-    background: var(--bg);
-  }
-
-  .plugin-card .library__actions {
-    margin-top: var(--sp-1);
-    justify-content: flex-start;
   }
 
   /* A Member sees one quiet line that says what they cannot do, not the same
@@ -358,24 +273,6 @@
 
   .plugin-manual__actions .panel__note {
     margin-right: auto;
-  }
-
-  .plugin-manage {
-    display: grid;
-    gap: var(--sp-4);
-    padding: var(--sp-2) 0 var(--sp-5) 52px;
-    border-bottom: 1px solid var(--line-soft);
-  }
-
-  .plugin-manage > .btn,
-  .plugin-manage > .link-btn {
-    justify-self: start;
-  }
-
-  .plugin-manage > .plugin-bots,
-  .plugin-manage > .plugin-connections,
-  .plugin-manage > .inline-confirm {
-    max-width: 640px;
   }
 
   .plugin-connections {
@@ -634,8 +531,7 @@
     width: 56px;
     height: 56px;
     object-fit: contain;
-    border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--r-lg);
   }
 
   .package-detail__title {
@@ -807,26 +703,6 @@
     border: 0;
   }
 
-  /* The Browse tab: the search row, the quiet index warnings, and one row per
-   package an index offered. Its rows reuse the library's groups and rows, so
-   the tab reads as the installed list beside it. */
-
-  .browse__search {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    margin-top: var(--sp-3);
-  }
-
-  .browse__search .field {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .browse__search .btn {
-    flex: none;
-  }
-
   .browse__indexes {
     display: grid;
     gap: 6px;
@@ -950,58 +826,17 @@
     margin-bottom: var(--sp-2);
   }
 
-  /* The phone keeps the same page: the head's tabs take their own line, the
-   directory falls to one column, and every row keeps its 40px targets. */
-
   @media (max-width: 900px) {
-    .library__head-inner,
-    .library__head-inner--read {
-      width: calc(100% - 2 * var(--gutter-page));
-      gap: var(--sp-2);
-      flex-wrap: wrap;
-      row-gap: var(--sp-2);
-    }
-
-    .library__tabs {
-      order: 4;
-      flex-basis: 100%;
-      flex-wrap: wrap;
+    .library__head-inner h1 {
+      font-size: var(--text-title);
     }
 
     .package-detail__tool-toggle {
       min-height: 40px;
     }
 
-    .plugin-manual-add {
-      min-height: 40px;
-      margin-left: auto;
-      white-space: nowrap;
-    }
-
-    .library-scroll__column,
-    .library-scroll__column--read {
-      width: calc(100% - 2 * var(--gutter-page));
+    .library-scroll__column {
       padding-top: var(--sp-3);
-    }
-
-    .plugin-grid {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    /* A card's text takes the room beside its icon; the action takes the row
-     under the text, aligned with that text rather than the card's edge. */
-    .plugin-card__head {
-      flex-wrap: wrap;
-      row-gap: var(--sp-2);
-    }
-
-    .plugin-card__text {
-      flex: 1 1 calc(100% - 52px);
-    }
-
-    .plugin-card .library__actions {
-      flex-basis: 100%;
-      margin-left: 52px;
     }
 
     .plugin-row__action {

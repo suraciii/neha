@@ -35,10 +35,7 @@ async function openDetails(view: View) {
   await openPlugins(view);
   click(element(view, '[data-plugins-tab-button="added"]'));
   await waitFor(() => expect(element(view, '[data-package="g1"]')).toBeTruthy());
-  const manage = [...element(view, '[data-package="g1"]').querySelectorAll("button")].find(
-    (known) => known.textContent?.trim() === "Manage",
-  );
-  if (!manage) throw new Error("no package Manage button");
+  const manage = element<HTMLButtonElement>(view, '[data-package="g1"] .plugin-row__action');
   await waitFor(() => expect(manage.disabled).toBe(false));
   click(manage);
   await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
@@ -356,7 +353,6 @@ describe("installed package details", () => {
     space.mcpTools.s2 = [{ name: "recovered_report", description: "Build a recovered report." }];
     const view = renderApp();
     await openDetails(view);
-    expect(view.container.querySelector('[data-plugins-tab-button="discover"]')).toBeNull();
     await waitFor(() =>
       expect(view.container.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
         "Sign in to view this server's tools.",
@@ -371,14 +367,9 @@ describe("installed package details", () => {
     );
     click(element(view, "[data-plugins-back]"));
     await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeNull());
-    expect(view.container.querySelector('[data-plugins-tab-button="discover"]')).toBeTruthy();
-    await waitFor(() =>
-      expect((document.activeElement as HTMLElement | null)?.textContent?.trim()).toBe("Manage"),
-    );
-    const manage = [...element(view, '[data-package="g1"]').querySelectorAll("button")].find(
-      (known) => known.textContent?.trim() === "Manage",
-    );
-    if (!manage) throw new Error("no package Manage button");
+    expect(element(view, ".library__head h1").textContent).toBe("Added");
+    const manage = element<HTMLButtonElement>(view, '[data-package="g1"] .plugin-row__action');
+    await waitFor(() => expect(document.activeElement).toBe(manage));
     click(manage);
     await waitFor(() =>
       expect(

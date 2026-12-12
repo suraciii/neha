@@ -3,13 +3,15 @@ import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { Account, Bot, Commands, IndexEntryView, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
-import TabBar from "@/shared/ui/TabBar";
+import { hasAddedResults } from "../model/addedFilter";
 import { type BrowseFilter, browseFilterStart } from "../model/browseFilter";
 import { createInstallFlow } from "../model/installFlow";
 import { createLibrary, type LibrarySection, type PluginsTab } from "../model/library";
 import { packageServerIds, updateEntry } from "../model/selectors";
+import { packageName } from "../model/text";
 import AddedView from "./AddedView";
 import AddFlowView from "./AddFlowView";
+import LibraryFrame from "./LibraryFrame";
 import ManualAdd, { type ManualKind } from "./ManualAdd";
 import PackageDetailView from "./PackageDetailView";
 import PluginBrowseView from "./PluginBrowseView";
@@ -20,6 +22,7 @@ export interface LibraryPageProps {
   section: Accessor<LibrarySection | null>;
   tab: Accessor<PluginsTab>;
   setTab: (tab: PluginsTab) => void;
+  mobile: boolean;
   account: Accessor<Account>;
   isAdmin: Accessor<boolean>;
   bots: Accessor<Bot[]>;
@@ -121,10 +124,6 @@ export default function LibraryPage(props: LibraryPageProps) {
     },
   );
 
-  const addedCount = () =>
-    library.packages().length +
-    library.servers().filter((server) => server.plugin == null).length +
-    library.skills().filter((skill) => skill.plugin == null).length;
   // One surface at a time. A detail, preview, add flow, or Manual add replaces
   // the list, so the page-level Back leaves that surface before it leaves the
   // page and the list's tabs do not compete with it.
@@ -179,6 +178,22 @@ export default function LibraryPage(props: LibraryPageProps) {
     actions.selectTab(next);
   }
 
+  function back() {
+    if (nested()) closeNested();
+    else if (props.tab() === "added") {
+      selectTab("discover");
+      remember('[data-plugins-tab-button="added"]');
+      restoreFocus();
+    } else onNavigate("chats");
+  }
+
+  function manualAdded() {
+    setManualOpen(false);
+    selectTab("added");
+    remember("[data-plugins-back]");
+    restoreFocus();
+  }
+
   function openManual() {
     if (manualOpen()) {
       setManualOpen(false);
@@ -193,6 +208,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   }
 
   function installDirectoryEntry(entry: IndexEntryView): Promise<void> {
+    remember(`[data-browse-open="${attribute(entry.name)}"]`);
     const base = library.browseView()?.indexes[entry.index]?.url;
     if (base === "builtin://official") return flow.actions.startEntry(entry);
     return actions.openBrowsePreview(entry);
@@ -384,25 +400,13 @@ export default function LibraryPage(props: LibraryPageProps) {
             busy={library.libraryBusy()}
             onAddIntegration={async (input) => {
               const added = await actions.addIntegration(input);
-              if (added) {
-                setManualOpen(false);
-                props.setTab("added");
-                queueMicrotask(() =>
-                  document.querySelector<HTMLElement>('[data-plugins-tab-button="added"]')?.focus(),
-                );
-              }
+              if (added) manualAdded();
               return added;
             }}
             onSignIn={actions.startSignIn}
             onAddSkill={async (input) => {
               const added = await actions.addSkill(input);
-              if (added) {
-                setManualOpen(false);
-                props.setTab("added");
-                queueMicrotask(() =>
-                  document.querySelector<HTMLElement>('[data-plugins-tab-button="added"]')?.focus(),
-                );
-              }
+              if (added) manualAdded();
               return added;
             }}
             onPreviewSource={previewSource}
@@ -414,9 +418,13 @@ export default function LibraryPage(props: LibraryPageProps) {
         </>
       );
     }
-    if (props.tab() === "added") {
-      return (
+    const discover = () => props.tab() === "discover";
+    return (
+      <>
+        <Show when={discover()}>{directory()}</Show>
         <AddedView
+          overview={discover() ? browseFilter() : undefined}
+          onManage={() => selectTab("added")}
           accountId={account().id}
           isAdmin={isAdmin()}
           members={props.members}
@@ -458,10 +466,22 @@ export default function LibraryPage(props: LibraryPageProps) {
           onLoadScript={actions.loadSkillScript}
           onUpdateSkill={actions.updateSkill}
         />
-      );
-    }
+      </>
+    );
+  }
+
+  function directory() {
     return (
       <PluginBrowseView
+        installed={library.packages()}
+        hasAddedResults={hasAddedResults(
+          library.packages(),
+          library.servers(),
+          library.skills(),
+          library.browseView(),
+          browseFilter(),
+        )}
+        onManualAdd={openManual}
         data={library.browseView()}
         loading={library.browseLoading()}
         busy={library.libraryBusy()}
@@ -489,84 +509,41 @@ export default function LibraryPage(props: LibraryPageProps) {
     const source = library.sourcePreview();
     if (source !== null) return source.view.name;
     const browse = library.browsePreview();
-    if (browse !== null) return browse.entry.name;
+    if (browse !== null) return packageName(browse.entry.name);
     const page = library.packageDetail();
-    if (page !== null) return page.name;
-    if (flow.active()) return flow.name() || t("plugins.title");
+    if (page !== null) return packageName(page.name);
+    if (flow.active()) return packageName(flow.name()) || t("plugins.title");
     if (manualOpen()) return t("plugins.manual.title");
-    return t("plugins.title");
+    return props.tab() === "added" ? t("plugins.tab.added") : t("plugins.title");
   }
 
   return (
     <Show when={section() !== null}>
-      <header class="library__head">
-        <div class={`library__head-inner${nested() ? " library__head-inner--read" : ""}`}>
-          <button
-            class="icon-btn page__back library__back-button"
-            type="button"
-            title={t("common.back")}
-            onClick={() => (nested() ? closeNested() : onNavigate("chats"))}
-            aria-label={t("common.back")}
-            data-plugins-back
-          >
-            <Icon name="chevron-left" size="sm" />
-          </button>
-          <h1>{title()}</h1>
-          <Show when={!nested()}>
-            <TabBar class="library__tabs" label={t("plugins.tabs")}>
-              <button
-                class={`tab-pill${props.tab() === "discover" ? " is-active" : ""}`}
-                type="button"
-                data-plugins-tab-button="discover"
-                aria-pressed={props.tab() === "discover" ? "true" : "false"}
-                onClick={() => selectTab("discover")}
-              >
-                {t("plugins.tab.discover")}
-              </button>
-              <button
-                class={`tab-pill${props.tab() === "added" ? " is-active" : ""}`}
-                type="button"
-                data-plugins-tab-button="added"
-                aria-pressed={props.tab() === "added" ? "true" : "false"}
-                onClick={() => selectTab("added")}
-              >
-                {t("plugins.tab.added")}
-                <span class="chip__count">{addedCount()}</span>
-              </button>
-            </TabBar>
-            <button
-              class="btn plugin-manual-add"
-              type="button"
-              data-plugins-manual-add
-              aria-expanded={manualOpen() ? "true" : "false"}
-              onClick={openManual}
-            >
-              <Icon name="plus" size="sm" />
-              {t("plugins.manual.add")}
-            </button>
-          </Show>
-        </div>
-      </header>
+      <LibraryFrame
+        title={title()}
+        nested={nested()}
+        added={props.tab() === "added"}
+        mobile={props.mobile}
+        onManualAdd={openManual}
+        onBack={back}
+        onClose={() => onNavigate("chats")}
+      >
+        <Show when={library.signInFallback()}>
+          {(address) => (
+            <p class="banner library__signin" role="status" data-sign-in-fallback>
+              <Icon name="link" size="sm" />
+              <span>
+                {t("integrations.signInBlocked")}{" "}
+                <a href={address()} target="_blank" rel="noopener noreferrer">
+                  {address()}
+                </a>
+              </span>
+            </p>
+          )}
+        </Show>
 
-      <div class="library-scroll">
-        <div class={`library-scroll__column${nested() ? " library-scroll__column--read" : ""}`}>
-          <Show when={library.signInFallback()}>
-            {(address) => (
-              <p class="banner library__signin" role="status" data-sign-in-fallback>
-                <Icon name="link" size="sm" />
-                <span>
-                  {t("integrations.signInBlocked")}{" "}
-                  <a href={address()} target="_blank" rel="noopener noreferrer">
-                    {address()}
-                  </a>
-                </span>
-              </p>
-            )}
-          </Show>
-
-          {content()}
-        </div>
-      </div>
+        {content()}
+      </LibraryFrame>
     </Show>
   );
 }

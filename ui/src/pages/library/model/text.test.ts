@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { categoryLabel, packageDescription } from "./text";
+import { categoryLabel, packageDescription, packageName } from "./text";
 
 describe("plugin text", () => {
   it("localizes built-in categories and leaves an unknown index category readable", () => {
@@ -12,13 +12,29 @@ describe("plugin text", () => {
   });
 
   it("localizes a built-in description but keeps another package's own words", () => {
-    expect(packageDescription("context7", "English manifest", "zh-CN")).toBe(
-      "查询最新的库文档和代码示例。",
-    );
-    expect(packageDescription("fastmail", "English manifest", "zh-CN")).toContain("Fastmail");
-    expect(packageDescription("gmail", "English manifest", "zh-CN")).toContain("Gmail");
+    expect(packageDescription("context7", "English manifest", "zh-CN")).toContain("库文档");
+    expect(packageDescription("fastmail", "English manifest", "zh-CN")).toContain("审阅");
+    expect(packageDescription("gmail", "English manifest", "zh-CN")).toContain("收件箱");
     expect(packageDescription("private-index", "English manifest", "zh-CN")).toBe(
       "English manifest",
     );
+  });
+
+  it("names built-in packages with their official casing and keeps every other name", () => {
+    expect(
+      ["context7", "excalidraw", "fastmail", "gmail", "linear", "notion", "sentry"].map(
+        packageName,
+      ),
+    ).toEqual(["Context7", "Excalidraw", "Fastmail", "Gmail", "Linear", "Notion", "Sentry"]);
+    expect(packageName("private-index")).toBe("private-index");
+    expect(packageName("Private-Index")).toBe("Private-Index");
+    expect(packageName("")).toBe("");
+  });
+
+  it("does not read an inherited object key as a known package", () => {
+    expect(packageName("constructor")).toBe("constructor");
+    expect(packageName("toString")).toBe("toString");
+    expect(packageDescription("constructor", "English manifest", "zh-CN")).toBe("English manifest");
+    expect(categoryLabel("constructor", "zh-CN")).toBe("Constructor");
   });
 });

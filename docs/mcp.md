@@ -143,7 +143,7 @@ offers is not offered to the run.
 
 ## In the browser client
 
-The Plugins view lists the MCP servers the Space and you hold, the installed
+Plugins → Added lists the MCP servers the Space and you hold, the installed
 Plugins, and the Bots that use each server. Every signed-in User can browse
 Plugins and read their details.
 

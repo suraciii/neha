@@ -551,7 +551,7 @@ describe("App Vault workspace", () => {
     expect(view.container.textContent).toContain("Connected");
 
     flush(() => fireEvent.click(button(view, "Manage in Plugins")));
-    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
+    await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Added"));
     expect(view.container.querySelector(".settings")).toBeNull();
   });
 

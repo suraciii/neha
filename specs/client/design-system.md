@@ -36,7 +36,7 @@ Neutral monochrome: a white light ground or near-black dark ground, high-contras
 
 ## Layout, measures, and breakpoints
 
-One roster and one main area frame signed-in surfaces. Wide Bot details, Page viewer, and Run details open inside the main area beside the roster; Settings opens as a modal dialog (full-screen narrow sheet).
+One roster and one main area frame signed-in surfaces. Wide Bot details, Page viewer, and Run details open inside the main area beside the roster; Settings opens as a modal dialog (full-screen narrow sheet). Plugins opens as a modal, docks into the main area on Expand, and returns on Collapse without losing its step.
 
 - **Measures & gutters**: Reading columns use 720px (Chat stream, composer, forms, details, Settings/Vault, banners, Task/Approval/Credential cards) with 24px gutters (14px phone). Lists and master-detail views (Boards, Automations, Plugins) use 960px.
 - **Wide (`>=1280px`)**: Adds the collapsible 320px Computer panel (clickable 16:10 Screen thumbnail card or compact headless row) and right-side Group Thread or Canvas panels.
@@ -72,7 +72,7 @@ Surfaces MUST NOT invent private status or switch chips outside these five primi
 | Tab pill | 34px (40px phone) 8px-corner view switch with `aria-selected`; transparent at rest, `--accent-soft` when chosen |
 | Segmented control | 32px (40px phone) sunken track with raised chosen item; equal-width items on phone |
 
-- **Dialogs & drawers**: Modal widths are 440px compact, 520px medium (auto height), and 1000×720 wide (Settings only), plus Search's shell. Vault Add/Edit/Replace use a 520px full-height end drawer (`>900px`; sheet `<=900px`); every footer and inline confirmation MUST put Cancel left and primary/destructive right.
+- **Dialogs & drawers**: Modal widths are 440px compact, 520px medium (auto height), and 1000×720 wide (Settings and Plugins), plus Search's shell. Vault Add/Edit/Replace use a 520px full-height end drawer (`>900px`; sheet `<=900px`); every footer and inline confirmation MUST put Cancel left and primary/destructive right.
 - **Popovers & Action menus**: Popovers render in a top-level portal with shadow and no border, flipping vertically, clamping at 12px, tracking scroll/resize, and closing on Escape. Action menus place Delete last in danger ink with arrow, Home, End, and Escape navigation.
 - **Confirmations & snippets**: Inline confirmations arm in place focusing Cancel (danger ink destructive; neutral ink Move, Reset, Resume, Restore, Stop). `CommandSnippet` pairs selectable Geist Mono text with a 40px Copy control.
 
@@ -82,7 +82,7 @@ These rules govern surface composition; [product.md](product.md) owns interactio
 
 - **Streams & roster**: Bot bubbles start-align and ink User bubbles end-align without tails or borders (max 82%/84%/86% width; 4px same-author, 16px author-change, centered 13px time labels). Solid-ink Attention pills and opacity-only Group turn actions keep streams calm; desktop pins Primary Bot as a 52px avatar hero with corner star (phone keeps row + 16px star).
 - **Details, Settings & Vault**: Hairline label-value rows (no nested cards) sit under fixed headers and tabs. Settings uses a 224px rail (flat Personal above Space) with focus-restoring inline editors; Vault uses expandable hairline rows, search, expandable **Filters**, empty-state template rows, and `…` menus.
-- **Models & Plugins**: Model capability lines show context, image, tools, thinking, and rate (omitting unsupported items, info mark for defaults). Discover uses 2-column light cards and Added uses hairline rows with a 40px icon slot; Plugin details place connection and Bot switches above folded Tools, Skills, and technical details.
+- **Models & Plugins**: Model capability lines show context, image, tools, thinking, and rate (omitting unsupported items, info mark for defaults). Discover uses a continuous borderless directory that is two columns wide and one column narrow, with a 40px icon slot and quiet action pills; the Added summary and list use hairline rows with Bot pictures; Plugin details place connection and Bot switches above folded Tools, Skills, and technical details.
 - **Desktop Spaces picker**: Fixes its header while scrolling, placing each Space's chip mark beside its name with host and status below. Current Space gets a soft fill and check, keyboard focus rings the mark independently, Add aligns with names, and one hairline precedes the update footer.
 - **Desktop update footer**: Sits below page content without a card or shadow, keeping version, one status, and at most two 40px actions on one row. The Beta switch sits below, showing its explanation before enabling and keeping explanation and backup command visible while previews are on.
 - **Screen & Android updates**: Screen defaults to Fit in wide cards (max 60vh/520px) and phone full-viewport rooms (safe-area head/foot, 44px Fit/zoom). Android reserves a non-modal 44dp banner above WebView (40dp targets) and one platform dialog.

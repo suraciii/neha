@@ -92,7 +92,7 @@ describe("the Chat shell", () => {
     expect(view.container.querySelector(".chat-pane")).toBeTruthy();
   });
 
-  it("gives Bot details and libraries the main area instead of the Chat layout", async () => {
+  it("replaces Chat with Bot details but keeps the conversation behind Plugins", async () => {
     const view = await openChat();
     expect(shellClass(view)).toBe("app app--detail app--chat");
 
@@ -104,11 +104,26 @@ describe("the Chat shell", () => {
     await waitFor(() => expect(view.container.querySelector(".chat-pane")).toBeTruthy());
     expect(shellClass(view)).toBe("app app--detail app--chat");
 
+    const pane = element(view, ".chat-pane");
+    const trigger = element<HTMLButtonElement>(view, ".roster__plugins");
+    trigger.focus();
     await openPlugins(view);
-    await waitFor(() => {
-      expect(shellClass(view)).toContain("app--library");
-      expect(shellClass(view)).not.toContain("app--chat");
-    });
-    expect(view.container.querySelector(".chat-pane")).toBeNull();
+    expect(pane.isConnected).toBe(true);
+    expect(element(view, ".main").hasAttribute("inert")).toBe(true);
+    const modal = element(view, '.library-frame[role="dialog"]');
+    const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
+    await waitFor(() => expect(document.activeElement).toBe(search));
+    flush(() => fireEvent.input(search, { target: { value: "github" } }));
+    const resize = element(view, "[data-plugins-resize]");
+    flush(() => fireEvent.click(resize));
+    expect(modal.getAttribute("role")).toBe("main");
+    expect(search.value).toBe("github");
+    flush(() => fireEvent.click(resize));
+    expect(modal.getAttribute("aria-modal")).toBe("true");
+    expect(search.isConnected).toBe(true);
+    flush(() => fireEvent.click(element(view, "[data-plugins-close]")));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(element(view, ".main").hasAttribute("inert")).toBe(false);
+    expect(element(view, ".chat-pane")).toBe(pane);
   });
 });
